@@ -264,10 +264,12 @@ impl ThinkingBlock {
         }
     }
 
-    /// Prepend header + blank line to output, if header config is enabled.
+    /// Prepend the header line to output, if header config is enabled.
+    ///
+    /// No blank row after the header: it read as a stray gap between the bold
+    /// label and the reasoning tail.
     fn maybe_prepend_header(&self, mut output: BlockOutput, ctx: &BlockContext) -> BlockOutput {
         if ctx.appearance.scrollback.blocks.thinking.header {
-            output.lines.insert(0, BlockLine::separator(Line::from("")));
             output
                 .lines
                 .insert(0, BlockLine::separator(self.header_line(ctx)));
@@ -572,13 +574,12 @@ mod tests {
         let block = ThinkingBlock::new("hello world");
         let out = block.output(&ctx);
 
-        assert!(out.lines.len() >= 3);
+        assert!(out.lines.len() >= 2);
         assert!(matches!(out.lines[0].selectable, Selectable::None));
-        assert!(matches!(out.lines[1].selectable, Selectable::None));
         assert!(
             out.lines
                 .iter()
-                .skip(2)
+                .skip(1)
                 .all(|line| line.selection_range == Some(0))
         );
     }

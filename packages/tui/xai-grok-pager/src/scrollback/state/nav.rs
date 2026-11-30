@@ -2006,12 +2006,12 @@ mod tests {
             .expect("thinking entry exists")
             .set_display_mode(DisplayMode::Expanded);
 
-        // Logical line 0 maps past the two non-selectable header rows. Thinking
-        // has no vpad, so the old "count every hard break" logic returned 0 here.
+        // Logical line 0 maps past the non-selectable header row. Thinking has
+        // no vpad, so the old "count every hard break" logic returned 0 here.
         let row0 = state.rendered_row_offset_within_entry(think_idx, 0);
         assert!(
-            row0 >= 2,
-            "logical line 0 must skip the 2 non-selectable header rows, got {row0}"
+            row0 >= 1,
+            "logical line 0 must skip the non-selectable header row, got {row0}"
         );
         // The next logical line begins past every wrapped row of line 0 (and the
         // header), not one row after it.
