@@ -87,12 +87,13 @@ invalid-request errors pause the goal immediately.
 
 ## Review a GitHub pull request
 
-In a fullscreen session, type `/pr`, `/pr 42`, or `/pr <GitHub PR URL>`.
+In a fullscreen session, type `/pr-view`, `/pr-view 42`, or
+`/pr-view <GitHub PR URL>`. `/pr` is an alias for `/pr-view`.
 The corner card shows the PR state, changes, checks, and open thread count.
 Click **[-]** to minimize it to a chip or **[x]** to close it. Click the chip
-or type `/pr` to bring back the card. **Refresh** fetches the latest state.
+or type `/pr-view` to bring back the card. **Refresh** fetches the latest state.
 
-Choose **Fullscreen** (or type `/pr open`) to read the description, diffs, and
+Choose **Fullscreen** (or type `/pr-view open`) to read the description, diffs, and
 review discussions alongside a dedicated review chat. Use ←/→ for tabs, ↑/↓ to
 select a file or thread, and `[` / `]` for diff hunks. Press `?` to ask about
 the selection, or `d` for an AI digest of the PR. Tab returns focus to the PR

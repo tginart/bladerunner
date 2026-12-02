@@ -7,13 +7,16 @@ pub struct PullRequestCommand;
 
 impl SlashCommand for PullRequestCommand {
     fn name(&self) -> &str {
-        "pr"
+        "pr-view"
+    }
+    fn aliases(&self) -> &[&str] {
+        &["pr"]
     }
     fn description(&self) -> &str {
-        "Read a GitHub pull request and ask AI about its changes"
+        "View a GitHub pull request and ask AI about its changes"
     }
     fn usage(&self) -> &str {
-        "/pr [number | URL | open | minimize | close | refresh]"
+        "/pr-view [number | URL | open | minimize | close | refresh]"
     }
     fn takes_args(&self) -> bool {
         true

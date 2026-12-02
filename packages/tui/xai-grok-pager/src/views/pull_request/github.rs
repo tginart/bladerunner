@@ -171,7 +171,7 @@ pub async fn load(cwd: &Path, target: &str) -> Result<Snapshot> {
     let latest: Revisions = serde_json::from_slice(&refs)?;
     ensure!(
         latest.base_ref_oid == pr.base_ref_oid && latest.head_ref_oid == pr.head_ref_oid,
-        "The pull request changed while it was loading. Open /pr again for the latest revision."
+        "The pull request changed while it was loading. Run /pr-view again for the latest revision."
     );
     let title = format!("{repo} #{} · {}", pr.number, pr.title);
     let mut overview = pr.overview();
@@ -347,7 +347,7 @@ fn discussion_markdown(converter: &HtmlToMarkdown, html: &str) -> String {
 }
 
 fn pr_location(input: &str) -> Result<(String, String, u64)> {
-    let usage = "Use /pr, /pr <number>, or /pr <HTTPS pull request URL>.";
+    let usage = "Use /pr-view, /pr-view <number>, or /pr-view <HTTPS pull request URL>.";
     let url = Url::parse(input).context(usage)?;
     ensure!(
         url.scheme() == "https"
