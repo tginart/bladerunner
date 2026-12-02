@@ -479,6 +479,16 @@ impl AgentView {
                     };
                 }
                 self.surface_hint_hover = hovered;
+                if self.file_browser_can_draw()
+                    && let Some(browser) = &mut self.file_browser
+                {
+                    if hovered.is_some() {
+                        browser.clear_pointer();
+                    } else if browser.contains(mouse.column, mouse.row) {
+                        // Give the browser the first move from a hint onto its Layout button.
+                        return SurfaceHintMouse::Pass;
+                    }
+                }
                 SurfaceHintMouse::Hover { is_changed: true }
             }
             _ => SurfaceHintMouse::Pass,

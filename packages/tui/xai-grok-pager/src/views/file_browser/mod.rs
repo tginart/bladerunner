@@ -6,6 +6,7 @@ Output: View state and explicit requests for host actions.
 
 mod fs;
 mod layout;
+mod layout_picker;
 mod render;
 
 use std::collections::{HashMap, HashSet};
@@ -16,13 +17,14 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 
 use super::file_search::line_viewer::LineViewerState;
 use super::terminal_pane::TerminalPane;
 use crate::clipboard::SystemClipboard;
 use fs::{Entry, Request, Response};
 pub(crate) use layout::{BrowserLayout, split_area};
+use layout_picker::LayoutPicker;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Focus {
@@ -114,6 +116,7 @@ pub struct FileBrowserState {
     /// The mouse pointer cell from the last move over the browser, for the
     /// hover style of the buttons.
     pointer: Option<(u16, u16)>,
+    layout_picker: Option<LayoutPicker>,
     editor: Option<EditorPane>,
     editor_choice: Option<usize>,
     editor_target: Option<PathBuf>,
@@ -156,6 +159,7 @@ impl FileBrowserState {
             responses,
             hits: HitAreas::default(),
             pointer: None,
+            layout_picker: None,
             editor: None,
             editor_choice: None,
             editor_target: None,
@@ -174,8 +178,9 @@ impl FileBrowserState {
         self.layout
     }
 
-    fn cycle_layout(&mut self) {
-        self.layout = self.layout.next();
+    fn set_layout(&mut self, layout: BrowserLayout) {
+        self.clear_pointer();
+        self.layout = layout;
         self.notice = Some(format!("Files layout: {}", self.layout.label()));
     }
 
@@ -270,6 +275,7 @@ impl FileBrowserState {
     Output: A host action, or a request to redraw the browser.
     */
     pub(crate) fn handle_key(&mut self, key: &KeyEvent) -> BrowserAction {
+        self.layout_picker = None;
         if self.editor_choice.is_some() {
             return self.handle_editor_choice(key);
         }
@@ -305,7 +311,7 @@ impl FileBrowserState {
             return BrowserAction::FocusPrompt;
         }
         if crate::key!('L').matches(key) {
-            self.cycle_layout();
+            self.set_layout(self.layout.next());
             return BrowserAction::Changed;
         }
         if key.modifiers.is_empty() {
@@ -348,17 +354,19 @@ impl FileBrowserState {
         row: u16,
     ) -> BrowserAction {
         let point = (column, row).into();
-        if kind == MouseEventKind::Moved {
+        let left_click = kind == MouseEventKind::Down(MouseButton::Left);
+        if left_click {
+            self.focused = true;
+        }
+        if kind == MouseEventKind::Moved || left_click {
             self.pointer = Some((column, row));
         }
-        if kind == MouseEventKind::Down(MouseButton::Left) {
-            self.focused = true;
+        if self.handle_layout_mouse(kind, point) {
+            return BrowserAction::Changed;
+        }
+        if left_click {
             if self.hits.close.contains(point) {
                 return BrowserAction::Close;
-            }
-            if self.hits.layout.contains(point) {
-                self.cycle_layout();
-                return BrowserAction::Changed;
             }
             if self.editor_choice.is_some() {
                 if let Some(index) = self
@@ -422,9 +430,36 @@ impl FileBrowserState {
         BrowserAction::Changed
     }
 
+    /*
+    Purpose: Keep the picker open as the pointer crosses from the button to a choice.
+    Input: The mouse event and its screen position.
+    Output: True when the button or the picker owns the event.
+    */
+    fn handle_layout_mouse(&mut self, kind: MouseEventKind, point: Position) -> bool {
+        let left_click = kind == MouseEventKind::Down(MouseButton::Left);
+        if let Some(picker) = self.layout_picker
+            && picker.area.contains(point)
+        {
+            if left_click && let Some(layout) = picker.choice_at(point) {
+                self.set_layout(layout);
+            }
+            return true;
+        }
+        if kind == MouseEventKind::Moved || left_click {
+            self.layout_picker = self
+                .hits
+                .layout
+                .contains(point)
+                .then(|| LayoutPicker::above(self.hits.layout, self.hits.area));
+            return self.layout_picker.is_some();
+        }
+        false
+    }
+
     /// Forget the pointer when it leaves the browser. Returns true when a
     /// button loses its hover style.
     pub(crate) fn clear_pointer(&mut self) -> bool {
+        self.layout_picker = None;
         self.pointer.take().is_some()
     }
 
@@ -456,6 +491,12 @@ impl FileBrowserState {
     }
 
     pub(crate) fn handle_scroll(&mut self, lines: i32, column: u16, row: u16) {
+        if self
+            .layout_picker
+            .is_some_and(|picker| picker.area.contains((column, row).into()))
+        {
+            return;
+        }
         if self.hits.tree.contains((column, row).into()) {
             let max_scroll = self
                 .rows

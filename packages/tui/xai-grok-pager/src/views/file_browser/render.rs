@@ -13,7 +13,7 @@ use crate::theme::Theme;
 use crate::views::file_search::line_viewer::LineViewerState;
 use crate::views::list_pane::ListPane;
 
-use super::{FileBrowserState, Focus, HitAreas};
+use super::{FileBrowserState, Focus, HitAreas, LayoutPicker};
 
 pub(super) const SPLIT_MIN_WIDTH: u16 = 64;
 
@@ -23,6 +23,9 @@ Input: The view state, buffer, and available rectangle.
 Output: The frame cells and current mouse hit areas.
 */
 pub(super) fn render(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect) {
+    if area != browser.hits.area {
+        browser.clear_pointer();
+    }
     browser.hits = HitAreas {
         area,
         ..HitAreas::default()
@@ -86,6 +89,9 @@ pub(super) fn render(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rec
         Style::default().fg(theme.gray),
     );
     render_buttons(browser, buf, area, &theme);
+    if let Some(picker) = browser.layout_picker {
+        picker.render(buf, &theme, browser.layout, browser.pointer);
+    }
 }
 
 /*
@@ -275,17 +281,18 @@ fn render_buttons(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, 
     } else {
         area.right()
     };
-    let layout_label = format!("[Layout: {}]", browser.layout.label());
-    let layout_width = layout_label.len() as u16;
-    if right >= area.x + layout_width {
+    if area.width >= LayoutPicker::MIN_WIDTH {
+        let full_label = format!("[Layout: {}]", browser.layout.label());
+        let label = if full_label.len() <= usize::from(right - area.x) {
+            &full_label
+        } else {
+            "[Layout]"
+        };
+        let layout_width = label.len() as u16;
         let layout_x = right - layout_width;
-        buf.set_string(
-            layout_x,
-            y,
-            &layout_label,
-            Style::default().fg(theme.command),
-        );
-        browser.hits.layout = Rect::new(layout_x, y, layout_width, 1);
+        let layout = Rect::new(layout_x, y, layout_width, 1);
+        buf.set_string(layout_x, y, label, button_style(layout, pointer, theme));
+        browser.hits.layout = layout;
         right = layout_x.saturating_sub(2);
     }
     let all_label = if browser.show_all {
