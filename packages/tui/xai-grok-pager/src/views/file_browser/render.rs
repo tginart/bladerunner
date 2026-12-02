@@ -40,30 +40,26 @@ pub(super) fn render(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rec
         area,
         Style::default().fg(theme.text_primary).bg(theme.bg_base),
     );
-    let title = format!("Files — {}", browser.root.display());
-    buf.set_stringn(
-        area.x,
-        area.y,
-        title,
-        area.width as usize,
-        Style::default().fg(theme.path),
-    );
+    let shows_tree = browser.shows_tree(area.width);
     let label = if browser.copilot() {
         "[Copilot ●]"
     } else {
         "[Copilot]"
     };
-    let width = label.width() as u16;
-    if area.width >= width {
-        draw_control(
-            browser,
-            buf,
-            Rect::new(area.right() - width, area.y, width, 1),
-            label,
-            'C',
-            &theme,
-        );
-    }
+    let right = right_control(browser, buf, area, area.right(), label, 'C', &theme);
+    let tree_label = if shows_tree {
+        "[Hide tree]"
+    } else {
+        "[Show tree]"
+    };
+    let right = right_control(browser, buf, area, right, tree_label, 'T', &theme);
+    buf.set_stringn(
+        area.x,
+        area.y,
+        format!("Files — {}", browser.root.display()),
+        usize::from(right.saturating_sub(area.x)),
+        Style::default().fg(theme.path),
+    );
     let mut body = Rect::new(area.x, area.y + 1, area.width, area.height - 3);
     if browser.copilot()
         && body.height > 1
@@ -74,13 +70,13 @@ pub(super) fn render(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rec
         body.y += used;
         body.height -= used;
     }
-    let is_split = area.width >= SPLIT_MIN_WIDTH;
+    let is_split = shows_tree && area.width >= SPLIT_MIN_WIDTH;
     let tree_width = if is_split {
         (area.width / 3).clamp(22, 36)
     } else {
         area.width
     };
-    if is_split || browser.focus == Focus::Tree {
+    if shows_tree {
         render_tree(
             browser,
             buf,
@@ -88,7 +84,7 @@ pub(super) fn render(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rec
             &theme,
         );
     }
-    if is_split || browser.focus == Focus::Preview {
+    if is_split || !shows_tree {
         let preview = if is_split {
             Rect::new(
                 body.x + tree_width,
@@ -103,6 +99,8 @@ pub(super) fn render(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rec
     }
     let default_hint = if browser.editor.is_some() {
         "Ctrl+]: focus tree · Tab: focus editor · Exit editor normally to return to preview"
+    } else if browser.tree_collapsed {
+        "T: show tree · Tab: focus prompt · L: layout"
     } else {
         "Tab: tree → preview → prompt · Enter: open · ←/→: collapse/expand · L: layout"
     };
@@ -463,7 +461,7 @@ fn right_control(
     theme: &Theme,
 ) -> u16 {
     let width = label.width() as u16;
-    if right.saturating_sub(area.x) <= width {
+    if right.saturating_sub(area.x) < width {
         return right;
     }
     let left = right - width;

@@ -10,7 +10,7 @@ use ratatui::layout::Rect;
 use super::{AgentPane, AgentView};
 use crate::app::app_view::InputOutcome;
 use crate::views::agent::AgentViewLayout;
-use crate::views::file_browser::{BrowserAction, FileBrowserState, split_area};
+use crate::views::file_browser::{BrowserAction, FileBrowserState};
 
 impl AgentView {
     /*
@@ -81,12 +81,15 @@ impl AgentView {
     Output: The browser area, or None when the browser does not draw.
     Note: A split layout confines the conversation to the rest of the area.
     */
-    pub(super) fn place_file_browser(&self, layout: &mut AgentViewLayout) -> Option<Rect> {
+    pub(super) fn place_file_browser(&mut self, layout: &mut AgentViewLayout) -> Option<Rect> {
         if !self.file_browser_can_draw() {
+            if let Some(browser) = &mut self.file_browser {
+                browser.divider.clear();
+            }
             return None;
         }
-        let browser = self.file_browser.as_ref()?;
-        let (browser_area, conversation) = split_area(
+        let browser = self.file_browser.as_mut()?;
+        let (browser_area, conversation) = browser.divider.place(
             browser.layout(),
             layout.scrollback,
             layout.scrollbar_gutter(),
@@ -149,7 +152,10 @@ impl AgentView {
             }
             Event::Key(key) if browser.focused => browser.handle_key(key),
             Event::Key(key) if key.code == KeyCode::Tab && !self.prompt.any_dropdown_open() => {
-                browser.focus_tree();
+                browser.focus_first_pane();
+                return Some(InputOutcome::Changed);
+            }
+            Event::Mouse(mouse) if browser.handle_divider_mouse(mouse) => {
                 return Some(InputOutcome::Changed);
             }
             Event::Mouse(mouse)
@@ -197,6 +203,7 @@ impl AgentView {
         match action {
             BrowserAction::Changed => {}
             BrowserAction::Close => {
+                browser.divider.clear();
                 browser.visible = false;
                 browser.focused = false;
             }
@@ -411,6 +418,55 @@ mod tests {
         let text = render_text(&mut agent);
         assert!(text.contains("[Layout: Full]"), "{text}");
         assert!(!text.contains("conversation marker"), "{text}");
+    }
+
+    #[test]
+    fn file_browser_divider_captures_the_drag_across_chat_and_releases_outside() {
+        use crossterm::event::MouseEvent;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut agent = crate::test_util::make_agent_view(None, root.path().to_str().unwrap());
+        let registry = ActionRegistry::defaults();
+        agent.prompt.set_text("draft");
+        agent.open_file_browser();
+        let layout_key = event(KeyCode::Char('L'));
+        agent.handle_input(&layout_key, &registry);
+        for right in [false, true] {
+            agent.handle_input(&layout_key, &registry);
+            let text = render_text(&mut agent);
+            let (start, row) = label_position(&text, "┋");
+            let mouse = |kind, column, row| {
+                Event::Mouse(MouseEvent {
+                    kind,
+                    column,
+                    row,
+                    modifiers: KeyModifiers::NONE,
+                })
+            };
+            let end = if right { start - 5 } else { start + 5 };
+            agent.handle_input(
+                &mouse(MouseEventKind::Down(MouseButton::Left), start, row),
+                &registry,
+            );
+            agent.handle_input(
+                &mouse(MouseEventKind::Drag(MouseButton::Left), end, row),
+                &registry,
+            );
+            assert_eq!(label_position(&render_text(&mut agent), "┋").0, end);
+            agent.handle_input(
+                &mouse(MouseEventKind::Up(MouseButton::Left), end, 29),
+                &registry,
+            );
+            assert!(!agent.file_browser.as_ref().unwrap().divider.dragging);
+            agent.handle_input(
+                &mouse(MouseEventKind::Drag(MouseButton::Left), end + 2, row),
+                &registry,
+            );
+            assert_eq!(label_position(&render_text(&mut agent), "┋").0, end);
+            assert_eq!(agent.prompt.text(), "draft");
+        }
+        agent.handle_input(&layout_key, &registry);
+        assert!(!render_text(&mut agent).contains('┋'));
     }
 
     #[test]

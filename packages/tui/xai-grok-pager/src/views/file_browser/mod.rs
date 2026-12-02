@@ -25,7 +25,8 @@ use xai_grok_shell::extensions::hunk_tracker::ReviewAction;
 use super::file_search::line_viewer::LineViewerState;
 use super::terminal_pane::TerminalPane;
 use fs::{Entry, Request, Response};
-pub(crate) use layout::{BrowserLayout, split_area};
+pub(crate) use layout::BrowserLayout;
+use layout::SideDivider;
 use layout_picker::LayoutPicker;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +100,8 @@ pub struct FileBrowserState {
     pub(crate) focused: bool,
     root: PathBuf,
     layout: BrowserLayout,
+    pub(crate) divider: SideDivider,
+    tree_collapsed: bool,
     focus: Focus,
     show_all: bool,
     expanded: HashSet<PathBuf>,
@@ -154,6 +157,8 @@ impl FileBrowserState {
             focused: true,
             root: root.to_path_buf(),
             layout: BrowserLayout::default(),
+            divider: SideDivider::default(),
+            tree_collapsed: false,
             focus: Focus::Tree,
             show_all: false,
             expanded: HashSet::from([root.to_path_buf()]),
@@ -204,6 +209,7 @@ impl FileBrowserState {
 
     fn set_layout(&mut self, layout: BrowserLayout) {
         self.clear_pointer();
+        self.divider.clear();
         self.layout = layout;
         self.notice = Some(format!("Files layout: {}", self.layout.label()));
     }
@@ -321,6 +327,7 @@ impl FileBrowserState {
         }
         if self.terminal_has_focus() {
             if key.code == KeyCode::Char(']') && key.modifiers == KeyModifiers::CONTROL {
+                self.tree_collapsed = false;
                 self.focus = Focus::Tree;
             } else if let Some(editor) = &mut self.editor
                 && let Err(error) = editor.terminal.handle_input(&Event::Key(*key))
@@ -369,7 +376,7 @@ impl FileBrowserState {
             return BrowserAction::FocusPrompt;
         }
         if key.code == KeyCode::BackTab {
-            if self.focus == Focus::Preview {
+            if self.focus == Focus::Preview && !self.tree_collapsed {
                 self.focus = Focus::Tree;
                 return BrowserAction::Changed;
             }
@@ -580,6 +587,10 @@ impl FileBrowserState {
     fn control(&mut self, key: char) -> bool {
         match key {
             'C' => self.toggle_copilot(),
+            'T' => {
+                self.tree_collapsed = self.shows_tree(self.hits.area.width);
+                self.focus_first_pane();
+            }
             'W' if self.editor.is_none() => self.toggle_wrap(),
             'M' if self.editor.is_none() => self.toggle_markdown(),
             '[' | ']' if self.copilot() => self.navigate_review(key == ']'),
@@ -623,6 +634,17 @@ impl FileBrowserState {
         self.drag_offset.is_some()
     }
 
+    pub(crate) fn handle_divider_mouse(&mut self, mouse: &MouseEvent) -> bool {
+        let point = (mouse.column, mouse.row).into();
+        if self.dragging_horizontal() || !self.divider.handle_mouse(self.layout, mouse.kind, point)
+        {
+            return false;
+        }
+        self.layout_picker = None;
+        self.pointer = Some((mouse.column, mouse.row));
+        true
+    }
+
     /// Forget the pointer when it leaves the browser. Returns true when a
     /// button loses its hover style.
     pub(crate) fn clear_pointer(&mut self) -> bool {
@@ -634,9 +656,17 @@ impl FileBrowserState {
         self.hits.area.contains((column, row).into())
     }
 
-    pub(crate) fn focus_tree(&mut self) {
+    fn shows_tree(&self, width: u16) -> bool {
+        !self.tree_collapsed && (width >= render::SPLIT_MIN_WIDTH || self.focus == Focus::Tree)
+    }
+
+    pub(crate) fn focus_first_pane(&mut self) {
         self.focused = true;
-        self.focus = Focus::Tree;
+        self.focus = if self.tree_collapsed {
+            Focus::Preview
+        } else {
+            Focus::Tree
+        };
         self.editor_choice = None;
         self.editor_target = None;
     }
@@ -700,6 +730,7 @@ impl FileBrowserState {
 
     pub(crate) fn render(&mut self, buf: &mut Buffer, area: Rect) {
         render::render(self, buf, area);
+        self.divider.render(buf, self.pointer);
     }
 
     pub(crate) fn set_notice(&mut self, notice: String) {
@@ -738,6 +769,7 @@ impl FileBrowserState {
         }
         vec![
             HintItem::new(crate::key!('C'), "copilot"),
+            HintItem::new(crate::key!('T'), "toggle tree"),
             HintItem::new(crate::key!('W'), "wrap"),
             HintItem::new(crate::key!(Tab), "next pane"),
             HintItem::new(crate::key!('e'), "edit"),

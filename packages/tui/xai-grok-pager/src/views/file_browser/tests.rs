@@ -335,6 +335,44 @@ fn click_control(browser: &mut FileBrowserState, key: char) {
     browser.handle_mouse(MouseEventKind::Down(MouseButton::Left), rect.x, rect.y);
 }
 
+#[test]
+fn collapsing_the_tree_preserves_the_file_and_skips_hidden_focus_targets() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("file.rs");
+    std::fs::write(&path, "fn main() {}").unwrap();
+    let mut browser = FileBrowserState::new(root.path()).unwrap();
+    wait_for_reads(&mut browser);
+    browser.select(1);
+    browser.open_preview(&path);
+    wait_for_reads(&mut browser);
+    for width in [100, 40] {
+        assert!(frame(&mut browser, width).contains("[Hide tree]"));
+        click_control(&mut browser, 'T');
+        assert!(frame(&mut browser, width).contains("[Show tree]"));
+        assert!(browser.hits.tree.is_empty());
+        assert_eq!(browser.hits.preview.width, width - 2);
+        for code in [KeyCode::Tab, KeyCode::BackTab] {
+            assert!(matches!(
+                browser.handle_key(&key(code)),
+                BrowserAction::FocusPrompt
+            ));
+            browser.focus_first_pane();
+            assert_eq!(browser.focus, Focus::Preview);
+        }
+        browser.handle_key(&key(KeyCode::Char('T')));
+        assert!(frame(&mut browser, width).contains("[Hide tree]"));
+        assert!(!browser.hits.tree.is_empty());
+        assert_eq!(browser.focus, Focus::Tree);
+        assert_eq!(browser.rows[browser.selected].entry.path, path);
+        assert_eq!(browser.preview.as_ref().unwrap().path, path);
+    }
+    browser.handle_key(&key(KeyCode::Enter));
+    assert!(frame(&mut browser, 40).contains("[Show tree]"));
+    click_control(&mut browser, 'T');
+    assert!(frame(&mut browser, 40).contains("[Hide tree]"));
+    assert_eq!(browser.focus, Focus::Tree);
+}
+
 fn review_hunk(
     id: &str,
     path: &str,

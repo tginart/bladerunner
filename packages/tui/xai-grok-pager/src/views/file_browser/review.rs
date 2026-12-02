@@ -67,6 +67,7 @@ impl FileBrowserState {
     /// Input: The current browser layout, selected file, and available width.
     /// Output: The same browser with a fresh preview.
     pub(super) fn toggle_copilot(&mut self) {
+        self.divider.clear();
         if let Some(layout) = self.review.layout_before.take() {
             self.layout = layout;
             self.review.confirm = None;
