@@ -605,11 +605,8 @@ pub(crate) fn render_scrolled_entries_with_selection_boundaries(
             let content_line_offset = match &entry.block {
                 RenderBlock::Btw(_) if ctx.mode != DisplayMode::Collapsed => 2,
                 RenderBlock::HubCard(_) => crate::scrollback::blocks::HUB_CARD_HEADER_LINES,
-                RenderBlock::Thinking(_)
-                    if ctx.mode != DisplayMode::Collapsed
-                        && appearance.scrollback.blocks.thinking.header =>
-                {
-                    2
+                RenderBlock::Thinking(_) if ctx.mode != DisplayMode::Collapsed => {
+                    usize::from(appearance.scrollback.blocks.thinking.header)
                 }
                 _ => 0,
             };
@@ -905,7 +902,7 @@ use super::types::BlockOutput;
 ///
 /// `content_line_offset` accounts for non-markdown header lines prepended
 /// by block types like `BtwBlock` (header + separator) and `ThinkingBlock`
-/// (header + blank when the header config is enabled).
+/// (one optional header).
 ///
 /// Also used by the `/btw` inline panel (no header offset — pure markdown body).
 #[allow(clippy::too_many_arguments)]
@@ -2639,6 +2636,21 @@ mod tests {
         assert_eq!(overlay.links()[0].screen_row, 2);
         assert_eq!(overlay.links()[0].col_start, 0);
         assert_eq!(overlay.links()[0].col_end, 4);
+    }
+
+    #[test]
+    fn overlay_aligns_with_url_below_thinking_header() {
+        crate::appearance::cache::set_show_thinking_blocks(true);
+        let mut entry = ScrollbackEntry::new(RenderBlock::thinking("[Docs](https://example.com)"));
+        entry.set_display_mode(DisplayMode::Expanded);
+        let viewport = Rect::new(0, 0, 80, 10);
+        let (result, buf) = render_with_scratch_and_buffer(&[entry], viewport, 0, None);
+
+        assert!(buffer_row_text(&buf, 0).contains("Thought"));
+        let label_col = (0..viewport.width)
+            .find(|&x| buf[(x, 1)].symbol() == "D")
+            .expect("Docs label below the header");
+        assert!(result.link_overlay.overlaps(1, label_col, label_col + 1));
     }
 
     #[test]
