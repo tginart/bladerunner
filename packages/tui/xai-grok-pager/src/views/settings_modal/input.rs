@@ -416,7 +416,7 @@ fn handle_int_stepper(
     min: i64,
     max: i64,
 ) -> SettingsKeyOutcome {
-    let (small_step, large_step) = int_step_sizes(min, max);
+    let (small_step, large_step) = int_step_sizes(setting_key, min, max);
     let step_delta = |dir: i64, large: bool| -> i64 {
         let magnitude = if large { large_step } else { small_step };
         dir * magnitude

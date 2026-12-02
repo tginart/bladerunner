@@ -11,6 +11,48 @@ pub async fn set_compact_mode(value: bool) -> Result<()> {
     update_config(|cfg| cfg.ui.compact_mode = value).await
 }
 
+/// Read the user-configured subagent depth for the settings menu.
+pub fn load_subagent_max_depth() -> u32 {
+    use crate::config::SubagentsConfig;
+
+    crate::config::load_from_disk()
+        .ok()
+        .and_then(|root| root.get("subagents")?.get("max_depth")?.as_integer())
+        .map_or(SubagentsConfig::DEFAULT_MAX_DEPTH, |depth| {
+            SubagentsConfig::clamp_max_depth(depth, "config")
+        })
+}
+
+/// Set `[subagents].max_depth` and preserve other settings and comments.
+pub async fn set_subagent_max_depth(value: i64) -> Result<()> {
+    let depth = crate::config::SubagentsConfig::clamp_max_depth(value, "settings");
+    let _guard = super::persist::lock_config_writes().await?;
+    write_subagent_max_depth(&super::mcp::user_config_path(), depth)
+}
+
+/// Edit the depth in place. The caller holds the config write lock.
+fn write_subagent_max_depth(path: &std::path::Path, depth: u32) -> Result<()> {
+    use super::persist::{atomic_write_string, read_to_string_or_empty};
+
+    let mut doc: toml_edit::DocumentMut = read_to_string_or_empty(path)?.parse()?;
+    if !doc.contains_key("subagents") {
+        doc["subagents"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    let subagents = doc["subagents"]
+        .as_table_like_mut()
+        .ok_or_else(|| anyhow::anyhow!("[subagents] must be a table"))?;
+    let mut value = toml_edit::Value::from(i64::from(depth));
+    if let Some(previous) = subagents
+        .get("max_depth")
+        .and_then(toml_edit::Item::as_value)
+    {
+        *value.decor_mut() = previous.decor().clone();
+    }
+    subagents.insert("max_depth", toml_edit::Item::Value(value));
+    atomic_write_string(path, &doc.to_string())?;
+    Ok(())
+}
+
 pub fn load_deadline_settings() -> crate::agent::config::DeadlineConfig {
     let root = crate::config::load_from_disk()
         .unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new()));
@@ -369,4 +411,23 @@ pub async fn set_show_tips(value: bool) -> Result<()> {
 /// Restart-required: auto-update check fires once on startup.
 pub async fn set_auto_update(value: bool) -> Result<()> {
     update_config(|cfg| cfg.cli.auto_update = Some(value)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subagent_depth_write_preserves_neighboring_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original =
+            "[subagents]\nmax_depth = 2 # nesting limit\n[subagents.toggle]\nplan = false\n";
+        std::fs::write(&path, original).unwrap();
+
+        write_subagent_max_depth(&path, 1).unwrap();
+
+        let updated = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(updated, original.replace("max_depth = 2", "max_depth = 1"));
+    }
 }

@@ -688,6 +688,8 @@ pub enum Action {
     /// Commit the `auto_update` preference. Persisted to `[cli].auto_update`.
     /// Restart-required — auto-update check fires once at startup.
     SetAutoUpdate(bool),
+    /// Persist the maximum nesting depth to `[subagents].max_depth`.
+    SetSubagentMaxDepth(i64),
     /// Persist `[deadline].enabled` (new sessions pick it up immediately).
     SetDeadlineEnabled(bool),
     /// Persist the default or one per-effort deadline duration.

@@ -472,17 +472,17 @@ impl SubagentsConfig {
         self.discover_roles_in_dir(&roles_dir);
     }
     pub const ENV_MAX_DEPTH: &'static str = "GROK_SUBAGENTS_MAX_DEPTH";
-    pub const DEFAULT_MAX_DEPTH: u32 = 1;
-    /// Clamp to `1..=u32::MAX`. Values below 1 (including 0 / negatives) warn
-    /// and become 1 so nesting is never accidentally disabled.
+    pub const DEFAULT_MAX_DEPTH: u32 =
+        xai_grok_tools::implementations::grok_build::task::MAX_SUBAGENT_DEPTH;
+    /// Clamp to `1..=u32::MAX`. A limit of 1 permits only top-level spawns.
     pub(crate) fn clamp_max_depth(raw: i64, source: &str) -> u32 {
-        if raw < i64::from(Self::DEFAULT_MAX_DEPTH) {
+        if raw < 1 {
             tracing::warn!(
                 source,
                 value = raw,
                 "subagents max_depth < 1; clamping to 1"
             );
-            Self::DEFAULT_MAX_DEPTH
+            1
         } else if raw > i64::from(u32::MAX) {
             tracing::warn!(
                 source,

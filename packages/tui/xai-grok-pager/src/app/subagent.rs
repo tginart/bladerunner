@@ -381,7 +381,7 @@ fn dedup_persona_role<'a, 'b>(
 }
 pub(crate) fn format_type_label(subagent_type: &str) -> &str {
     match subagent_type {
-        "general-purpose" => "general",
+        "general-purpose" => "worker",
         other => other,
     }
 }
@@ -416,7 +416,7 @@ fn parse_tag_prefix(description: &str) -> (Option<&str>, &str) {
 ///    `plan`, or any custom type carries real signal.
 /// 4. `[tag]` parsed from the description — fallback when nothing above
 ///    identifies the agent and `subagent_type` is the meaningless default.
-/// 5. `"general"` — final fallback when `subagent_type == "general-purpose"`
+/// 5. `"worker"` — final fallback when `subagent_type == "general-purpose"`
 ///    and no persona / role / tag is present.
 ///
 /// The returned label has its first character capitalized for display
@@ -444,11 +444,11 @@ pub(crate) fn format_subagent_label(info: &SubagentInfo) -> (String, String) {
     {
         r.to_string()
     } else if info.subagent_type.as_ref() != "general-purpose" {
-        format_type_label(&info.subagent_type).to_string()
+        info.subagent_type.to_string()
     } else if let Some(tag) = tag {
         tag.to_string()
     } else {
-        "general".to_string()
+        format_type_label(&info.subagent_type).to_string()
     };
     let mut chars = raw_label.chars();
     let label = match chars.next() {
@@ -1037,8 +1037,8 @@ mod tests {
         );
     }
     #[test]
-    fn type_label_abbreviates_general_purpose() {
-        assert_eq!(format_type_label("general-purpose"), "general");
+    fn type_label_displays_general_purpose_as_worker() {
+        assert_eq!(format_type_label("general-purpose"), "worker");
     }
     #[test]
     fn type_label_passes_through_known_types() {
@@ -1143,12 +1143,12 @@ mod tests {
         assert_eq!(desc, "patch XSS");
     }
     #[test]
-    fn label_final_fallback_general() {
+    fn label_final_fallback_worker() {
         let mut info = make_info();
         info.subagent_type = "general-purpose".into();
         info.description = "do a thing".into();
         let (label, desc) = format_subagent_label(&info);
-        assert_eq!(label, "General");
+        assert_eq!(label, "Worker");
         assert_eq!(desc, "do a thing");
     }
     #[test]
@@ -1176,7 +1176,7 @@ mod tests {
         info.subagent_type = "general-purpose".into();
         info.description = "[] do something".into();
         let (label, desc) = format_subagent_label(&info);
-        assert_eq!(label, "General");
+        assert_eq!(label, "Worker");
         assert_eq!(desc, "[] do something");
     }
     #[test]
@@ -1185,7 +1185,7 @@ mod tests {
         info.subagent_type = "general-purpose".into();
         info.description = "[broken description".into();
         let (label, desc) = format_subagent_label(&info);
-        assert_eq!(label, "General");
+        assert_eq!(label, "Worker");
         assert_eq!(desc, "[broken description");
     }
     #[test]

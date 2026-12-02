@@ -1796,6 +1796,15 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
         }
         TaskResult::SettingPersisted { key, value } => {
             tracing::trace!(target: "settings", ?key, ?value, "setting persisted");
+            if key == crate::settings::defs::SUBAGENT_MAX_DEPTH_KEY {
+                use super::settings::ui::{
+                    refresh_open_settings_modals, save_restart_toast, setting_label_l10n,
+                };
+                let depth = xai_grok_shell::util::config::load_subagent_max_depth();
+                let label = setting_label_l10n(key, "Subagent nesting depth");
+                refresh_open_settings_modals(app);
+                app.show_toast(&save_restart_toast(&label, &depth.to_string()));
+            }
             vec![]
         }
         TaskResult::SettingPersistFailed {

@@ -323,7 +323,7 @@ pub enum TaskEntry {
         running: bool,
         started_at: Instant,
         /// Capitalized agent-type / persona label (e.g. `Explore`, `Plan`,
-        /// `General`). Used to order subagents by type within their group.
+        /// `Worker`). Used to order subagents by type within their group.
         type_label: String,
     },
     Scheduled {
@@ -450,7 +450,7 @@ impl TaskEntry {
         let theme = Theme::current();
 
         // Single consolidated label (persona > role > subagent_type > tag >
-        // "general") plus description with any `[tag]` prefix stripped.
+        // "Worker") plus description with any `[tag]` prefix stripped.
         let (type_label, description) = format_subagent_label(info);
         let model_suffix = info
             .model

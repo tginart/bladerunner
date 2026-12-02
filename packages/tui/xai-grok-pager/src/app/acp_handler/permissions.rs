@@ -235,7 +235,8 @@ fn resolve_subagent_label(agent: &AgentView, session_id: &acp::SessionId) -> Opt
     if let Some(info) = agent.subagent_sessions.get(sid) {
         return Some(format!(
             "Subagent \"{}\" ({}):",
-            info.description, info.subagent_type
+            info.description,
+            crate::app::subagent::format_type_label(&info.subagent_type)
         ));
     }
     // Tier 2: non-root session with no tracked info.

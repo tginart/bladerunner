@@ -367,6 +367,8 @@ pub struct PagerLocalSnapshot {
     /// `AppView::scheduler_background_loops_seed` before the session response
     /// lands. `/loop` reads it to describe where a scheduled fire runs.
     pub scheduler_background_loops: bool,
+    /// User-configured `[subagents].max_depth`.
+    pub subagent_max_depth: u32,
     /// `[deadline]` settings loaded from config.toml when the snapshot opens.
     pub deadline: xai_grok_shell::agent::config::DeadlineConfig,
 }
@@ -395,6 +397,7 @@ impl Default for PagerLocalSnapshot {
             voice_stt_language: xai_grok_voice::STT_LANGUAGE_DEFAULT.to_string(),
             // Matches `resolve_scheduler_background_loops`'s default.
             scheduler_background_loops: true,
+            subagent_max_depth: xai_grok_shell::config::SubagentsConfig::DEFAULT_MAX_DEPTH,
             deadline: xai_grok_shell::agent::config::DeadlineConfig::default(),
         }
     }
@@ -794,6 +797,9 @@ pub fn current_value_for(
         // CLI batch: snapshot mirrors; `None` → effective default `true`.
         "show_tips" => Some(SettingValue::Bool(pager.show_tips.unwrap_or(true))),
         "auto_update" => Some(SettingValue::Bool(pager.auto_update.unwrap_or(true))),
+        super::defs::SUBAGENT_MAX_DEPTH_KEY => {
+            Some(SettingValue::Int(i64::from(pager.subagent_max_depth)))
+        }
         "deadline.enabled" => Some(SettingValue::Bool(pager.deadline.enabled)),
         "deadline.default" => Some(SettingValue::String(pager.deadline.default.clone())),
         "deadline.by_effort.low" => Some(SettingValue::String(
@@ -1339,6 +1345,12 @@ mod tests {
                     assert_eq!(
                         *default,
                         xai_grok_shell::agent::config::DeadlineConfig::default().enabled
+                    );
+                }
+                (super::super::defs::SUBAGENT_MAX_DEPTH_KEY, SettingKind::Int { default, .. }) => {
+                    assert_eq!(
+                        *default,
+                        i64::from(PagerLocalSnapshot::default().subagent_max_depth)
                     );
                 }
                 ("deadline.default", SettingKind::String { default, .. }) => {

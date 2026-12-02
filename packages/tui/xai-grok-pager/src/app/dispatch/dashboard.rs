@@ -1437,6 +1437,7 @@ pub(super) fn dispatch_dashboard_dispatch_slash(app: &mut AppView, text: String)
                 voice_stt_language: voice_stt_language_from_app,
                 scheduler_background_loops: scheduler_background_loops_seed,
                 deadline: xai_grok_shell::util::config::load_deadline_settings(),
+                subagent_max_depth: xai_grok_shell::util::config::load_subagent_max_depth(),
             },
         };
         command.run(&mut ctx, invocation.args)

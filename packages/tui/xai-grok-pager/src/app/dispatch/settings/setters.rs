@@ -2297,6 +2297,15 @@ pub(in crate::app::dispatch) fn set_auto_update(app: &mut AppView, new: bool) ->
     }]
 }
 
+pub(in crate::app::dispatch) fn set_subagent_max_depth(new: i64) -> Vec<Effect> {
+    let previous = xai_grok_shell::util::config::load_subagent_max_depth();
+    vec![Effect::PersistSetting {
+        key: crate::settings::defs::SUBAGENT_MAX_DEPTH_KEY,
+        value: crate::settings::SettingValue::Int(new),
+        rollback_value: crate::settings::SettingValue::Int(i64::from(previous)),
+    }]
+}
+
 pub(in crate::app::dispatch) fn set_deadline_enabled(app: &mut AppView, new: bool) -> Vec<Effect> {
     let previous = xai_grok_shell::util::config::load_deadline_settings().enabled;
     app.show_toast(&format!(

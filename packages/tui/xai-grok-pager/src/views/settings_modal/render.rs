@@ -1534,7 +1534,10 @@ const INT_STEPPER_WIDE_LARGE_STEP: i64 = 10;
 /// Derive (small, large) step sizes from an Int setting's `[min, max]` span.
 /// Narrow dials use unit fine-steps so every in-range value is reachable;
 /// wide ranges keep the original ±5 / ±10 feel.
-pub(super) fn int_step_sizes(min: i64, max: i64) -> (i64, i64) {
+pub(super) fn int_step_sizes(key: crate::settings::SettingKey, min: i64, max: i64) -> (i64, i64) {
+    if key == crate::settings::defs::SUBAGENT_MAX_DEPTH_KEY {
+        return (1, 5);
+    }
     let span = max.saturating_sub(min).max(0);
     if span <= 20 {
         // scroll_lines 1..=10 (span 9): unit steps on both small and large.
@@ -1550,13 +1553,14 @@ pub(super) fn int_step_sizes(min: i64, max: i64) -> (i64, i64) {
 
 /// Footer labels for the Int stepper (must be `'static` for `Shortcut`).
 fn int_step_footer_labels(
+    key: crate::settings::SettingKey,
     min: i64,
     max: i64,
 ) -> (
     std::borrow::Cow<'static, str>,
     std::borrow::Cow<'static, str>,
 ) {
-    let (small, large) = int_step_sizes(min, max);
+    let (small, large) = int_step_sizes(key, min, max);
     let small_label = match small {
         1 => crate::i18n::tr_or("footer.int_step_up_1", "\u{2191}/\u{2193} +/-1"),
         5 => crate::i18n::tr_or("footer.int_step_up_5", "\u{2191}/\u{2193} +/-5"),
@@ -2946,8 +2950,8 @@ pub(super) fn build_shortcuts(state: &SettingsModalState) -> Vec<Shortcut<'stati
             shortcuts
         }
 
-        SettingsMode::EditingInt { min, max, .. } => {
-            let (small_label, large_label) = int_step_footer_labels(*min, *max);
+        SettingsMode::EditingInt { key, min, max, .. } => {
+            let (small_label, large_label) = int_step_footer_labels(key, *min, *max);
             vec![
                 Shortcut {
                     label: small_label,

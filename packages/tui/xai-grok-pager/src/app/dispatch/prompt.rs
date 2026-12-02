@@ -631,6 +631,7 @@ pub(super) fn dispatch_send_prompt_inner(
                         .scheduler_background_loops
                         .unwrap_or(scheduler_background_loops_seed),
                     deadline: xai_grok_shell::util::config::load_deadline_settings(),
+                    subagent_max_depth: xai_grok_shell::util::config::load_subagent_max_depth(),
                 },
             };
 

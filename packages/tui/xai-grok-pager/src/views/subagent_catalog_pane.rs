@@ -30,7 +30,7 @@ use super::overlay::OverlayState;
 
 struct CatalogEntry {
     id: u64,
-    label: String,
+    name: String,
     styled: Line<'static>,
     is_header: bool,
     kind: Option<&'static str>,
@@ -50,7 +50,14 @@ impl ListItem for CatalogEntry {
     }
 
     fn search_text(&self) -> &str {
-        &self.label
+        catalog_label(self.kind, &self.name)
+    }
+}
+
+fn catalog_label<'a>(kind: Option<&str>, name: &'a str) -> &'a str {
+    match kind {
+        Some("agent") => crate::app::subagent::format_type_label(name),
+        _ => name,
     }
 }
 
@@ -144,7 +151,7 @@ impl SubagentCatalogPane {
             self.entries.push(CatalogEntry {
                 id: hasher.finish(),
                 styled: Line::from(Span::styled(owned_name.clone(), header_style)),
-                label: owned_name,
+                name: owned_name,
                 is_header: true,
                 kind: None,
             });
@@ -153,17 +160,18 @@ impl SubagentCatalogPane {
                 name.hash(&mut hasher);
                 item.hash(&mut hasher);
                 let desc = lookup_description(kind, item, state);
+                let label = catalog_label(Some(kind), item);
                 let spans = if let Some(d) = &desc {
                     vec![
-                        Span::styled(format!("  {item}"), item_style),
+                        Span::styled(format!("  {label}"), item_style),
                         Span::styled(format!(" \u{2014} {d}"), desc_style),
                     ]
                 } else {
-                    vec![Span::styled(format!("  {item}"), item_style)]
+                    vec![Span::styled(format!("  {label}"), item_style)]
                 };
                 self.entries.push(CatalogEntry {
                     id: hasher.finish(),
-                    label: item.clone(),
+                    name: item.clone(),
                     styled: Line::from(spans),
                     is_header: false,
                     kind: Some(kind),
@@ -209,7 +217,7 @@ impl SubagentCatalogPane {
         if entry.is_header {
             return None;
         }
-        Some((entry.kind?, &entry.label))
+        Some((entry.kind?, &entry.name))
     }
 
     // -- Input handling ------------------------------------------------------
@@ -327,19 +335,19 @@ mod tests {
         // 3 headers + 4 items = 7 entries
         assert_eq!(pane.entries.len(), 7);
         assert!(pane.entries[0].is_header);
-        assert_eq!(pane.entries[0].label, "Personas");
+        assert_eq!(pane.entries[0].search_text(), "Personas");
         assert!(!pane.entries[1].is_header);
-        assert_eq!(pane.entries[1].label, "researcher");
+        assert_eq!(pane.entries[1].search_text(), "researcher");
         assert!(!pane.entries[2].is_header);
-        assert_eq!(pane.entries[2].label, "implementer");
+        assert_eq!(pane.entries[2].search_text(), "implementer");
         assert!(pane.entries[3].is_header);
-        assert_eq!(pane.entries[3].label, "Roles");
+        assert_eq!(pane.entries[3].search_text(), "Roles");
         assert!(!pane.entries[4].is_header);
-        assert_eq!(pane.entries[4].label, "reviewer");
+        assert_eq!(pane.entries[4].search_text(), "reviewer");
         assert!(pane.entries[5].is_header);
-        assert_eq!(pane.entries[5].label, "Agents");
+        assert_eq!(pane.entries[5].search_text(), "Agents");
         assert!(!pane.entries[6].is_header);
-        assert_eq!(pane.entries[6].label, "default");
+        assert_eq!(pane.entries[6].search_text(), "default");
     }
 
     #[test]
@@ -350,7 +358,7 @@ mod tests {
         // 1 header + 2 items = 3 (no Roles/Agents headers)
         assert_eq!(pane.entries.len(), 3);
         assert!(pane.entries[0].is_header);
-        assert_eq!(pane.entries[0].label, "Personas");
+        assert_eq!(pane.entries[0].search_text(), "Personas");
         assert!(!pane.entries[1].is_header);
         assert!(!pane.entries[2].is_header);
     }
@@ -411,7 +419,7 @@ mod tests {
         let state2 = make_state(&["x"], &[], &[]);
         pane.sync_from_bundle(&state2);
         assert_eq!(pane.entries.len(), 2); // 1 header + 1
-        assert_eq!(pane.entries[1].label, "x");
+        assert_eq!(pane.entries[1].search_text(), "x");
     }
 
     #[test]
@@ -429,6 +437,20 @@ mod tests {
 
         pane.list_state.select_by_id(pane.entries[5].id);
         assert_eq!(pane.selected_entry(), Some(("agent", "default")));
+    }
+
+    #[test]
+    fn worker_label_preserves_each_agents_bundle_name() {
+        let mut pane = SubagentCatalogPane::new();
+        pane.sync_from_bundle(&make_state(&[], &[], &["general-purpose", "worker"]));
+        assert_eq!(pane.entries.len(), 3);
+
+        for (entry, name) in pane.entries[1..].iter().zip(["general-purpose", "worker"]) {
+            assert_eq!(entry.search_text(), "worker");
+            assert_eq!(entry.content().to_string().trim(), "worker");
+            pane.list_state.select_by_id(entry.id);
+            assert_eq!(pane.selected_entry(), Some(("agent", name)));
+        }
     }
 
     #[test]

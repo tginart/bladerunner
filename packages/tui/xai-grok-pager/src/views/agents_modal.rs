@@ -1207,7 +1207,7 @@ fn synthesize_agent_markdown(entry: &AgentListEntry) -> String {
     } else {
         format!(
             "*{} uses the base system prompt with no additional instructions.*\n",
-            entry.name,
+            crate::app::subagent::format_type_label(&entry.name),
         )
     }
 }
@@ -1658,7 +1658,9 @@ fn render_model_picker_block(
         return false;
     };
     let prefix = match state.model_edit_target.as_ref() {
-        Some(ModelEditTarget::Agent(name)) => format!("{name} model: "),
+        Some(ModelEditTarget::Agent(name)) => {
+            format!("{} model: ", crate::app::subagent::format_type_label(name))
+        }
         Some(
             ModelEditTarget::Persona { name, .. } | ModelEditTarget::BundledPersona { name, .. },
         ) => {
@@ -1954,9 +1956,10 @@ fn render_agents_tab(
                 };
                 buf.set_string(x, row_y, status, status_style);
                 x += 2;
-                let name_w = entry.name.width();
+                let label = crate::app::subagent::format_type_label(&entry.name);
+                let name_w = label.width();
                 let remaining = (content_area.x + content_area.width).saturating_sub(x) as usize;
-                let name_display: String = entry.name.chars().take(remaining).collect();
+                let name_display: String = label.chars().take(remaining).collect();
                 let mut name_style = Style::default()
                     .fg(theme.text_primary)
                     .add_modifier(Modifier::BOLD);
@@ -3035,7 +3038,8 @@ fn handle_agents_tab_key(state: &mut AgentsModalState, key: &KeyEvent) -> Agents
         KeyCode::Enter | KeyCode::Char('o') => {
             if let Some(entry) = state.agents.get(state.selected) {
                 if let Some(ref path) = entry.source_path {
-                    let title = format!("{} \u{2014} prompt extension", entry.name);
+                    let label = crate::app::subagent::format_type_label(&entry.name);
+                    let title = format!("{label} \u{2014} prompt extension");
                     return AgentsModalOutcome::ViewAgent {
                         title,
                         source_path: Some(path.clone()),
@@ -3043,7 +3047,8 @@ fn handle_agents_tab_key(state: &mut AgentsModalState, key: &KeyEvent) -> Agents
                     };
                 }
                 if entry.definition.prompt_body.is_some() {
-                    let title = format!("{} \u{2014} prompt extension", entry.name);
+                    let label = crate::app::subagent::format_type_label(&entry.name);
+                    let title = format!("{label} \u{2014} prompt extension");
                     return AgentsModalOutcome::ViewAgent {
                         title,
                         source_path: None,
