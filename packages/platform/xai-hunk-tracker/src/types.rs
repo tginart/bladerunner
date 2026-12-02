@@ -123,9 +123,24 @@ impl HunkSource {
     }
 }
 
+/// A snapshot of the exact edit displayed in the Files review pane.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewHunk {
+    pub id: HunkId,
+    pub path: PathBuf,
+    pub line_info: HunkLineInfo,
+    pub old_text: Option<String>,
+    pub new_text: String,
+}
+
 /// Error type for hunk actions (accept/reject).
 #[derive(Debug, Error)]
 pub enum HunkActionError {
+    #[error("The changes have been updated. Review the refreshed diff and try again.")]
+    StaleReview,
+    #[error("The session change tracker is unavailable.")]
+    Unavailable,
     #[error("Hunk not found: {0}")]
     HunkNotFound(HunkId),
 
@@ -536,6 +551,8 @@ pub struct FileHunkStateSnapshot {
     pub current_content: FileContentState,
     /// Active hunks for this file.
     pub hunks: Vec<Hunk>,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub reviewable: HashSet<HunkId>,
     /// Whether the agent has written to this file.
     pub is_agent_file: bool,
     /// Whether the baseline has been patched by an accept action.
@@ -681,6 +698,7 @@ mod snapshot_tests {
             file_states.insert(
                 path,
                 FileHunkStateSnapshot {
+                    reviewable: HashSet::new(),
                     baseline: FileContentState::Full("old".to_string()),
                     current_content: FileContentState::Full("new".to_string()),
                     hunks: vec![hunk],
@@ -790,6 +808,7 @@ mod snapshot_tests {
         file_states.insert(
             PathBuf::from("/test/binary.bin"),
             FileHunkStateSnapshot {
+                reviewable: HashSet::new(),
                 baseline: FileContentState::Binary {
                     byte_len: Some(100),
                 },
@@ -825,6 +844,7 @@ mod snapshot_tests {
         file_states.insert(
             PathBuf::from("/test/huge.txt"),
             FileHunkStateSnapshot {
+                reviewable: HashSet::new(),
                 baseline: FileContentState::TooLarge {
                     byte_len: 2_000_000,
                 },

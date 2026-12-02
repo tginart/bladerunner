@@ -111,6 +111,17 @@ impl AgentView {
             .is_some_and(FileBrowserState::poll)
     }
 
+    pub(crate) fn poll_copilot(&mut self, foreground: bool) -> bool {
+        let visible = foreground && self.file_browser_can_draw();
+        self.file_browser.as_mut().is_some_and(|browser| {
+            browser.poll_review(
+                self.session.session_id.as_ref(),
+                &self.session.acp_tx,
+                visible,
+            )
+        })
+    }
+
     pub(crate) fn file_browser_needs_tick(&self) -> bool {
         self.file_browser
             .as_ref()
@@ -141,7 +152,28 @@ impl AgentView {
                 browser.focus_tree();
                 return Some(InputOutcome::Changed);
             }
-            Event::Mouse(mouse) if browser.contains(mouse.column, mouse.row) => {
+            Event::Mouse(mouse)
+                if browser.contains(mouse.column, mouse.row)
+                    || browser.dragging_horizontal()
+                        && matches!(
+                            mouse.kind,
+                            MouseEventKind::Drag(_) | MouseEventKind::Up(_)
+                        ) =>
+            {
+                if mouse.modifiers.contains(KeyModifiers::SHIFT)
+                    && browser.handles_shift_wheel(mouse.column, mouse.row)
+                    && matches!(
+                        mouse.kind,
+                        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                    )
+                {
+                    browser.pan(if mouse.kind == MouseEventKind::ScrollUp {
+                        -4
+                    } else {
+                        4
+                    });
+                    return Some(InputOutcome::Changed);
+                }
                 browser.handle_mouse(mouse.kind, mouse.column, mouse.row)
             }
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => {

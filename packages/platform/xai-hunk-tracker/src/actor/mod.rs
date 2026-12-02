@@ -15,6 +15,7 @@ mod git;
 mod hunks;
 mod mutations;
 mod queries;
+mod review;
 pub(crate) mod state;
 
 pub use mutations::{REFRESH_SCAN_LOG_PREFIX, REFRESH_SKIP_LOG_PREFIX};
@@ -359,6 +360,10 @@ impl HunkTrackerActor {
             HunkTrackerCommand::SetMode { mode } => {
                 self.set_mode(mode).await;
             }
+            HunkTrackerCommand::Review { decision, reply } => {
+                let result = self.review(decision).await;
+                let _ = reply.send(result);
+            }
             HunkTrackerCommand::HunkAction {
                 hunk_id,
                 action,
@@ -524,6 +529,7 @@ impl HunkTrackerActor {
     /// [`take_turn_delta`](Self::take_turn_delta) so they can't diverge.
     fn snapshot_file_state(state: &FileHunkState) -> FileHunkStateSnapshot {
         FileHunkStateSnapshot {
+            reviewable: state.reviewable.clone(),
             baseline: state.baseline.clone(),
             current_content: state.current_content.clone(),
             hunks: state.hunks.iter().map(|h| (**h).clone()).collect(),
@@ -582,6 +588,7 @@ impl HunkTrackerActor {
             .map(|(path, snap)| {
                 // Preserve full FileContentState as-is
                 let state = FileHunkState {
+                    reviewable: snap.reviewable,
                     baseline: snap.baseline,
                     current_content: snap.current_content,
                     hunks: snap.hunks.into_iter().map(std::sync::Arc::new).collect(),

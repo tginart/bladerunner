@@ -130,6 +130,8 @@ pub(crate) struct FileHunkState {
     /// Wrapped in Arc for cheap cloning when returning from queries.
     /// Hunks only exist for Full text states on both sides.
     pub hunks: Vec<Arc<Hunk>>,
+    /// Agent-only hunks whose reversal preserves the user's baseline.
+    pub reviewable: std::collections::HashSet<crate::HunkId>,
 
     /// True if agent has written to this file.
     /// Determines if file stays tracked in AgentOnly mode.

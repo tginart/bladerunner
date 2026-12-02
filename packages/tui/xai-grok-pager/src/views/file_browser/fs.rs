@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use super::super::file_search::line_viewer::{SourceLine, build_source_lines};
 
 const MAX_PREVIEW_BYTES: u64 = 256 * 1024;
-const MAX_PREVIEW_LINES: usize = 4000;
+pub(super) const MAX_PREVIEW_LINES: usize = 4000;
 const MAX_LINE_BYTES: usize = 4096;
 
 #[derive(Clone, Debug)]
@@ -48,6 +48,7 @@ pub(super) enum Response {
 }
 
 pub(super) struct TextPreview {
+    pub text: String,
     pub lines: Vec<SourceLine>,
     pub is_truncated: bool,
 }
@@ -173,10 +174,7 @@ fn read_preview(path: &Path) -> io::Result<TextPreview> {
             is_truncated = true;
             break;
         }
-        let mut end = line.len().min(MAX_LINE_BYTES);
-        while !line.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = bounded_line(line).len();
         // Render controls as visible spaces, never as terminal escape sequences.
         for character in line[..end].chars() {
             bounded.push(if character.is_control() && character != '\t' {
@@ -193,8 +191,17 @@ fn read_preview(path: &Path) -> io::Result<TextPreview> {
     }
     Ok(TextPreview {
         lines: build_source_lines(path, &bounded),
+        text: bounded,
         is_truncated,
     })
+}
+
+pub(super) fn bounded_line(line: &str) -> &str {
+    let mut end = line.len().min(MAX_LINE_BYTES);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    &line[..end]
 }
 
 #[cfg(test)]

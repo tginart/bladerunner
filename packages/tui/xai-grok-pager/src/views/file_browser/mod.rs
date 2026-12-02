@@ -7,7 +7,9 @@ Output: View state and explicit requests for host actions.
 mod fs;
 mod layout;
 mod layout_picker;
+mod preview;
 mod render;
+mod review;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -18,10 +20,10 @@ use crossterm::event::{
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
+use xai_grok_shell::extensions::hunk_tracker::ReviewAction;
 
 use super::file_search::line_viewer::LineViewerState;
 use super::terminal_pane::TerminalPane;
-use crate::clipboard::SystemClipboard;
 use fs::{Entry, Request, Response};
 pub(crate) use layout::{BrowserLayout, split_area};
 use layout_picker::LayoutPicker;
@@ -83,6 +85,8 @@ struct HitAreas {
     layout: Rect,
     close: Rect,
     editor_choices: [Rect; 3],
+    controls: Vec<(Rect, char)>,
+    horizontal: Rect,
 }
 
 /*
@@ -105,6 +109,16 @@ pub struct FileBrowserState {
     tree_scroll: usize,
     preview_path: Option<PathBuf>,
     preview: Option<LineViewerState>,
+    source: Option<fs::TextPreview>,
+    review: review::Review,
+    row_hunks: Vec<Option<usize>>,
+    jump_to_hunk: bool,
+    restore_line: Option<usize>,
+    wrap: bool,
+    markdown: bool,
+    horizontal: usize,
+    max_line_width: usize,
+    drag_offset: Option<u16>,
     preview_notice: Option<String>,
     notice: Option<String>,
     epoch: u64,
@@ -150,6 +164,16 @@ impl FileBrowserState {
             tree_scroll: 0,
             preview_path: None,
             preview: None,
+            source: None,
+            review: review::Review::default(),
+            row_hunks: Vec::new(),
+            jump_to_hunk: false,
+            restore_line: None,
+            wrap: false,
+            markdown: false,
+            horizontal: 0,
+            max_line_width: 0,
+            drag_offset: None,
             preview_notice: None,
             notice: None,
             epoch: 0,
@@ -185,7 +209,8 @@ impl FileBrowserState {
     }
 
     pub(crate) fn needs_tick(&self) -> bool {
-        !self.pending_directories.is_empty()
+        self.review_request_pending()
+            || !self.pending_directories.is_empty()
             || self.preview_pending
             || self.editor.is_some()
             || self
@@ -228,6 +253,17 @@ impl FileBrowserState {
                         Ok(entries) => {
                             self.directories.insert(path, entries);
                         }
+                        Err(_)
+                            if self.copilot()
+                                && self
+                                    .review
+                                    .hunks
+                                    .iter()
+                                    .any(|h| self.root.join(&h.path).starts_with(&path)) =>
+                        {
+                            // A deleted directory can still contain reviewable files.
+                            self.directories.insert(path, Vec::new());
+                        }
                         Err(error) => {
                             self.expanded.remove(&path);
                             self.notice = Some(format!("{}: {error}", path.display()));
@@ -246,17 +282,21 @@ impl FileBrowserState {
                     self.preview_pending = false;
                     match result {
                         Ok(data) => {
-                            let mut preview =
-                                LineViewerState::from_source_lines(&path, data.lines, None);
-                            preview
-                                .list_state
-                                .set_clipboard_provider(Box::new(SystemClipboard));
-                            self.preview = Some(preview);
-                            self.preview_notice = data.is_truncated.then(|| {
+                            let truncated = data.is_truncated;
+                            self.source = Some(data);
+                            self.rebuild_preview();
+                            self.preview_notice = truncated.then(|| {
                                 "Preview truncated; open the file for its full content".into()
                             });
                         }
-                        Err(error) => self.preview_notice = Some(error),
+                        Err(error) => {
+                            self.rebuild_preview();
+                            self.preview_notice = Some(if self.preview.is_some() {
+                                "Deleted file".into()
+                            } else {
+                                error
+                            });
+                        }
                     }
                     changed = true;
                 }
@@ -294,6 +334,31 @@ impl FileBrowserState {
             && preview.list_state.input_mode().is_some()
         {
             preview.list_state.handle_key_event(key, &preview.lines);
+            return BrowserAction::Changed;
+        }
+        if self.review.confirm.is_some() {
+            match key.code {
+                KeyCode::Char('y') | KeyCode::Enter => self.confirm_review(true),
+                KeyCode::Char('n') | KeyCode::Esc => self.confirm_review(false),
+                _ => {}
+            }
+            return BrowserAction::Changed;
+        }
+        if self.focus == Focus::Preview
+            && !self.wrap
+            && !self.markdown
+            && key.modifiers.is_empty()
+            && matches!(key.code, KeyCode::Left | KeyCode::Right)
+        {
+            self.pan(if key.code == KeyCode::Left { -4 } else { 4 });
+            return BrowserAction::Changed;
+        }
+        if let KeyCode::Char(ch) = key.code
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+            && self.control(ch)
+        {
             return BrowserAction::Changed;
         }
         if key.code == KeyCode::Tab && key.modifiers.is_empty() {
@@ -336,6 +401,7 @@ impl FileBrowserState {
             Focus::Preview => {
                 if let Some(preview) = &mut self.preview {
                     preview.list_state.handle_key_event(key, &preview.lines);
+                    self.sync_hunk_cursor();
                 }
             }
         }
@@ -364,7 +430,59 @@ impl FileBrowserState {
         if self.handle_layout_mouse(kind, point) {
             return BrowserAction::Changed;
         }
+        if self.hits.horizontal.contains(point) && left_click
+            || self.drag_offset.is_some() && kind == MouseEventKind::Drag(MouseButton::Left)
+        {
+            let track = self.hits.horizontal;
+            let (start, length) =
+                render::thumb(track.width, self.max_horizontal(), self.horizontal);
+            let col = column.saturating_sub(track.x);
+            let grab = *self.drag_offset.get_or_insert_with(|| {
+                if (start..start + length).contains(&col) {
+                    col - start
+                } else {
+                    length / 2
+                }
+            });
+            let travel = track.width.saturating_sub(length).max(1);
+            self.horizontal = usize::from(col.saturating_sub(grab).min(travel))
+                * self.max_horizontal()
+                / usize::from(travel);
+            return BrowserAction::Changed;
+        }
+        if matches!(kind, MouseEventKind::Up(_) | MouseEventKind::Down(_)) {
+            self.drag_offset = None;
+        }
+        if self.editor.is_none()
+            && self.hits.preview.contains(point)
+            && matches!(
+                kind,
+                MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight
+            )
+        {
+            self.pan(if kind == MouseEventKind::ScrollLeft {
+                -4
+            } else {
+                4
+            });
+            return BrowserAction::Changed;
+        }
         if left_click {
+            if let Some(key) = self
+                .hits
+                .controls
+                .iter()
+                .find(|(r, _)| r.contains(point))
+                .map(|(_, key)| *key)
+            {
+                if self.review.confirm.is_none() || matches!(key, 'y' | 'n') {
+                    self.control(key);
+                }
+                return BrowserAction::Changed;
+            }
+            if self.review.confirm.is_some() {
+                return BrowserAction::Changed;
+            }
             if self.hits.close.contains(point) {
                 return BrowserAction::Close;
             }
@@ -425,6 +543,9 @@ impl FileBrowserState {
                     self.hits.preview,
                     &preview.lines,
                 );
+                if kind == MouseEventKind::Down(MouseButton::Left) {
+                    self.sync_hunk_cursor();
+                }
             }
         }
         BrowserAction::Changed
@@ -454,6 +575,52 @@ impl FileBrowserState {
             return self.layout_picker.is_some();
         }
         false
+    }
+
+    fn control(&mut self, key: char) -> bool {
+        match key {
+            'C' => self.toggle_copilot(),
+            'W' if self.editor.is_none() => self.toggle_wrap(),
+            'M' if self.editor.is_none() => self.toggle_markdown(),
+            '[' | ']' if self.copilot() => self.navigate_review(key == ']'),
+            'S' if self.copilot() => self.cycle_scope(),
+            'K' | 'X' if self.copilot() && !self.markdown => self.decide(if key == 'K' {
+                ReviewAction::Keep
+            } else {
+                ReviewAction::Reject
+            }),
+            'y' | 'n' if self.review.confirm.is_some() => self.confirm_review(key == 'y'),
+            _ => return false,
+        }
+        true
+    }
+
+    fn sync_hunk_cursor(&mut self) {
+        if self.markdown {
+            return;
+        }
+        if let Some(index) = self
+            .preview
+            .as_ref()
+            .and_then(|p| p.list_state.selected_index())
+            && let Some(Some(hunk)) = self.row_hunks.get(index)
+        {
+            self.review.selected = Some(*hunk);
+        }
+    }
+
+    pub(crate) fn handles_shift_wheel(&self, col: u16, row: u16) -> bool {
+        self.editor.is_none()
+            && !self.markdown
+            && !self.wrap
+            && !self
+                .layout_picker
+                .is_some_and(|picker| picker.area.contains((col, row).into()))
+            && self.hits.preview.contains((col, row).into())
+    }
+
+    pub(crate) fn dragging_horizontal(&self) -> bool {
+        self.drag_offset.is_some()
     }
 
     /// Forget the pointer when it leaves the browser. Returns true when a
@@ -570,6 +737,8 @@ impl FileBrowserState {
             ];
         }
         vec![
+            HintItem::new(crate::key!('C'), "copilot"),
+            HintItem::new(crate::key!('W'), "wrap"),
             HintItem::new(crate::key!(Tab), "next pane"),
             HintItem::new(crate::key!('e'), "edit"),
             HintItem::new(crate::key!('o'), "default app"),
@@ -785,8 +954,18 @@ impl FileBrowserState {
             self.notice = Some("Exit the current editor before you preview another file".into());
             return;
         }
+        if self.preview_path.as_deref() == Some(path) {
+            self.restore_line = self.reading_line().or(self.restore_line);
+        } else {
+            self.markdown = false;
+            self.restore_line = None;
+            self.horizontal = 0;
+        }
+        self.source = None;
+        self.row_hunks.clear();
         self.preview_generation = self.preview_generation.wrapping_add(1);
         self.preview_path = Some(path.to_path_buf());
+        self.select_file_hunk();
         self.preview = None;
         self.preview_notice = None;
         self.preview_pending = self.send(Request::Preview {
@@ -799,6 +978,10 @@ impl FileBrowserState {
         if self.directories.contains_key(path) || self.pending_directories.contains(path) {
             return;
         }
+        self.request_directory(path);
+    }
+
+    fn request_directory(&mut self, path: &Path) {
         if self.send(Request::Directory {
             path: path.to_path_buf(),
             show_all: self.show_all,
@@ -818,15 +1001,21 @@ impl FileBrowserState {
     }
 
     fn refresh(&mut self) {
+        self.review.refresh_due();
         self.notice = None;
-        self.epoch = self.epoch.wrapping_add(1);
-        self.directories.clear();
-        self.pending_directories.clear();
-        for path in self.expanded.clone() {
-            self.load_directory(&path);
-        }
+        self.refresh_tree();
         if let Some(path) = self.preview_path.clone() {
             self.open_preview(&path);
+        }
+    }
+
+    fn refresh_tree(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.pending_directories.clear();
+        self.directories
+            .retain(|path, _| self.expanded.contains(path));
+        for path in self.expanded.clone() {
+            self.request_directory(&path);
         }
         self.rebuild_rows();
     }
@@ -868,12 +1057,37 @@ impl FileBrowserState {
     fn append_row(&mut self, entry: Entry, depth: usize) {
         let path = entry.path.clone();
         self.rows.push(TreeRow { entry, depth });
-        if self.expanded.contains(&path)
-            && let Some(children) = self.directories.get(&path).cloned()
-        {
-            for child in children {
-                self.append_row(child, depth + 1);
+        if !self.expanded.contains(&path) {
+            return;
+        }
+        let mut children = self.directories.get(&path).cloned().unwrap_or_default();
+        if self.copilot() {
+            for h in &self.review.hunks {
+                let file = self.root.join(&h.path);
+                let Some(name) = file
+                    .strip_prefix(&path)
+                    .ok()
+                    .and_then(|p| p.components().next())
+                else {
+                    continue;
+                };
+                let child = path.join(name);
+                if !children.iter().any(|e| e.path == child) {
+                    children.push(Entry {
+                        is_directory: child != file,
+                        path: child,
+                        is_symlink: false,
+                    });
+                }
             }
+            children.sort_by(|a, b| {
+                b.is_directory
+                    .cmp(&a.is_directory)
+                    .then(a.path.cmp(&b.path))
+            });
+        }
+        for child in children {
+            self.append_row(child, depth + 1);
         }
     }
 }

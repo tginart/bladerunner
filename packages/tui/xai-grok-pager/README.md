@@ -73,6 +73,20 @@ association, `r` to refresh, and `.` to include hidden and ignored files. Text
 previews have syntax colors, line numbers, search (`/`), selection (`v`), and copy
 (`y`). Large previews are truncated; binary and non-UTF-8 files show a notice.
 
+Use **Wrap** (`W`) to fit long source or diff lines to the pane. With wrap off,
+pan with the horizontal wheel, Shift+wheel, Left/Right in the preview, or the
+bottom scrollbar. For Markdown files, click the eye in the upper right (`M`) to
+switch between source and the terminal-rendered document.
+
+Click **Copilot** (`C`) to review pending agent edits inline. Files opens beside
+chat when space permits. Additions show `+` and removals show `−`. Click a diff
+line to select its hunk or use `[` and `]` to navigate across files. The scope
+button (`S`) cycles through **Hunk**, **File**, and **All**. **Keep** (`K`)
+accepts the agent's edit on disk. **Reject** (`X`) restores the previous text
+and asks for confirmation at file or session scope. Use `/changes` to inspect
+pending hunks that also include manual edits. Toggle Copilot off to return to
+the previous layout. Pending edits remain available when you return.
+
 Press `e` or **Edit** to choose Neovim, Vim, or nano from the programs installed
 on your PATH. The editor runs in a child PTY inside the preview pane. Its normal
 keys, including Esc and Ctrl+X, go to the editor. `Ctrl+]` returns focus to the

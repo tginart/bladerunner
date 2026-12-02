@@ -7,7 +7,7 @@ Output: The browser rectangle and the rectangle left for the conversation.
 use ratatui::layout::Rect;
 
 /// Smallest conversation area (cols × rows) that a split may leave.
-const MIN_SPLIT_WIDTH: u16 = 80;
+pub(super) const MIN_SPLIT_WIDTH: u16 = 80;
 const MIN_SPLIT_HEIGHT: u16 = 12;
 
 /// Where the browser sits relative to the conversation.

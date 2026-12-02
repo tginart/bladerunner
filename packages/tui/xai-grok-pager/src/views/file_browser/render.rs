@@ -8,6 +8,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Borders, Clear, StatefulWidget, Widget};
+use unicode_width::UnicodeWidthStr;
 
 use crate::theme::Theme;
 use crate::views::file_search::line_viewer::LineViewerState;
@@ -47,7 +48,32 @@ pub(super) fn render(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rec
         area.width as usize,
         Style::default().fg(theme.path),
     );
-    let body = Rect::new(area.x, area.y + 1, area.width, area.height - 3);
+    let label = if browser.copilot() {
+        "[Copilot ●]"
+    } else {
+        "[Copilot]"
+    };
+    let width = label.width() as u16;
+    if area.width >= width {
+        draw_control(
+            browser,
+            buf,
+            Rect::new(area.right() - width, area.y, width, 1),
+            label,
+            'C',
+            &theme,
+        );
+    }
+    let mut body = Rect::new(area.x, area.y + 1, area.width, area.height - 3);
+    if browser.copilot()
+        && body.height > 1
+        && browser.editor.is_none()
+        && browser.editor_choice.is_none()
+    {
+        let used = render_review_bar(browser, buf, body, &theme);
+        body.y += used;
+        body.height -= used;
+    }
     let is_split = area.width >= SPLIT_MIN_WIDTH;
     let tree_width = if is_split {
         (area.width / 3).clamp(22, 36)
@@ -80,7 +106,34 @@ pub(super) fn render(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rec
     } else {
         "Tab: tree → preview → prompt · Enter: open · ←/→: collapse/expand · L: layout"
     };
-    let notice = browser.notice.as_deref().unwrap_or(default_hint);
+    let review_status = if browser.review.resolving {
+        Some("Applying review decision…".into())
+    } else if browser.copilot() && browser.editor.is_none() {
+        browser.review.message.clone().or_else(|| {
+            Some(
+                match browser
+                    .review
+                    .selected
+                    .and_then(|i| browser.review.hunks.get(i))
+                {
+                    Some(h) => format!(
+                        "{} · line {} · {} pending",
+                        h.path.display(),
+                        h.line_info.new_start.max(1),
+                        browser.review.hunks.len()
+                    ),
+                    None => format!("{} pending agent changes", browser.review.hunks.len()),
+                },
+            )
+        })
+    } else {
+        None
+    };
+    let notice = browser
+        .notice
+        .as_deref()
+        .or(review_status.as_deref())
+        .unwrap_or(default_hint);
     buf.set_stringn(
         area.x,
         area.bottom() - 2,
@@ -127,6 +180,14 @@ fn render_tree(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, the
             } else {
                 "▸"
             }
+        } else if browser.copilot()
+            && browser
+                .review
+                .hunks
+                .iter()
+                .any(|h| browser.root.join(&h.path) == row.entry.path)
+        {
+            "±"
         } else if row.entry.is_symlink {
             "@"
         } else {
@@ -225,6 +286,26 @@ fn render_preview(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, 
         editor.terminal.render(buf, inner, focused);
         return;
     }
+    let mut right = area.right().saturating_sub(1);
+    if browser.is_markdown() && browser.source.is_some() {
+        let label = if browser.markdown {
+            "[👁 Source]"
+        } else {
+            "[👁 Preview]"
+        };
+        right = right_control(browser, buf, area, right, label, 'M', theme);
+    }
+    if !browser.markdown && browser.preview.is_some() {
+        right_control(
+            browser,
+            buf,
+            area,
+            right,
+            if browser.wrap { "[Wrap ●]" } else { "[Wrap]" },
+            'W',
+            theme,
+        );
+    }
     if let Some(notice) = &browser.preview_notice
         && inner.height > 0
     {
@@ -238,9 +319,45 @@ fn render_preview(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, 
         inner.height -= 1;
     }
     browser.hits.preview = inner;
+    if browser.preview.is_some()
+        && !browser.markdown
+        && !browser.wrap
+        && inner.height > 1
+        && browser.max_horizontal() > 0
+    {
+        inner.height -= 1;
+        browser.hits.preview = inner;
+        browser.hits.horizontal = Rect::new(inner.x, inner.bottom(), inner.width, 1);
+    }
+    let max_horizontal = browser.max_horizontal();
+    browser.horizontal = browser.horizontal.min(max_horizontal);
     if let Some(preview) = &mut browser.preview {
         preview.prepare_layout(inner.width, inner.height);
+        browser.update_read_position();
+        let preview = browser.preview.as_mut().expect("preview is present");
+        if browser.hits.horizontal.width > 0 {
+            let track = browser.hits.horizontal;
+            let (start, length) = thumb(track.width, max_horizontal, browser.horizontal);
+            for col in 0..track.width {
+                let symbol = if (start..start + length).contains(&col) {
+                    "━"
+                } else {
+                    "─"
+                };
+                buf.set_string(
+                    track.x + col,
+                    track.y,
+                    symbol,
+                    Style::default().fg(theme.gray_dim),
+                );
+            }
+        }
         let pane = ListPane::new(&preview.lines)
+            .horizontal_offset(if browser.markdown {
+                0
+            } else {
+                browser.horizontal as u16
+            })
             .focused(focused)
             .style(LineViewerState::list_pane_style());
         StatefulWidget::render(pane, inner, buf, &mut preview.list_state);
@@ -315,6 +432,109 @@ fn render_buttons(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, 
         *hit = rect;
         x += width + 2;
     }
+}
+
+/// Draw each button and register exactly the terminal cells occupied by its label.
+fn draw_control(
+    browser: &mut FileBrowserState,
+    buf: &mut Buffer,
+    rect: Rect,
+    label: &str,
+    key: char,
+    theme: &Theme,
+) {
+    buf.set_stringn(
+        rect.x,
+        rect.y,
+        label,
+        rect.width as usize,
+        button_style(rect, browser.pointer, theme),
+    );
+    browser.hits.controls.push((rect, key));
+}
+
+fn right_control(
+    browser: &mut FileBrowserState,
+    buf: &mut Buffer,
+    area: Rect,
+    right: u16,
+    label: &str,
+    key: char,
+    theme: &Theme,
+) -> u16 {
+    let width = label.width() as u16;
+    if right.saturating_sub(area.x) <= width {
+        return right;
+    }
+    let left = right - width;
+    draw_control(
+        browser,
+        buf,
+        Rect::new(left, area.y, width, 1),
+        label,
+        key,
+        theme,
+    );
+    left.saturating_sub(1)
+}
+
+fn render_review_bar(
+    browser: &mut FileBrowserState,
+    buf: &mut Buffer,
+    area: Rect,
+    theme: &Theme,
+) -> u16 {
+    let mut x = area.x;
+    let mut y = area.y;
+    let scope = format!("[Scope: {}]", browser.review.scope.label());
+    let buttons = if let Some(decision) = &browser.review.confirm {
+        let files: std::collections::HashSet<_> = decision.hunks.iter().map(|h| &h.path).collect();
+        let count = decision.hunks.len();
+        let files = files.len();
+        let hunks_label = if count == 1 { "hunk" } else { "hunks" };
+        let files_label = if files == 1 { "file" } else { "files" };
+        let label = format!("Reject {count} {hunks_label} in {files} {files_label}?");
+        buf.set_stringn(
+            x,
+            y,
+            label,
+            area.width as usize,
+            Style::default().fg(theme.text_primary),
+        );
+        y += 1;
+        vec![("[Yes]", 'y'), ("[Cancel]", 'n')]
+    } else if browser.markdown {
+        vec![("[‹]", '['), ("[›]", ']')]
+    } else {
+        vec![
+            ("[‹]", '['),
+            ("[›]", ']'),
+            (scope.as_str(), 'S'),
+            ("[Keep]", 'K'),
+            ("[Reject]", 'X'),
+        ]
+    };
+    for (label, key) in buttons {
+        let width = label.width() as u16;
+        if x + width > area.right() {
+            x = area.x;
+            y += 1;
+        }
+        if y >= area.bottom() || width > area.width {
+            break;
+        }
+        draw_control(browser, buf, Rect::new(x, y, width, 1), label, key, theme);
+        x += width + 1;
+    }
+    (y - area.y + 1).min(area.height)
+}
+
+pub(super) fn thumb(width: u16, max_offset: usize, offset: usize) -> (u16, u16) {
+    let width = usize::from(width);
+    let content = width + max_offset;
+    let length = (width * width / content.max(1)).clamp(1, width.max(1));
+    let start = offset.min(max_offset) * width.saturating_sub(length) / max_offset.max(1);
+    (start as u16, length as u16)
 }
 
 /// The style of a footer button: underlined and bright under the pointer.

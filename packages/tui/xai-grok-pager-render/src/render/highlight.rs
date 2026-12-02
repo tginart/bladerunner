@@ -31,19 +31,46 @@ pub fn paint_match_highlights(
     re: &regex::Regex,
     single_row: bool,
 ) {
+    paint_match_highlights_at_offset(
+        buf,
+        area,
+        row_y,
+        viewport_bottom,
+        skip,
+        prefix_w,
+        text,
+        re,
+        single_row,
+        0,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paint_match_highlights_at_offset(
+    buf: &mut Buffer,
+    area: Rect,
+    row_y: u16,
+    viewport_bottom: u16,
+    skip: u16,
+    prefix_w: u16,
+    text: &str,
+    re: &regex::Regex,
+    single_row: bool,
+    offset: usize,
+) {
     if text.is_empty() {
         return;
     }
 
     if single_row {
         for m in re.find_iter(text) {
-            let col_start = prefix_w as usize + byte_offset_to_display_col(text, m.start());
-            let col_end = prefix_w as usize + byte_offset_to_display_col(text, m.end());
-            for col in col_start..col_end {
-                let x = area.x + col as u16;
-                if x < area.x + area.width {
-                    invert_cell(&mut buf[(x, row_y)]);
-                }
+            let width = usize::from(area.width.saturating_sub(prefix_w));
+            let start = byte_offset_to_display_col(text, m.start()).saturating_sub(offset);
+            let end = byte_offset_to_display_col(text, m.end())
+                .saturating_sub(offset)
+                .min(width);
+            for col in start..end {
+                invert_cell(&mut buf[(area.x + prefix_w + col as u16, row_y)]);
             }
         }
         return;

@@ -309,3 +309,332 @@ fn browser_with_terminal(root: &Path, script: &str) -> FileBrowserState {
     browser.focus = Focus::Preview;
     browser
 }
+
+fn frame(browser: &mut FileBrowserState, width: u16) -> String {
+    let area = Rect::new(0, 0, width, 22);
+    let mut buf = Buffer::empty(area);
+    browser.render(&mut buf, area);
+    (0..area.height)
+        .map(|y| {
+            (0..area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn click_control(browser: &mut FileBrowserState, key: char) {
+    let rect = browser
+        .hits
+        .controls
+        .iter()
+        .find(|(_, k)| *k == key)
+        .unwrap()
+        .0;
+    browser.handle_mouse(MouseEventKind::Down(MouseButton::Left), rect.x, rect.y);
+}
+
+fn review_hunk(
+    id: &str,
+    path: &str,
+    start: usize,
+    old: &str,
+    new: &str,
+) -> xai_grok_shell::extensions::hunk_tracker::ReviewHunk {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "path": path, "lineInfo": {
+            "oldStart": start.max(1), "newStart": start,
+            "oldCount": old.lines().count(), "newCount": new.lines().count()
+        }, "oldText": old, "newText": new
+    }))
+    .unwrap()
+}
+
+#[test]
+fn copilot_keeps_the_open_file_and_reviews_inline_in_wide_and_narrow_panes() {
+    for width in [42, 120] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("work.rs");
+        std::fs::write(&path, "before\nnew\nafter\n").unwrap();
+        let mut browser = FileBrowserState::new(root.path()).unwrap();
+        browser.open_preview(&path);
+        browser.focus = Focus::Preview;
+        wait_for_reads(&mut browser);
+        frame(&mut browser, width);
+        click_control(&mut browser, 'C');
+        assert!(browser.copilot());
+        assert_eq!(
+            browser.layout(),
+            if width == 120 {
+                BrowserLayout::Left
+            } else {
+                BrowserLayout::Full
+            }
+        );
+        let deleted = review_hunk("d", "nested/deleted.rs", 0, "gone\n", "");
+        let changed = review_hunk("w", "work.rs", 2, "old\n", "new\n");
+        let hunks = vec![deleted.clone(), changed.clone()];
+        browser.set_review_hunks(hunks.clone());
+        wait_for_reads(&mut browser);
+        let text = frame(&mut browser, width);
+        assert_eq!(browser.preview_path.as_ref(), Some(&path));
+        for label in ["before", "− old", "+ new", "after", "[Keep]", "[Reject]"] {
+            assert!(text.contains(label), "{label}: {text}");
+        }
+        click_control(&mut browser, 'S');
+        click_control(&mut browser, 'X');
+        assert_eq!(
+            browser.review.confirm.as_ref().unwrap().hunks,
+            [changed.clone()]
+        );
+        assert!(frame(&mut browser, width).contains("Reject 1"));
+        click_control(&mut browser, 'n');
+        browser.handle_key(&key(KeyCode::Char('S')));
+        browser.handle_key(&key(KeyCode::Char('X')));
+        assert_eq!(browser.review.confirm.as_ref().unwrap().hunks, hunks);
+        browser.handle_key(&key(KeyCode::Esc));
+        browser.handle_key(&key(KeyCode::Char(']')));
+        wait_for_reads(&mut browser);
+        assert!(frame(&mut browser, width).contains("− gone"));
+        assert!(
+            browser
+                .rows
+                .iter()
+                .any(|r| r.entry.path.ends_with("nested/deleted.rs"))
+        );
+        browser.handle_key(&key(KeyCode::Char('[')));
+        wait_for_reads(&mut browser);
+        assert_eq!(browser.preview_path.as_ref(), Some(&path));
+        browser.handle_key(&key(KeyCode::Char('C')));
+        assert_eq!(browser.layout(), BrowserLayout::Full);
+        assert!(!frame(&mut browser, width).contains("− old"));
+    }
+}
+
+#[test]
+fn files_wrap_pan_scrollbar_and_markdown_eye_use_the_same_bounded_preview() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("README.MD");
+    let long = format!("{}END", "ab界 ".repeat(30));
+    std::fs::write(
+        &path,
+        format!("# Heading\n{long}\n\n| A | B |\n|---|---|\n| x | y |\n"),
+    )
+    .unwrap();
+    let mut browser = FileBrowserState::new(root.path()).unwrap();
+    browser.open_preview(&path);
+    browser.focus = Focus::Preview;
+    wait_for_reads(&mut browser);
+    for width in [42, 110] {
+        let text = frame(&mut browser, width);
+        assert!(
+            text.contains("[👁 Preview]") && text.contains("# Heading"),
+            "{text}"
+        );
+        let p = browser.hits.preview;
+        browser.handle_mouse(MouseEventKind::ScrollRight, p.x, p.y);
+        assert_eq!(browser.horizontal, 4);
+        let track = browser.hits.horizontal;
+        browser.handle_mouse(MouseEventKind::Down(MouseButton::Left), track.x, track.y);
+        browser.handle_mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            track.right() - 1,
+            track.y,
+        );
+        browser.handle_mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            track.right() - 1,
+            track.y,
+        );
+        let panned = frame(&mut browser, width);
+        assert!(
+            panned.contains("END"),
+            "{panned} offset {} of {}",
+            browser.horizontal,
+            browser.max_horizontal()
+        );
+        click_control(&mut browser, 'W');
+        let wrapped = frame(&mut browser, width);
+        assert!(
+            wrapped.contains("END") && wrapped.contains("# Heading"),
+            "{wrapped}"
+        );
+        assert_eq!(browser.hits.horizontal.width, 0);
+        browser.handle_key(&key(KeyCode::Char('W')));
+        frame(&mut browser, width);
+        click_control(&mut browser, 'M');
+        let markdown = frame(&mut browser, width);
+        assert!(
+            markdown.contains("Heading") && !markdown.contains("# Heading"),
+            "{markdown}"
+        );
+        browser.handle_key(&key(KeyCode::Char('M')));
+    }
+    let other = root.path().join("plain.txt");
+    std::fs::write(&other, "plain").unwrap();
+    browser.open_preview(&other);
+    wait_for_reads(&mut browser);
+    frame(&mut browser, 100);
+    assert!(!browser.hits.controls.iter().any(|(_, key)| *key == 'M'));
+}
+
+#[tokio::test]
+async fn files_reviews_through_the_session_channel_and_refreshes_after_a_stale_decision() {
+    use agent_client_protocol as acp;
+    use xai_acp_lib::AcpAgentMessage;
+    use xai_grok_shell::extensions::hunk_tracker::{REVIEW_METHOD, ReviewRequest};
+    let root = tempfile::tempdir().unwrap();
+    let hunk = review_hunk("id", "work", 1, "old\n", "new\n");
+    std::fs::write(root.path().join("work"), "new\n").unwrap();
+    let mut browser = FileBrowserState::new(root.path()).unwrap();
+    frame(&mut browser, 100);
+    click_control(&mut browser, 'C');
+    let sid = acp::SessionId::new("session");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    for (index, payload) in [
+        serde_json::json!({"result": [hunk]}),
+        serde_json::json!({"result": null, "error": "stale edit"}),
+        serde_json::json!({"result": []}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index == 1 {
+            wait_for_reads(&mut browser);
+            frame(&mut browser, 100);
+            click_control(&mut browser, 'K');
+        }
+        browser.poll_review(Some(&sid), &tx, true);
+        let AcpAgentMessage::ExtMethod(args) = rx.recv().await.unwrap() else {
+            panic!("expected a review request");
+        };
+        assert_eq!(args.method.as_ref(), REVIEW_METHOD);
+        let request: ReviewRequest = serde_json::from_str(args.params.get()).unwrap();
+        assert_eq!(request.session_id, sid);
+        if index == 1 {
+            let decision = request.decision.unwrap();
+            assert_eq!(decision.action, ReviewAction::Keep);
+            assert_eq!(decision.hunks, [hunk.clone()]);
+        } else {
+            assert!(request.decision.is_none());
+        }
+        args.response_tx
+            .send(Ok(acp::ExtResponse::new(
+                serde_json::value::to_raw_value(&payload).unwrap().into(),
+            )))
+            .unwrap();
+        tokio::task::yield_now().await;
+        assert!(browser.poll_review(Some(&sid), &tx, true));
+    }
+    assert!(browser.review.hunks.is_empty());
+    assert_eq!(browser.review.message.as_deref(), Some("stale edit"));
+}
+
+#[test]
+fn shift_wheel_reaches_files_through_app_input_and_leaves_the_draft_alone() {
+    use crate::app::agent::AgentId;
+    use crate::app::app_view::{ActiveView, tests::test_app};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("long");
+    std::fs::write(&path, "a".repeat(150)).unwrap();
+    let mut agent = crate::test_util::make_agent_view(None, root.path().to_str().unwrap());
+    agent.prompt.set_text("draft");
+    agent.open_file_browser();
+    let browser = agent.file_browser.as_mut().unwrap();
+    browser.open_preview(&path);
+    wait_for_reads(browser);
+    frame(browser, 120);
+    let point = browser.hits.preview;
+    let mut app = test_app();
+    app.active_view = ActiveView::Agent(AgentId(0));
+    app.agents.insert(AgentId(0), agent);
+    for kind in [MouseEventKind::ScrollDown, MouseEventKind::ScrollRight] {
+        app.handle_input(&Event::Mouse(MouseEvent {
+            kind,
+            column: point.x,
+            row: point.y,
+            modifiers: KeyModifiers::SHIFT,
+        }));
+    }
+    let agent = &app.agents[&AgentId(0)];
+    assert_eq!(agent.file_browser.as_ref().unwrap().horizontal, 8);
+    assert_eq!(agent.prompt.text(), "draft");
+}
+
+#[test]
+fn copilot_navigation_scrolls_to_distant_hunks_and_wraps_their_source_rows() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("file");
+    let long = format!("{}TAIL", "value ".repeat(40));
+    std::fs::write(&path, format!("first\n{}{long}\n", "middle\n".repeat(100))).unwrap();
+    let mut browser = FileBrowserState::new(root.path()).unwrap();
+    frame(&mut browser, 100);
+    click_control(&mut browser, 'C');
+    browser.set_review_hunks(vec![
+        review_hunk("first", "file", 1, "before\n", "first\n"),
+        review_hunk("last", "file", 102, "previous\n", &format!("{long}\n")),
+    ]);
+    wait_for_reads(&mut browser);
+    assert!(frame(&mut browser, 42).contains("− before"));
+    click_control(&mut browser, ']');
+    assert!(frame(&mut browser, 42).contains("− previous"));
+    click_control(&mut browser, 'W');
+    let text = frame(&mut browser, 42);
+    assert!(text.contains("TAIL"), "{text}");
+}
+
+#[tokio::test]
+async fn hunk_and_file_buttons_target_only_the_selected_creation_or_deletion() {
+    use agent_client_protocol as acp;
+    use xai_acp_lib::AcpAgentMessage;
+    use xai_grok_shell::extensions::hunk_tracker::ReviewRequest;
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("created"), "new\n").unwrap();
+    let mut created = review_hunk("new", "created", 1, "", "new\n");
+    created.old_text = None;
+    created.line_info.old_start = 0;
+    let deleted = review_hunk("old", "deleted", 0, "removed\n", "");
+    let changes = vec![created.clone(), deleted.clone()];
+    let sid = acp::SessionId::new("review");
+    for hunk in [created, deleted] {
+        for scope in [review::Scope::Hunk, review::Scope::File] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut browser = FileBrowserState::new(root.path()).unwrap();
+            frame(&mut browser, 120);
+            click_control(&mut browser, 'C');
+            browser.poll_review(Some(&sid), &tx, true);
+            let Some(AcpAgentMessage::ExtMethod(args)) = rx.recv().await else {
+                panic!("missing fetch")
+            };
+            let result = serde_json::json!({"result": changes});
+            args.response_tx
+                .send(Ok(acp::ExtResponse::new(
+                    serde_json::value::to_raw_value(&result).unwrap().into(),
+                )))
+                .unwrap();
+            tokio::task::yield_now().await;
+            browser.poll_review(Some(&sid), &tx, true);
+            browser.open_preview(&root.path().join(&hunk.path));
+            wait_for_reads(&mut browser);
+            frame(&mut browser, 120);
+            if scope == review::Scope::File {
+                click_control(&mut browser, 'S');
+            }
+            click_control(&mut browser, 'X');
+            if scope == review::Scope::File {
+                frame(&mut browser, 120);
+                click_control(&mut browser, 'y');
+            }
+            browser.poll_review(Some(&sid), &tx, true);
+            let Some(AcpAgentMessage::ExtMethod(args)) = rx.recv().await else {
+                panic!("missing decision")
+            };
+            let request: ReviewRequest = serde_json::from_str(args.params.get()).unwrap();
+            let decision = request.decision.unwrap();
+            assert_eq!(decision.action, ReviewAction::Reject);
+            assert_eq!(decision.hunks, [hunk.clone()]);
+        }
+    }
+}
