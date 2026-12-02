@@ -342,6 +342,9 @@ mod tests {
         let rewind = reg.get("rewind").unwrap();
         assert_eq!(reg.get("undo").unwrap().name(), rewind.name());
         assert_eq!(reg.get("undo").unwrap().usage(), rewind.usage());
+        let pr_view = reg.get("pr-view").unwrap();
+        assert_eq!(pr_view.name(), "pr-view");
+        assert!(Arc::ptr_eq(reg.get("pr").unwrap(), pr_view));
     }
     #[test]
     fn exit_returns_quit_action() {

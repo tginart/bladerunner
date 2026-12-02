@@ -39,7 +39,7 @@ fn snapshot() -> Snapshot {
 fn selected_hunk_reaches_review_chat_and_answer_survives_closing_viewer() {
     let mut app = test_app_with_agent();
     let id = AgentId(0);
-    let effects = dispatch_send_prompt(&mut app, "/pr #8".into());
+    let effects = dispatch_send_prompt(&mut app, "/pr-view #8".into());
     let [
         Effect::FetchPullRequest {
             target, request_id, ..
@@ -314,7 +314,7 @@ fn corner_controls_leave_the_main_draft_intact_and_restore_the_same_pr() {
     use crate::views::pull_request::summary::Display;
     let mut app = test_app_with_agent();
     let id = AgentId(0);
-    let effects = dispatch_send_prompt(&mut app, "/pr 8".into());
+    let effects = dispatch_send_prompt(&mut app, "/pr-view 8".into());
     let [Effect::FetchPullRequest { request_id, .. }] = effects.as_slice() else {
         panic!()
     };
@@ -536,7 +536,7 @@ fn close_during_fetch_caches_the_result_without_reopening_the_overlay() {
     use crate::views::pull_request::summary::{Control, Display};
     let mut app = test_app_with_agent();
     let id = AgentId(0);
-    let effects = dispatch_send_prompt(&mut app, "/pr 8".into());
+    let effects = dispatch_send_prompt(&mut app, "/pr-view 8".into());
     let [Effect::FetchPullRequest { request_id, .. }] = effects.as_slice() else {
         panic!()
     };
