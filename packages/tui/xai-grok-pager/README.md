@@ -64,6 +64,10 @@ or press Enter to preview it. Arrow keys navigate; Left/Right collapse and expan
 Tab cycles from the tree to the preview to the prompt. Narrow terminals show one
 browser pane at a time. The browser starts in the session's working directory.
 
+Hover over **Layout** and click an arrow to place Files above, below, left, or
+right of the conversation. Click **Full** in the center to fill the conversation
+area again. You can also press `L` to cycle through the layouts.
+
 Use `o` or **Open in Default App** to open the selected file through its OS
 association, `r` to refresh, and `.` to include hidden and ignored files. Text
 previews have syntax colors, line numbers, search (`/`), selection (`v`), and copy

@@ -84,6 +84,62 @@ fn small_frames_and_resize_clear_invisible_mouse_targets() {
     assert_eq!(browser.hits.open, Rect::default());
 }
 
+/*
+Purpose: Verify that the Layout button reacts across its full width.
+Input: Mouse moves from the Close button to the last cell of the Layout button.
+Output: Only the button under the pointer has the hover style.
+*/
+#[test]
+fn layout_button_uses_the_same_hover_style_as_close() {
+    let root = tempfile::tempdir().unwrap();
+    let mut browser = FileBrowserState::new(root.path()).unwrap();
+    let area = Rect::new(0, 0, 80, 20);
+    let mut buf = Buffer::empty(area);
+    browser.render(&mut buf, area);
+    let layout = browser.hits.layout;
+    let close = browser.hits.close;
+    let normal = buf[(layout.x, layout.y)].style();
+
+    browser.handle_mouse(MouseEventKind::Moved, close.x, close.y);
+    browser.render(&mut buf, area);
+    let hovered = buf[(close.x, close.y)].style();
+    assert_ne!(hovered, normal);
+
+    browser.handle_mouse(MouseEventKind::Moved, layout.right() - 1, layout.y);
+    browser.render(&mut buf, area);
+    assert_eq!(buf[(layout.x, layout.y)].style(), hovered);
+    assert_eq!(buf[(close.x, close.y)].style(), normal);
+}
+
+/*
+Purpose: Verify that a small terminal keeps the popup reachable.
+Input: A click, pointer moves across the border, and a terminal resize.
+Output: The popup stays inside the browser and closes when its target disappears.
+*/
+#[test]
+fn layout_picker_stays_inside_a_small_browser_and_closes_on_exit_or_resize() {
+    let root = tempfile::tempdir().unwrap();
+    let mut browser = FileBrowserState::new(root.path()).unwrap();
+    let area = Rect::new(8, 5, LayoutPicker::MIN_WIDTH, 5);
+    let mut buf = Buffer::empty(area);
+    browser.render(&mut buf, area);
+    let button = browser.hits.layout;
+    browser.handle_mouse(MouseEventKind::Down(MouseButton::Left), button.x, button.y);
+    browser.render(&mut buf, area);
+    let popup = browser.layout_picker.unwrap().area;
+    assert_eq!(popup.intersection(area), popup);
+    assert_eq!(popup.bottom(), button.y);
+    assert_eq!(browser.layout(), BrowserLayout::Full);
+    browser.handle_mouse(MouseEventKind::Moved, popup.x, popup.y);
+    assert!(browser.layout_picker.is_some());
+    browser.handle_mouse(MouseEventKind::Moved, area.x, area.y);
+    assert!(browser.layout_picker.is_none());
+    browser.handle_mouse(MouseEventKind::Moved, button.x, button.y);
+    browser.render(&mut buf, Rect::new(area.x, area.y, 8, 5));
+    assert!(browser.layout_picker.is_none());
+    assert!(browser.hits.layout.is_empty());
+}
+
 #[test]
 fn preview_errors_leave_native_open_available() {
     let root = tempfile::tempdir().unwrap();

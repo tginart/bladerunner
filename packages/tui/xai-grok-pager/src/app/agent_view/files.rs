@@ -37,6 +37,7 @@ impl AgentView {
             }
         }
         if let Some(browser) = &mut self.file_browser {
+            browser.clear_pointer();
             browser.visible = true;
             browser.focused = true;
         }
@@ -151,6 +152,7 @@ impl AgentView {
                 return None;
             }
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+                browser.clear_pointer();
                 browser.focused = false;
                 return None;
             }
@@ -296,6 +298,65 @@ mod tests {
         assert!(!agent.file_browser_is_open());
     }
 
+    /*
+    Purpose: Verify that a mouse can select each position from the visible popup.
+    Input: Mouse moves and clicks at the label positions in each agent frame.
+    Output: The browser moves once and the popup closes after each click.
+    */
+    #[test]
+    fn hovering_layout_then_clicking_a_direction_places_the_browser() {
+        use crossterm::event::MouseEvent;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut agent = crate::test_util::make_agent_view(None, root.path().to_str().unwrap());
+        let registry = ActionRegistry::defaults();
+        agent.open_file_browser();
+        let mouse = |kind, (column, row)| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        for (label, layout) in [
+            ("Right →", "Right"),
+            ("↓ Bottom", "Bottom"),
+            ("↑ Top", "Top"),
+            ("← Left", "Left"),
+            ("Full", "Full"),
+        ] {
+            let text = render_text(&mut agent);
+            let button = label_position(&text, "[Layout:");
+            agent.handle_input(&mouse(MouseEventKind::Moved, button), &registry);
+            assert!(render_text(&mut agent).contains("↓ Bottom"));
+            let hint = agent.surface_hint_hits[0].rect;
+            agent.handle_input(&mouse(MouseEventKind::Moved, (hint.x, hint.y)), &registry);
+            assert!(!render_text(&mut agent).contains("↓ Bottom"));
+            agent.handle_input(&mouse(MouseEventKind::Moved, button), &registry);
+            let popup = render_text(&mut agent);
+            let point = label_position(&popup, label);
+            agent.handle_input(&mouse(MouseEventKind::Moved, point), &registry);
+            assert!(render_text(&mut agent).contains("↓ Bottom"));
+            agent.handle_input(
+                &mouse(MouseEventKind::Down(MouseButton::Left), point),
+                &registry,
+            );
+            let text = render_text(&mut agent);
+            assert!(text.contains(&format!("[Layout: {layout}]")), "{text}");
+            assert!(!text.contains("↓ Bottom"), "{text}");
+        }
+    }
+
+    fn label_position(text: &str, label: &str) -> (u16, u16) {
+        for (row, line) in text.lines().enumerate() {
+            if let Some((before, _)) = line.split_once(label) {
+                return (before.chars().count() as u16, row as u16);
+            }
+        }
+        panic!("missing {label} in frame:\n{text}");
+    }
+
     #[test]
     fn file_browser_layout_key_splits_the_area_and_keeps_the_conversation() {
         let root = tempfile::tempdir().unwrap();
@@ -307,7 +368,7 @@ mod tests {
             ));
         agent.open_file_browser();
         let layout_key = Event::Key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
-        for expected in ["Top", "Left", "Right"] {
+        for expected in ["Top", "Left", "Right", "Bottom"] {
             agent.handle_file_browser_input(&layout_key);
             let text = render_text(&mut agent);
             assert!(text.contains(&format!("[Layout: {expected}]")), "{text}");
