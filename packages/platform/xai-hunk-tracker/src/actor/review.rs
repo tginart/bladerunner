@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::HunkTrackerActor;
 use super::file_utils::{classify_string, read_file_bounded};
 use super::state::{FileContentState, FileHunkState, WatchedReview};
-use crate::diff::{compute_hunks, patch_lines};
+use crate::diff::{compute_hunks, hunks_match_content, patch_lines};
 use crate::{Hunk, HunkAction, HunkActionError, HunkSource, ReviewHunk};
 
 impl FileHunkState {
@@ -39,22 +39,40 @@ impl FileHunkState {
         let Some(current) = self.current_content.as_str() else {
             return self.current_content.clone();
         };
-        let mut text = current.to_owned();
-        let mut hunks: Vec<_> = self
+        let hunks = self
             .hunks
             .iter()
             .filter(|h| self.reviewable.contains(&h.id))
+            .map(Arc::as_ref)
             .collect();
-        hunks.sort_by_key(|h| std::cmp::Reverse(h.line_info.new_start));
-        for h in hunks {
-            text = patch_lines(
-                &text,
-                h.line_info.new_start,
-                h.line_info.new_count,
-                h.old_text.as_deref().unwrap_or_default(),
-            );
+        FileContentState::Full(revert_text_hunks(current.to_owned(), hunks))
+    }
+
+    /// Purpose: Recover the user's text when the tool saw an edit the watcher missed.
+    /// Input: The tool's before-image and pending edits relative to the same baseline.
+    /// Output: The before-image with only confirmed agent edits reversed.
+    fn recover_review_base(&self, path: &Path, before: FileContentState) -> FileContentState {
+        if self.reviewable.is_empty() {
+            return before;
         }
-        FileContentState::Full(text)
+        let FileContentState::Full(baseline) = &self.baseline else {
+            return before;
+        };
+        let FileContentState::Full(text) = before else {
+            return before;
+        };
+        let observed = compute_hunks(path, baseline, &text, HunkSource::External);
+        let confirmed = observed
+            .iter()
+            .filter(|candidate| {
+                self.hunks.iter().any(|h| {
+                    self.reviewable.contains(&h.id)
+                        && h.line_info.old_start == candidate.line_info.old_start
+                        && hunks_match_content(h, candidate)
+                })
+            })
+            .collect();
+        FileContentState::Full(revert_text_hunks(text, confirmed))
     }
 }
 
@@ -80,7 +98,7 @@ impl HunkTrackerActor {
         if let Some(text) = previous
             && Some(text) != state.current_content.as_str()
         {
-            return Some(classify_string(text.to_owned()));
+            return Some(state.recover_review_base(path, classify_string(text.to_owned())));
         }
         if previous.is_none()
             && !state.is_agent_file
@@ -100,6 +118,8 @@ impl HunkTrackerActor {
             .get_mut(path)
             .expect("agent write has a file state");
         let before = before.unwrap_or(&state.baseline);
+        // Hunk IDs can survive a manual edit. Rebuild eligibility from the tool evidence.
+        state.reviewable.clear();
         let delta = if before == &state.baseline {
             None
         } else if let (Some(before), Some(after), Some(_)) = (
@@ -110,7 +130,6 @@ impl HunkTrackerActor {
             Some(compute_hunks(path, before, after, HunkSource::External))
         } else {
             // A whole-file creation or deletion also changes whether the file exists.
-            state.reviewable.clear();
             return;
         };
         for h in &state.hunks {
@@ -220,4 +239,18 @@ impl HunkTrackerActor {
         }
         Ok(())
     }
+}
+
+fn revert_text_hunks(mut text: String, mut hunks: Vec<&Hunk>) -> String {
+    // Apply later hunks first so earlier line coordinates remain valid.
+    hunks.sort_by_key(|h| std::cmp::Reverse(h.line_info.new_start));
+    for h in hunks {
+        text = patch_lines(
+            &text,
+            h.line_info.new_start,
+            h.line_info.new_count,
+            h.old_text.as_deref().unwrap_or_default(),
+        );
+    }
+    text
 }

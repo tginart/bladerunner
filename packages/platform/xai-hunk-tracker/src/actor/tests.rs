@@ -6000,6 +6000,39 @@ async fn copilot_recognizes_a_second_agent_write_after_duplicate_watcher_events(
 }
 
 #[tokio::test]
+async fn copilot_revokes_a_stale_rejection_after_an_unobserved_manual_edit() {
+    let harness = TestHarness::new();
+    let path = harness.abs_path("file");
+    let baseline = "old\ncontext\nother\n";
+    let agent = "agent\ncontext\nindependent agent edit\n";
+    let manual = "manual\ncontext\nindependent agent edit\n";
+    harness.write_baseline("file", baseline);
+    harness.agent_write_with_previous("file", agent, 1, Some(baseline));
+    let original = harness.handle.review(None).await.unwrap();
+    assert_eq!(original.len(), 2);
+
+    std::fs::write(&path, manual).unwrap();
+    harness.agent_write_with_previous("file", agent, 2, Some(manual));
+    let pending = harness.handle.review(None).await.unwrap();
+    assert_eq!(pending, original[1..]);
+    let stale = harness
+        .handle
+        .review(Some((original, HunkAction::Reject)))
+        .await;
+    assert!(matches!(stale, Err(crate::HunkActionError::StaleReview)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), agent);
+    harness
+        .handle
+        .review(Some((pending, HunkAction::Reject)))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "agent\ncontext\nother\n"
+    );
+}
+
+#[tokio::test]
 async fn copilot_requires_both_images_to_claim_a_watched_edit() {
     for (previous, after) in [("manual", "observed"), ("agent", "different")] {
         let harness = TestHarness::new();
