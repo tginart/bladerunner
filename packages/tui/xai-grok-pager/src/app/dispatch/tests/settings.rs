@@ -1271,7 +1271,14 @@ fn every_setting_has_action_for_reset_arm() {
             }
             let mut app = test_app_with_agent();
             move_setting_away_from_default(&mut app, meta.key);
-            let _ = dispatch(action.unwrap(), &mut app);
+            let effects = dispatch(action.unwrap(), &mut app);
+            if meta.key == crate::settings::defs::SUBAGENT_MAX_DEPTH_KEY {
+                assert!(
+                    matches!(effects.as_slice(), [Effect::PersistSetting { key, value, .. }]
+                    if *key == meta.key && value == &default_value)
+                );
+                continue;
+            }
             let pager = build_pager_snapshot(&app);
             let reread = current_value_for(meta.key, &app.current_ui, &pager);
             assert_eq!(
@@ -1682,6 +1689,9 @@ fn move_setting_away_from_default(app: &mut AppView, key: crate::settings::Setti
         }
         "auto_update" => {
             let _ = dispatch(Action::SetAutoUpdate(false), app);
+        }
+        crate::settings::defs::SUBAGENT_MAX_DEPTH_KEY => {
+            let _ = dispatch(Action::SetSubagentMaxDepth(1), app);
         }
         "deadline.enabled" => {
             let _ = dispatch(Action::SetDeadlineEnabled(true), app);

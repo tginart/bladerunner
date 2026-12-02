@@ -28,6 +28,7 @@ pub(crate) const MAX_THOUGHTS_WIDTH_MAX: i64 = 500;
 /// Registry key for `max_thoughts_width`. Shared between the registry
 /// definition and the live-wrap-preview gate in the int stepper.
 pub(crate) const MAX_THOUGHTS_WIDTH_KEY: &str = "max_thoughts_width";
+pub(crate) const SUBAGENT_MAX_DEPTH_KEY: &str = "subagents.max_depth";
 
 // ---------------------------------------------------------------------------
 // Theme choice catalogs.
@@ -1607,6 +1608,21 @@ pub fn default_settings() -> Vec<SettingMeta> {
                 supports_preview: false,
             },
             restart_required: false,
+            hidden_in_minimal: false,
+        },
+        SettingMeta {
+            key: SUBAGENT_MAX_DEPTH_KEY,
+            category: SettingCategory::Agent,
+            owner: SettingOwner::Shell,
+            label: "Subagent nesting depth",
+            description: "Set the maximum depth below the main agent. At 1, only the main agent can spawn. GROK_SUBAGENTS_MAX_DEPTH takes precedence.",
+            keywords: &["subagent", "worker", "depth", "nested", "spawn", "delegate"],
+            kind: SettingKind::Int {
+                default: i64::from(xai_grok_shell::config::SubagentsConfig::DEFAULT_MAX_DEPTH),
+                min: 1,
+                max: i64::from(u32::MAX),
+            },
+            restart_required: true,
             hidden_in_minimal: false,
         },
         SettingMeta {

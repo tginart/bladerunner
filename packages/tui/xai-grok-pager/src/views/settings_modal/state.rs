@@ -1050,6 +1050,7 @@ pub(super) fn action_for_string(
 /// Construct `Action::Set*` commit variant for an Int setting.
 pub(super) fn action_for_int(key: SettingKey, value: i64) -> Option<Action> {
     match key {
+        crate::settings::defs::SUBAGENT_MAX_DEPTH_KEY => Some(Action::SetSubagentMaxDepth(value)),
         "max_thoughts_width" => Some(Action::SetMaxThoughtsWidth(value)),
         "scroll_speed" => Some(Action::SetScrollSpeed(value)),
         "scroll_lines" => Some(Action::SetScrollLines(value)),

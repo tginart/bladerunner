@@ -59,7 +59,7 @@ The `spawn_subagent` tool accepts a `subagent_type` parameter that selects the c
 
 | Type              | Description                                          |
 | ----------------- | ---------------------------------------------------- |
-| `general-purpose` | Default type. Full-capability agent for any task.    |
+| `general-purpose` | Default type. Full-capability agent for any task. Displayed as **Worker** in the terminal. |
 | `explore`         | Fast read-only research agent. Reads files, lists directories, and searches code; it has no shell or editing tools. |
 | `plan`            | Read-only planning agent. Inspects the codebase and maintains a planning todo list; it has no shell or editing tools. |
 | `oracle`          | Deep-analysis advisor. Read-only; the working agent consults it when stuck, debugging a complex issue, or weighing approaches, then acts on its recommendation. Pin it to a stronger model for best effect. |
@@ -471,7 +471,7 @@ Rules of thumb:
 - Prefer plain prose; do not use the hub for questions tools can answer (`grep`, `read_file`, build).
 - Mailbox depth is 32 (oldest dropped); soft rate limit is 20 sends per minute per sender.
 - Delivery may wake a live peer via interjection; finished peers show as `gone` and reject new sends.
-- Nesting is still depth one: children cannot spawn children, but they **can** use `agent_hub` with Main and sibling peers.
+- Subagents can use `agent_hub` with the main agent and sibling peers.
 
 Specialists that ship read-only toolsets (`explore`, `oracle`, bundled scout/reviewer-style agents) include `agent_hub` so coordination stays available without shell or edit tools.
 
@@ -479,7 +479,16 @@ Specialists that ship read-only toolsets (`explore`, `oracle`, bundled scout/rev
 
 ## Depth Limits
 
-Only the top-level session spawns subagents. A subagent cannot spawn its own subagents: the maximum nesting depth is one. If a subagent calls `spawn_subagent`, the call fails with a depth-limit error. This keeps the agent tree flat and prevents runaway spawning.
+The default maximum depth is `2`. The main agent is at depth `0`, so a first-level subagent with `spawn_subagent` can spawn a child. Set `1` to limit spawning to the main agent.
+
+Change **Subagent nesting depth** under `/settings` → **Agent & Approval** and restart Bladerunner. You can also edit `~/.bladerunner/config.toml` directly:
+
+```toml
+[subagents]
+max_depth = 2
+```
+
+The `GROK_SUBAGENTS_MAX_DEPTH` environment variable takes precedence over the TOML value.
 
 ---
 

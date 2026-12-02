@@ -1074,6 +1074,14 @@ pub(crate) async fn persist_setting(
                 .await
                 .map_err(|e| e.to_string())
         }
+        key @ crate::settings::defs::SUBAGENT_MAX_DEPTH_KEY => {
+            let SettingValue::Int(depth) = value else {
+                return Err(kind_mismatch(key, "Int", &value));
+            };
+            xai_grok_shell::util::config::set_subagent_max_depth(depth)
+                .await
+                .map_err(|e| e.to_string())
+        }
         key @ ("deadline.default"
         | "deadline.by_effort.low"
         | "deadline.by_effort.medium"

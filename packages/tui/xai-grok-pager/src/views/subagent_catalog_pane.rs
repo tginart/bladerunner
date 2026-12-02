@@ -153,17 +153,22 @@ impl SubagentCatalogPane {
                 name.hash(&mut hasher);
                 item.hash(&mut hasher);
                 let desc = lookup_description(kind, item, state);
+                let label = if *kind == "agent" {
+                    crate::app::subagent::format_type_label(item)
+                } else {
+                    item
+                };
                 let spans = if let Some(d) = &desc {
                     vec![
-                        Span::styled(format!("  {item}"), item_style),
+                        Span::styled(format!("  {label}"), item_style),
                         Span::styled(format!(" \u{2014} {d}"), desc_style),
                     ]
                 } else {
-                    vec![Span::styled(format!("  {item}"), item_style)]
+                    vec![Span::styled(format!("  {label}"), item_style)]
                 };
                 self.entries.push(CatalogEntry {
                     id: hasher.finish(),
-                    label: item.clone(),
+                    label: label.to_string(),
                     styled: Line::from(spans),
                     is_header: false,
                     kind: Some(kind),

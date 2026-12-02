@@ -1943,11 +1943,28 @@ fn int_step_sizes_table_pins_range_policy() {
     ];
     for (min, max, want_small, want_large) in cases {
         assert_eq!(
-            int_step_sizes(min, max),
+            int_step_sizes("", min, max),
             (want_small, want_large),
             "int_step_sizes({min}, {max})",
         );
     }
+}
+
+#[test]
+fn subagent_depth_stepper_can_select_top_level_only() {
+    let key = crate::settings::defs::SUBAGENT_MAX_DEPTH_KEY;
+    let mut state = int_stepper_fixture_for(key, 2);
+    let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+
+    assert!(matches!(
+        handle_settings_key(&mut state, &down),
+        SettingsKeyOutcome::Changed
+    ));
+    assert!(matches!(
+        handle_settings_key(&mut state, &enter),
+        SettingsKeyOutcome::Action(Action::SetSubagentMaxDepth(1))
+    ));
 }
 
 /// Up arrow steps the wide-range Int by small step (+5).

@@ -414,7 +414,7 @@ display_name = "alice"
 - 用自然语言；不要用 hub 问工具能回答的问题（`grep`、`read_file`、构建等）。
 - 邮箱深度 32（满则丢最旧）；软限流约每发送方 20 条/分钟。
 - 投递可能通过 interject 唤醒存活对等体；已结束对等体为 `gone`，拒收新消息。
-- 嵌套仍为 depth 1：子智能体不能再 spawn，但可用 `agent_hub` 与 Main / 兄弟通信。
+- 子智能体可以通过 `agent_hub` 与主智能体和同级子智能体通信。
 
 只读 toolset（`explore`、`oracle`、bundled scout/reviewer 等）也包含 `agent_hub`，以便在无 shell/编辑的前提下协调。
 
@@ -422,7 +422,16 @@ display_name = "alice"
 
 ## 深度限制
 
-只有顶层会话可以生成子智能体。子智能体不能再生成自己的子智能体：最大嵌套深度为一层。若子智能体调用 `spawn_subagent`，该调用会因深度限制错误而失败。这使智能体树保持扁平，并防止失控生成。
+默认最大深度为 `2`。主智能体的深度为 `0`，拥有 `spawn_subagent` 工具的一级子智能体可以生成自己的子智能体。设为 `1` 时，只有主智能体可以生成子智能体。
+
+在 `/settings` 的 **代理与审批** 下修改 **子智能体嵌套深度**，然后重启 Bladerunner。也可以直接编辑 `~/.bladerunner/config.toml`：
+
+```toml
+[subagents]
+max_depth = 2
+```
+
+环境变量 `GROK_SUBAGENTS_MAX_DEPTH` 的优先级高于 TOML 设置。
 
 ---
 

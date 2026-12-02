@@ -36,7 +36,7 @@ use xai_tool_types::{SubagentCompletedOutput, SubagentIsolationMode, TaskToolInp
 pub const TASK_TOOL_NAME: &str = "task";
 
 /// Default max nesting depth when [`MaxSubagentDepth`] is not injected.
-pub const MAX_SUBAGENT_DEPTH: u32 = 1;
+pub const MAX_SUBAGENT_DEPTH: u32 = 2;
 
 pub fn effective_max_subagent_depth(resources: &crate::types::resources::Resources) -> u32 {
     resources
@@ -796,12 +796,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn raised_max_depth_allows_nested_spawn() {
+    async fn default_max_depth_allows_nested_spawn() {
         let (backend, mut rx) = make_backend();
         let mut resources = Resources::new();
         resources.insert(backend);
         resources.insert(SubagentDepthCounter(1));
-        resources.insert(MaxSubagentDepth(2));
         resources.insert(SessionIdResource("child-session".to_string()));
         resources.insert(CurrentPromptIdResource("prompt-nested".to_string()));
 
@@ -831,11 +830,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn subagent_cannot_spawn_nested_subagent() {
+    async fn max_depth_one_blocks_nested_spawn() {
         let (backend, _rx) = make_backend();
         let mut resources = Resources::new();
         resources.insert(backend);
         resources.insert(SubagentDepthCounter(1)); // first-level subagent
+        resources.insert(MaxSubagentDepth(1));
         resources.insert(SessionIdResource("child-session".to_string()));
         resources.insert(CurrentPromptIdResource("prompt-456".to_string()));
 
