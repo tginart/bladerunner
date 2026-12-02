@@ -5972,6 +5972,79 @@ async fn copilot_reject_detects_unreported_disk_edits_and_changed_hunk_versions(
 }
 
 #[tokio::test]
+async fn copilot_recognizes_a_second_agent_write_after_duplicate_watcher_events() {
+    let harness = TestHarness::with_mode(TrackingMode::AllDirty);
+    harness.write_baseline("file", "old\ncontext\noriginal\n");
+    let manual = "old\ncontext\nmanual\n";
+    let first = "agent\ncontext\nmanual\n";
+    let second = "newer agent\ncontext\nmanual\n";
+    harness.external_write("file", manual);
+    harness.agent_write_with_previous("file", first, 1, Some(manual));
+    assert_eq!(harness.handle.review(None).await.unwrap().len(), 1);
+    for _ in 0..2 {
+        harness.external_write("file", second);
+        assert!(harness.handle.review(None).await.unwrap().is_empty());
+    }
+    harness.agent_write_with_previous("file", second, 2, Some(first));
+    let pending = harness.handle.review(None).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    harness
+        .handle
+        .review(Some((pending, HunkAction::Reject)))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(harness.abs_path("file")).unwrap(),
+        manual
+    );
+}
+
+#[tokio::test]
+async fn copilot_requires_both_images_to_claim_a_watched_edit() {
+    for (previous, after) in [("manual", "observed"), ("agent", "different")] {
+        let harness = TestHarness::new();
+        harness.write_baseline("file", "baseline");
+        harness.agent_write_with_previous("file", "agent", 1, Some("baseline"));
+        assert_eq!(harness.handle.review(None).await.unwrap().len(), 1);
+        harness.external_write("file", "observed");
+        assert!(harness.handle.review(None).await.unwrap().is_empty());
+        harness.agent_write_with_previous("file", after, 2, Some(previous));
+        assert!(harness.handle.review(None).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn copilot_excludes_creation_of_an_existing_empty_file_from_bulk_rejection() {
+    let harness = TestHarness::with_mode(TrackingMode::AllDirty);
+    let path = harness.abs_path("user-file");
+    std::fs::write(&path, "").unwrap();
+    harness.handle.refresh_git_dirty_cache();
+    harness.handle.handle_file_change(path.clone());
+    let snapshot = harness.handle.snapshot_state().await.unwrap();
+    assert_eq!(
+        snapshot.file_states[&path].current_content.as_str(),
+        Some("")
+    );
+    harness.agent_write_with_previous("user-file", "agent text\n", 1, Some(""));
+    // The before-image can also reveal an unreported manual truncation.
+    harness.agent_write("truncated", "first\n", 1);
+    assert_eq!(harness.handle.review(None).await.unwrap().len(), 1);
+    std::fs::write(harness.abs_path("truncated"), "").unwrap();
+    harness.agent_write_with_previous("truncated", "first\n", 2, Some(""));
+    harness.agent_write("agent-file", "entirely agent-owned\n", 1);
+    let pending = harness.handle.review(None).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].path, Path::new("agent-file"));
+    harness
+        .handle
+        .review(Some((pending, HunkAction::Reject)))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "agent text\n");
+    assert!(harness.abs_path("truncated").is_file());
+}
+
+#[tokio::test]
 async fn copilot_reject_preserves_crlf_and_missing_final_newline() {
     let harness = TestHarness::new();
     let original = "a\r\ntail";

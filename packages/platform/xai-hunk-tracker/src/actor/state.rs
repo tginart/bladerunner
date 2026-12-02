@@ -114,6 +114,12 @@ pub(crate) struct RepoSyncState {
     pub index_mtime: Option<SystemTime>,
 }
 
+/// The state before the latest distinct watcher notification on this file.
+pub(super) struct WatchedReview {
+    pub previous_text: String,
+    pub without_agent_edits: FileContentState,
+}
+
 /// Internal state for a single tracked file.
 pub(crate) struct FileHunkState {
     /// Content at git HEAD or session start (baseline for diffing).
@@ -130,6 +136,8 @@ pub(crate) struct FileHunkState {
     /// Wrapped in Arc for cheap cloning when returning from queries.
     /// Hunks only exist for Full text states on both sides.
     pub hunks: Vec<Arc<Hunk>>,
+    /// Temporary evidence for a tool notification that follows the filesystem event.
+    pub(super) watched_review: Option<WatchedReview>,
     /// Agent-only hunks whose reversal preserves the user's baseline.
     pub reviewable: std::collections::HashSet<crate::HunkId>,
 

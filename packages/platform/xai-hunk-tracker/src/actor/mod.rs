@@ -588,6 +588,7 @@ impl HunkTrackerActor {
             .map(|(path, snap)| {
                 // Preserve full FileContentState as-is
                 let state = FileHunkState {
+                    watched_review: None,
                     reviewable: snap.reviewable,
                     baseline: snap.baseline,
                     current_content: snap.current_content,

@@ -8,57 +8,113 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::HunkTrackerActor;
-use super::file_utils::read_file_bounded;
+use super::file_utils::{classify_string, read_file_bounded};
+use super::state::{FileContentState, FileHunkState, WatchedReview};
 use crate::diff::{compute_hunks, patch_lines};
 use crate::{Hunk, HunkAction, HunkActionError, HunkSource, ReviewHunk};
 
-impl HunkTrackerActor {
-    /// Reconstruct the text before pending agent edits, including intervening user edits.
-    pub(super) fn before_agent_edits(&self, path: &Path, previous: Option<&str>) -> Option<String> {
-        let state = self.file_states.get(path);
-        let tracked = state.and_then(|s| s.current_content.as_str());
-        let before = previous.or(tracked)?;
-        if Some(before) == tracked
-            && let Some(state) = state
-        {
-            if !state.hunks.is_empty()
-                && state.hunks.iter().all(|h| state.reviewable.contains(&h.id))
-            {
-                return Some(state.baseline.as_str().unwrap_or_default().to_owned());
-            }
-            let mut text = before.to_owned();
-            let mut hunks: Vec<_> = state
-                .hunks
-                .iter()
-                .filter(|h| state.reviewable.contains(&h.id))
-                .collect();
-            hunks.sort_by_key(|h| std::cmp::Reverse(h.line_info.new_start));
-            for h in hunks {
-                text = patch_lines(
-                    &text,
-                    h.line_info.new_start,
-                    h.line_info.new_count,
-                    h.old_text.as_deref().unwrap_or_default(),
-                );
-            }
-            return Some(text);
+impl FileHunkState {
+    /// Keep the prior review evidence for one distinct disk change.
+    /// Duplicate notifications describe the same transition and preserve the evidence.
+    pub(super) fn remember_before_watch(&mut self, next: &FileContentState) {
+        if &self.current_content != next {
+            self.watched_review = self
+                .current_content
+                .as_str()
+                .filter(|_| !self.reviewable.is_empty())
+                .map(|text| WatchedReview {
+                    previous_text: text.to_owned(),
+                    without_agent_edits: self.without_agent_edits(),
+                });
         }
-        Some(before.to_owned())
+    }
+
+    /// Purpose: Recover the user's version of this file, including its existence.
+    /// Input: Current file content and the hunks that can be reversed safely.
+    /// Output: The file state after removal of just the pending agent edits.
+    fn without_agent_edits(&self) -> FileContentState {
+        if !self.hunks.is_empty() && self.hunks.iter().all(|h| self.reviewable.contains(&h.id)) {
+            return self.baseline.clone();
+        }
+        let Some(current) = self.current_content.as_str() else {
+            return self.current_content.clone();
+        };
+        let mut text = current.to_owned();
+        let mut hunks: Vec<_> = self
+            .hunks
+            .iter()
+            .filter(|h| self.reviewable.contains(&h.id))
+            .collect();
+        hunks.sort_by_key(|h| std::cmp::Reverse(h.line_info.new_start));
+        for h in hunks {
+            text = patch_lines(
+                &text,
+                h.line_info.new_start,
+                h.line_info.new_count,
+                h.old_text.as_deref().unwrap_or_default(),
+            );
+        }
+        FileContentState::Full(text)
+    }
+}
+
+impl HunkTrackerActor {
+    /// Purpose: Find the user's version before a tool write.
+    /// Input: The tool's before-image, after-image, and last filesystem observation.
+    /// Output: A file state, or None if the tracker must use its initial baseline.
+    pub(super) fn before_agent_edits(
+        &mut self,
+        path: &Path,
+        previous: Option<&str>,
+        after: &FileContentState,
+    ) -> Option<FileContentState> {
+        let Some(state) = self.file_states.get_mut(path) else {
+            return previous.map(|s| classify_string(s.to_owned()));
+        };
+        if let Some(watch) = state.watched_review.take()
+            && &state.current_content == after
+            && previous == Some(watch.previous_text.as_str())
+        {
+            return Some(watch.without_agent_edits);
+        }
+        if let Some(text) = previous
+            && Some(text) != state.current_content.as_str()
+        {
+            return Some(classify_string(text.to_owned()));
+        }
+        if previous.is_none()
+            && !state.is_agent_file
+            && state.baseline == FileContentState::Missing
+            && &state.current_content == after
+        {
+            // AllDirty already observed this creation.
+            return Some(FileContentState::Missing);
+        }
+        Some(state.without_agent_edits())
     }
 
     /// Only offer hunks that the user can reverse without also reversing a human edit.
-    pub(super) fn record_reviewable(&mut self, path: &Path, before: Option<&str>, after: &str) {
+    pub(super) fn record_reviewable(&mut self, path: &Path, before: Option<&FileContentState>) {
         let state = self
             .file_states
             .get_mut(path)
             .expect("agent write has a file state");
-        let baseline = state.baseline.as_str().unwrap_or_default();
-        let before = before.unwrap_or(baseline);
-        let delta =
-            (before != baseline).then(|| compute_hunks(path, before, after, HunkSource::External));
+        let before = before.unwrap_or(&state.baseline);
+        let delta = if before == &state.baseline {
+            None
+        } else if let (Some(before), Some(after), Some(_)) = (
+            before.as_str(),
+            state.current_content.as_str(),
+            state.baseline.as_str(),
+        ) {
+            Some(compute_hunks(path, before, after, HunkSource::External))
+        } else {
+            // A whole-file creation or deletion also changes whether the file exists.
+            state.reviewable.clear();
+            return;
+        };
         for h in &state.hunks {
             if h.source.is_agent_edit()
-                && !state.reviewable.contains(&h.id)
                 && delta.as_ref().is_none_or(|changes| {
                     changes.iter().any(|d| {
                         d.line_info.new_start == h.line_info.new_start

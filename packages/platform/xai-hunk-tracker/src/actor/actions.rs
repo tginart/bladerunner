@@ -80,6 +80,10 @@ impl HunkTrackerActor {
             return Err(HunkActionError::HunkNotFound(hunk_id.clone()));
         };
 
+        self.file_states
+            .get_mut(&path)
+            .expect("file owns hunk")
+            .watched_review = None;
         // Update session stats before removing the hunk
         let accepted = matches!(action, HunkAction::Accept);
         self.update_session_stats(&hunk.line_info, accepted);
@@ -373,6 +377,9 @@ impl HunkTrackerActor {
         let mut affected_hunk_ids = Vec::new();
 
         for (path, hunks) in files_with_hunks {
+            if let Some(state) = self.file_states.get_mut(path) {
+                state.watched_review = None;
+            }
             // Apply all patches for this file at once
             match action {
                 HunkAction::Accept => {

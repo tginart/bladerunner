@@ -75,7 +75,7 @@ impl HunkTrackerActor {
         let current_state = if deleted {
             missing_content()
         } else {
-            classify_string(content.clone())
+            classify_string(content)
         };
         let current_state_for_hunks = current_state.clone(); // Used by recompute_hunks below
 
@@ -95,6 +95,7 @@ impl HunkTrackerActor {
                 self.file_states.insert(
                     path.clone(),
                     FileHunkState {
+                        watched_review: None,
                         reviewable: HashSet::new(),
                         baseline,
                         current_content: current_state,
@@ -112,22 +113,14 @@ impl HunkTrackerActor {
                 state.current_content = current_state;
                 // Clear hunks since content is not diffable
                 state.hunks.clear();
+                state.watched_review = None;
                 state.reviewable.clear();
             }
             return;
         }
 
-        let review_base = if previous_content.is_none()
-            && self.file_states.get(&path).is_some_and(|state| {
-                !state.is_agent_file
-                    && state.baseline == FileContentState::Missing
-                    && state.current_content == current_state
-            }) {
-            // AllDirty can see the newly created file before the tool notification.
-            Some(String::new())
-        } else {
-            self.before_agent_edits(&path, previous_content.as_deref())
-        };
+        let review_base =
+            self.before_agent_edits(&path, previous_content.as_deref(), &current_state);
 
         // Ensure file is tracked as an agent file
         let is_new_file = !self.file_states.contains_key(&path);
@@ -148,6 +141,7 @@ impl HunkTrackerActor {
             self.file_states.insert(
                 path.clone(),
                 FileHunkState {
+                    watched_review: None,
                     reviewable: HashSet::new(),
                     baseline,
                     current_content: current_state,
@@ -171,7 +165,7 @@ impl HunkTrackerActor {
 
         // Recompute hunks with pre-classified content (no re-classification in recompute_hunks)
         self.recompute_hunks(&path, Some(current_state_for_hunks), source);
-        self.record_reviewable(&path, review_base.as_deref(), &content);
+        self.record_reviewable(&path, review_base.as_ref());
     }
 
     /// Handle a file change notification from fs_notify.
@@ -263,6 +257,7 @@ impl HunkTrackerActor {
             self.file_states.insert(
                 path.clone(),
                 FileHunkState {
+                    watched_review: None,
                     reviewable: HashSet::new(),
                     baseline,
                     current_content: current_state,
@@ -303,6 +298,7 @@ impl HunkTrackerActor {
             self.file_states.insert(
                 path.clone(),
                 FileHunkState {
+                    watched_review: None,
                     reviewable: HashSet::new(),
                     baseline,
                     current_content: missing_content(), // Will be set by recompute_hunks
@@ -354,6 +350,7 @@ impl HunkTrackerActor {
                     state.current_content = git_head_state;
                     state.baseline_accepted = false;
                     state.hunks.clear();
+                    state.watched_review = None;
                     state.reviewable.clear();
                 }
                 return;
@@ -366,6 +363,10 @@ impl HunkTrackerActor {
             HunkSource::External
         };
 
+        self.file_states
+            .get_mut(&path)
+            .expect("tracked file")
+            .remember_before_watch(&current_state);
         self.recompute_hunks(&path, Some(current_state), source);
     }
 
@@ -403,6 +404,7 @@ impl HunkTrackerActor {
             self.file_states.insert(
                 path.clone(),
                 FileHunkState {
+                    watched_review: None,
                     reviewable: HashSet::new(),
                     baseline,
                     current_content: missing_content(),
@@ -445,12 +447,17 @@ impl HunkTrackerActor {
 
         // Set current_content to Missing (deleted) and recompute hunks.
         // Don't remove from file_states — the baseline still exists in HEAD.
+        self.file_states
+            .get_mut(&path)
+            .expect("tracked file")
+            .remember_before_watch(&FileContentState::Missing);
         self.recompute_hunks(&path, None, source);
     }
 
     /// Reset baseline for a file (typically after commit).
     pub(super) fn reset_baseline(&mut self, path: &Path) {
         if let Some(state) = self.file_states.get_mut(path) {
+            state.watched_review = None;
             // Update baseline to current content
             state.baseline = state.current_content.clone();
             state.baseline_accepted = false;
@@ -597,6 +604,12 @@ impl HunkTrackerActor {
             };
 
             let is_agent_file = state.is_agent_file;
+
+            if state.baseline == new_baseline {
+                state.remember_before_watch(&new_current);
+            } else {
+                state.watched_review = None;
+            }
 
             // Update baseline and current content (move ownership, no clones)
             state.baseline = new_baseline;
