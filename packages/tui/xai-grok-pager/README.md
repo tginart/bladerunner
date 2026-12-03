@@ -63,15 +63,33 @@ conversation area. Click a directory or press Enter to expand it, and click a fi
 or press Enter to preview it. Arrow keys navigate; Left/Right collapse and expand.
 Tab cycles from the tree to the preview to the prompt. Narrow terminals show one
 browser pane at a time. The browser starts in the session's working directory.
+Click **Hide tree** or press `T` to give the preview the full Files pane.
+**Show tree** or `T` brings back the tree with its selection and folders intact.
 
 Hover over **Layout** and click an arrow to place Files above, below, left, or
 right of the conversation. Click **Full** in the center to fill the conversation
 area again. You can also press `L` to cycle through the layouts.
+In a left or right split, drag the vertical divider to give Files 35–65% of
+the available width. It starts at 50% and remembers the split for the session.
 
 Use `o` or **Open in Default App** to open the selected file through its OS
 association, `r` to refresh, and `.` to include hidden and ignored files. Text
 previews have syntax colors, line numbers, search (`/`), selection (`v`), and copy
 (`y`). Large previews are truncated; binary and non-UTF-8 files show a notice.
+
+Use **Wrap** (`W`) to fit long source or diff lines to the pane. With wrap off,
+pan with the horizontal wheel, Shift+wheel, Left/Right in the preview, or the
+bottom scrollbar. For Markdown files, click the eye in the upper right (`M`) to
+switch between source and the terminal-rendered document.
+
+Click **Copilot** (`C`) to review pending agent edits inline. Files opens beside
+chat when space permits. Additions show `+` and removals show `−`. Click a diff
+line to select its hunk or use `[` and `]` to navigate across files. The scope
+button (`S`) cycles through **Hunk**, **File**, and **All**. **Keep** (`K`)
+accepts the agent's edit on disk. **Reject** (`X`) restores the previous text
+and asks for confirmation at file or session scope. Use `/changes` to inspect
+pending hunks that also include manual edits. Toggle Copilot off to return to
+the previous layout. Pending edits remain available when you return.
 
 Press `e` or **Edit** to choose Neovim, Vim, or nano from the programs installed
 on your PATH. The editor runs in a child PTY inside the preview pane. Its normal

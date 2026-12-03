@@ -23,7 +23,7 @@ use super::layout::WrapMode;
 use super::state::ListPaneState;
 use super::{ListItem, ListPaneStyle};
 use crate::render::SafeBuf;
-use crate::render::highlight::paint_match_highlights;
+use crate::render::highlight::paint_match_highlights_at_offset;
 use crate::render::scrollbar::{maybe_split_for_scrollbar, render_scrollbar_styled};
 
 /// Rendering widget for a scrollable list pane.
@@ -54,6 +54,7 @@ use crate::render::scrollbar::{maybe_split_for_scrollbar, render_scrollbar_style
 pub struct ListPane<'a, T: ListItem> {
     /// The full (unfiltered) item slice from the model.
     items: &'a [T],
+    horizontal_offset: u16,
     /// Whether this pane has keyboard focus (passed to `ListItem::render`).
     focused: bool,
     /// Visual style for framework-level overlays (selection, match highlights).
@@ -65,9 +66,16 @@ impl<'a, T: ListItem> ListPane<'a, T> {
     pub fn new(items: &'a [T]) -> Self {
         Self {
             items,
+            horizontal_offset: 0,
             focused: false,
             style: ListPaneStyle::default(),
         }
+    }
+
+    /// Pan the content in terminal columns. The prefix stays in place.
+    pub(crate) fn horizontal_offset(mut self, columns: u16) -> Self {
+        self.horizontal_offset = columns;
+        self
     }
 
     /// Set whether this pane has keyboard focus.
@@ -181,6 +189,7 @@ impl<T: ListItem> ListPane<'_, T> {
     /// Handles both NoWrap (single row, truncated) and Wrap (word-wrapped
     /// with prefix indentation on continuation lines).
     fn render_item_framework(
+        &self,
         item: &T,
         area: Rect,
         buf: &mut Buffer,
@@ -216,7 +225,14 @@ impl<T: ListItem> ListPane<'_, T> {
             // NoWrap / single row: paint content after prefix, truncated.
             let content_x = area.x + prefix_w;
             let content_w = area.width.saturating_sub(prefix_w);
-            if content_w > 0 {
+            if content_w > 0 && self.horizontal_offset > 0 && wrap_mode == WrapMode::NoWrap {
+                render_panned_line(
+                    buf,
+                    Rect::new(content_x, area.y, content_w, 1),
+                    content,
+                    self.horizontal_offset,
+                );
+            } else if content_w > 0 {
                 buf.set_line_safe(content_x, area.y, content, content_w);
             }
         } else {
@@ -303,7 +319,7 @@ impl<T: ListItem> ListPane<'_, T> {
                     height: item_h,
                 };
                 if uses_framework {
-                    Self::render_item_framework(
+                    self.render_item_framework(
                         item,
                         item_area,
                         buf,
@@ -324,7 +340,7 @@ impl<T: ListItem> ListPane<'_, T> {
                 };
                 let mut scratch = Buffer::empty(full_area);
                 if uses_framework {
-                    Self::render_item_framework(
+                    self.render_item_framework(
                         item,
                         full_area,
                         &mut scratch,
@@ -389,7 +405,7 @@ impl<T: ListItem> ListPane<'_, T> {
                 && let Some(matcher) = state.matcher()
             {
                 let single_row = wrap_mode == WrapMode::NoWrap || item_h == 1;
-                paint_match_highlights(
+                paint_match_highlights_at_offset(
                     buf,
                     area,
                     cursor_y,
@@ -399,6 +415,7 @@ impl<T: ListItem> ListPane<'_, T> {
                     item.search_text(),
                     matcher.compiled_regex(),
                     single_row,
+                    self.horizontal_offset as usize,
                 );
             }
 
@@ -407,13 +424,42 @@ impl<T: ListItem> ListPane<'_, T> {
             // height, place "…" on the last rendered row.  This only triggers
             // in NoWrap mode (where item_h == 1 regardless of content length).
             // Viewport clipping does NOT trigger this — only true text truncation.
-            if item.desired_height(area.width) > item_h && rows_to_render > 0 {
+            let right_edge = self.horizontal_offset as usize + area.width as usize;
+            let tail_visible = self.horizontal_offset > 0
+                && item.content().width() + usize::from(item.search_text_col_offset())
+                    <= right_edge;
+            if !tail_visible && item.desired_height(area.width) > item_h && rows_to_render > 0 {
                 let last_y = cursor_y + rows_to_render - 1;
                 render_truncation_ellipsis(buf, last_y, area.x, area.width);
             }
 
             cursor_y += rows_to_render;
         }
+    }
+}
+
+/// Paint complete graphemes. When the left edge bisects a wide glyph, leave
+/// its remaining cell blank so every subsequent column stays aligned.
+fn render_panned_line(buf: &mut Buffer, area: Rect, line: &ratatui::text::Line<'_>, offset: u16) {
+    use unicode_width::UnicodeWidthStr;
+    let mut column = 0;
+    let offset = usize::from(offset);
+    let right = offset + usize::from(area.width);
+    for glyph in line.styled_graphemes(Style::default()) {
+        let start = column;
+        column += glyph.symbol.width();
+        if start >= right {
+            break;
+        }
+        if start < offset || column > right || start == column {
+            continue;
+        }
+        buf.set_string(
+            area.x + (start - offset) as u16,
+            area.y,
+            glyph.symbol,
+            glyph.style,
+        );
     }
 }
 

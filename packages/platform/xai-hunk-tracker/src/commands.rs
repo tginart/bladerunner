@@ -41,6 +41,11 @@ pub enum HunkTrackerCommand {
     SetMode { mode: TrackingMode },
 
     // === Action Commands (accept/reject hunks) ===
+    Review {
+        decision: Option<(Vec<crate::ReviewHunk>, HunkAction)>,
+        reply: oneshot::Sender<Result<Vec<crate::ReviewHunk>, HunkActionError>>,
+    },
+
     /// Apply action (accept/reject) to a specific hunk
     HunkAction {
         hunk_id: HunkId,

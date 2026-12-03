@@ -93,6 +93,7 @@ impl HunkTrackerActor {
         // Track claimed old hunk IDs to prevent duplicates when one old hunk splits into multiple
         let mut claimed_old_ids: HashSet<HunkId> = HashSet::new();
 
+        let old_reviewable = std::mem::take(&mut state.reviewable);
         for new_hunk in &mut new_hunks {
             if let Some(best_match) = find_matching_old_hunk(new_hunk, &old_hunks) {
                 // Skip if this old hunk was already claimed by another new hunk
@@ -104,6 +105,11 @@ impl HunkTrackerActor {
 
                 // Always preserve hunk ID for continuity
                 new_hunk.id = best_match.id.clone();
+                if old_reviewable.contains(&best_match.id)
+                    && hunks_match_content(new_hunk, best_match)
+                {
+                    state.reviewable.insert(new_hunk.id.clone());
+                }
 
                 // Source preservation logic:
                 // - If new edit is from agent: keep new source (latest prompt_index wins)

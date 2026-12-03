@@ -17,6 +17,7 @@ use xai_grok_workspace::workspace_ops::{
     HunkActionReq, HunkAllActionReq, HunkFileActionReq, HunkGetAllFileContentsReq,
     HunkGetSessionSummaryReq, HunkSingleActionReq, HunkTurnActionReq,
 };
+pub use xai_hunk_tracker::ReviewHunk;
 use xai_hunk_tracker::{
     FileContentEntry, FileContentStatus, FileContentView, Hunk, HunkTrackerHandle,
 };
@@ -24,6 +25,28 @@ use xai_hunk_tracker::{
 // ═══════════════════════════════════════════════════════════════════════
 // Request Types
 // ═══════════════════════════════════════════════════════════════════════
+
+pub const REVIEW_METHOD: &str = "x.ai/hunk-tracker/review";
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewRequest {
+    pub session_id: acp::SessionId,
+    pub decision: Option<ReviewDecision>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReviewDecision {
+    pub hunks: Vec<ReviewHunk>,
+    pub action: ReviewAction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewAction {
+    Keep,
+    Reject,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -329,6 +352,20 @@ pub async fn handle(
         // ───────────────────────────────────────────────────────────────
         // Queries
         // ───────────────────────────────────────────────────────────────
+        REVIEW_METHOD => {
+            let req = parse_params::<ReviewRequest>(args)?;
+            let ctx = get_hunk_tracker(agent, Some(&req.session_id))?;
+            let decision = req.decision.map(|d| {
+                (
+                    d.hunks,
+                    match d.action {
+                        ReviewAction::Keep => xai_hunk_tracker::HunkAction::Accept,
+                        ReviewAction::Reject => xai_hunk_tracker::HunkAction::Reject,
+                    },
+                )
+            });
+            to_ext_response(ctx.handle.review(decision).await.map_err(Into::into))
+        }
         "x.ai/hunk-tracker/get-hunks" => {
             let req = parse_params::<GetHunksRequest>(args)?;
             let ctx = get_hunk_tracker(agent, req.session_id.as_ref())?;

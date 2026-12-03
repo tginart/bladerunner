@@ -346,31 +346,19 @@ pub fn patch_lines(
     remove_count: usize,
     insert_text: &str,
 ) -> String {
-    let lines: Vec<&str> = content.lines().collect();
-    let start_idx = start_line.saturating_sub(1); // Convert to 0-indexed
-
-    let mut result = Vec::new();
-
-    // Lines before the patch point
-    result.extend(lines[..start_idx.min(lines.len())].iter().copied());
-
-    // Insert new lines (if any)
-    if !insert_text.is_empty() {
-        for line in insert_text.lines() {
-            result.push(line);
-        }
+    let mut lines = content.split_inclusive('\n');
+    let start: usize = lines
+        .by_ref()
+        .take(start_line.saturating_sub(1))
+        .map(str::len)
+        .sum();
+    let removed: usize = lines.take(remove_count).map(str::len).sum();
+    let mut patched = content.to_owned();
+    if !insert_text.is_empty() && !insert_text.ends_with('\n') && start + removed < content.len() {
+        patched.insert(start + removed, '\n');
     }
-
-    // Lines after the removed section
-    let end_idx = (start_idx + remove_count).min(lines.len());
-    result.extend(lines[end_idx..].iter().copied());
-
-    // Reconstruct with proper trailing newline handling
-    let mut output = result.join("\n");
-    if content.ends_with('\n') && !output.is_empty() {
-        output.push('\n');
-    }
-    output
+    patched.replace_range(start..start + removed, insert_text);
+    patched
 }
 
 /// Compare two hunks to see if they represent the same logical change

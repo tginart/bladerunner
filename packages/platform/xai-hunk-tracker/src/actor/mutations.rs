@@ -66,13 +66,23 @@ impl HunkTrackerActor {
         let source = HunkSource::AgentEdit { prompt_index };
 
         // Classify current content into FileContentState (single classification, cloned for file_states)
-        let current_state = classify_string(content.clone());
+        // Patch tools report deletions as an empty write with a before-image.
+        let deleted = content.is_empty()
+            && previous_content.is_some()
+            && tokio::fs::symlink_metadata(&path)
+                .await
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        let current_state = if deleted {
+            missing_content()
+        } else {
+            classify_string(content)
+        };
         let current_state_for_hunks = current_state.clone(); // Used by recompute_hunks below
 
         // Binary or TooLarge content: still track as an agent file (so
         // `get_all_tracked_paths` reports it for worktree replication)
         // but skip hunk computation — we don't diff these.
-        if !current_state.is_diffable() {
+        if !deleted && !current_state.is_diffable() {
             if !self.file_states.contains_key(&path) {
                 // For new files, establish baseline from git or previous_content
                 // Preserve previous_content when supplied (don't throw away available baseline)
@@ -85,6 +95,8 @@ impl HunkTrackerActor {
                 self.file_states.insert(
                     path.clone(),
                     FileHunkState {
+                        watched_review: None,
+                        reviewable: HashSet::new(),
                         baseline,
                         current_content: current_state,
                         hunks: vec![],
@@ -101,9 +113,14 @@ impl HunkTrackerActor {
                 state.current_content = current_state;
                 // Clear hunks since content is not diffable
                 state.hunks.clear();
+                state.watched_review = None;
+                state.reviewable.clear();
             }
             return;
         }
+
+        let review_base =
+            self.before_agent_edits(&path, previous_content.as_deref(), &current_state);
 
         // Ensure file is tracked as an agent file
         let is_new_file = !self.file_states.contains_key(&path);
@@ -124,6 +141,8 @@ impl HunkTrackerActor {
             self.file_states.insert(
                 path.clone(),
                 FileHunkState {
+                    watched_review: None,
+                    reviewable: HashSet::new(),
                     baseline,
                     current_content: current_state,
                     hunks: vec![],
@@ -146,6 +165,7 @@ impl HunkTrackerActor {
 
         // Recompute hunks with pre-classified content (no re-classification in recompute_hunks)
         self.recompute_hunks(&path, Some(current_state_for_hunks), source);
+        self.record_reviewable(&path, review_base.as_ref());
     }
 
     /// Handle a file change notification from fs_notify.
@@ -237,6 +257,8 @@ impl HunkTrackerActor {
             self.file_states.insert(
                 path.clone(),
                 FileHunkState {
+                    watched_review: None,
+                    reviewable: HashSet::new(),
                     baseline,
                     current_content: current_state,
                     hunks: vec![],
@@ -276,6 +298,8 @@ impl HunkTrackerActor {
             self.file_states.insert(
                 path.clone(),
                 FileHunkState {
+                    watched_review: None,
+                    reviewable: HashSet::new(),
                     baseline,
                     current_content: missing_content(), // Will be set by recompute_hunks
                     hunks: vec![],
@@ -326,6 +350,8 @@ impl HunkTrackerActor {
                     state.current_content = git_head_state;
                     state.baseline_accepted = false;
                     state.hunks.clear();
+                    state.watched_review = None;
+                    state.reviewable.clear();
                 }
                 return;
             }
@@ -337,6 +363,10 @@ impl HunkTrackerActor {
             HunkSource::External
         };
 
+        self.file_states
+            .get_mut(&path)
+            .expect("tracked file")
+            .remember_before_watch(&current_state);
         self.recompute_hunks(&path, Some(current_state), source);
     }
 
@@ -374,6 +404,8 @@ impl HunkTrackerActor {
             self.file_states.insert(
                 path.clone(),
                 FileHunkState {
+                    watched_review: None,
+                    reviewable: HashSet::new(),
                     baseline,
                     current_content: missing_content(),
                     hunks: vec![],
@@ -415,16 +447,22 @@ impl HunkTrackerActor {
 
         // Set current_content to Missing (deleted) and recompute hunks.
         // Don't remove from file_states — the baseline still exists in HEAD.
+        self.file_states
+            .get_mut(&path)
+            .expect("tracked file")
+            .remember_before_watch(&FileContentState::Missing);
         self.recompute_hunks(&path, None, source);
     }
 
     /// Reset baseline for a file (typically after commit).
     pub(super) fn reset_baseline(&mut self, path: &Path) {
         if let Some(state) = self.file_states.get_mut(path) {
+            state.watched_review = None;
             // Update baseline to current content
             state.baseline = state.current_content.clone();
             state.baseline_accepted = false;
             // Clear hunks since baseline == current
+            state.reviewable.clear();
             let old_hunks = std::mem::take(&mut state.hunks);
 
             // Remove from turn_index and emit removed events for all hunks
@@ -566,6 +604,12 @@ impl HunkTrackerActor {
             };
 
             let is_agent_file = state.is_agent_file;
+
+            if state.baseline == new_baseline {
+                state.remember_before_watch(&new_current);
+            } else {
+                state.watched_review = None;
+            }
 
             // Update baseline and current content (move ownership, no clones)
             state.baseline = new_baseline;

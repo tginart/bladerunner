@@ -33,6 +33,18 @@ impl HunkTrackerHandle {
         Self { cmd_tx }
     }
 
+    /// Fetch agent edits or resolve the exact edits the user reviewed.
+    pub async fn review(
+        &self,
+        decision: Option<(Vec<crate::ReviewHunk>, HunkAction)>,
+    ) -> Result<Vec<crate::ReviewHunk>, HunkActionError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(HunkTrackerCommand::Review { decision, reply })
+            .map_err(|_| HunkActionError::Unavailable)?;
+        rx.await.map_err(|_| HunkActionError::Unavailable)?
+    }
+
     /// Whether the backing actor has exited (its command receiver was
     /// dropped), observable even while handle clones are alive.
     pub fn is_closed(&self) -> bool {

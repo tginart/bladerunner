@@ -2225,6 +2225,22 @@ impl AppView {
         }
     }
 
+    fn visible_files(&self) -> Option<&crate::views::file_browser::FileBrowserState> {
+        let agent = self.agents.get(&self.visible_agent_id()?)?;
+        let view = agent
+            .active_subagent
+            .as_ref()
+            .and_then(|id| agent.subagent_views.get(id))
+            .map_or(agent, |child| child.as_ref());
+        view.file_browser_can_draw().then_some(())?;
+        view.file_browser.as_ref()
+    }
+
+    fn visible_copilot(&self) -> bool {
+        self.visible_files()
+            .is_some_and(|browser| browser.copilot())
+    }
+
     /// The active agent's view, when an agent tab is focused.
     ///
     /// Always the root agent, even when a subagent view is focused within the
@@ -2716,6 +2732,12 @@ impl AppView {
         if let Event::Mouse(mouse) = ev
             && let Some(direction) = ScrollDirection::from_mouse_event(mouse)
             && !modal_open
+            && !(mouse
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::SHIFT)
+                && self
+                    .visible_files()
+                    .is_some_and(|b| b.handles_shift_wheel(mouse.column, mouse.row)))
         {
             let config = self
                 .scroll_config
@@ -5810,10 +5832,15 @@ impl AppView {
         }
         let mut bootstrap_commands_update: Option<Vec<agent_client_protocol::AvailableCommand>> =
             None;
+        let visible_agent = self.visible_agent_id();
         for agent in self.agents.values_mut() {
+            let foreground = visible_agent == Some(agent.session.id);
             needs_redraw |= agent.edit_hl_tick();
             needs_redraw |= agent.poll_file_browser();
-            for child in agent.subagent_views.values_mut() {
+            needs_redraw |= agent.poll_copilot(foreground && agent.active_subagent.is_none());
+            for (id, child) in &mut agent.subagent_views {
+                needs_redraw |=
+                    child.poll_copilot(foreground && agent.active_subagent.as_ref() == Some(id));
                 needs_redraw |= child.edit_hl_tick();
                 needs_redraw |= child.poll_file_browser();
             }
@@ -6229,7 +6256,11 @@ impl AppView {
                 {
                     return TickDemand::Slow;
                 }
-                TickDemand::None
+                if self.visible_copilot() {
+                    TickDemand::Slow
+                } else {
+                    TickDemand::None
+                }
             }
             ActiveView::AgentDashboard => {
                 let agents_need = self.agents.values().any(|agent| {
@@ -6248,6 +6279,8 @@ impl AppView {
                 });
                 if agents_need || dash_search {
                     TickDemand::Fast
+                } else if self.visible_copilot() {
+                    TickDemand::Slow
                 } else {
                     TickDemand::None
                 }

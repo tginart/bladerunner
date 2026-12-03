@@ -5871,3 +5871,259 @@ async fn refresh_storm_scan_count_during_rebase() {
         "AgentOnly scan must be scoped to tracked paths; staged noise leaked: {staged:?}"
     );
 }
+
+#[tokio::test]
+async fn copilot_reviews_one_hunk_one_file_and_the_session_without_settling_user_edits() {
+    for action in [HunkAction::Accept, HunkAction::Reject] {
+        for scope in ["hunk", "file", "all"] {
+            let harness = TestHarness::with_mode(TrackingMode::AllDirty);
+            let before = "a\ncontext\nb\ncontext\nuser-original\n";
+            let user = "a\ncontext\nb\ncontext\nuser-only\n";
+            let after = "A\ncontext\nB\ncontext\nuser-only\n";
+            harness.write_baseline("edit", before);
+            harness.write_baseline("deleted", "restore me\n");
+            harness.external_write("edit", user);
+            harness.agent_write_with_previous("edit", after, 1, Some(user));
+            harness.agent_write("created", "new\n", 1);
+            let deleted = harness.working_dir.join("deleted");
+            std::fs::remove_file(&deleted).unwrap();
+            harness.handle.record_agent_write(
+                deleted.clone(),
+                String::new(),
+                1,
+                Some("restore me\n".into()),
+            );
+            let all = harness.handle.review(None).await.unwrap();
+            assert_eq!(all.len(), 4, "{all:?}");
+            let targets: Vec<_> = all
+                .iter()
+                .filter(|h| match scope {
+                    "hunk" => h.path == Path::new("edit") && h.line_info.old_start == 1,
+                    "file" => h.path == Path::new("edit"),
+                    _ => true,
+                })
+                .cloned()
+                .collect();
+            let remaining = harness
+                .handle
+                .review(Some((targets.clone(), action)))
+                .await
+                .unwrap();
+            assert_eq!(remaining.len(), all.len() - targets.len());
+            let reject = action == HunkAction::Reject;
+            let expected = if !reject {
+                after
+            } else if scope == "hunk" {
+                "a\ncontext\nB\ncontext\nuser-only\n"
+            } else {
+                user
+            };
+            assert_eq!(
+                std::fs::read_to_string(harness.working_dir.join("edit")).unwrap(),
+                expected
+            );
+            assert_eq!(deleted.exists(), reject && scope == "all");
+            if deleted.exists() {
+                assert_eq!(std::fs::read_to_string(&deleted).unwrap(), "restore me\n");
+            }
+            assert_eq!(
+                harness.working_dir.join("created").exists(),
+                !reject || scope != "all"
+            );
+            assert!(
+                harness
+                    .handle
+                    .get_all_hunks()
+                    .await
+                    .iter()
+                    .any(|h| h.new_text.contains("user-only"))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn copilot_reject_detects_unreported_disk_edits_and_changed_hunk_versions() {
+    let harness = TestHarness::new();
+    harness.write_baseline("file", "old\n");
+    harness.agent_write_with_previous("file", "agent\n", 1, Some("old\n"));
+    let first = harness.handle.review(None).await.unwrap();
+    harness.agent_write_with_previous("file", "newer agent\n", 2, Some("agent\n"));
+    let second = harness.handle.review(None).await.unwrap();
+    assert_eq!(first[0].id, second[0].id);
+    assert!(
+        harness
+            .handle
+            .review(Some((first, HunkAction::Reject)))
+            .await
+            .is_err()
+    );
+    let path = harness.working_dir.join("file");
+    std::fs::write(&path, "human\n").unwrap();
+    assert!(
+        harness
+            .handle
+            .review(Some((second, HunkAction::Reject)))
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "human\n");
+    assert!(harness.handle.review(None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn copilot_recognizes_a_second_agent_write_after_duplicate_watcher_events() {
+    let harness = TestHarness::with_mode(TrackingMode::AllDirty);
+    harness.write_baseline("file", "old\ncontext\noriginal\n");
+    let manual = "old\ncontext\nmanual\n";
+    let first = "agent\ncontext\nmanual\n";
+    let second = "newer agent\ncontext\nmanual\n";
+    harness.external_write("file", manual);
+    harness.agent_write_with_previous("file", first, 1, Some(manual));
+    assert_eq!(harness.handle.review(None).await.unwrap().len(), 1);
+    for _ in 0..2 {
+        harness.external_write("file", second);
+        assert!(harness.handle.review(None).await.unwrap().is_empty());
+    }
+    harness.agent_write_with_previous("file", second, 2, Some(first));
+    let pending = harness.handle.review(None).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    harness
+        .handle
+        .review(Some((pending, HunkAction::Reject)))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(harness.abs_path("file")).unwrap(),
+        manual
+    );
+}
+
+#[tokio::test]
+async fn copilot_revokes_a_stale_rejection_after_an_unobserved_manual_edit() {
+    let harness = TestHarness::new();
+    let path = harness.abs_path("file");
+    let baseline = "old\ncontext\nother\n";
+    let agent = "agent\ncontext\nindependent agent edit\n";
+    let manual = "manual\ncontext\nindependent agent edit\n";
+    harness.write_baseline("file", baseline);
+    harness.agent_write_with_previous("file", agent, 1, Some(baseline));
+    let original = harness.handle.review(None).await.unwrap();
+    assert_eq!(original.len(), 2);
+
+    std::fs::write(&path, manual).unwrap();
+    harness.agent_write_with_previous("file", agent, 2, Some(manual));
+    let pending = harness.handle.review(None).await.unwrap();
+    assert_eq!(pending, original[1..]);
+    let stale = harness
+        .handle
+        .review(Some((original, HunkAction::Reject)))
+        .await;
+    assert!(matches!(stale, Err(crate::HunkActionError::StaleReview)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), agent);
+    harness
+        .handle
+        .review(Some((pending, HunkAction::Reject)))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "agent\ncontext\nother\n"
+    );
+}
+
+#[tokio::test]
+async fn copilot_requires_both_images_to_claim_a_watched_edit() {
+    for (previous, after) in [("manual", "observed"), ("agent", "different")] {
+        let harness = TestHarness::new();
+        harness.write_baseline("file", "baseline");
+        harness.agent_write_with_previous("file", "agent", 1, Some("baseline"));
+        assert_eq!(harness.handle.review(None).await.unwrap().len(), 1);
+        harness.external_write("file", "observed");
+        assert!(harness.handle.review(None).await.unwrap().is_empty());
+        harness.agent_write_with_previous("file", after, 2, Some(previous));
+        assert!(harness.handle.review(None).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn copilot_excludes_creation_of_an_existing_empty_file_from_bulk_rejection() {
+    let harness = TestHarness::with_mode(TrackingMode::AllDirty);
+    let path = harness.abs_path("user-file");
+    std::fs::write(&path, "").unwrap();
+    harness.handle.refresh_git_dirty_cache();
+    harness.handle.handle_file_change(path.clone());
+    let snapshot = harness.handle.snapshot_state().await.unwrap();
+    assert_eq!(
+        snapshot.file_states[&path].current_content.as_str(),
+        Some("")
+    );
+    harness.agent_write_with_previous("user-file", "agent text\n", 1, Some(""));
+    // The before-image can also reveal an unreported manual truncation.
+    harness.agent_write("truncated", "first\n", 1);
+    assert_eq!(harness.handle.review(None).await.unwrap().len(), 1);
+    std::fs::write(harness.abs_path("truncated"), "").unwrap();
+    harness.agent_write_with_previous("truncated", "first\n", 2, Some(""));
+    harness.agent_write("agent-file", "entirely agent-owned\n", 1);
+    let pending = harness.handle.review(None).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].path, Path::new("agent-file"));
+    harness
+        .handle
+        .review(Some((pending, HunkAction::Reject)))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "agent text\n");
+    assert!(harness.abs_path("truncated").is_file());
+}
+
+#[tokio::test]
+async fn copilot_reject_preserves_crlf_and_missing_final_newline() {
+    let harness = TestHarness::new();
+    let original = "a\r\ntail";
+    let path = harness.working_dir.join("text");
+    harness.agent_write_with_previous("text", "A\r\nTAIL\r\n", 1, Some(original));
+    let hunks = harness.handle.review(None).await.unwrap();
+    assert_eq!(hunks.len(), 1);
+    harness
+        .handle
+        .review(Some((hunks, HunkAction::Reject)))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+}
+
+#[tokio::test]
+async fn copilot_restores_reviewable_hunks_from_a_session_snapshot() {
+    let harness = TestHarness::new();
+    harness.agent_write("created", "new", 1);
+    let pending = harness.handle.review(None).await.unwrap();
+    let snapshot = harness.handle.snapshot_state().await.unwrap();
+    harness
+        .handle
+        .review(Some((pending.clone(), HunkAction::Accept)))
+        .await
+        .unwrap();
+    harness.handle.restore_state(snapshot);
+    assert_eq!(harness.handle.review(None).await.unwrap(), pending);
+}
+
+#[tokio::test]
+async fn copilot_reject_restores_a_deleted_file_in_a_removed_directory() {
+    let harness = TestHarness::new();
+    harness.write_baseline("nested/file", "saved\n");
+    let path = harness.abs_path("nested/file");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(harness.abs_path("nested")).unwrap();
+    harness
+        .handle
+        .record_agent_write(path.clone(), String::new(), 1, Some("saved\n".into()));
+    let pending = harness.handle.review(None).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    harness
+        .handle
+        .review(Some((pending, HunkAction::Reject)))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "saved\n");
+}

@@ -63,6 +63,7 @@ pub struct SourceLine {
     prefix_cursor: Line<'static>,
     /// Blank prefix for continuation lines in multi-line items.
     prefix_blank: Line<'static>,
+    browser_source: bool,
     /// Plain text for search matching.
     plain_text: String,
     /// Rendered markdown lines (empty in normal mode).
@@ -90,6 +91,7 @@ impl SourceLine {
             prefix_in_selection,
             prefix_cursor,
             prefix_blank,
+            browser_source: false,
             plain_text,
             rendered_lines: Vec::new(),
             rendered_bgs: Vec::new(),
@@ -115,11 +117,51 @@ impl SourceLine {
             prefix_in_selection,
             prefix_cursor,
             prefix_blank,
+            browser_source: false,
             plain_text,
             rendered_lines,
             rendered_bgs,
             commented: false,
         }
+    }
+
+    /// Use a distinct row ID for removed lines, which share source positions with additions.
+    pub(crate) fn browser_row(&mut self, index: usize, marker: Option<char>) {
+        self.item_id = index as u64 + 1;
+        self.browser_source = true;
+        if let Some(marker) = marker {
+            let theme = Theme::current();
+            let style = match marker {
+                '+' => Style::default()
+                    .fg(theme.diff_insert_fg)
+                    .bg(theme.diff_insert_bg),
+                '−' => Style::default()
+                    .fg(theme.diff_delete_fg)
+                    .bg(theme.diff_delete_bg),
+                _ => Style::default(),
+            };
+            for prefix in [
+                &mut self.prefix,
+                &mut self.prefix_in_selection,
+                &mut self.prefix_cursor,
+            ] {
+                prefix.spans.push(Span::styled(format!("{marker} "), style));
+            }
+            if marker != ' ' {
+                self.content.style = style;
+                for span in &mut self.content.spans {
+                    span.style = span.style.patch(style);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn removed(number: usize, text: &str, digits: usize) -> Self {
+        let text: String = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        Self::new(number, Line::from(text.clone()), text, digits)
     }
 
     fn is_markdown(&self) -> bool {
@@ -199,6 +241,12 @@ impl ListItem for SourceLine {
     }
 
     fn desired_height(&self, width: u16) -> u16 {
+        if self.browser_source && width > 0 {
+            let columns = (width as usize).saturating_sub(self.prefix.width()).max(1);
+            if self.content.width() > columns {
+                return word_wrap_line(&self.content, columns).len().max(1) as u16;
+            }
+        }
         if !self.is_markdown() || width == 0 {
             return 1;
         }

@@ -80,6 +80,10 @@ impl HunkTrackerActor {
             return Err(HunkActionError::HunkNotFound(hunk_id.clone()));
         };
 
+        self.file_states
+            .get_mut(&path)
+            .expect("file owns hunk")
+            .watched_review = None;
         // Update session stats before removing the hunk
         let accepted = matches!(action, HunkAction::Accept);
         self.update_session_stats(&hunk.line_info, accepted);
@@ -109,9 +113,10 @@ impl HunkTrackerActor {
             };
 
             // Handle file creation case (no baseline)
-            if matches!(state.baseline, FileContentState::Missing) {
-                // File was created - accepting makes current the baseline for this hunk's lines
-                // For a newly created file, accept just sets baseline = current
+            if matches!(state.baseline, FileContentState::Missing)
+                || matches!(state.current_content, FileContentState::Missing)
+            {
+                // A creation or deletion has one whole-file hunk.
                 state.baseline = state.current_content.clone();
                 state.baseline_accepted = true;
                 state.hunks.retain(|h| h.id != hunk.id);
@@ -216,12 +221,7 @@ impl HunkTrackerActor {
         // Perform file I/O based on the action
         match &action {
             RejectAction::RestoreDeleted { baseline } => {
-                tokio::fs::write(path, baseline).await.map_err(|e| {
-                    HunkActionError::WriteError {
-                        path: path.to_path_buf(),
-                        source: e,
-                    }
-                })?;
+                restore_deleted_file(path, baseline).await?;
             }
             RejectAction::DeleteCreated => {
                 tokio::fs::remove_file(path)
@@ -369,7 +369,7 @@ impl HunkTrackerActor {
 
     /// Internal batched action processor.
     /// Processes all hunks for each file atomically, then recomputes once per file.
-    async fn apply_action_batch(
+    pub(super) async fn apply_action_batch(
         &mut self,
         files_with_hunks: &[(PathBuf, Vec<Arc<Hunk>>)],
         action: HunkAction,
@@ -377,7 +377,19 @@ impl HunkTrackerActor {
         let mut affected_hunk_ids = Vec::new();
 
         for (path, hunks) in files_with_hunks {
-            // Process all hunks for this file in one go
+            if let Some(state) = self.file_states.get_mut(path) {
+                state.watched_review = None;
+            }
+            // Apply all patches for this file at once
+            match action {
+                HunkAction::Accept => {
+                    self.accept_hunks_batch(path, hunks).await?;
+                }
+                HunkAction::Reject => {
+                    self.reject_hunks_batch(path, hunks).await?;
+                }
+            }
+            // Count only decisions that took effect on disk or in the baseline.
             for hunk in hunks {
                 // Update session stats
                 let accepted = matches!(action, HunkAction::Accept);
@@ -387,16 +399,6 @@ impl HunkTrackerActor {
                 self.remove_from_turn_index(&hunk.id, &hunk.source);
 
                 affected_hunk_ids.push(hunk.id.clone());
-            }
-
-            // Apply all patches for this file at once
-            match action {
-                HunkAction::Accept => {
-                    self.accept_hunks_batch(path, hunks).await?;
-                }
-                HunkAction::Reject => {
-                    self.reject_hunks_batch(path, hunks).await?;
-                }
             }
         }
 
@@ -419,9 +421,10 @@ impl HunkTrackerActor {
                 return Ok(());
             };
 
-            // Special case: file creation (no baseline)
-            if matches!(state.baseline, FileContentState::Missing) {
-                // Accepting all hunks for a new file just sets baseline = current
+            // Accept the existence of the file as well as its text.
+            if matches!(state.baseline, FileContentState::Missing)
+                || matches!(state.current_content, FileContentState::Missing)
+            {
                 state.baseline = state.current_content.clone();
                 state.baseline_accepted = true;
                 let hunk_ids: Vec<HunkId> = hunks.iter().map(|h| h.id.clone()).collect();
@@ -515,12 +518,7 @@ impl HunkTrackerActor {
         {
             // File was deleted - restore it
             if let FileContentState::Full(baseline) = &state.baseline {
-                tokio::fs::write(path, baseline).await.map_err(|e| {
-                    HunkActionError::WriteError {
-                        path: path.to_path_buf(),
-                        source: e,
-                    }
-                })?;
+                restore_deleted_file(path, baseline).await?;
             }
 
             let Some(state) = self.file_states.get_mut(path) else {
@@ -632,4 +630,22 @@ impl HunkTrackerActor {
 
         Ok(())
     }
+}
+
+/// Restore a removed file and any missing parent directories. Exclusive creation
+/// protects a file recreated by another editor after the review check.
+async fn restore_deleted_file(path: &Path, baseline: &str) -> Result<(), HunkActionError> {
+    use tokio::io::AsyncWriteExt;
+    let restore = async {
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let mut file = tokio::fs::File::create_new(path).await?;
+        file.write_all(baseline.as_bytes()).await?;
+        file.flush().await
+    };
+    restore.await.map_err(|source| HunkActionError::WriteError {
+        path: path.into(),
+        source,
+    })
 }
