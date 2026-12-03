@@ -208,6 +208,8 @@ impl FileBrowserState {
     /// Input: The session's current list of agent edits.
     /// Output: New tree entries and a preview request if its diff changed.
     pub(super) fn set_review_hunks(&mut self, hunks: Vec<ReviewHunk>) {
+        // Hit rectangles refer to hunk indices from the last rendered list.
+        self.hits.hunk_controls.clear();
         let selected = self
             .review
             .selected
@@ -311,6 +313,10 @@ impl FileBrowserState {
     }
 
     pub(super) fn cycle_scope(&mut self) {
+        // Replace the toolbar's labelled bulk targets on the next frame.
+        self.hits
+            .controls
+            .retain(|(_, key)| !matches!(key, 'K' | 'X'));
         self.review.scope = match self.review.scope {
             Scope::Hunk => Scope::File,
             Scope::File => Scope::All,
@@ -321,11 +327,15 @@ impl FileBrowserState {
     /// Purpose: Capture the exact hunks covered by one decision.
     /// Input: The action, selected scope, and visible version of each hunk.
     /// Output: A queued decision or a bulk rejection prompt.
-    pub(super) fn decide(&mut self, action: ReviewAction) {
-        if self.review.resolving || self.review.decision.is_some() || self.editor.is_some() {
+    pub(super) fn decide(&mut self, action: ReviewAction, scope: Scope) {
+        if self.review.resolving
+            || self.review.decision.is_some()
+            || self.editor.is_some()
+            || self.editor_choice.is_some()
+        {
             return;
         }
-        if self.preview_pending && self.review.scope != Scope::All {
+        if self.preview_pending && scope != Scope::All {
             self.review.message = Some("Wait for the file preview".into());
             return;
         }
@@ -338,7 +348,7 @@ impl FileBrowserState {
             .hunks
             .iter()
             .enumerate()
-            .filter(|(i, h)| match self.review.scope {
+            .filter(|(i, h)| match scope {
                 Scope::All => true,
                 Scope::File => Some(h.path.as_path()) == file,
                 Scope::Hunk => Some(*i) == self.review.selected && Some(h.path.as_path()) == file,
@@ -352,7 +362,7 @@ impl FileBrowserState {
         let decision = ReviewDecision { hunks, action };
         self.review.message = None;
         self.notice = None;
-        if action == ReviewAction::Reject && self.review.scope != Scope::Hunk {
+        if action == ReviewAction::Reject && scope != Scope::Hunk {
             self.review.confirm = Some(decision);
         } else {
             self.review.decision = Some(decision);

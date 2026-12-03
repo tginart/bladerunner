@@ -87,6 +87,8 @@ struct HitAreas {
     close: Rect,
     editor_choices: [Rect; 3],
     controls: Vec<(Rect, char)>,
+    hunk_margin: Rect,
+    hunk_controls: Vec<(Rect, usize, ReviewAction)>,
     horizontal: Rect,
 }
 
@@ -490,6 +492,17 @@ impl FileBrowserState {
             if self.review.confirm.is_some() {
                 return BrowserAction::Changed;
             }
+            if let Some(&(_, index, action)) = self
+                .hits
+                .hunk_controls
+                .iter()
+                .find(|(rect, _, _)| rect.contains(point))
+            {
+                self.focus = Focus::Preview;
+                self.review.selected = Some(index);
+                self.decide(action, review::Scope::Hunk);
+                return BrowserAction::Changed;
+            }
             if self.hits.close.contains(point) {
                 return BrowserAction::Close;
             }
@@ -595,11 +608,14 @@ impl FileBrowserState {
             'M' if self.editor.is_none() => self.toggle_markdown(),
             '[' | ']' if self.copilot() => self.navigate_review(key == ']'),
             'S' if self.copilot() => self.cycle_scope(),
-            'K' | 'X' if self.copilot() && !self.markdown => self.decide(if key == 'K' {
-                ReviewAction::Keep
-            } else {
-                ReviewAction::Reject
-            }),
+            'K' | 'X' if self.copilot() && !self.markdown => {
+                let action = if key == 'K' {
+                    ReviewAction::Keep
+                } else {
+                    ReviewAction::Reject
+                };
+                self.decide(action, self.review.scope);
+            }
             'y' | 'n' if self.review.confirm.is_some() => self.confirm_review(key == 'y'),
             _ => return false,
         }
@@ -703,7 +719,9 @@ impl FileBrowserState {
                 .tree_scroll
                 .saturating_add_signed(lines as isize)
                 .min(max_scroll);
-        } else if self.hits.preview.contains((column, row).into()) {
+        } else if self.hits.preview.contains((column, row).into())
+            || self.hits.hunk_margin.contains((column, row).into())
+        {
             if let Some(editor) = &mut self.editor {
                 let kind = if lines > 0 {
                     MouseEventKind::ScrollDown
@@ -994,6 +1012,7 @@ impl FileBrowserState {
             self.horizontal = 0;
         }
         self.source = None;
+        self.hits.hunk_controls.clear();
         self.row_hunks.clear();
         self.preview_generation = self.preview_generation.wrapping_add(1);
         self.preview_path = Some(path.to_path_buf());

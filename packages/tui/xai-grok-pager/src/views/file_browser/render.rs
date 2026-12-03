@@ -14,7 +14,7 @@ use crate::theme::Theme;
 use crate::views::file_search::line_viewer::LineViewerState;
 use crate::views::list_pane::ListPane;
 
-use super::{FileBrowserState, Focus, HitAreas, LayoutPicker};
+use super::{FileBrowserState, Focus, HitAreas, LayoutPicker, ReviewAction, review::Scope};
 
 pub(super) const SPLIT_MIN_WIDTH: u16 = 64;
 
@@ -127,9 +127,21 @@ pub(super) fn render(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rec
     } else {
         None
     };
+    let hovered_action = browser.pointer.and_then(|point| {
+        browser
+            .hits
+            .hunk_controls
+            .iter()
+            .find(|(rect, _, _)| rect.contains(point.into()))
+            .map(|(_, _, action)| match action {
+                ReviewAction::Keep => "Keep this change",
+                ReviewAction::Reject => "Reject this change",
+            })
+    });
     let notice = browser
         .notice
         .as_deref()
+        .or(hovered_action)
         .or(review_status.as_deref())
         .unwrap_or(default_hint);
     buf.set_stringn(
@@ -316,6 +328,23 @@ fn render_preview(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, 
         );
         inner.height -= 1;
     }
+    // Reserve space beside the diff so the buttons never cover source text.
+    let labels = if inner.width >= 56 {
+        ["[Keep]", "[Reject]"]
+    } else if inner.width >= 16 {
+        ["[✓]", "[×]"]
+    } else {
+        ["✓", "×"]
+    };
+    if !browser.markdown
+        && browser.preview.is_some()
+        && browser.review.selected.is_some()
+        && inner.width >= 8
+    {
+        let width = (labels[0].width() + 1 + labels[1].width()) as u16;
+        inner.width -= width + 1;
+        browser.hits.hunk_margin = Rect::new(inner.right() + 1, inner.y, width, inner.height);
+    }
     browser.hits.preview = inner;
     if browser.preview.is_some()
         && !browser.markdown
@@ -359,6 +388,7 @@ fn render_preview(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, 
             .focused(focused)
             .style(LineViewerState::list_pane_style());
         StatefulWidget::render(pane, inner, buf, &mut preview.list_state);
+        render_hunk_controls(browser, buf, labels, theme);
     } else if inner.height > 0 {
         let label = if browser.preview_pending {
             "Loading preview…"
@@ -374,6 +404,54 @@ fn render_preview(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, 
             inner.width as usize,
             Style::default().fg(theme.gray),
         );
+    }
+}
+
+/*
+Purpose: Place one pair of controls beside the first visible row of each hunk.
+Input: The current list layout after wrap, scroll, and scrollbar placement.
+Output: Buttons and mouse targets for the exact hunks visible in the preview.
+*/
+fn render_hunk_controls(
+    browser: &mut FileBrowserState,
+    buf: &mut Buffer,
+    labels: [&str; 2],
+    theme: &Theme,
+) {
+    let margin = browser.hits.hunk_margin;
+    if margin.is_empty() || browser.review.confirm.is_some() || browser.review.resolving {
+        return;
+    }
+    let Some(view) = &browser.preview else { return };
+    let list = &view.list_state;
+    let mut previous = None;
+    for vi in list.visible_range() {
+        let owner = browser
+            .row_hunks
+            .get(list.to_physical(vi))
+            .copied()
+            .flatten();
+        if owner == previous {
+            continue;
+        }
+        previous = owner;
+        let Some(hunk) = owner else { continue };
+        let offset = list
+            .layout()
+            .virtual_y(vi)
+            .saturating_sub(list.scroll_offset());
+        let y = margin.y + offset as u16;
+        let mut x = margin.x;
+        for (label, action, color) in [
+            (labels[0], ReviewAction::Keep, theme.diff_insert_fg),
+            (labels[1], ReviewAction::Reject, theme.diff_delete_fg),
+        ] {
+            let rect = Rect::new(x, y, label.width() as u16, 1);
+            let style = button_style(rect, browser.pointer, theme).fg(color);
+            buf.set_string(x, y, label, style);
+            browser.hits.hunk_controls.push((rect, hunk, action));
+            x = rect.right().saturating_add(1);
+        }
     }
 }
 
@@ -504,13 +582,13 @@ fn render_review_bar(
     } else if browser.markdown {
         vec![("[‹]", '['), ("[›]", ']')]
     } else {
-        vec![
-            ("[‹]", '['),
-            ("[›]", ']'),
-            (scope.as_str(), 'S'),
-            ("[Keep]", 'K'),
-            ("[Reject]", 'X'),
-        ]
+        let mut buttons = vec![("[‹]", '['), ("[›]", ']'), (scope.as_str(), 'S')];
+        match browser.review.scope {
+            Scope::File => buttons.extend([("[Keep file]", 'K'), ("[Reject file]", 'X')]),
+            Scope::All => buttons.extend([("[Keep all]", 'K'), ("[Reject all]", 'X')]),
+            Scope::Hunk => {}
+        }
+        buttons
     };
     for (label, key) in buttons {
         let width = label.width() as u16;
