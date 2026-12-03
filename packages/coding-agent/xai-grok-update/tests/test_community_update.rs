@@ -462,6 +462,11 @@ async fn concurrent_updaters_download_and_activate_archive_once() {
     }
 
     let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests.len(),
+        3,
+        "ten updates must share metadata, checksums, and archive"
+    );
     let archive_path = format!("/assets/{asset}");
     assert_eq!(
         requests
@@ -482,6 +487,185 @@ async fn concurrent_updaters_download_and_activate_archive_once() {
             .join("bundled/skills/demo/SKILL.md")
             .is_file()
     );
+}
+
+/// Purpose: Exercise the standalone installer with a synthetic GitHub login.
+/// Input: A fake gh and curl on PATH. Output: The captured request has the chosen credential.
+#[test]
+fn installer_uses_the_active_github_login_without_persisting_the_token() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tools = tempfile::tempdir().unwrap();
+    let gh = tools.path().join("gh");
+    let curl = tools.path().join("curl");
+    std::fs::write(&gh, "#!/bin/sh\n[ \"$*\" = 'auth token --hostname github.com' ] || exit 1\nprintf saved-login\n").unwrap();
+    std::fs::write(
+        &curl,
+        r#"#!/bin/sh
+set -eu
+has_header=0
+for arg in "$@"; do
+    [ "$arg" != '@-' ] || has_header=1
+    case "$arg" in *saved-login*|*explicit-token*) exit 2 ;; esac
+done
+if [ "$has_header" = 1 ]; then cat > "$HOME/header"; else : > "$HOME/header"; fi
+while [ "$#" -gt 0 ]; do
+    case "$1" in --dump-header) printf 'HTTP/2 403\n' > "$2"; shift ;; esac
+    shift
+done
+printf 403
+"#,
+    )
+    .unwrap();
+    for path in [&gh, &curl] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let inherited = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(tools.path().to_owned()).chain(std::env::split_paths(&inherited)),
+    )
+    .unwrap();
+    for (base, primary, secondary, expected) in [
+        (None, None, None, "saved-login"),
+        (None, None, Some("explicit-token"), "explicit-token"),
+        (
+            None,
+            Some("explicit-token"),
+            Some("unused"),
+            "explicit-token",
+        ),
+        (Some("http://127.0.0.1:1"), Some("private-token"), None, ""),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg(root_installer_path())
+            .env("HOME", home.path())
+            .env("PATH", &path)
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .env_remove("BLADERUNNER_SHARE_DIR")
+            .env_remove("BLADERUNNER_UPDATE_BASE_URL");
+        if let Some(value) = primary {
+            command.env("GITHUB_TOKEN", value);
+        }
+        if let Some(value) = secondary {
+            command.env("GH_TOKEN", value);
+        }
+        if let Some(value) = base {
+            command.env("BLADERUNNER_UPDATE_BASE_URL", value);
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("HTTP 403"), "{stderr}");
+        let header = std::fs::read_to_string(home.path().join("header")).unwrap();
+        if expected.is_empty() {
+            assert!(header.is_empty());
+        } else {
+            assert_eq!(header.trim(), format!("Authorization: Bearer {expected}"));
+            for entry in
+                std::fs::read_dir(home.path().join(".bladerunner/release-requests")).unwrap()
+            {
+                let data = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+                assert!(!data.contains(expected));
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn installer_and_cli_share_a_cold_lookup_and_repeated_downloads() {
+    let env = EnvGuard::install();
+    let user = tempfile::tempdir().unwrap();
+    let archive = full_release_archive(b"#!/bin/sh\nexit 0\n");
+    let digest = sha256(&archive);
+    let (server, _) = mount_release("0.2.113", archive, &digest).await;
+    env.use_server(&server);
+    let config = make_update_config("stable");
+    let check = tokio::spawn(async move { check_update_status(&config).await });
+    let installer = run_root_installer(&env.bladerunner_home, user.path(), &server);
+    let status = check.await.unwrap();
+    assert!(
+        installer.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installer.stderr)
+    );
+    assert!(status.error.is_none(), "{:?}", status.error);
+    let again = run_root_installer(&env.bladerunner_home, user.path(), &server);
+    assert!(
+        again.status.success(),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    assert_no_authorization_header(&server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn installer_and_cli_share_rate_limits_in_both_directions() {
+    for installer_first in [true, false] {
+        let env = EnvGuard::install();
+        let user = tempfile::tempdir().unwrap();
+        let server = MockServer::start().await;
+        env.use_server(&server);
+        Mock::given(method("GET"))
+            .and(path("/latest"))
+            .respond_with(ResponseTemplate::new(403).insert_header("retry-after", "90"))
+            .mount(&server)
+            .await;
+        let config = make_update_config("stable");
+        for installer in [installer_first, !installer_first] {
+            let error = if installer {
+                let out = run_root_installer(&env.bladerunner_home, user.path(), &server);
+                assert!(!out.status.success());
+                String::from_utf8(out.stderr).unwrap()
+            } else {
+                check_update_status(&config).await.error.unwrap()
+            };
+            assert!(error.contains("rate limit"), "{error}");
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn cache_misses_share_a_rolling_request_budget() {
+    let env = EnvGuard::install();
+    let user = tempfile::tempdir().unwrap();
+    let archive = full_release_archive(b"#!/bin/sh\nexit 0\n");
+    let digest = sha256(&archive);
+    let (server, _) = mount_release("0.2.113", archive, &digest).await;
+    env.use_server(&server);
+    let ledger = env.bladerunner_home.join("release-requests");
+    std::fs::create_dir(&ledger).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let window = ledger.join("anonymous.window");
+    std::fs::write(&window, format!("{now}\n").repeat(29)).unwrap();
+    let config = make_update_config("stable");
+    assert!(
+        check_update_status(&config)
+            .await
+            .error
+            .unwrap()
+            .contains("budget")
+    );
+    let out = run_root_installer(&env.bladerunner_home, user.path(), &server);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("budget"));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    std::fs::write(&window, format!("{}\n", now - 3600).repeat(30)).unwrap();
+    let out = run_root_installer(&env.bladerunner_home, user.path(), &server);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
 }
 
 #[tokio::test]

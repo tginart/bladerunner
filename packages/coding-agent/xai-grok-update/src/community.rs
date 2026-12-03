@@ -8,6 +8,8 @@
 //! the binary and `update-state.json`. Nothing here calls the x.ai/npm updater or
 //! writes another provider's install directory.
 
+mod requests;
+
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -23,9 +25,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
+use self::requests::{ReleaseRequests, Resource};
 use crate::auto_update::{
-    BackgroundUpdateCheck, CliUpdateTrigger, EnsureLatestOutcome, UpdateAvailable,
-    UpdateRunMode, UpdateStatus,
+    BackgroundUpdateCheck, CliUpdateTrigger, EnsureLatestOutcome, UpdateAvailable, UpdateRunMode,
+    UpdateStatus,
 };
 
 const RELEASE_REPO: &str = "tginart/bladerunner";
@@ -361,7 +364,7 @@ fn ensure_safe_layout() -> Result<()> {
         if dir.exists() {
             reject_symlink(&dir, label)?;
         } else {
-            std::fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
+            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         if !std::fs::metadata(&dir)?.is_dir() {
             bail!("Bladerunner {label} is not a directory: {}", dir.display());
@@ -606,26 +609,6 @@ fn http_client(source: &UpdateSource) -> Result<reqwest::Client> {
         .build()?)
 }
 
-/// Build a request for the pinned release repository.
-///
-/// GitHub requires authentication for private release metadata and assets.
-/// Reqwest removes the authorization header when GitHub redirects an asset to
-/// its storage host, so the token is not exposed beyond GitHub itself.
-fn release_request(
-    client: &reqwest::Client,
-    source: &UpdateSource,
-    url: &str,
-) -> reqwest::RequestBuilder {
-    let request = client.get(url);
-    if source.allow_insecure_local {
-        return request;
-    }
-    match std::env::var("GITHUB_TOKEN") {
-        Ok(token) if !token.trim().is_empty() => request.bearer_auth(token.trim()),
-        _ => request,
-    }
-}
-
 async fn response_bytes_limited(response: reqwest::Response, max: u64) -> Result<Vec<u8>> {
     if let Some(length) = response.content_length()
         && length > max
@@ -644,26 +627,6 @@ async fn response_bytes_limited(response: reqwest::Response, max: u64) -> Result
     Ok(out)
 }
 
-async fn checked_response(response: reqwest::Response, what: &str) -> Result<reqwest::Response> {
-    if response.status().is_success() {
-        return Ok(response);
-    }
-    let status = response.status();
-    let body = response_bytes_limited(response, 4096)
-        .await
-        .unwrap_or_default();
-    let detail = String::from_utf8_lossy(&body);
-    let is_rate_limited = matches!(status.as_u16(), 403 | 429)
-        && detail.to_ascii_lowercase().contains("rate limit");
-    let hint = if is_rate_limited {
-        " (set GITHUB_TOKEN, for example `export GITHUB_TOKEN=$(gh auth token)`, \
-         to raise the GitHub API limit)"
-    } else {
-        ""
-    };
-    bail!("{what} failed with HTTP {status}: {}{hint}", detail.trim());
-}
-
 fn validate_release_asset_url(source: &UpdateSource, url: &str) -> Result<()> {
     let parsed = reqwest::Url::parse(url).context("release contains an invalid asset URL")?;
     if source.allow_insecure_local {
@@ -679,7 +642,13 @@ fn validate_release_asset_url(source: &UpdateSource, url: &str) -> Result<()> {
     let expected_prefix = format!("/repos/{RELEASE_REPO}/releases/assets/");
     if parsed.scheme() != "https"
         || parsed.host_str() != Some("api.github.com")
-        || !parsed.path().starts_with(&expected_prefix)
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !parsed
+            .path()
+            .strip_prefix(&expected_prefix)
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
     {
         bail!("release asset URL is outside the pinned Bladerunner GitHub repository");
     }
@@ -729,21 +698,19 @@ fn parse_manifest_checksum(manifest: &str, asset_name: &str) -> Result<String> {
 
 async fn resolve_candidate(pinned_version: Option<&str>) -> Result<Candidate> {
     let source = update_source()?;
-    let client = http_client(&source)?;
+    let requests = ReleaseRequests::new(&source).await?;
     let endpoint = match pinned_version {
         Some(version) => format!("{}/tags/v{version}", source.api_base),
         None => format!("{}/latest", source.api_base),
     };
-    let request = release_request(&client, &source, &endpoint)
-        .header("Accept", "application/vnd.github+json");
-    let response = checked_response(
-        request.send().await?,
-        "Bladerunner release metadata request",
-    )
-    .await?;
-    let release_bytes = response_bytes_limited(response, MAX_MANIFEST_BYTES).await?;
+    let slot = if pinned_version.is_some() {
+        Resource::Tag
+    } else {
+        Resource::Latest
+    };
+    let metadata = requests.get(&endpoint, slot).await?;
     let release: ReleaseMetadata =
-        serde_json::from_slice(&release_bytes).context("invalid Bladerunner release metadata")?;
+        serde_json::from_reader(metadata).context("invalid Bladerunner release metadata")?;
     if release.draft {
         bail!("refusing to install draft release {}", release.tag_name);
     }
@@ -772,17 +739,12 @@ async fn resolve_candidate(pinned_version: Option<&str>) -> Result<Candidate> {
     validate_release_asset_url(&source, &archive_asset.url)?;
     validate_release_asset_url(&source, &sums_asset.url)?;
 
-    let sums_response = checked_response(
-        release_request(&client, &source, &sums_asset.url)
-            .header("Accept", "application/octet-stream")
-            .send()
-            .await?,
-        "Bladerunner SHA256SUMS download",
-    )
-    .await?;
-    let sums = response_bytes_limited(sums_response, MAX_MANIFEST_BYTES).await?;
-    let sums = std::str::from_utf8(&sums).context("SHA256SUMS is not UTF-8")?;
-    let sha256 = parse_manifest_checksum(sums, &asset_name)?;
+    let mut sums = String::new();
+    requests
+        .get(&sums_asset.url, Resource::Checksums)
+        .await?
+        .read_to_string(&mut sums)?;
+    let sha256 = parse_manifest_checksum(&sums, &asset_name)?;
 
     Ok(Candidate {
         version: version.to_string(),
@@ -967,47 +929,20 @@ async fn record_no_update(candidate: &Candidate) -> Result<()> {
 async fn download_archive(candidate: &Candidate, destination: &Path) -> Result<String> {
     let source = update_source()?;
     validate_release_asset_url(&source, &candidate.archive_url)?;
-    let client = http_client(&source)?;
-    let response = checked_response(
-        release_request(&client, &source, &candidate.archive_url)
-            .header("Accept", "application/octet-stream")
-            .send()
-            .await?,
-        "Bladerunner archive download",
-    )
-    .await?;
-    if let Some(length) = response.content_length()
-        && length > MAX_ARCHIVE_BYTES
-    {
-        bail!("Bladerunner archive is too large ({length} bytes)");
-    }
+    let requests = ReleaseRequests::new(&source).await?;
+    let cached = requests
+        .get(&candidate.archive_url, Resource::Archive(&candidate.sha256))
+        .await?;
+    let mut input = tokio::fs::File::from_std(cached);
     let mut file = tokio::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
         .open(destination)
-        .await
-        .with_context(|| format!("creating {}", destination.display()))?;
-    let mut size = 0u64;
-    let mut hasher = Sha256::new();
-    let mut stream = response.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        size = size.saturating_add(chunk.len() as u64);
-        if size > MAX_ARCHIVE_BYTES {
-            bail!("Bladerunner archive exceeded the {MAX_ARCHIVE_BYTES}-byte limit");
-        }
-        hasher.update(&chunk);
-        file.write_all(&chunk).await?;
-    }
+        .await?;
+    tokio::io::copy(&mut input, &mut file).await?;
     file.flush().await?;
     file.sync_all().await?;
-    drop(file);
-    let digest = hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    Ok(digest)
+    sha256_file(destination)
 }
 
 /// Windows reserved device names (case-insensitive stem before any extension).

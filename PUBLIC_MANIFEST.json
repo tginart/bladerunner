@@ -1210,8 +1210,8 @@
     },
     {
       "path": "docs/updates.md",
-      "bytes": 1923,
-      "sha256": "3f047bcc4afb5ba7e1b256f02dd4e84dc425d4f80594c6687beff6ec650cfd2a",
+      "bytes": 2582,
+      "sha256": "af6f9a5edc15343aaaef5971e730a07d255083b497332a05470232d032fef963",
       "mode": "0644"
     },
     {
@@ -1222,8 +1222,8 @@
     },
     {
       "path": "install.sh",
-      "bytes": 39010,
-      "sha256": "c2e8ce178d0dc5cfe9e9417e76442aee5a6ff436d7d68f097566e17b0101a827",
+      "bytes": 45167,
+      "sha256": "07c5ebb7dc89d877615a9afd2049a89954dad8f61e44b2b53baadd47d6402420",
       "mode": "0755"
     },
     {
@@ -7234,8 +7234,14 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-update/src/community.rs",
-      "bytes": 147895,
-      "sha256": "26124591c97a01b09c9b7f8ba9ebbe20c0679e7348c4bdeb41fae3ec413047ba",
+      "bytes": 145498,
+      "sha256": "f95e06171ea42c661874f4cfac2a617c2d56cf72a67c33155d2f8a99c8f82401",
+      "mode": "0644"
+    },
+    {
+      "path": "packages/coding-agent/xai-grok-update/src/community/requests.rs",
+      "bytes": 15304,
+      "sha256": "61e5020f525537315d2f5afaef56eefa6aa8145a2924c5ca3cda73528ad30e3c",
       "mode": "0644"
     },
     {
@@ -7282,8 +7288,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-update/tests/test_community_update.rs",
-      "bytes": 61782,
-      "sha256": "e4859ddb499d28c90a3618a71868c4c2ba273ecb1c879a66041a0a960b77d6b1",
+      "bytes": 68874,
+      "sha256": "9803795124ca27950436b081451f95e0c8baeba4dc1caa3f5123dfc0c2162ce5",
       "mode": "0644"
     },
     {
