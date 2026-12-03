@@ -27,6 +27,17 @@ directory remains. To switch back to the shell installer, remove the
 The installer and built-in updater download verified releases from
 [GitHub Releases](https://github.com/tginart/bladerunner/releases).
 
+On macOS and Linux, the installer and CLI use `GITHUB_TOKEN`, then `GH_TOKEN`,
+then your active `gh auth login` for github.com. They use anonymous requests
+when no credential is available. Custom update servers receive no GitHub token.
+
+Release checks share `~/.bladerunner/release-requests/` across terminals,
+including manual updates and reinstalls. Matching requests reuse a response
+for ten minutes. The ledger counts network attempts in a rolling hour, up to
+30 anonymous or 120 authenticated attempts per install root. When GitHub sends
+a rate limit, callers share its retry deadline. Another machine or user on the
+same network has a separate ledger.
+
 Re-run the installer to install the latest release:
 
 ```sh

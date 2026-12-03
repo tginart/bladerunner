@@ -103,52 +103,21 @@ case "$OS" in
 esac
 
 # ── Downloader ───────────────────────────────────────────────────────────────
-# Set GITHUB_TOKEN when reading this repository's private releases. The token is
-# sent only to the fixed GitHub API and this repository's GitHub download URLs.
-AUTH_HDR=""
-if [ -n "${GITHUB_TOKEN:-}" ]; then
-    AUTH_HDR="Authorization: Bearer $GITHUB_TOKEN"
-fi
-
-is_fixed_github_api_url() {
-    case "$1" in
-        "https://api.github.com/repos/${REPO}/releases/"*) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-is_fixed_github_asset_url() {
-    case "$1" in
-        "https://github.com/${REPO}/releases/download/"*) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
+GITHUB_API="https://api.github.com/repos/$REPO/releases"
+RELEASE_TOKEN=""
+ACCESS=anonymous
 if command -v curl >/dev/null 2>&1; then
-    fetch() {
-        if [ -n "$AUTH_HDR" ] && is_fixed_github_asset_url "$1"; then
-            curl -fsSL -H "$AUTH_HDR" -o "$2" "$1"
-        else
-            curl -fsSL -o "$2" "$1"
+    DOWNLOADER=curl
+    if [ "$API_BASE" = "$GITHUB_API" ]; then
+        RELEASE_TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+        if [ -z "$RELEASE_TOKEN" ] && command -v gh >/dev/null 2>&1; then
+            RELEASE_TOKEN="$(GH_PROMPT_DISABLED=1 gh auth token --hostname github.com </dev/null 2>/dev/null)" || RELEASE_TOKEN=""
         fi
-    }
-    fetch_stdout() {
-        if [ -n "$AUTH_HDR" ] && is_fixed_github_api_url "$1"; then
-            curl -fsSL -H "$AUTH_HDR" "$1"
-        else
-            curl -fsSL "$1"
-        fi
-    }
+        [ -z "$RELEASE_TOKEN" ] || ACCESS=authenticated
+    fi
 elif command -v wget >/dev/null 2>&1; then
-    [ -z "$AUTH_HDR" ] || err "curl is required to download private release assets safely"
-    fetch() { wget -q -O "$2" "$1"; }
-    fetch_stdout() {
-        if [ -n "$AUTH_HDR" ] && is_fixed_github_api_url "$1"; then
-            wget -q --header="$AUTH_HDR" -O - "$1"
-        else
-            wget -q -O - "$1"
-        fi
-    }
+    DOWNLOADER=wget
+    [ "$API_BASE" != "$GITHUB_API" ] || [ -z "${GITHUB_TOKEN:-${GH_TOKEN:-}}" ] || err "curl is required for authenticated release downloads"
 else
     err "either curl or wget is required"
 fi
@@ -213,16 +182,196 @@ commit error: ${commit_msg}${ROLLBACK_ERRORS}"
     err "$commit_msg"
 }
 
+ensure_directory() {
+    path="$1"
+    label="$2"
+    [ ! -L "$path" ] || err "refusing to use symlinked $label: $path"
+    if [ -e "$path" ]; then
+        [ -d "$path" ] || err "$label is not a directory: $path"
+    else
+        mkdir -p "$path" || err "could not create $label: $path"
+    fi
+}
+
+# The CLI uses the same receipts and OS lock. Each slot retains one response.
+LEDGER="$BLADERUNNER_HOME/release-requests"
+(umask 077; ensure_directory "$BLADERUNNER_HOME" "install root"
+ ensure_directory "$LEDGER" "release request ledger")
+[ ! -L "$LEDGER/ledger.lock" ] || err "symlinked release request lock"
+origin_key="$(printf '%s\n%s\n%s' "$ACCESS" "$API_BASE" "$RELEASE_TOKEN" | sha256_of /dev/stdin)"
+
+# Purpose: Read a matching receipt. A malformed or expired receipt is a miss.
+# Input: Receipt path and key. Output: A Unix deadline, or zero.
+receipt_deadline() {
+    [ ! -L "$1" ] || err "symlinked release request receipt"
+    if [ -f "$1" ]; then
+        awk -v key="$2" 'NR == 1 && NF == 2 && $1 ~ /^[0-9]+$/ && $2 == key { print $1; found=1 } END { if (!found) print 0 }' "$1"
+    else
+        echo 0
+    fi
+}
+
+write_receipt() {
+    printf '%s %s\n' "$2" "$3" > "$LEDGER/pending.receipt"
+    mv -f "$LEDGER/pending.receipt" "$1"
+}
+
+# Purpose: Use the release request lock held by the calling shell on descriptor 9.
+# Input: An open lock descriptor. Output: Exclusive access until this shell exits.
+lock_descriptor() {
+    if command -v flock >/dev/null 2>&1; then
+        flock -x 9
+    elif command -v perl >/dev/null 2>&1; then
+        perl -e 'open my $lock, ">&=9" or die $!; flock($lock, 2) or die $!'
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
+    else
+        err "release request coordination requires flock, Perl, or Python 3"
+    fi
+}
+
+# Purpose: Reserve one network request from the rolling one-hour budget.
+# Input: Access type and Unix time under the shared lock. Output: An updated window.
+reserve_request() {
+    window="$LEDGER/$ACCESS.window"
+    [ ! -L "$window" ] || err "symlinked release request window"
+    previous="$window"
+    [ -f "$previous" ] || previous=/dev/null
+    allowance=30
+    [ "$ACCESS" != authenticated ] || allowance=120
+    awk -v now="$1" -v max="$allowance" '
+        $0 !~ /^[0-9]+$/ { invalid=1; exit }
+        $1<=now && now-$1<3600 { count++; print }
+        END { if (invalid || count>=max) exit 1; print now }
+    ' "$previous" > "$LEDGER/pending.receipt" || err "Bladerunner update request budget exhausted or invalid: $window"
+    mv -f "$LEDGER/pending.receipt" "$window"
+}
+
+# Purpose: Transfer a release resource and capture its response headers.
+# Input: The request fields from release_fetch. Output: The final HTTP status.
+download_release_resource() {
+    if [ "$DOWNLOADER" = curl ]; then
+        set -- --silent --show-error --location --max-redirs 5 \
+            --connect-timeout 10 --max-time "$timeout_s" --dump-header "$headers" --output "$pending" \
+            --header "Accept: $accept" --max-filesize "$limit" --write-out '%{http_code}'
+        if [ "$API_BASE" = "$GITHUB_API" ]; then
+            case "$url" in "$GITHUB_API/"*) ;; *) err "release URL outside $REPO" ;; esac
+            set -- "$@" --proto '=https' --proto-redir '=https'
+        fi
+        if [ -n "$RELEASE_TOKEN" ]; then
+            status="$(printf 'Authorization: Bearer %s\n' "$RELEASE_TOKEN" |
+                curl "$@" --header @- -- "$url")" || err "could not fetch $slot"
+        else
+            status="$(curl "$@" -- "$url")" || err "could not fetch $slot"
+        fi
+    else
+        wget_rc=0
+        wget -S -t 1 -T "$timeout_s" --header="Accept: $accept" -O "$pending" -- "$url" 2>"$headers" || wget_rc=$?
+        status="$(awk '/HTTP\/[0-9.]+ [0-9][0-9][0-9]/ {code=$2} END {print code}' "$headers")"
+        case "$status" in 2??) [ "$wget_rc" -eq 0 ] || err "incomplete $slot download" ;; esac
+    fi
+    printf '%s' "$status"
+}
+
+# Purpose: Apply GitHub's primary or secondary limit before another caller can send.
+# Input: Status, headers, and error response from the download. Output: A cooldown receipt.
+check_release_response() {
+    # GitHub specifies Retry-After in seconds and X-RateLimit-Reset as Unix time.
+    until="$(awk -v now="$(date +%s)" -v status="$status" '
+        {gsub(/\r/, ""); name=tolower($1)}
+        name ~ /^http\// {retry=reset=empty=0}
+        name=="retry-after:" && $2 ~ /^[0-9]+$/ {retry=now+$2}
+        name=="x-ratelimit-reset:" && $2 ~ /^[0-9]+$/ {reset=$2}
+        name=="x-ratelimit-remaining:" && $2=="0" {empty=1}
+        END {
+            if (!empty) reset=0
+            if (status!=403 && status!=429) retry=0
+            deadline=retry>reset ? retry : reset
+            if (deadline>now) printf "%.0f",deadline
+            else if (empty || retry || status==429) print now+60
+            else print 0
+        }' "$headers")"
+    if [ "$status" = 403 ] && [ "$until" -eq 0 ] && head -c 4096 "$pending" | grep -qi 'rate limit'; then
+        until=$(($(date +%s) + 60))
+    fi
+    [ "$until" -eq 0 ] || write_receipt "$cooldown" "$until" "$origin_key"
+    case "$status" in
+        2??) ;;
+        *) [ "$until" -eq 0 ] || err "GitHub rate limited the $slot request (HTTP $status); retry after Unix time $until"
+           err "could not fetch $slot (HTTP ${status:-unknown})" ;;
+    esac
+}
+
+# Purpose: Fetch one release resource. Share completed responses and server cooldowns.
+# Input: A slot, URL, destination, and optional archive checksum. Output: The response file.
+release_fetch() (
+    umask 077
+    slot=$1 url=$2 dest=$3 expected=${4:-}
+    lock_descriptor || err "could not lock the release request ledger"
+    key="$(printf '%s\n%s\n%s' "$origin_key" "$url" "$expected" | sha256_of /dev/stdin)"
+    now="$(date +%s)"
+    body="$LEDGER/$slot.body"
+    receipt="$LEDGER/$slot.receipt"
+    attempt="$LEDGER/$slot.attempt"
+    cooldown="$LEDGER/$ACCESS.cooldown"
+    for file in "$body" "$LEDGER/pending.receipt"; do
+        [ ! -L "$file" ] || err "symlinked release request file: $file"
+    done
+    timeout_s=30
+    case "$slot" in
+        latest|tag) accept=application/vnd.github+json; limit=1048576 ;;
+        sums) accept=application/octet-stream; limit=1048576 ;;
+        archive) accept=application/octet-stream; limit=1073741824; timeout_s=1200 ;;
+    esac
+    if [ "$API_BASE" = "$GITHUB_API" ]; then
+        case "$slot" in
+            archive|sums)
+                asset_id=${url#"$GITHUB_API/assets/"}
+                case "$asset_id" in ''|*[!0-9]*) err "release asset URL outside $REPO" ;; esac
+                [ "$url" = "$GITHUB_API/assets/$asset_id" ] || err "invalid release asset URL" ;;
+        esac
+    fi
+    if [ "$(receipt_deadline "$receipt" "$key")" -gt "$now" ] && [ -f "$body" ] &&
+        [ "$(wc -c < "$body")" -le "$limit" ]; then
+        cp "$body" "$dest"
+        exit
+    fi
+    until="$(receipt_deadline "$cooldown" "$origin_key")"
+    [ "$until" -le "$now" ] || err "GitHub rate limit; retry in $((until - now))s"
+    until="$(receipt_deadline "$attempt" "$key")"
+    [ "$until" -le "$now" ] || err "recent $slot request has no cached result; retry in $((until - now))s"
+    reserve_request "$now"
+    write_receipt "$attempt" "$((now + 10))" "$key"
+
+    pending="$LEDGER/pending.body"
+    rm -f "$pending"
+    (set -C; : > "$pending") || err "could not create pending release response"
+    trap 'rm -f "$pending"' EXIT
+    headers="$TMP_DIR/headers"
+    status="$(download_release_resource)" || err "could not fetch $slot"
+    check_release_response
+    [ "$(wc -c < "$pending")" -le "$limit" ] || err "$slot is unexpectedly large"
+    if [ -n "$expected" ] && [ "$(sha256_of "$pending")" != "$expected" ]; then
+        err "SHA256 mismatch for $ASSET"
+    fi
+    rm -f "$receipt"
+    mv -f "$pending" "$body"
+    write_receipt "$receipt" "$(($(date +%s) + 600))" "$key"
+    rm -f "$attempt"
+    cp "$body" "$dest"
+) 9>>"$LEDGER/ledger.lock"
+
 # ── Resolve the release ──────────────────────────────────────────────────────
 if [ -n "$VERSION" ]; then
+    slot=tag
     RELEASE_URL="$API_BASE/tags/v$VERSION"
 else
+    slot=latest
     RELEASE_URL="$API_BASE/latest"
 fi
 printf 'Resolving release from %s\n' "$RELEASE_URL"
-RELEASE_JSON="$(fetch_stdout "$RELEASE_URL")" \
-    || err "could not fetch release metadata from $RELEASE_URL
-         (GitHub may be rate-limiting this IP; set GITHUB_TOKEN to authenticate)"
+release_fetch "$slot" "$RELEASE_URL" "$TMP_DIR/release.json"
+RELEASE_JSON="$(cat "$TMP_DIR/release.json")"
 
 TAG="$(printf '%s' "$RELEASE_JSON" \
     | sed 's/"tag_name"/\
@@ -291,37 +440,7 @@ fi
 
 # ── Download + verify ────────────────────────────────────────────────────────
 printf 'Downloading bladerunner v%s (%s)...\n' "$RESOLVED_VERSION" "$TRIPLE"
-fetch_asset() {
-    url="$1"
-    dest="$2"
-    if command -v curl >/dev/null 2>&1; then
-        case "$API_BASE" in
-            http://127.0.0.1:*|http://localhost:*)
-                curl -fL -H "Accept: application/octet-stream" -o "$dest" "$url"
-                return
-                ;;
-        esac
-        if [ -n "${GITHUB_TOKEN:-}" ]; then
-            curl -fL --proto '=https' --tlsv1.2 \
-                -H "Authorization: Bearer $GITHUB_TOKEN" \
-                -H "Accept: application/octet-stream" \
-                -o "$dest" "$url"
-        else
-            curl -fL --proto '=https' --tlsv1.2 \
-                -H "Accept: application/octet-stream" \
-                -o "$dest" "$url"
-        fi
-    else
-        fetch "$url" "$dest"
-    fi
-}
-fetch_asset "$ARCHIVE_URL" "$TMP_DIR/$ASSET" || err "download failed: $ARCHIVE_URL"
-fetch_asset "$SUMS_URL" "$TMP_DIR/SHA256SUMS" || err "download failed: $SUMS_URL"
-
-MANIFEST_SIZE="$(wc -c < "$TMP_DIR/SHA256SUMS" | tr -d '[:space:]')"
-ARCHIVE_SIZE="$(wc -c < "$TMP_DIR/$ASSET" | tr -d '[:space:]')"
-[ "$MANIFEST_SIZE" -le 1048576 ] || err "SHA256SUMS is unexpectedly large"
-[ "$ARCHIVE_SIZE" -le 1073741824 ] || err "$ASSET exceeds the 1 GiB safety limit"
+release_fetch sums "$SUMS_URL" "$TMP_DIR/SHA256SUMS"
 
 # Strict whole-manifest parse: every non-empty line must be
 #   <64 hex> <space or " *"><basename>
@@ -374,6 +493,7 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$TMP_DIR/SHA256SUMS"
 [ "$EXPECTED_COUNT" -eq 1 ] \
     || err "SHA256SUMS must contain exactly one entry for $ASSET"
+release_fetch archive "$ARCHIVE_URL" "$TMP_DIR/$ASSET" "$EXPECTED"
 ACTUAL="$(sha256_of "$TMP_DIR/$ASSET" | tr 'A-F' 'a-f')"
 if [ "$ACTUAL" != "$EXPECTED" ]; then
     err "SHA256 mismatch for $ASSET: expected $EXPECTED, got $ACTUAL"
@@ -648,18 +768,11 @@ if [ -s "$TMP_DIR/bundled.members" ]; then
     rm -rf "$EXTRACT_ROOT"
 fi
 
-ensure_directory() {
-    path="$1"
-    label="$2"
-    [ ! -L "$path" ] || err "refusing to use symlinked $label: $path"
-    if [ -e "$path" ]; then
-        [ -d "$path" ] || err "$label is not a directory: $path"
-    else
-        mkdir -p "$path" || err "could not create $label: $path"
-    fi
-}
-
 # ── Layout preflight (all shape/symlink/rw checks before any live rename) ───
+# The CLI holds update.lock during activation. A second installer must also wait.
+[ ! -L "$BLADERUNNER_HOME/update.lock" ] || err "symlinked update lock"
+exec 9>>"$BLADERUNNER_HOME/update.lock"
+lock_descriptor || err "could not lock the Bladerunner installation"
 DOWNLOADS_DIR="$BLADERUNNER_HOME/downloads"
 BIN_DIR="$BLADERUNNER_HOME/bin"
 ensure_directory "$BLADERUNNER_HOME" "Bladerunner install root"
@@ -716,7 +829,7 @@ STAGED="$(mktemp "$DOWNLOADS_DIR/.bladerunner-stage.XXXXXX")" \
     || err "could not create a staged binary under $DOWNLOADS_DIR"
 cp "$TMP_DIR/bladerunner" "$STAGED" || err "could not stage downloaded bladerunner"
 chmod 0755 "$STAGED"
-"$STAGED" --version >/dev/null 2>&1 \
+"$STAGED" --version 9>&- >/dev/null 2>&1 \
     || err "downloaded binary failed smoke test; existing install left untouched"
 # Versioned path must not be a symlink target we overwrite unsafely.
 if [ -L "$DEST" ]; then
