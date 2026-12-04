@@ -335,21 +335,6 @@ fn click_control(browser: &mut FileBrowserState, key: char) {
     browser.handle_mouse(MouseEventKind::Down(MouseButton::Left), rect.x, rect.y);
 }
 
-fn hunk_button(browser: &FileBrowserState, index: usize, action: ReviewAction) -> Rect {
-    browser
-        .hits
-        .hunk_controls
-        .iter()
-        .find(|(_, hunk, button)| *hunk == index && *button == action)
-        .expect("visible hunk button")
-        .0
-}
-
-fn click_hunk_button(browser: &mut FileBrowserState, index: usize, action: ReviewAction) {
-    let rect = hunk_button(browser, index, action);
-    browser.handle_mouse(MouseEventKind::Down(MouseButton::Left), rect.x, rect.y);
-}
-
 #[test]
 fn collapsing_the_tree_preserves_the_file_and_skips_hidden_focus_targets() {
     let root = tempfile::tempdir().unwrap();
@@ -432,12 +417,11 @@ fn copilot_keeps_the_open_file_and_reviews_inline_in_wide_and_narrow_panes() {
         wait_for_reads(&mut browser);
         let text = frame(&mut browser, width);
         assert_eq!(browser.preview_path.as_ref(), Some(&path));
-        let buttons = if width == 42 {
-            "[✓] [×]"
-        } else {
-            "[Keep] [Reject]"
-        };
-        for label in ["before", "− old", "+ new", "after", buttons] {
+        assert_eq!(browser.hits.preview.right(), width - 1);
+        for label in ["[Keep]", "[Reject]", "[✓]", "[×]"] {
+            assert!(!text.contains(label), "{label}: {text}");
+        }
+        for label in ["before", "− old", "+ new", "after"] {
             assert!(text.contains(label), "{label}: {text}");
         }
         click_control(&mut browser, 'S');
@@ -565,16 +549,15 @@ async fn files_reviews_through_the_session_channel_and_refreshes_after_a_stale_d
             browser.review.scope = review::Scope::All;
             let text = frame(&mut browser, 35);
             assert_eq!(browser.review.selected, Some(0));
-            assert_eq!(browser.hits.hunk_controls.len(), 4);
-            assert!(
-                text.lines()
-                    .any(|line| line.contains("− old") && line.contains("[✓] [×]"))
-            );
-            assert!(
-                text.lines()
-                    .any(|line| line.contains("− before") && line.contains("[✓] [×]"))
-            );
-            click_hunk_button(&mut browser, 1, ReviewAction::Keep);
+            let y = text
+                .lines()
+                .position(|line| line.contains("+ after"))
+                .unwrap() as u16;
+            let x = browser.hits.preview.right() - 1;
+            browser.handle_mouse(MouseEventKind::Moved, x, y);
+            frame(&mut browser, 35);
+            browser.handle_mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+            browser.handle_mouse(MouseEventKind::Up(MouseButton::Left), x, y);
             assert!(browser.review.scope == review::Scope::All);
         }
         browser.poll_review(Some(&sid), &tx, true);
@@ -635,7 +618,7 @@ fn shift_wheel_reaches_files_through_app_input_and_leaves_the_draft_alone() {
 }
 
 #[test]
-fn inline_buttons_follow_a_scrolled_hunk_and_expire_when_the_diff_refreshes() {
+fn hover_follows_a_scrolled_hunk_and_expires_when_the_diff_refreshes() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("work.md");
     let added = "added\n".repeat(35);
@@ -650,26 +633,31 @@ fn inline_buttons_follow_a_scrolled_hunk_and_expire_when_the_diff_refreshes() {
     ]);
     wait_for_reads(&mut browser);
     frame(&mut browser, 90);
-    assert_eq!(browser.hits.hunk_controls.len(), 2);
-    let first = hunk_button(&browser, 0, ReviewAction::Reject);
-    browser.handle_mouse(MouseEventKind::Moved, first.x, first.y);
-    assert!(frame(&mut browser, 90).contains("Reject this change"));
-    browser.handle_scroll(8, first.x, first.y);
+    let (x, y) = (browser.hits.preview.x + 7, browser.hits.preview.y);
+    browser.handle_mouse(MouseEventKind::Moved, x, y);
+    assert!(frame(&mut browser, 90).contains("Keep this change"));
+    browser.handle_scroll(8, x, y);
     frame(&mut browser, 90);
     assert!(browser.preview.as_ref().unwrap().list_state.scroll_offset() > 0);
     assert_eq!(
-        hunk_button(&browser, 0, ReviewAction::Reject).y,
-        browser.hits.preview.y
+        browser.hits.hover_action.unwrap().1,
+        HunkAction {
+            index: 0,
+            action: ReviewAction::Keep
+        }
     );
 
     click_control(&mut browser, 'M');
+    browser.handle_mouse(MouseEventKind::Moved, x, y);
     frame(&mut browser, 90);
-    assert!(browser.hits.hunk_controls.is_empty());
+    assert!(browser.hits.hover_action.is_none());
     click_control(&mut browser, 'M');
+    browser.handle_mouse(MouseEventKind::Moved, x, y);
     frame(&mut browser, 90);
-    let stale = hunk_button(&browser, 0, ReviewAction::Reject);
+    assert!(browser.hits.hover_action.is_some());
     browser.set_review_hunks(vec![next]);
-    browser.handle_mouse(MouseEventKind::Down(MouseButton::Left), stale.x, stale.y);
+    browser.handle_mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+    browser.handle_mouse(MouseEventKind::Up(MouseButton::Left), x, y);
     assert!(!browser.review_request_pending());
     wait_for_reads(&mut browser);
     frame(&mut browser, 90);
@@ -690,9 +678,12 @@ fn hover_tracks_the_pointer_and_only_a_click_on_the_same_change_decides() {
     let down = MouseEventKind::Down(MouseButton::Left);
     let up = MouseEventKind::Up(MouseButton::Left);
     for width in [110, 35] {
-        frame(&mut browser, width);
+        let screen = frame(&mut browser, width);
         let area = browser.hits.preview;
-        let red = hunk_button(&browser, 0, ReviewAction::Reject).y;
+        let red = screen
+            .lines()
+            .position(|line| line.contains("− old"))
+            .unwrap() as u16;
         let bounds = browser.hits.area;
         let mut cells = Buffer::empty(bounds);
         browser.render(&mut cells, bounds);
@@ -742,7 +733,12 @@ fn hover_tracks_the_pointer_and_only_a_click_on_the_same_change_decides() {
     }
     let area = browser.hits.preview;
     let x = area.x + 8;
-    let y = hunk_button(&browser, 0, ReviewAction::Reject).y;
+    browser.clear_pointer();
+    let screen = frame(&mut browser, 35);
+    let y = screen
+        .lines()
+        .position(|line| line.contains("− old"))
+        .unwrap() as u16;
     browser.handle_mouse(MouseEventKind::Moved, x, y);
     frame(&mut browser, 35);
     browser.handle_mouse(down, x, y);
@@ -861,8 +857,13 @@ async fn review_buttons_and_hover_clicks_target_one_creation_or_deletion() {
                 frame(&mut browser, 120);
                 click_control(&mut browser, 'y');
             } else {
-                let index = changes.iter().position(|change| change == &hunk).unwrap();
-                click_hunk_button(&mut browser, index, ReviewAction::Reject);
+                let shortcut = if hunk.new_text.is_empty() {
+                    expected = ReviewAction::Keep;
+                    'K'
+                } else {
+                    'X'
+                };
+                browser.handle_key(&key(KeyCode::Char(shortcut)));
             }
             browser.poll_review(Some(&sid), &tx, true);
             let Some(AcpAgentMessage::ExtMethod(args)) = rx.recv().await else {

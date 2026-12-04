@@ -62,7 +62,6 @@ impl FileBrowserState {
 
     pub(super) fn rebuild_preview(&mut self) {
         self.cancel_hover_click();
-        self.hits.hunk_controls.clear();
         let Some(path) = self.preview_path.as_deref() else {
             return;
         };

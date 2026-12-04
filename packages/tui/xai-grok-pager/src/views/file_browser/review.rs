@@ -214,7 +214,6 @@ impl FileBrowserState {
     pub(super) fn set_review_hunks(&mut self, hunks: Vec<ReviewHunk>) {
         // Hit rectangles refer to hunk indices from the last rendered list.
         self.cancel_hover_click();
-        self.hits.hunk_controls.clear();
         let selected = self
             .review
             .selected
