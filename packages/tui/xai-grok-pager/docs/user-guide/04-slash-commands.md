@@ -313,7 +313,7 @@ The shell also advertises individual `/hooks-list`, `/hooks-trust`, `/hooks-add`
 
 ### `/hooks mute` / `/hooks unmute`
 
-`/hooks mute` runs hooks silently. Hooks still run and can still block a tool call, but the transcript does not show their results: no `[hooks: N]` badges, no stop-hook summaries, and no hook messages. `/hooks unmute` shows them again for new hook runs. The setting is saved as `[ui] hooks_muted` in your config file, so it applies to every session. You can also toggle it in `/settings` → **Mute hooks**.
+Hooks run silently by default and can still block tool calls. Use `/hooks unmute` to show `[hooks: N]` badges, stop-hook summaries, and messages for new hook runs. Use `/hooks mute` to hide them again. Both commands save your choice as `[ui] hooks_muted` for future sessions. You can also toggle **Mute hooks** in `/settings`.
 
 ### `/plugins`
 

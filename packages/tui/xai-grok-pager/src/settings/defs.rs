@@ -1308,7 +1308,7 @@ pub fn default_settings() -> Vec<SettingMeta> {
             hidden_in_minimal: false,
         },
         // SHARED: `[ui].hooks_muted` + process-wide cache. Same value as
-        // `/hooks mute` / `/hooks unmute`. Default OFF.
+        // `/hooks mute` / `/hooks unmute`.
         SettingMeta {
             key: "hooks_muted",
             category: SettingCategory::Appearance,
@@ -1319,7 +1319,7 @@ pub fn default_settings() -> Vec<SettingMeta> {
                           can still block tool calls.",
             keywords: &["hooks", "hook", "mute", "silent", "quiet", "badge", "hide"],
             kind: SettingKind::Bool {
-                default: ui_default.hooks_muted.unwrap_or(false),
+                default: ui_default.hooks_muted(),
             },
             restart_required: false,
             hidden_in_minimal: false,

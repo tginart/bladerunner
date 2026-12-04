@@ -2447,7 +2447,7 @@
     fn viewer_stop_hooks_after_marker_attach_to_it() {
         // Viewer order: the durable TurnCompleted pushes the marker first;
         // the batch arriving right after merges into it.
-        let mut app = make_app_with_agent("sess-view-hooks");
+        let mut app = make_app_with_unmuted_hooks("sess-view-hooks");
         app.agents.get_mut(&AgentId(0)).unwrap().attached_as_viewer = true;
         let _ = handle(
             make_agent_chunk_message_with_prompt("sess-view-hooks", "chunk", "pid-v", false),
@@ -2510,9 +2510,9 @@
     }
 
     #[test]
-    fn muted_hooks_leave_no_transcript_record() {
+    fn hooks_stay_out_of_the_transcript_unless_unmuted() {
         let mut app = make_app_with_agent("sess-muted-hooks");
-        crate::appearance::cache::set_hooks_muted(true);
+        crate::appearance::cache::prime(&app.current_ui);
         let _ = handle_ext_notification(
             &xai_hook_execution_notif("sess-muted-hooks", "session_start", false),
             &mut app,
@@ -2523,7 +2523,8 @@
             "a muted hook batch must not reach the transcript"
         );
 
-        crate::appearance::cache::set_hooks_muted(false);
+        app.current_ui.hooks_muted = Some(false);
+        crate::appearance::cache::prime(&app.current_ui);
         let _ = handle_ext_notification(
             &xai_hook_execution_notif("sess-muted-hooks", "session_start", false),
             &mut app,
