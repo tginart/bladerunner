@@ -417,10 +417,15 @@ fn copilot_keeps_the_open_file_and_reviews_inline_in_wide_and_narrow_panes() {
         wait_for_reads(&mut browser);
         let text = frame(&mut browser, width);
         assert_eq!(browser.preview_path.as_ref(), Some(&path));
-        for label in ["before", "− old", "+ new", "after", "[Keep]", "[Reject]"] {
+        assert_eq!(browser.hits.preview.right(), width - 1);
+        for label in ["[Keep]", "[Reject]", "[✓]", "[×]"] {
+            assert!(!text.contains(label), "{label}: {text}");
+        }
+        for label in ["before", "− old", "+ new", "after"] {
             assert!(text.contains(label), "{label}: {text}");
         }
         click_control(&mut browser, 'S');
+        frame(&mut browser, width);
         click_control(&mut browser, 'X');
         assert_eq!(
             browser.review.confirm.as_ref().unwrap().hunks,
@@ -523,15 +528,16 @@ async fn files_reviews_through_the_session_channel_and_refreshes_after_a_stale_d
     use xai_acp_lib::AcpAgentMessage;
     use xai_grok_shell::extensions::hunk_tracker::{REVIEW_METHOD, ReviewRequest};
     let root = tempfile::tempdir().unwrap();
-    let hunk = review_hunk("id", "work", 1, "old\n", "new\n");
-    std::fs::write(root.path().join("work"), "new\n").unwrap();
+    let first = review_hunk("first", "work", 1, "old\n", "new\n");
+    let hunk = review_hunk("second", "work", 3, "before\n", "after\n");
+    std::fs::write(root.path().join("work"), "new\ncontext\nafter\n").unwrap();
     let mut browser = FileBrowserState::new(root.path()).unwrap();
     frame(&mut browser, 100);
     click_control(&mut browser, 'C');
     let sid = acp::SessionId::new("session");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     for (index, payload) in [
-        serde_json::json!({"result": [hunk]}),
+        serde_json::json!({"result": [first, hunk]}),
         serde_json::json!({"result": null, "error": "stale edit"}),
         serde_json::json!({"result": []}),
     ]
@@ -540,8 +546,19 @@ async fn files_reviews_through_the_session_channel_and_refreshes_after_a_stale_d
     {
         if index == 1 {
             wait_for_reads(&mut browser);
-            frame(&mut browser, 100);
-            click_control(&mut browser, 'K');
+            browser.review.scope = review::Scope::All;
+            let text = frame(&mut browser, 35);
+            assert_eq!(browser.review.selected, Some(0));
+            let y = text
+                .lines()
+                .position(|line| line.contains("+ after"))
+                .unwrap() as u16;
+            let x = browser.hits.preview.right() - 1;
+            browser.handle_mouse(MouseEventKind::Moved, x, y);
+            frame(&mut browser, 35);
+            browser.handle_mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+            browser.handle_mouse(MouseEventKind::Up(MouseButton::Left), x, y);
+            assert!(browser.review.scope == review::Scope::All);
         }
         browser.poll_review(Some(&sid), &tx, true);
         let AcpAgentMessage::ExtMethod(args) = rx.recv().await.unwrap() else {
@@ -601,6 +618,144 @@ fn shift_wheel_reaches_files_through_app_input_and_leaves_the_draft_alone() {
 }
 
 #[test]
+fn hover_follows_a_scrolled_hunk_and_expires_when_the_diff_refreshes() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("work.md");
+    let added = "added\n".repeat(35);
+    std::fs::write(&path, format!("{added}context\nnext\n")).unwrap();
+    let mut browser = FileBrowserState::new(root.path()).unwrap();
+    frame(&mut browser, 100);
+    click_control(&mut browser, 'C');
+    let next = review_hunk("next", "work.md", 37, "old\n", "next\n");
+    browser.set_review_hunks(vec![
+        review_hunk("long", "work.md", 1, "", &added),
+        next.clone(),
+    ]);
+    wait_for_reads(&mut browser);
+    frame(&mut browser, 90);
+    let (x, y) = (browser.hits.preview.x + 7, browser.hits.preview.y);
+    browser.handle_mouse(MouseEventKind::Moved, x, y);
+    assert!(frame(&mut browser, 90).contains("Keep this change"));
+    browser.handle_scroll(8, x, y);
+    frame(&mut browser, 90);
+    assert!(browser.preview.as_ref().unwrap().list_state.scroll_offset() > 0);
+    assert_eq!(
+        browser.hits.hover_action.unwrap().1,
+        HunkAction {
+            index: 0,
+            action: ReviewAction::Keep
+        }
+    );
+
+    click_control(&mut browser, 'M');
+    browser.handle_mouse(MouseEventKind::Moved, x, y);
+    frame(&mut browser, 90);
+    assert!(browser.hits.hover_action.is_none());
+    click_control(&mut browser, 'M');
+    browser.handle_mouse(MouseEventKind::Moved, x, y);
+    frame(&mut browser, 90);
+    assert!(browser.hits.hover_action.is_some());
+    browser.set_review_hunks(vec![next]);
+    browser.handle_mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+    browser.handle_mouse(MouseEventKind::Up(MouseButton::Left), x, y);
+    assert!(!browser.review_request_pending());
+    wait_for_reads(&mut browser);
+    frame(&mut browser, 90);
+    browser.handle_key(&key(KeyCode::Char('K')));
+    assert!(browser.review_request_pending());
+}
+
+#[test]
+fn hover_tracks_the_pointer_and_only_a_click_on_the_same_change_decides() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("work"), "context\nnew\n").unwrap();
+    let change = review_hunk("edit", "work", 2, "old\n", "new\n");
+    let mut browser = FileBrowserState::new(root.path()).unwrap();
+    frame(&mut browser, 100);
+    click_control(&mut browser, 'C');
+    browser.set_review_hunks(vec![change]);
+    wait_for_reads(&mut browser);
+    let down = MouseEventKind::Down(MouseButton::Left);
+    let up = MouseEventKind::Up(MouseButton::Left);
+    for width in [110, 35] {
+        let screen = frame(&mut browser, width);
+        let area = browser.hits.preview;
+        let red = screen
+            .lines()
+            .position(|line| line.contains("− old"))
+            .unwrap() as u16;
+        let bounds = browser.hits.area;
+        let mut cells = Buffer::empty(bounds);
+        browser.render(&mut cells, bounds);
+        let theme = crate::theme::Theme::current();
+        // The selected row has its own background. Its neighbor retains the diff tint.
+        assert!(
+            cells[(area.right() - 1, red)].bg == theme.diff_delete_bg
+                || cells[(area.right() - 1, red + 1)].bg == theme.diff_insert_bg
+        );
+        for (y, action, label) in [
+            (red, ReviewAction::Reject, "[Reject]"),
+            (red + 1, ReviewAction::Keep, "[Keep]"),
+        ] {
+            for x in [area.x, area.x + area.width / 2, area.right() - 1] {
+                browser.handle_mouse(MouseEventKind::Moved, x, y);
+                let screen = frame(&mut browser, width);
+                let (badge, target) = browser.hits.hover_action.unwrap();
+                assert_eq!(target, HunkAction { index: 0, action });
+                assert!(badge.contains((x, y).into()));
+                assert_eq!(badge.intersection(area), badge);
+                let shown: String = screen
+                    .lines()
+                    .nth(y as usize)
+                    .unwrap()
+                    .chars()
+                    .skip(usize::from(badge.x))
+                    .take(usize::from(badge.width))
+                    .collect();
+                assert_eq!(shown, label);
+            }
+        }
+        let x = area.x + 8;
+        for y in [red - 1, red + 2] {
+            browser.handle_mouse(MouseEventKind::Moved, x, y);
+            frame(&mut browser, width);
+            assert!(browser.hits.hover_action.is_none());
+            browser.handle_mouse(down, x, y);
+            browser.handle_mouse(up, x, y);
+        }
+        browser.handle_mouse(MouseEventKind::Moved, x, red);
+        frame(&mut browser, width);
+        browser.handle_mouse(down, x, red);
+        browser.handle_mouse(MouseEventKind::Drag(MouseButton::Left), x + 3, red);
+        frame(&mut browser, width);
+        browser.handle_mouse(up, x, red);
+        assert!(!browser.review_request_pending());
+    }
+    let area = browser.hits.preview;
+    let x = area.x + 8;
+    browser.clear_pointer();
+    let screen = frame(&mut browser, 35);
+    let y = screen
+        .lines()
+        .position(|line| line.contains("− old"))
+        .unwrap() as u16;
+    browser.handle_mouse(MouseEventKind::Moved, x, y);
+    frame(&mut browser, 35);
+    browser.handle_mouse(down, x, y);
+    browser.set_review_hunks(vec![review_hunk(
+        "replacement",
+        "work",
+        2,
+        "before\n",
+        "new\n",
+    )]);
+    wait_for_reads(&mut browser);
+    frame(&mut browser, 35);
+    browser.handle_mouse(up, x, y);
+    assert!(!browser.review_request_pending());
+}
+
+#[test]
 fn copilot_navigation_scrolls_to_distant_hunks_and_wraps_their_source_rows() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("file");
@@ -620,10 +775,31 @@ fn copilot_navigation_scrolls_to_distant_hunks_and_wraps_their_source_rows() {
     click_control(&mut browser, 'W');
     let text = frame(&mut browser, 42);
     assert!(text.contains("TAIL"), "{text}");
+    let y = text.lines().position(|line| line.contains("TAIL")).unwrap() as u16;
+    let x = browser.hits.preview.x + 9;
+    browser.handle_mouse(MouseEventKind::Moved, x, y);
+    frame(&mut browser, 42);
+    assert_eq!(
+        browser.hits.hover_action.unwrap().1,
+        HunkAction {
+            index: 1,
+            action: ReviewAction::Keep
+        }
+    );
+    let bar = browser
+        .preview
+        .as_ref()
+        .unwrap()
+        .list_state
+        .scrollbar_area()
+        .unwrap();
+    browser.handle_mouse(MouseEventKind::Moved, bar.x, y);
+    frame(&mut browser, 42);
+    assert!(browser.hits.hover_action.is_none());
 }
 
 #[tokio::test]
-async fn hunk_and_file_buttons_target_only_the_selected_creation_or_deletion() {
+async fn review_buttons_and_hover_clicks_target_one_creation_or_deletion() {
     use agent_client_protocol as acp;
     use xai_acp_lib::AcpAgentMessage;
     use xai_grok_shell::extensions::hunk_tracker::ReviewRequest;
@@ -637,7 +813,7 @@ async fn hunk_and_file_buttons_target_only_the_selected_creation_or_deletion() {
     let changes = vec![created.clone(), deleted.clone()];
     let sid = acp::SessionId::new("review");
     for hunk in [created, deleted] {
-        for scope in [review::Scope::Hunk, review::Scope::File] {
+        for scope in [review::Scope::Hunk, review::Scope::File, review::Scope::All] {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let mut browser = FileBrowserState::new(root.path()).unwrap();
             frame(&mut browser, 120);
@@ -657,13 +833,37 @@ async fn hunk_and_file_buttons_target_only_the_selected_creation_or_deletion() {
             browser.open_preview(&root.path().join(&hunk.path));
             wait_for_reads(&mut browser);
             frame(&mut browser, 120);
-            if scope == review::Scope::File {
+            let mut expected = ReviewAction::Reject;
+            if scope == review::Scope::All {
+                browser.review.scope = scope;
+                let area = browser.hits.preview;
+                let (x, y) = (area.x + 8, area.y);
+                browser.handle_mouse(MouseEventKind::Moved, x, y);
+                frame(&mut browser, 120);
+                expected = if hunk.new_text.is_empty() {
+                    ReviewAction::Reject
+                } else {
+                    ReviewAction::Keep
+                };
+                assert_eq!(browser.hits.hover_action.unwrap().1.action, expected);
+                browser.handle_mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+                assert!(!browser.review_request_pending());
+                frame(&mut browser, 120);
+                browser.handle_mouse(MouseEventKind::Up(MouseButton::Left), x, y);
+            } else if scope == review::Scope::File {
                 click_control(&mut browser, 'S');
-            }
-            click_control(&mut browser, 'X');
-            if scope == review::Scope::File {
+                frame(&mut browser, 120);
+                click_control(&mut browser, 'X');
                 frame(&mut browser, 120);
                 click_control(&mut browser, 'y');
+            } else {
+                let shortcut = if hunk.new_text.is_empty() {
+                    expected = ReviewAction::Keep;
+                    'K'
+                } else {
+                    'X'
+                };
+                browser.handle_key(&key(KeyCode::Char(shortcut)));
             }
             browser.poll_review(Some(&sid), &tx, true);
             let Some(AcpAgentMessage::ExtMethod(args)) = rx.recv().await else {
@@ -671,7 +871,7 @@ async fn hunk_and_file_buttons_target_only_the_selected_creation_or_deletion() {
             };
             let request: ReviewRequest = serde_json::from_str(args.params.get()).unwrap();
             let decision = request.decision.unwrap();
-            assert_eq!(decision.action, ReviewAction::Reject);
+            assert_eq!(decision.action, expected);
             assert_eq!(decision.hunks, [hunk.clone()]);
         }
     }

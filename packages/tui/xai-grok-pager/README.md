@@ -84,10 +84,11 @@ switch between source and the terminal-rendered document.
 
 Click **Copilot** (`C`) to review pending agent edits inline. Files opens beside
 chat when space permits. Additions show `+` and removals show `−`. Click a diff
-line to select its hunk or use `[` and `]` to navigate across files. The scope
-button (`S`) cycles through **Hunk**, **File**, and **All**. **Keep** (`K`)
-accepts the agent's edit on disk. **Reject** (`X`) restores the previous text
-and asks for confirmation at file or session scope. Use `/changes` to inspect
+line to select its hunk or use `[` and `]` to navigate across files. Click
+**Keep** or **Reject** beside a change to act on that hunk. Narrow panes show
+`✓` and `×`. Use the **Scope** button (`S`) for file or session actions in the
+toolbar. The `K` and `X` shortcuts use the selected scope. Rejecting a file or
+all pending edits asks for confirmation. Use `/changes` to inspect
 pending hunks that also include manual edits. Toggle Copilot off to return to
 the previous layout. Pending edits remain available when you return.
 

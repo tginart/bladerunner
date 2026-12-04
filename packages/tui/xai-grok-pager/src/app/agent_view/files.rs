@@ -160,7 +160,7 @@ impl AgentView {
             }
             Event::Mouse(mouse)
                 if browser.contains(mouse.column, mouse.row)
-                    || browser.dragging_horizontal()
+                    || browser.has_mouse_capture()
                         && matches!(
                             mouse.kind,
                             MouseEventKind::Drag(_) | MouseEventKind::Up(_)
