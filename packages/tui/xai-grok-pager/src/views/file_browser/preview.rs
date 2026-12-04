@@ -2,7 +2,7 @@
 //! Input: A bounded file preview and the pending agent edits.
 //! Output: Styled rows, source line numbers, and their associated hunks.
 
-use super::{FileBrowserState, fs::TextPreview};
+use super::{FileBrowserState, HunkAction, ReviewAction, fs::TextPreview};
 use crate::clipboard::SystemClipboard;
 use crate::views::file_search::line_viewer::{LineViewerState, SourceLine};
 use crate::views::list_pane::{ListItem, WrapMode};
@@ -39,7 +39,7 @@ impl FileBrowserState {
             .as_ref()
             .and_then(|p| p.list_state.selected_index())
             .and_then(|i| self.row_hunks.get(i).copied().flatten())
-            .is_some_and(|id| Some(id) == self.review.selected);
+            .is_some_and(|row| Some(row.index) == self.review.selected);
         self.wrap = !self.wrap;
         self.horizontal = 0;
         if let Some(preview) = &mut self.preview {
@@ -61,6 +61,7 @@ impl FileBrowserState {
     }
 
     pub(super) fn rebuild_preview(&mut self) {
+        self.cancel_hover_click();
         self.hits.hunk_controls.clear();
         let Some(path) = self.preview_path.as_deref() else {
             return;
@@ -114,7 +115,7 @@ impl FileBrowserState {
             if let Some(index) = self
                 .row_hunks
                 .iter()
-                .position(|id| id.is_some() && *id == self.review.selected)
+                .position(|row| row.is_some_and(|r| Some(r.index) == self.review.selected))
             {
                 view.list_state.select_at(index, &view.lines);
                 let offset = view.list_state.layout().virtual_y(index).saturating_sub(2);
@@ -155,6 +156,7 @@ impl FileBrowserState {
     }
 
     pub(crate) fn pan(&mut self, columns: isize) {
+        self.cancel_hover_click();
         if !self.wrap && !self.markdown {
             self.horizontal = self
                 .horizontal
@@ -166,16 +168,21 @@ impl FileBrowserState {
 
 /// Purpose: Insert removed lines and mark added lines at their current file positions.
 /// Input: The bounded source text and the ordered hunks for this file.
-/// Output: Preview rows and the hunk index for each changed row.
+/// Output: Preview rows and the hunk action for each changed row.
 fn inline_rows(
     source: Option<&TextPreview>,
     hunks: &[(usize, &ReviewHunk)],
-) -> (Vec<SourceLine>, Vec<Option<usize>>) {
+) -> (Vec<SourceLine>, Vec<Option<HunkAction>>) {
     let lines = source.map_or(&[][..], |s| s.lines.as_slice());
     let mut rows = Vec::new();
     let mut owners = Vec::new();
     let mut cursor = 0;
-    let mut push = |mut line: SourceLine, owner: Option<usize>, marker: char| {
+    let mut push = |mut line: SourceLine, owner: Option<HunkAction>| {
+        let marker = match owner.map(|target| target.action) {
+            Some(ReviewAction::Keep) => '+',
+            Some(ReviewAction::Reject) => '−',
+            None => ' ',
+        };
         line.browser_row(rows.len(), (!hunks.is_empty()).then_some(marker));
         rows.push(line);
         owners.push(owner);
@@ -183,7 +190,7 @@ fn inline_rows(
     for &(index, hunk) in hunks {
         let start = hunk.line_info.new_start.saturating_sub(1).min(lines.len());
         while cursor < start {
-            push(lines[cursor].clone(), None, ' ');
+            push(lines[cursor].clone(), None);
             cursor += 1;
         }
         let digits = (hunk.line_info.old_start + hunk.line_info.old_count)
@@ -198,8 +205,10 @@ fn inline_rows(
                         super::fs::bounded_line(text),
                         digits,
                     ),
-                    Some(index),
-                    '−',
+                    Some(HunkAction {
+                        index,
+                        action: ReviewAction::Reject,
+                    }),
                 );
             }
         }
@@ -217,12 +226,18 @@ fn inline_rows(
                 .unwrap_or_else(|| {
                     SourceLine::removed(line_number, super::fs::bounded_line(text), digits)
                 });
-            push(line, Some(index), '+');
+            push(
+                line,
+                Some(HunkAction {
+                    index,
+                    action: ReviewAction::Keep,
+                }),
+            );
         }
         cursor = (start + hunk.line_info.new_count).min(lines.len());
     }
     for line in &lines[cursor..] {
-        push(line.clone(), None, ' ');
+        push(line.clone(), None);
     }
     (rows, owners)
 }

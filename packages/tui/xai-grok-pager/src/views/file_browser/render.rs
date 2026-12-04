@@ -128,15 +128,17 @@ pub(super) fn render(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rec
         None
     };
     let hovered_action = browser.pointer.and_then(|point| {
-        browser
+        let action = browser
             .hits
             .hunk_controls
             .iter()
             .find(|(rect, _, _)| rect.contains(point.into()))
-            .map(|(_, _, action)| match action {
-                ReviewAction::Keep => "Keep this change",
-                ReviewAction::Reject => "Reject this change",
-            })
+            .map(|(_, _, action)| *action)
+            .or_else(|| browser.hits.hover_action.map(|(_, target)| target.action));
+        action.map(|a| match a {
+            ReviewAction::Keep => "Keep this change",
+            ReviewAction::Reject => "Reject this change",
+        })
     });
     let notice = browser
         .notice
@@ -389,6 +391,7 @@ fn render_preview(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, 
             .style(LineViewerState::list_pane_style());
         StatefulWidget::render(pane, inner, buf, &mut preview.list_state);
         render_hunk_controls(browser, buf, labels, theme);
+        render_hover_action(browser, buf, theme);
     } else if inner.height > 0 {
         let label = if browser.preview_pending {
             "Loading preview…"
@@ -419,7 +422,7 @@ fn render_hunk_controls(
     theme: &Theme,
 ) {
     let margin = browser.hits.hunk_margin;
-    if margin.is_empty() || browser.review.confirm.is_some() || browser.review.resolving {
+    if margin.is_empty() || browser.review.confirm.is_some() || browser.review.decision_pending() {
         return;
     }
     let Some(view) = &browser.preview else { return };
@@ -430,7 +433,8 @@ fn render_hunk_controls(
             .row_hunks
             .get(list.to_physical(vi))
             .copied()
-            .flatten();
+            .flatten()
+            .map(|row| row.index);
         if owner == previous {
             continue;
         }
@@ -453,6 +457,69 @@ fn render_hunk_controls(
             x = rect.right().saturating_add(1);
         }
     }
+}
+
+/*
+Purpose: Put the changed row's action under the pointer.
+Input: The pointer cell and the list layout from this frame.
+Output: One visible button and its click target, clipped to the source pane.
+*/
+fn render_hover_action(browser: &mut FileBrowserState, buf: &mut Buffer, theme: &Theme) {
+    let Some((x, y)) = browser.pointer else {
+        return;
+    };
+    let Some(view) = &browser.preview else { return };
+    let list = &view.list_state;
+    let area = browser.hits.preview;
+    if !area.contains((x, y).into())
+        || y - area.y >= list.viewport_height()
+        || browser.review.confirm.is_some()
+        || browser.review.decision_pending()
+        || browser.layout_picker.is_some()
+        || browser.dragging_horizontal()
+        || list.is_scrollbar_dragging()
+        || list.visual_mode
+        || list.input_mode().is_some()
+    {
+        return;
+    }
+    let offset = list.scroll_offset() + usize::from(y - area.y);
+    if offset >= list.total_height() {
+        return;
+    }
+    let Some(vi) = list.layout().item_at_y(offset) else {
+        return;
+    };
+    let Some(&Some(target)) = browser.row_hunks.get(list.to_physical(vi)) else {
+        return;
+    };
+    let right = list.scrollbar_area().map_or(area.right(), |bar| {
+        crate::render::scrollbar::scrollbar_grab_zone(bar).x
+    });
+    if x >= right {
+        return;
+    }
+    let (label, compact, color) = match target.action {
+        ReviewAction::Keep => ("[Keep]", "✓", theme.diff_insert_fg),
+        ReviewAction::Reject => ("[Reject]", "×", theme.diff_delete_fg),
+    };
+    let label = if label.width() <= usize::from(right - area.x) {
+        label
+    } else {
+        compact
+    };
+    let width = label.width() as u16;
+    let left = x.saturating_sub(width / 2).clamp(area.x, right - width);
+    buf.set_string(
+        left,
+        y,
+        label,
+        Style::default()
+            .fg(theme.bg_base)
+            .bg(color)
+            .add_modifier(Modifier::BOLD),
+    );
+    browser.hits.hover_action = Some((Rect::new(left, y, width, 1), target));
 }
 
 /*
