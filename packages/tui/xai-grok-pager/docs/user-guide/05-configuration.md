@@ -51,8 +51,8 @@ collapsed_edit_blocks = false          # show edits as one-line +N/-M diffstat s
                                        # back-to-back same-file edits into one row, expand for the
                                        # diffs (default: false; pager.toml [scrollback.blocks.edit]
                                        # expanded_by_default/line_summary override its fold shape)
-hooks_muted = false                    # hide hook results in the transcript; hooks still run and
-                                       # can still block (default: false; /hooks mute, /settings)
+hooks_muted = true                     # hide hook results in the transcript (default)
+                                       # hooks still run and can block. Use /hooks unmute to show results.
 show_inference_speed = false           # show the latest response's tok/s and time to first token
                                        # (TTFT) in the status bar (default: false; fullscreen only)
 page_flip_on_send = true               # pin a just-sent prompt at the top of the viewport so the

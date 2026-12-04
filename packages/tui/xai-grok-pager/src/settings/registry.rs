@@ -995,7 +995,7 @@ mod tests {
                 ("hooks_muted", SettingKind::Bool { default }) => {
                     assert_eq!(
                         *default,
-                        ui.hooks_muted.unwrap_or(false),
+                        ui.hooks_muted(),
                         "hooks_muted default drifts from UiConfig::default()"
                     );
                 }

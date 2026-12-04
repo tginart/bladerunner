@@ -194,6 +194,12 @@ pub(super) fn make_app_with_agent(session_id: &str) -> AppView {
     );
     app
 }
+pub(super) fn make_app_with_unmuted_hooks(session_id: &str) -> AppView {
+    let mut app = make_app_with_agent(session_id);
+    app.current_ui.hooks_muted = Some(false);
+    crate::appearance::cache::prime(&app.current_ui);
+    app
+}
 /// A server-shape interjection broadcast (no `interjectionId`, like the
 /// shared-queue interject path — every pane renders it).
 pub(super) fn interjection_broadcast(

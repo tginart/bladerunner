@@ -54,8 +54,8 @@ collapsed_edit_blocks = false          # 将编辑显示为单行 +N/-M diffstat
                                        # 同一文件的连续编辑为一行，展开查看
                                        # diffs（默认：false；pager.toml [scrollback.blocks.edit]
                                        # 的 expanded_by_default/line_summary 覆盖折叠形状）
-hooks_muted = false                    # 在对话记录中隐藏钩子结果；钩子仍会运行并可阻止
-                                       # 工具调用（默认：false；/hooks mute、/settings）
+hooks_muted = true                     # 默认在对话记录中隐藏钩子结果。钩子仍会运行并可阻止工具调用。
+                                       # 使用 /hooks unmute 显示结果。
 show_inference_speed = false           # 在状态栏显示最近一次响应的 tok/s 与首个 token
                                        # 延迟 TTFT（默认：false；仅全屏模式）
 page_flip_on_send = true               # 刚发送的提示钉在视口顶部，使

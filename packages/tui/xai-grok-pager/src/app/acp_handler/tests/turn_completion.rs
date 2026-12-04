@@ -1035,7 +1035,7 @@
     fn live_stop_hooks_during_turn_stash_instead_of_standalone_block() {
         // Driver order: the batch lands while the turn is still running
         // (before the PromptResponse) and is held for the turn marker.
-        let mut app = make_app_with_agent("sess-stop");
+        let mut app = make_app_with_unmuted_hooks("sess-stop");
         {
             let agent = app.agents.get_mut(&AgentId(0)).unwrap();
             agent.session.start_turn(&mut agent.scrollback);
@@ -1068,7 +1068,7 @@
         // Replay keeps the legacy standalone block: turn markers are
         // client-local and not reconstructed from the persisted stream,
         // so there is nothing to merge into on resume.
-        let mut app = make_app_with_agent("sess-replay");
+        let mut app = make_app_with_unmuted_hooks("sess-replay");
         app.agents
             .get_mut(&AgentId(0))
             .unwrap()
@@ -1096,7 +1096,7 @@
         use crate::scrollback::blocks::tool::HookRunStatus;
         use xai_grok_shell::extensions::notification::{HookRunEntryDto, HookRunStatusDto};
 
-        let mut app = make_app_with_agent("sess-blocked");
+        let mut app = make_app_with_unmuted_hooks("sess-blocked");
         {
             let agent = app.agents.get_mut(&AgentId(0)).unwrap();
             agent.session.start_turn(&mut agent.scrollback);
@@ -1157,7 +1157,7 @@
         // A delayed batch from an ended turn (pid-old) lands while a later
         // turn (pid-new) runs — a queued-prompt drain. It renders
         // standalone, not on pid-new's marker.
-        let mut app = make_app_with_agent("sess-foreign");
+        let mut app = make_app_with_unmuted_hooks("sess-foreign");
         {
             let agent = app.agents.get_mut(&AgentId(0)).unwrap();
             agent.session.start_turn(&mut agent.scrollback);
@@ -1200,7 +1200,7 @@
         // no turn is running, so only the marker's pid stamp keeps the batch
         // off it. A fresh event name proves the refusal is the pid check,
         // not the same-name dedup.
-        let mut app = make_app_with_agent("sess-idle-foreign");
+        let mut app = make_app_with_unmuted_hooks("sess-idle-foreign");
         app.agents.get_mut(&AgentId(0)).unwrap().attached_as_viewer = true;
         let _ = handle(
             make_agent_chunk_message_with_prompt("sess-idle-foreign", "chunk", "pid-new", false),
@@ -1253,7 +1253,7 @@
         // Viewer/race order with a block (compaction, recap, …) landing
         // between the marker and the batch: an exact pid match still merges
         // into the marker instead of degrading to the standalone block.
-        let mut app = make_app_with_agent("sess-interleaved");
+        let mut app = make_app_with_unmuted_hooks("sess-interleaved");
         app.agents.get_mut(&AgentId(0)).unwrap().attached_as_viewer = true;
         let _ = handle(
             make_agent_chunk_message_with_prompt("sess-interleaved", "chunk", "pid-new", false),
@@ -1299,7 +1299,7 @@
         // A second batch with an already-stashed event name (a session-end
         // `stop` landing mid-turn) renders standalone instead of duplicating
         // the marker's `stop` group.
-        let mut app = make_app_with_agent("sess-stash-dup");
+        let mut app = make_app_with_unmuted_hooks("sess-stash-dup");
         {
             let agent = app.agents.get_mut(&AgentId(0)).unwrap();
             agent.session.start_turn(&mut agent.scrollback);
@@ -1332,7 +1332,7 @@
         // A stamped batch stashed while the client-side pid is missing keys
         // the stash by the wire pid, so the marker-push stale check can still
         // tell whether the stash belongs to the ending turn.
-        let mut app = make_app_with_agent("sess-wire-key");
+        let mut app = make_app_with_unmuted_hooks("sess-wire-key");
         {
             let agent = app.agents.get_mut(&AgentId(0)).unwrap();
             agent.session.start_turn(&mut agent.scrollback);
@@ -1352,7 +1352,7 @@
     fn session_end_stop_hooks_without_live_turn_stay_standalone() {
         // The session-end Stop batch fires with no turn running and no fresh
         // marker in the tail — legacy standalone block.
-        let mut app = make_app_with_agent("sess-end");
+        let mut app = make_app_with_unmuted_hooks("sess-end");
         let _ = handle_ext_notification(
             &xai_hook_execution_notif("sess-end", "stop", false),
             &mut app,
@@ -1366,7 +1366,7 @@
     #[test]
     fn non_stop_lifecycle_hooks_keep_standalone_block() {
         // session_start & co are untouched by the stop-hook inlining.
-        let mut app = make_app_with_agent("sess-ls");
+        let mut app = make_app_with_unmuted_hooks("sess-ls");
         {
             let agent = app.agents.get_mut(&AgentId(0)).unwrap();
             agent.session.start_turn(&mut agent.scrollback);
@@ -1670,7 +1670,7 @@
     #[test]
     fn wake_stop_hooks_render_standalone_at_arrival() {
         // Never stashed: a stash keyed to a wake pid could wait for a marker that never comes.
-        let mut app = make_app_with_agent("sess-wake-idle");
+        let mut app = make_app_with_unmuted_hooks("sess-wake-idle");
 
         // Hook beats the wake terminal.
         let _ = handle_ext_notification(
@@ -1711,7 +1711,7 @@
 
     #[test]
     fn wake_stop_hooks_never_stash_under_local_turn() {
-        let mut app = make_app_with_agent("sess-wake-local");
+        let mut app = make_app_with_unmuted_hooks("sess-wake-local");
         {
             let agent = app.agents.get_mut(&AgentId(0)).unwrap();
             agent.session.start_turn(&mut agent.scrollback);
