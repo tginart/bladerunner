@@ -12,6 +12,15 @@ use super::agent_view::AgentView;
 use crate::views::dashboard::row::classify_top_level;
 use crate::views::dashboard::state::RowState;
 
+/// Recognize the built-in command on servers with or without the alias metadata.
+pub(crate) fn advertises_n_shot(command: &agent_client_protocol::AvailableCommand) -> bool {
+    command.name == "n-shot"
+        && command
+            .meta
+            .as_ref()
+            .is_none_or(|meta| meta.len() == 1 && meta.contains_key("aliases"))
+}
+
 /// One `/n-shot` run, owned by its parent agent.
 #[derive(Debug, Clone)]
 pub(crate) struct NShotGroup {
@@ -94,11 +103,18 @@ pub(crate) struct NShotRequest {
     pub shots: Vec<ShotSpec>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModelTimeout {
+    FailShot,
+    UseInherited,
+}
+
 /// A shot with its own model: the first prompt waits until the model is set.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingShotStart {
     pub prompt: String,
     pub model: agent_client_protocol::ModelId,
+    pub timeout: ModelTimeout,
     /// When the model switch was sent; `None` until the session loaded.
     pub requested_at: Option<std::time::Instant>,
 }

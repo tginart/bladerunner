@@ -283,7 +283,7 @@ pub(super) const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         name: "n-shot",
         description: "Fork this conversation into N parallel attempts in separate worktrees, then compare them",
         argument_hint: Some("<N> <prompt>"),
-        aliases: &[],
+        aliases: &["nshot"],
         gate: BuiltinGate::BackgroundWorkflows,
         resolve: |args| BuiltinAction::NShot {
             args: args.trim().to_string(),
@@ -1758,32 +1758,50 @@ pub fn parse_n_shot_args(args: &str) -> Result<(u64, String), String> {
 /// Note: `/goal fix it /n-shot 3 fast` gives `3 /goal fix it fast`, so each shot
 ///     handles the rest of the prompt as if the user had typed it.
 pub fn find_n_shot_trigger(text: &str) -> Option<String> {
-    const TRIGGER: &str = "/n-shot";
-    let mut search_from = 0;
-    while let Some(offset) = text[search_from..].find(TRIGGER) {
-        let start = search_from + offset;
-        search_from = start + TRIGGER.len();
-        let at_word_start = text[..start]
+    let (before, count, rest) = n_shot_parts(text)?;
+    let prompt = match (before.is_empty(), rest.is_empty()) {
+        (true, _) => rest.to_string(),
+        (false, true) => before.to_string(),
+        (false, false) => format!("{before} {rest}"),
+    };
+    Some(format!("{count} {prompt}"))
+}
+
+/// Return the valid replica count even before the user types the objective.
+pub fn n_shot_draft_count(text: &str) -> Option<usize> {
+    let (_, count, _) = n_shot_parts(text)?;
+    let count = count.parse::<u64>().ok()?;
+    (1..=N_SHOT_MAX_SHOTS)
+        .contains(&count)
+        .then_some(count as usize)
+}
+
+/// Split a draft at the first standalone N-shot command and numeric argument.
+fn n_shot_parts(text: &str) -> Option<(&str, &str, &str)> {
+    for (start, _) in text.match_indices("/n") {
+        if text[..start]
             .chars()
             .next_back()
-            .is_none_or(char::is_whitespace);
-        let after = &text[search_from..];
-        let count_text = after.trim_start();
-        let count_len = count_text
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(count_text.len());
-        let rest = &count_text[count_len..];
-        let ends_count = rest.chars().next().is_none_or(char::is_whitespace);
-        if !at_word_start || count_text.len() == after.len() || count_len == 0 || !ends_count {
+            .is_some_and(|c| !c.is_whitespace())
+        {
             continue;
         }
-        let before = text[..start].trim();
-        let prompt = match (before.is_empty(), rest.trim().is_empty()) {
-            (true, _) => rest.trim().to_string(),
-            (false, true) => before.to_string(),
-            (false, false) => format!("{before} {}", rest.trim()),
+        let tail = &text[start..];
+        let Some(after) = tail
+            .strip_prefix("/n-shot")
+            .or_else(|| tail.strip_prefix("/nshot"))
+        else {
+            continue;
         };
-        return Some(format!("{} {prompt}", &count_text[..count_len]));
+        let count_text = after.trim_start();
+        let count_len = count_text.bytes().take_while(u8::is_ascii_digit).count();
+        let (count, rest) = count_text.split_at(count_len);
+        if after.len() != count_text.len()
+            && !count.is_empty()
+            && rest.chars().next().is_none_or(char::is_whitespace)
+        {
+            return Some((text[..start].trim(), count, rest.trim()));
+        }
     }
     None
 }
@@ -3373,7 +3391,11 @@ mod tests {
     }
     #[test]
     fn n_shot_triggers_anywhere_in_the_prompt() {
+        assert_eq!(n_shot_draft_count("/nshot 4"), Some(4));
+        assert_eq!(n_shot_draft_count("/n-shot 11"), None);
+        assert_eq!(n_shot_draft_count("x/nshot 4"), None);
         let cases = [
+            ("/nshot 4 test", Some("4 test")),
             ("/n-shot 4 /loop 10m check CI", Some("4 /loop 10m check CI")),
             (
                 "/goal fix the parser /n-shot 3 keep it small",

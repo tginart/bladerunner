@@ -925,6 +925,7 @@ impl AgentView {
             crate::views::announcements::promo_cta(banner_announcements, hidden_announcement_ids)
                 .is_some_and(|(owner, _, _)| !crate::views::announcements::is_dismissible(owner));
         self.frame_occluder_rects.clear();
+        self.replica_picker.clear_hits();
         if let Some(pr) = &mut self.pull_request {
             pr.summary.clear_hits();
         }
@@ -1006,10 +1007,29 @@ impl AgentView {
         } else {
             self.active_pane == AgentPane::Prompt && !overlay_focused
         };
+        let replica_count = xai_grok_shell::session::n_shot_draft_count(self.prompt.text());
+        self.replica_picker.resize(replica_count.unwrap_or(0));
+        let replica_chip = replica_count.is_some()
+            && self.prompt_input_mode == super::PromptInputMode::Normal
+            && matches!(self.prompt_mode, PromptMode::Normal)
+            && !casual_commenting
+            && self.plan_approval_view.is_none()
+            && self
+                .session
+                .available_commands
+                .iter()
+                .any(crate::app::n_shot::advertises_n_shot);
+        let replica_models = if replica_chip {
+            self.replica_picker.model_rows(&self.session.models)
+        } else {
+            Vec::new()
+        };
+        let replica_rows = replica_models.len().min(6) as u16;
+        let replica_rows = replica_rows.min(area.height.saturating_sub(6) / 2);
         let prompt_style = PromptStyle {
             focused: prompt_focused,
             show_prefix: appearance.prompt.show_prefix,
-            vpad_top: 1,
+            vpad_top: 1 + replica_rows,
             compact: appearance.prompt.compact,
             chrome: true,
             chrome_pad_left: layout_cfg.block_pad_left,
@@ -3180,6 +3200,10 @@ impl AgentView {
                     Some(&info),
                     voice_overlay,
                 );
+                if replica_chip {
+                    self.replica_picker
+                        .draw(buf, layout.prompt, replica_rows, &replica_models);
+                }
                 if let Some((s, ovr)) = saved_scroll {
                     self.prompt.textarea.set_scroll_override(ovr);
                     self.prompt.set_scroll(s);
@@ -3217,6 +3241,10 @@ impl AgentView {
                     Some(&info),
                     voice_overlay,
                 );
+                if replica_chip {
+                    self.replica_picker
+                        .draw(buf, layout.prompt, replica_rows, &replica_models);
+                }
                 if let Some((s, ovr)) = saved_scroll {
                     self.prompt.textarea.set_scroll_override(ovr);
                     self.prompt.set_scroll(s);
