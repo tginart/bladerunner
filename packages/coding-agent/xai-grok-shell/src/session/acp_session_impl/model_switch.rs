@@ -4,6 +4,7 @@ use xai_chat_state::conversation_util::replace_or_insert_system_head;
 impl SessionActor {
     pub(super) async fn handle_set_session_model(
         &self,
+        catalog_id: acp::ModelId,
         sampling_config: xai_grok_sampler::SamplerConfig,
         use_concise: bool,
         apply_prompt_override: bool,
@@ -121,9 +122,13 @@ impl SessionActor {
             .notifications
             .persistence_tx
             .send(PersistenceMsg::CurrentModel {
-                model_id: model_id.clone(),
+                model_id: catalog_id,
                 agent_name: Some(agent_name),
                 reasoning_effort: Some(sampling_config.reasoning_effort),
+                title_context: crate::session::helpers::session_summary::TitleContext::new(
+                    &self.models_manager,
+                    &sampling_config,
+                ),
             });
         Ok(model_id)
     }

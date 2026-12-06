@@ -649,6 +649,65 @@ impl ModelsManager {
             .unwrap_or(false)
     }
 
+    pub(crate) fn title_model_override(&self) -> (Option<String>, Option<ReasoningEffort>) {
+        let cfg = self.inner.cfg.read();
+        (
+            cfg.session_summary_model.clone(),
+            cfg.models.session_summary_reasoning_effort,
+        )
+    }
+
+    /// Purpose: Select the configured title model's endpoint and credentials.
+    /// Input: Its catalog entry, catalog key, and the thread's sampling configuration.
+    /// Output: A sampler for the override, if the route is available.
+    pub(crate) fn title_sampler_for(
+        &self,
+        slug: &str,
+        entry: Option<&ModelEntry>,
+        catalog: &IndexMap<String, ModelEntry>,
+        primary: &SamplingConfig,
+    ) -> Option<SamplingConfig> {
+        let cfg = self.inner.cfg.read();
+        let auth = self
+            .inner
+            .auth_manager
+            .current_or_expired()
+            .filter(|a| a.is_session_auth() || a.auth_mode == crate::auth::AuthMode::ApiKey);
+        let key = auth.as_ref().map(|a| a.key.as_str());
+        let disabled = cfg.grok_com_config.api_key_auth_disabled();
+        let mut sampler = if let Some(entry) = entry {
+            if entry.is_managed_platform_model() && !entry.has_own_credentials() {
+                return None;
+            }
+            sampling_config_for_model(
+                entry,
+                config::resolve_credentials_enforced(entry, key, disabled),
+                cfg.endpoints.alpha_test_key.clone(),
+                cfg.client_version.clone(),
+                primary.deployment_id.clone(),
+                primary.user_id.clone(),
+            )
+        } else {
+            if slug.contains('/') {
+                return None;
+            }
+            config::resolve_aux_model_sampling_config(
+                slug,
+                catalog,
+                &cfg.endpoints,
+                key,
+                disabled,
+                cfg.endpoints.alpha_test_key.clone(),
+                cfg.client_version.clone(),
+            )?
+        };
+        sampler.origin_client = primary.origin_client.clone();
+        sampler.client_identifier = primary.client_identifier.clone();
+        sampler.attribution_callback = primary.attribution_callback.clone();
+        sampler.max_retries = primary.max_retries;
+        Some(sampler)
+    }
+
     /// Resolved next-prompt-suggestion model pin from the live config
     pub(crate) fn prompt_suggest_model_pin(&self) -> crate::config::PromptSuggestModelPin {
         self.inner.cfg.read().prompt_suggest_model_pin.clone()

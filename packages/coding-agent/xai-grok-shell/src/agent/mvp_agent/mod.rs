@@ -71,8 +71,6 @@ use xai_grok_telemetry::id::{agent_id, agent_instance_id};
 use xai_grok_telemetry::session_ctx::log_event;
 use xai_grok_workspace::file_system::{AcpSessionFs, CodebaseIndexManager, LocalFs};
 use xai_grok_workspace::permission::{ClientType, PermissionEvent};
-use crate::sampling::Client as OaiCompatClient;
-use crate::sampling::error::map_sampling_err_to_acp;
 use crate::session::mcp_servers::{McpMetaConfigMap, parse_mcp_meta_config};
 use xai_grok_sampler::SamplerConfig as SamplingConfig;
 use crate::session::persistence::PersistenceHandle;

@@ -195,6 +195,8 @@ pub enum StringValidator {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum SettingKind {
+    /// Opens the searchable model and effort picker.
+    TitleModel,
     Bool {
         default: bool,
     },
@@ -280,6 +282,7 @@ impl SettingMeta {
 /// Each variant aligns 1:1 with a `SettingKind` variant.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingValue {
+    TitleModel(xai_grok_shell::util::config::TitleModelPreference),
     Bool(bool),
     String(String),
     Enum(&'static str),
@@ -323,6 +326,7 @@ pub struct PagerLocalSnapshot {
     /// Currently-selected model's display name, or `None` if no catalog
     /// has loaded yet.
     pub current_model_name: Option<String>,
+    pub title_model: xai_grok_shell::util::config::TitleModelPreference,
     /// `(display_name, ModelId)` pairs from the active session's catalog.
     /// Cloned into the snapshot so the modal's validator/resolver is
     /// self-contained (the modal outlives the borrow on `app.agents`).
@@ -380,6 +384,7 @@ impl Default for PagerLocalSnapshot {
             yolo_mode: false,
             auto_mode: false,
             current_model_name: None,
+            title_model: None,
             available_models: Vec::new(),
             coding_data_sharing_opt_out: true,
             coding_data_sharing_lock: None,
@@ -779,6 +784,7 @@ pub fn current_value_for(
         )),
         // default_model: reads from pager snapshot (not UiConfig).
         // None (no catalog yet) → empty string.
+        "session_summary" => Some(SettingValue::TitleModel(pager.title_model.clone())),
         "default_model" => Some(SettingValue::String(
             pager.current_model_name.clone().unwrap_or_default(),
         )),
@@ -864,6 +870,7 @@ pub fn is_consent_chooser(key: &str) -> bool {
 /// Default value for `key`, derived from the registry metadata.
 pub fn default_value_for(meta: &SettingMeta) -> SettingValue {
     match &meta.kind {
+        SettingKind::TitleModel => SettingValue::TitleModel(None),
         SettingKind::Bool { default } => SettingValue::Bool(*default),
         SettingKind::String { default, .. } => SettingValue::String((*default).to_string()),
         SettingKind::Enum { default, .. } => SettingValue::Enum(default),
@@ -1075,6 +1082,9 @@ mod tests {
                 }
                 // default_model: no UiConfig mirror, resolved dynamically.
                 // Registry default is empty string ("no opinion").
+                ("session_summary", SettingKind::TitleModel) => {
+                    assert!(PagerLocalSnapshot::default().title_model.is_none())
+                }
                 ("default_model", SettingKind::DynamicEnum { default, .. }) => {
                     assert_eq!(
                         *default, "",
@@ -1467,7 +1477,8 @@ mod tests {
             });
             let kind_matches = matches!(
                 (&meta.kind, &value),
-                (SettingKind::Bool { .. }, SettingValue::Bool(_))
+                (SettingKind::TitleModel, SettingValue::TitleModel(_))
+                    | (SettingKind::Bool { .. }, SettingValue::Bool(_))
                     | (SettingKind::String { .. }, SettingValue::String(_))
                     | (SettingKind::Enum { .. }, SettingValue::Enum(_))
                     | (SettingKind::Int { .. }, SettingValue::Int(_))
@@ -1801,6 +1812,7 @@ mod tests {
             }
             let v = default_value_for(meta);
             match (&meta.kind, &v) {
+                (SettingKind::TitleModel, SettingValue::TitleModel(pin)) => assert!(pin.is_none()),
                 (SettingKind::Bool { default }, SettingValue::Bool(b)) => assert_eq!(b, default),
                 (SettingKind::String { default, .. }, SettingValue::String(s)) => {
                     assert_eq!(s, default);

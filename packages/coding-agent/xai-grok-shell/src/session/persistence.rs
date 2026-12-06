@@ -32,9 +32,9 @@ use crate::config::StorageMode;
 
 use crate::remote::RemoteSync;
 
-use crate::sampling::Client as OaiCompatClient;
 use crate::sampling::ConversationItem;
 use crate::session::export::ExportedMetadata;
+use crate::session::helpers::session_summary::TitleContext;
 use xai_grok_workspace::session::file_state::RewindPoint;
 
 use crate::session::signals::SessionSignals;
@@ -408,6 +408,7 @@ pub enum PersistenceMsg {
         /// on the mutable model catalog.
         agent_name: Option<String>,
         reasoning_effort: Option<Option<ReasoningEffort>>,
+        title_context: TitleContext,
     },
     PlanState(TodoState),
     /// Plan mode lifecycle state to persist
@@ -2698,7 +2699,9 @@ impl SessionPersistence {
                     model_id,
                     agent_name,
                     reasoning_effort,
+                    title_context,
                 } => {
+                    self.summary.set_model(model_id.clone(), title_context);
                     if let Err(e) = self
                         .storage
                         .update_current_model_and_agent(
@@ -3356,12 +3359,10 @@ const WORKTREE_TOUCH_INTERVAL: std::time::Duration = std::time::Duration::from_s
 pub(crate) async fn new(
     info: &Info,
     model_id: acp::ModelId,
-    sampling_client: OaiCompatClient,
     storage_mode: StorageMode,
     auth_manager: Option<Arc<crate::auth::AuthManager>>,
     relay_sync: Option<crate::relay::RelaySync>,
     gateway: Option<GatewaySender>,
-    session_summary_model: String,
     registry_title_sync: Option<RegistryGeneratedTitleSync>,
 ) -> io::Result<PersistenceHandle> {
     let root_dir = grok_home();
@@ -3393,13 +3394,7 @@ pub(crate) async fn new(
             remote_sync: remote_sync.clone(),
             created_fresh: true,
             relay_sync,
-            summary: crate::session::summary::SummaryGenerator::new(
-                crate::session::summary::SummaryConfig {
-                    sampling_client,
-                    model: session_summary_model,
-                    persistence_tx: summary_tx,
-                },
-            ),
+            summary: crate::session::summary::SummaryGenerator::new(summary_tx),
             registry_title_sync,
             gateway,
             disk_full_tx,
@@ -3427,8 +3422,6 @@ pub(crate) async fn new_with_explicit_dir(
     info: &Info,
     target_dir: PathBuf,
     model_id: acp::ModelId,
-    sampling_client: OaiCompatClient,
-    session_summary_model: String,
 ) -> io::Result<PersistenceHandle> {
     let summary_path = target_dir.join("summary.json");
     let storage: Box<dyn StorageAdapter> =
@@ -3464,13 +3457,7 @@ pub(crate) async fn new_with_explicit_dir(
             remote_sync: None,
             created_fresh: false,
             relay_sync: None,
-            summary: crate::session::summary::SummaryGenerator::new(
-                crate::session::summary::SummaryConfig {
-                    sampling_client,
-                    model: session_summary_model,
-                    persistence_tx: summary_tx,
-                },
-            ),
+            summary: crate::session::summary::SummaryGenerator::new(summary_tx),
             registry_title_sync: None,
             gateway: None,
             disk_full_tx,
@@ -3532,13 +3519,11 @@ async fn pull_on_miss(
 #[expect(dead_code, reason = "wired when session restore flow calls load")]
 pub(crate) async fn load(
     info: &Info,
-    sampling_client: OaiCompatClient,
     storage_mode: StorageMode,
     auth_manager: Option<Arc<crate::auth::AuthManager>>,
     backend: Option<&crate::remote::BackendClient>,
     relay_sync: Option<crate::relay::RelaySync>,
     gateway: Option<GatewaySender>,
-    session_summary_model: String,
     registry_title_sync: Option<RegistryGeneratedTitleSync>,
 ) -> io::Result<(PersistedInfo, PersistenceHandle)> {
     let root_dir = grok_home();
@@ -3575,13 +3560,7 @@ pub(crate) async fn load(
 
     let has_title = !persisted_info.summary.display_title().is_empty();
     tokio::task::spawn(async move {
-        let mut summary_gen = crate::session::summary::SummaryGenerator::new(
-            crate::session::summary::SummaryConfig {
-                sampling_client,
-                model: session_summary_model,
-                persistence_tx: summary_tx,
-            },
-        );
+        let mut summary_gen = crate::session::summary::SummaryGenerator::new(summary_tx);
         if has_title {
             summary_gen.mark_done();
         }
@@ -3614,13 +3593,11 @@ pub(crate) async fn load(
 /// Use this for memory-efficient session loading when replaying updates.
 pub(crate) async fn load_light(
     info: &Info,
-    sampling_client: OaiCompatClient,
     storage_mode: StorageMode,
     auth_manager: Option<Arc<crate::auth::AuthManager>>,
     backend: Option<&crate::remote::BackendClient>,
     relay_sync: Option<crate::relay::RelaySync>,
     gateway: Option<GatewaySender>,
-    session_summary_model: String,
     registry_title_sync: Option<RegistryGeneratedTitleSync>,
 ) -> io::Result<(PersistedInfoLight, PersistenceHandle)> {
     let root_dir = grok_home();
@@ -3664,13 +3641,7 @@ pub(crate) async fn load_light(
 
     let has_title = !persisted_info.summary.display_title().is_empty();
     tokio::task::spawn(async move {
-        let mut summary_gen = crate::session::summary::SummaryGenerator::new(
-            crate::session::summary::SummaryConfig {
-                sampling_client,
-                model: session_summary_model,
-                persistence_tx: summary_tx,
-            },
-        );
+        let mut summary_gen = crate::session::summary::SummaryGenerator::new(summary_tx);
         if has_title {
             summary_gen.mark_done();
         }
@@ -5867,19 +5838,10 @@ mod actor_lifetime_tests {
             id: acp::SessionId::new(uuid::Uuid::new_v4().to_string()),
             cwd: directory.path().to_string_lossy().into_owned(),
         };
-        let client = OaiCompatClient::new(crate::sampling::SamplerConfig {
-            base_url: "https://example.test".into(),
-            model: "test-model".into(),
-            context_window: 8192,
-            ..Default::default()
-        })
-        .unwrap();
         let handle = new_with_explicit_dir(
             &info,
             target.clone(),
             acp::ModelId::new("test-model"),
-            client,
-            "test-model".into(),
         )
         .await
         .unwrap();
@@ -6012,19 +5974,10 @@ mod actor_lifetime_tests {
             cwd: directory.path().to_string_lossy().into_owned(),
         };
         let computed = session_dir(&info);
-        let client = OaiCompatClient::new(crate::sampling::SamplerConfig {
-            base_url: "https://example.test".into(),
-            model: "test-model".into(),
-            context_window: 8192,
-            ..Default::default()
-        })
-        .unwrap();
         let handle = new_with_explicit_dir(
             &info,
             target.clone(),
             acp::ModelId::new("test-model"),
-            client,
-            "test-model".into(),
         )
         .await
         .unwrap();

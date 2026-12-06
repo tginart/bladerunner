@@ -606,6 +606,7 @@ pub(super) fn dispatch_send_prompt_inner(
                     yolo_mode: agent.session.is_yolo(),
                     auto_mode: agent.session.is_auto(),
                     current_model_name: agent.session.models.current_model_name(),
+                    title_model: xai_grok_shell::util::config::load_title_model(),
                     available_models: agent
                         .session
                         .models

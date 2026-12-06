@@ -697,6 +697,10 @@ fn handle_browse(state: &mut SettingsModalState, key: &KeyEvent) -> SettingsKeyO
             }
         }
         KeyCode::Enter => {
+            if matches!(state.focused_setting(), Some((_, meta)) if matches!(meta.kind, SettingKind::TitleModel))
+            {
+                return SettingsKeyOutcome::Action(Action::OpenTitleModelPicker);
+            }
             // Group row → open its sub-sheet of child toggles.
             if state.try_enter_picking_group() {
                 return SettingsKeyOutcome::Changed;
@@ -1040,6 +1044,10 @@ pub fn handle_settings_mouse(
                 return SettingsKeyOutcome::Changed;
             }
 
+            if matches!(state.focused_setting(), Some((_, meta)) if matches!(meta.kind, SettingKind::TitleModel))
+            {
+                return SettingsKeyOutcome::Action(Action::OpenTitleModelPicker);
+            }
             if on_value || was_selected_already {
                 if state.try_enter_picking_group() {
                     return SettingsKeyOutcome::Changed;

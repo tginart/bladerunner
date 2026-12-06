@@ -656,6 +656,8 @@ pub enum Action {
     /// session and persists via `Effect::PersistSetting`. Does not
     /// carry effort — use `Action::SwitchModel` for that.
     SetDefaultModel(acp::ModelId),
+    OpenTitleModelPicker,
+    SetTitleModel(xai_grok_shell::util::config::TitleModelPreference),
     /// Persist a third-party platform API key from `/providers` (stored in
     /// `~/.grok/auth.json` under `platform/<id>`, then restamps the catalog).
     /// Empty `api_key` clears the stored key. `base_url` carries the optional

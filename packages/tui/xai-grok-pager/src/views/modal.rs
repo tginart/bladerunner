@@ -698,6 +698,8 @@ impl ActiveModal {
                 args_query,
                 ..
             } => match command.as_str() {
+                "title-model" if !args_query.is_empty() => "Pick title reasoning effort".into(),
+                "title-model" => "Pick default title model".into(),
                 "model" | "m" if !args_query.is_empty() => {
                     rust_i18n::t!("modal.title.pick_effort")
                 }
@@ -762,6 +764,8 @@ fn format_default_for_prompt(
 ) -> String {
     use crate::settings::{SettingKind, SettingValue};
     match value {
+        SettingValue::TitleModel(None) => "Use chat model".into(),
+        SettingValue::TitleModel(Some((id, _))) => id.clone(),
         SettingValue::Bool(true) => rust_i18n::t!("settings_modal.value_on").into_owned(),
         SettingValue::Bool(false) => rust_i18n::t!("settings_modal.value_off").into_owned(),
         SettingValue::Enum(canonical) => {

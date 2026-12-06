@@ -120,6 +120,10 @@ Pass an optional `directive` to set the new session's first prompt. Use `--workt
 
 ### Rename
 
+Blade Runner generates a title from the first prompt using the chat model at its lowest supported reasoning effort. To choose one title model for all chats, open `/settings` → **Models** → **Default title model**. Pick a model and select **Automatic** for its lowest effort, or choose a specific effort. Select **Use chat model** to clear the override.
+
+You can also set `session_summary` and `session_summary_reasoning_effort` under `[models]` in `config.toml`.
+
 Rename the current session's title:
 
 ```

@@ -33,13 +33,7 @@ fn test_actor_inner(
 ) -> ActorGuard {
     let (tx, rx) = mpsc::unbounded_channel();
     let (disk_full_tx, disk_full_rx) = tokio::sync::watch::channel(false);
-    let sampling_client = OaiCompatClient::new(xai_grok_sampler::SamplerConfig::default()).unwrap();
-    let mut summary =
-        crate::session::summary::SummaryGenerator::new(crate::session::summary::SummaryConfig {
-            sampling_client,
-            model: String::new(),
-            persistence_tx: tx.downgrade(),
-        });
+    let mut summary = crate::session::summary::SummaryGenerator::new(tx.downgrade());
     if mark_summary_done {
         summary.mark_done();
     }

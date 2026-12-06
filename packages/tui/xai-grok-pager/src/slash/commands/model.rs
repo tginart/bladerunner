@@ -346,7 +346,7 @@ fn detect_effort_phase(models: &ModelState, args_query: &str) -> Option<acp::Mod
 /// Managed / multi-provider rows show the provider on the right. When several
 /// rows share a display name, the left label is also disambiguated and
 /// `insert_text` uses the catalog id.
-fn build_model_items(models: &ModelState) -> Vec<ArgItem> {
+pub(crate) fn build_model_items(models: &ModelState) -> Vec<ArgItem> {
     let current_id = models.current.as_ref();
     let mut name_counts: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();

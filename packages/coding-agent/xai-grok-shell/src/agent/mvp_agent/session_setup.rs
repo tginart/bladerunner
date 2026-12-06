@@ -332,7 +332,6 @@ impl MvpAgent {
             });
         let session_info = begin_session(&session_id, &cwd);
         let mut model_agent_type: Option<String> = None;
-        let mut session_sampling_override: Option<SamplingConfig> = None;
         let mut disallowed_custom: Option<String> = None;
         let session_initial_model = chat_initial_model(is_chat_kind, custom_model_id);
         let build_custom_model_id = if is_chat_kind { None } else { custom_model_id };
@@ -363,11 +362,6 @@ impl MvpAgent {
             {
                 Ok(model) if model.info.user_selectable => {
                     model_agent_type = Some(model.info().agent_type.clone());
-                    let origin_client = self
-                        .origin_client_info_from_meta(arguments.meta.as_ref());
-                    session_sampling_override = Some(
-                        self.prepare_sampling_config_for_model(&model, origin_client),
-                    );
                     Some(custom_model)
                 }
                 Ok(_) => {
@@ -404,16 +398,7 @@ impl MvpAgent {
             );
         }
         let origin_client = self.origin_client_info_from_meta(arguments.meta.as_ref());
-        let mut session_sampling = session_sampling_override.unwrap_or_else(|| {
-            self.resolve_sampling_config_for_model(
-                &self.models_manager.current_model_id(),
-                origin_client.clone(),
-            )
-        });
         let new_session_effort = self.models_manager.current_reasoning_effort();
-        self.models_manager
-            .apply_supported_effort(&mut session_sampling, new_session_effort);
-        let (summary_client, summary_model) = self.build_summary_client(&session_sampling)?;
         let relay_sync = self.start_relay_sync(&session_id, &session_info);
         let model_id = match &session_initial_model {
             Some(chat_model) => acp::ModelId::new(chat_model.clone()),
@@ -430,12 +415,10 @@ impl MvpAgent {
             crate::session::persistence::new(
                 &session_info,
                 model_id,
-                summary_client,
                 self.storage_mode.get(),
                 Some(self.auth_manager.clone()),
                 relay_sync,
                 Some(self.gateway.clone()),
-                summary_model,
                 registry_title_sync,
             )
             .await
@@ -735,11 +718,6 @@ impl MvpAgent {
             drop(flush_timer);
         }
         let origin_client = self.origin_client_info_from_meta(request_meta.as_ref());
-        let load_session_sampling = self.resolve_sampling_config_for_model(
-            &self.models_manager.current_model_id(),
-            origin_client.clone(),
-        );
-        let (summary_client, summary_model) = self.build_summary_client(&load_session_sampling)?;
         let relay_sync = self.start_relay_sync(&session_id, &session_info);
         let mut persistence_timer = crate::instrumentation_timer!("session.load_light");
         persistence_timer.with_field("session_id", session_id.0.as_ref());
@@ -751,13 +729,11 @@ impl MvpAgent {
         let registry_title_sync = self.registry_title_sync();
         let (persistence_info, persistence) = crate::session::persistence::load_light(
             &session_info,
-            summary_client,
             self.storage_mode.get(),
             Some(self.auth_manager.clone()),
             backend.as_ref(),
             relay_sync,
             Some(self.gateway.clone()),
-            summary_model,
             registry_title_sync,
         )
         .await

@@ -57,46 +57,6 @@ async fn persist_ack_waits_for_disk_flush_before_success_inner() {
                 id: acp::SessionId::new("test-persist-ack"),
                 cwd: cwd.as_str().to_string(),
             };
-            let sampling_client = crate::sampling::Client::new(xai_grok_sampler::SamplerConfig {
-                api_key: Some("test-key".to_string()),
-                base_url: "http://localhost".to_string(),
-                model: "test".to_string(),
-                max_completion_tokens: None,
-                temperature: None,
-                top_p: None,
-                api_backend: Default::default(),
-                adapter_kind: Default::default(),
-                request_compat: None,
-                endpoint_path: None,
-                auth_scheme: Default::default(),
-                extra_headers: Default::default(),
-                query_params: Default::default(),
-                env_http_headers: Default::default(),
-                context_window: 100_000,
-                client_version: None,
-                force_http1: false,
-                max_retries: None,
-                stream_tool_calls: false,
-                idle_timeout_secs: None,
-                client_identifier: None,
-                reasoning_effort: None,
-                deployment_id: None,
-                user_id: None,
-                origin_client: None,
-                attribution_callback: None,
-                bearer_resolver: None,
-                supports_backend_search: false,
-                compactions_remaining: None,
-                compaction_at_tokens: None,
-                doom_loop_recovery: None,
-                header_injector: None,
-                responses_codex_dialect: false,
-                bedrock_request_metadata: Default::default(),
-                bedrock_headers: Default::default(),
-                bedrock_profile: None,
-                kimi_dialect: false,
-            })
-            .expect("sampling client should build for persistence actor");
             let persistence = crate::session::persistence::new_with_explicit_dir(
                 &crate::session::info::Info {
                     id: session_info.id.clone(),
@@ -104,8 +64,6 @@ async fn persist_ack_waits_for_disk_flush_before_success_inner() {
                 },
                 session_dir.clone(),
                 acp::ModelId::new("test-model"),
-                sampling_client,
-                crate::test_support::TEST_MODEL.to_owned(),
             )
             .await
             .expect("persistence actor should start");
@@ -397,46 +355,6 @@ async fn first_turn_memory_injection_persists_to_chat_history() {
                 id: acp::SessionId::new("persist-memory"),
                 cwd: session_dir.path().to_string_lossy().to_string(),
             };
-            let sampling_client = crate::sampling::Client::new(xai_grok_sampler::SamplerConfig {
-                api_key: Some("test-key".to_string()),
-                base_url: "http://localhost".to_string(),
-                model: "test-model".to_string(),
-                max_completion_tokens: None,
-                extra_headers: Default::default(),
-                query_params: Default::default(),
-                env_http_headers: Default::default(),
-                temperature: None,
-                top_p: None,
-                api_backend: Default::default(),
-                adapter_kind: Default::default(),
-                request_compat: None,
-                endpoint_path: None,
-                auth_scheme: Default::default(),
-                context_window: 100_000,
-                client_version: None,
-                force_http1: false,
-                max_retries: None,
-                stream_tool_calls: false,
-                idle_timeout_secs: None,
-                client_identifier: None,
-                reasoning_effort: None,
-                deployment_id: None,
-                user_id: None,
-                origin_client: None,
-                attribution_callback: None,
-                bearer_resolver: None,
-                supports_backend_search: false,
-                compactions_remaining: None,
-                compaction_at_tokens: None,
-                doom_loop_recovery: None,
-                header_injector: None,
-                responses_codex_dialect: false,
-                bedrock_request_metadata: Default::default(),
-                bedrock_headers: Default::default(),
-                bedrock_profile: None,
-                kimi_dialect: false,
-            })
-            .expect("sampling client should build for persistence actor");
 
             let persistence = crate::session::persistence::new_with_explicit_dir(
                     &crate::session::info::Info {
@@ -445,8 +363,6 @@ async fn first_turn_memory_injection_persists_to_chat_history() {
                     },
                     session_dir.path().to_path_buf(),
                     acp::ModelId::new("test-model"),
-                    sampling_client,
-                    crate::test_support::TEST_MODEL.to_owned(),
                 )
                 .await
                 .expect("persistence actor should start");
@@ -543,46 +459,6 @@ async fn first_turn_memory_injection_disabled_does_not_persist_to_chat_history()
             );
             let tool_context =
                 ToolContext::new(cwd.clone(), None, None, fs, terminal, hunk_tracker_handle);
-            let sampling_client = crate::sampling::Client::new(xai_grok_sampler::SamplerConfig {
-                api_key: Some("test-key".to_string()),
-                base_url: "http://localhost".to_string(),
-                model: "test-model".to_string(),
-                max_completion_tokens: None,
-                extra_headers: Default::default(),
-                query_params: Default::default(),
-                env_http_headers: Default::default(),
-                temperature: None,
-                top_p: None,
-                api_backend: Default::default(),
-                adapter_kind: Default::default(),
-                request_compat: None,
-                endpoint_path: None,
-                auth_scheme: Default::default(),
-                context_window: 100_000,
-                client_version: None,
-                force_http1: false,
-                max_retries: None,
-                stream_tool_calls: false,
-                idle_timeout_secs: None,
-                client_identifier: None,
-                reasoning_effort: None,
-                deployment_id: None,
-                user_id: None,
-                origin_client: None,
-                attribution_callback: None,
-                bearer_resolver: None,
-                supports_backend_search: false,
-                compactions_remaining: None,
-                compaction_at_tokens: None,
-                doom_loop_recovery: None,
-                header_injector: None,
-                responses_codex_dialect: false,
-                bedrock_request_metadata: Default::default(),
-                bedrock_headers: Default::default(),
-                bedrock_profile: None,
-                kimi_dialect: false,
-            })
-            .expect("sampling client should build for persistence actor");
             let persistence = crate::session::persistence::new_with_explicit_dir(
                 &crate::session::info::Info {
                     id: session_info.id.clone(),
@@ -590,8 +466,6 @@ async fn first_turn_memory_injection_disabled_does_not_persist_to_chat_history()
                 },
                 session_dir.path().to_path_buf(),
                 acp::ModelId::new("test-model"),
-                sampling_client,
-                crate::test_support::TEST_MODEL.to_owned(),
             )
             .await
             .expect("persistence actor should start");

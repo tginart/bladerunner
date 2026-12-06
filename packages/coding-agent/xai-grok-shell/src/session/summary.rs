@@ -6,8 +6,7 @@
 //! calls [`SummaryGenerator::update`] — all state transitions are internal.
 
 use crate::extensions::notification::{SessionNotification, SessionUpdate as XaiSessionUpdate};
-use crate::sampling::Client as OaiCompatClient;
-use crate::session::helpers::session_summary::generate_session_summary;
+use crate::session::helpers::session_summary::{TitleContext, title_fallback_from_user_text};
 use crate::session::info::Info;
 use crate::session::persistence::PersistenceMsg;
 use agent_client_protocol as acp;
@@ -22,15 +21,6 @@ enum State {
     Done,
 }
 
-/// Dependencies for session title generation and fan-out.
-pub(crate) struct SummaryConfig {
-    pub(crate) sampling_client: OaiCompatClient,
-    pub(crate) model: String,
-    /// Channel back to the persistence actor for sequential storage writes.
-    /// Weak: a strong sender here would keep the actor's own channel and task alive.
-    pub(crate) persistence_tx: mpsc::WeakUnboundedSender<PersistenceMsg>,
-}
-
 /// Manages session title generation with explicit lifecycle state.
 ///
 /// Created once per persistence actor. The only public method is [`update`],
@@ -39,15 +29,21 @@ pub(crate) struct SummaryConfig {
 /// routing the result back through the persistence channel for storage.
 pub(crate) struct SummaryGenerator {
     state: State,
-    config: SummaryConfig,
+    model: Option<(acp::ModelId, TitleContext)>,
+    persistence_tx: mpsc::WeakUnboundedSender<PersistenceMsg>,
 }
 
 impl SummaryGenerator {
-    pub(crate) fn new(config: SummaryConfig) -> Self {
+    pub(crate) fn new(persistence_tx: mpsc::WeakUnboundedSender<PersistenceMsg>) -> Self {
         Self {
             state: State::Idle,
-            config,
+            model: None,
+            persistence_tx,
         }
+    }
+
+    pub(crate) fn set_model(&mut self, id: acp::ModelId, context: TitleContext) {
+        self.model = Some((id, context));
     }
 
     /// Generate a session summary from the first content chunk.
@@ -70,22 +66,17 @@ impl SummaryGenerator {
                 // don't spawn duplicate title generation tasks.
                 self.state = State::Done;
 
-                let sampling_client = self.config.sampling_client.clone();
-                let model = self.config.model.clone();
-                let persistence_tx = self.config.persistence_tx.clone();
+                let model = self.model.clone();
+                let persistence_tx = self.persistence_tx.clone();
 
                 // Spawn title generation as a background task so the
                 // persistence actor can continue processing messages
                 // (updates, flushes) without waiting for the LLM call.
                 tokio::spawn(async move {
-                    let mut title =
-                        generate_session_summary(content.clone(), sampling_client, &model).await;
-                    if title.trim().is_empty() {
-                        title =
-                            crate::session::helpers::session_summary::title_fallback_from_user_text(
-                                &content,
-                            );
-                    }
+                    let title = match model {
+                        Some((id, context)) => context.generate(id.0.as_ref(), &content).await,
+                        None => title_fallback_from_user_text(&content),
+                    };
 
                     // Route the result through the persistence channel. The
                     // actor persists it (only if the session has no title yet)
@@ -234,13 +225,7 @@ mod tests {
     #[test]
     fn reset_returns_generator_to_idle() {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let sampling_client =
-            OaiCompatClient::new(xai_grok_sampler::SamplerConfig::default()).unwrap();
-        let mut generator = SummaryGenerator::new(SummaryConfig {
-            sampling_client,
-            model: String::new(),
-            persistence_tx: tx.downgrade(),
-        });
+        let mut generator = SummaryGenerator::new(tx.downgrade());
         assert!(generator.is_idle());
         generator.mark_done();
         assert!(!generator.is_idle());

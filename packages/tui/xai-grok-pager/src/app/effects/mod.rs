@@ -2334,10 +2334,23 @@ pub(crate) fn execute(
                 );
         }
         Effect::PersistSetting { key, value, rollback_value } => {
+            let tx = acp_tx.clone();
             tasks
                 .spawn(async move {
                     match persist_setting(key, value.clone()).await {
                         Ok(()) => {
+                            if key == "session_summary" {
+                                // Apply the override before reporting the save to an open chat.
+                                // The file watcher also reloads it in other running processes.
+                                let request = acp::ExtRequest::new(
+                                    "x.ai/internal/reload_models",
+                                    serde_json::value::to_raw_value(&serde_json::json!({})).unwrap().into(),
+                                );
+                                match tokio::time::timeout(std::time::Duration::from_secs(10), acp_send(request, &tx)).await {
+                                    Ok(Ok(_)) => {}
+                                    result => tracing::warn!(?result, "title preference saved; model reload pending"),
+                                }
+                            }
                             TaskResult::SettingPersisted {
                                 key,
                                 value,

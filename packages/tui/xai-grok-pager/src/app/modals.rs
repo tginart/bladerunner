@@ -119,6 +119,90 @@ impl AgentView {
                 .all(|item| !item.insert_text.ends_with(char::is_whitespace))
     }
 
+    /// Purpose: Open the model list or the effort list for the global title setting.
+    /// Input: A selected catalog key for the effort step, or no key for the model list.
+    /// Output: The same searchable argument picker that the model command uses.
+    pub(crate) fn open_title_model_picker(&mut self, selected: Option<&str>) {
+        use crate::slash::command::ArgItem;
+        use crate::slash::commands::{
+            effort_levels::build_effort_arg_items, model::build_model_items,
+        };
+        let mut models =
+            crate::app::model_config_reload::refreshed_model_state(&self.session.models)
+                .unwrap_or_else(|_| self.session.models.clone());
+        let pin = xai_grok_shell::util::config::load_title_model();
+        models.current = pin
+            .as_ref()
+            .map(|(id, _)| agent_client_protocol::ModelId::new(id.clone()));
+        let items = if let Some(id) = selected {
+            let id = agent_client_protocol::ModelId::new(id.to_owned());
+            let options = models.reasoning_effort_options_for(&id);
+            let active = pin
+                .as_ref()
+                .filter(|(key, _)| key == id.0.as_ref())
+                .and_then(|(_, effort)| *effort);
+            let mut rows =
+                build_effort_arg_items(&options, active, true, |option| option.value.to_string());
+            rows.insert(
+                0,
+                ArgItem::new(
+                    "Automatic",
+                    "automatic lowest",
+                    "",
+                    "Lowest available effort",
+                ),
+            );
+            rows
+        } else {
+            let rows = build_model_items(&models);
+            let mut rows =
+                model_picker_view_items(&rows, &crate::config_toml_edit::hidden_model_ids(), false);
+            rows.insert(
+                0,
+                ArgItem::new(
+                    "Use chat model",
+                    "use chat model",
+                    "",
+                    "Use each chat’s own model",
+                ),
+            );
+            rows
+        };
+        self.active_modal = Some(ActiveModal::ArgPicker {
+            command: "title-model".into(),
+            args_query: selected.unwrap_or_default().to_string(),
+            original_items: items.clone(),
+            items,
+            hidden_ids: Vec::new(),
+            show_all: false,
+            state: crate::views::picker::PickerState::input_active(),
+            previous_palette: None,
+            window: crate::views::modal_window::ModalWindowState::new(),
+        });
+    }
+
+    fn leave_title_model_picker(&mut self) -> Option<InputOutcome> {
+        let Some(ActiveModal::ArgPicker {
+            command,
+            args_query,
+            ..
+        }) = &self.active_modal
+        else {
+            return None;
+        };
+        if command != "title-model" {
+            return None;
+        }
+        if args_query.is_empty() {
+            self.active_modal = None;
+            return Some(InputOutcome::Action(Action::OpenSettingsFocus {
+                key: "session_summary",
+            }));
+        }
+        self.open_title_model_picker(None);
+        Some(InputOutcome::Changed)
+    }
+
     /// Step the model ArgPicker from effort phase back to the model list.
     /// Returns `true` if the modal was updated (caller should not fully close).
     fn try_arg_picker_step_back_from_effort(&mut self) -> bool {
@@ -899,6 +983,9 @@ impl AgentView {
                 InputOutcome::Changed
             }
             ArgPickerStep::Closed => {
+                if let Some(outcome) = self.leave_title_model_picker() {
+                    return outcome;
+                }
                 if in_effort_phase && self.try_arg_picker_step_back_from_effort() {
                     return InputOutcome::Changed;
                 }
@@ -920,6 +1007,24 @@ impl AgentView {
                 InputOutcome::Changed
             }
             ArgPickerStep::Selected(item) => {
+                if command_clone == "title-model" {
+                    let Some(ActiveModal::ArgPicker { args_query, .. }) = &self.active_modal else {
+                        unreachable!()
+                    };
+                    let pin = if in_effort_phase {
+                        Some((args_query.clone(), item.insert_text.parse().ok()))
+                    } else if let Some(id) = item.action_id {
+                        if item.insert_text.ends_with(char::is_whitespace) {
+                            self.open_title_model_picker(Some(&id));
+                            return InputOutcome::Changed;
+                        }
+                        Some((id, None))
+                    } else {
+                        None
+                    };
+                    self.active_modal = None;
+                    return InputOutcome::Action(Action::SetTitleModel(pin));
+                }
                 let chains_to_effort = matches!(command_clone.as_str(), "model" | "m")
                     && item.insert_text.ends_with(char::is_whitespace);
                 if chains_to_effort {
@@ -1692,6 +1797,9 @@ impl AgentView {
             let outcome = mw::handle_modal_mouse(window, mouse.kind, mouse.column, mouse.row);
             match outcome {
                 ModalWindowOutcome::CloseRequested => {
+                    if let Some(outcome) = self.leave_title_model_picker() {
+                        return outcome;
+                    }
                     // Match keyboard Esc: step back from model effort phase
                     // before fully dismissing the ArgPicker.
                     if self.try_arg_picker_step_back_from_effort() {
@@ -2205,6 +2313,8 @@ impl AgentView {
             {
                 // Arg picker: ModalWindow chrome + picker content.
                 let title = match command.as_str() {
+                    "title-model" if !args_query.is_empty() => "Pick title reasoning effort",
+                    "title-model" => "Pick default title model",
                     "model" | "m" if !args_query.is_empty() => "Pick reasoning effort",
                     "model" | "m" if *show_all => "Pick model (all)",
                     "model" | "m" => "Pick model",
@@ -3670,6 +3780,67 @@ mod model_picker_view_tests {
             action_id: Some(id.to_string()),
             hidden: false,
         }
+    }
+
+    #[test]
+    fn title_model_picker_commits_effort_without_switching_the_chat() {
+        use crate::app::agent_view::test_fixtures::make_agent;
+        use agent_client_protocol::{ModelId, ModelInfo};
+        use xai_grok_shell::sampling::types::ReasoningEffort;
+
+        let mut agent = make_agent();
+        let chat_id = ModelId::new("current-chat-model");
+        let title_id = ModelId::new("provider/title-model");
+        agent.session.models.current = Some(chat_id.clone());
+        agent.session.models.reasoning_effort = Some(ReasoningEffort::High);
+        let meta = serde_json::json!({"supportsReasoningEffort": true,
+            "reasoningEfforts": [{"id": "deep", "label": "Deep", "value": "high"}, "low"]});
+        agent.session.models.available.insert(
+            title_id.clone(),
+            ModelInfo::new(title_id.clone(), "Title model").meta(meta.as_object().cloned()),
+        );
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        for effort in [None, Some(ReasoningEffort::High)] {
+            agent.open_title_model_picker(None);
+            let Some(ActiveModal::ArgPicker { state, items, .. }) = agent.active_modal.as_mut()
+            else {
+                panic!("model picker");
+            };
+            state.selected = items
+                .iter()
+                .position(|row| row.action_id.as_deref() == Some(title_id.0.as_ref()))
+                .unwrap();
+            assert!(matches!(
+                agent.handle_modal_key(&enter),
+                InputOutcome::Changed
+            ));
+            let Some(ActiveModal::ArgPicker { state, items, .. }) = agent.active_modal.as_mut()
+            else {
+                panic!("effort picker");
+            };
+            if effort.is_some() {
+                state.selected = items
+                    .iter()
+                    .position(|row| row.insert_text == "high")
+                    .unwrap();
+            } else {
+                assert_eq!(items[state.selected].display, "Automatic");
+            }
+            assert!(
+                matches!(agent.handle_modal_key(&enter), InputOutcome::Action(Action::SetTitleModel(Some((id, level))))
+                if id == title_id.0.as_ref() && level == effort)
+            );
+        }
+        agent.open_title_model_picker(None);
+        assert!(matches!(
+            agent.handle_modal_key(&enter),
+            InputOutcome::Action(Action::SetTitleModel(None))
+        ));
+        assert_eq!(agent.session.models.current.as_ref(), Some(&chat_id));
+        assert_eq!(
+            agent.session.models.reasoning_effort,
+            Some(ReasoningEffort::High)
+        );
     }
 
     #[test]

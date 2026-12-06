@@ -1054,6 +1054,9 @@ pub struct ModelsConfig {
     pub web_search: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_summary: Option<String>,
+    /// Title requests use the lowest supported effort when this is unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_summary_reasoning_effort: Option<ReasoningEffort>,
     /// Vision model used to transcribe user-supplied
     /// images via a separate endpoint.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1737,8 +1740,7 @@ pub struct Config {
     /// Model ID for web_search.
     #[serde(skip)]
     pub web_search_model: String,
-    /// Session title model. Resolved to the compiled default
-    /// (`default_session_summary_model`) when unset; see `ModelOverrideConfig::resolve`.
+    /// Global title model override. Unset selects the current session model.
     #[serde(skip)]
     pub session_summary_model: Option<String>,
     /// Image describe model (`grok-build` default via `ModelOverrideConfig::resolve`).
@@ -5943,7 +5945,7 @@ pub(crate) fn enforce_disable_api_key_auth(
 /// Resolve credentials for an auxiliary sampling path (web search, image
 /// description) with the first-party API-key kill switch applied, so these
 /// paths honor `disable_api_key_auth` exactly like the main chat path.
-fn resolve_credentials_enforced(
+pub(crate) fn resolve_credentials_enforced(
     entry: &ModelEntry,
     session_key: Option<&str>,
     disable_api_key_auth: bool,
@@ -7422,9 +7424,8 @@ reasoning_effort = "low"
             "empty config should produce the compiled-in default web_search model"
         );
         assert_eq!(
-            cfg.session_summary_model,
-            Some(crate::models::default_session_summary_model().to_owned()),
-            "empty config should produce compiled default session_summary model"
+            cfg.session_summary_model, None,
+            "empty config should inherit the session model"
         );
         assert_eq!(
             cfg.image_description_model,
@@ -13828,10 +13829,7 @@ hooks = true
             cfg.web_search_model,
             crate::models::default_web_search_model()
         );
-        assert_eq!(
-            cfg.session_summary_model,
-            Some(crate::models::default_session_summary_model().to_owned())
-        );
+        assert_eq!(cfg.session_summary_model, None);
         assert!(!cfg.path_not_found_hints);
     }
     #[test]
