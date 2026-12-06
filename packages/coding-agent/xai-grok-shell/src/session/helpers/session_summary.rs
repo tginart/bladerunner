@@ -8,8 +8,8 @@ use crate::agent::config::{ModelEntry, find_model_by_id};
 use crate::agent::models::ModelsManager;
 use crate::auth::AuthProviderRef;
 use crate::sampling::{
-    Client as OaiCompatClient, ConversationItem, ConversationRequest, ConversationToolChoice,
-    SamplerConfig, ToolSpec,
+    ApiBackend, Client as OaiCompatClient, ConversationItem, ConversationRequest,
+    ConversationToolChoice, SamplerConfig, ToolSpec,
 };
 use crate::session::helpers::chat::floor_char_boundary;
 use crate::session::persistence::sanitize_and_cap_title;
@@ -198,6 +198,43 @@ async fn request_title(
     model: &str,
     effort: Option<ReasoningEffort>,
 ) -> Option<String> {
+    let request = build_title_request(source, client.api_backend(), model, effort);
+    match client.conversation_collect(request).await {
+        Ok(response) => {
+            let assistant = response.assistant()?;
+            let tool_title = assistant
+                .tool_calls
+                .iter()
+                .find(|call| call.name == "session_title")
+                .and_then(|call| serde_json::from_str::<SessionTitle>(&call.arguments).ok())
+                .and_then(|args| sanitize_and_cap_title(&args.session_title));
+            tool_title.or_else(|| {
+                let line = assistant.content.trim().lines().next()?;
+                sanitize_and_cap_title(line)
+            })
+        }
+        Err(error) => {
+            tracing::warn!(%model, %error, "session title request failed");
+            None
+        }
+    }
+}
+
+/// Purpose: Reserve output tokens for both the reasoning budget and the title.
+/// Input: The prompt, wire backend, model, and selected reasoning effort.
+/// Output: The complete title request for the selected route.
+fn build_title_request(
+    source: &str,
+    backend: ApiBackend,
+    model: &str,
+    effort: Option<ReasoningEffort>,
+) -> ConversationRequest {
+    let thinking_budget = match backend {
+        ApiBackend::BedrockConverseStream => {
+            xai_grok_sampler::bedrock::fixed_thinking_budget(model, effort).unwrap_or(0)
+        }
+        _ => 0,
+    };
     let mut request = ConversationRequest::from_items(vec![
         ConversationItem::system(
             "Write a distinctive 5–10 word title for the user's request. \
@@ -221,38 +258,47 @@ async fn request_title(
             "additionalProperties": false
         }),
     }])
-    // Reasoning models can spend part of the output budget before the title.
-    .with_max_output_tokens(1024)
+    .with_max_output_tokens(1024 + thinking_budget)
     .with_tool_choice(ConversationToolChoice::Auto);
 
     request.reasoning_effort = effort;
-    match client.conversation_collect(request).await {
-        Ok(response) => {
-            let assistant = response.assistant()?;
-            let tool_title = assistant
-                .tool_calls
-                .iter()
-                .find(|call| call.name == "session_title")
-                .and_then(|call| serde_json::from_str::<SessionTitle>(&call.arguments).ok())
-                .and_then(|args| sanitize_and_cap_title(&args.session_title));
-            tool_title.or_else(|| {
-                let line = assistant.content.trim().lines().next()?;
-                sanitize_and_cap_title(line)
-            })
-        }
-        Err(error) => {
-            tracing::warn!(%model, %error, "session title request failed");
-            None
-        }
-    }
+    request
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::config::EndpointsConfig;
-    use crate::sampling::ApiBackend;
     use xai_grok_test_support::{MockInferenceServer, ScriptedResponse};
+
+    #[test]
+    fn title_output_limit_covers_legacy_bedrock_thinking_budgets() {
+        use ReasoningEffort::{High, Low, Medium, Minimal, None as Off};
+        let legacy = "us.anthropic.claude-sonnet-4-5";
+        for (model, effort, expected_limit) in [
+            (legacy, Minimal, 2048),
+            (legacy, Low, 3072),
+            (legacy, Medium, 9216),
+            (legacy, High, 17408),
+            (legacy, Off, 1024),
+            ("us.anthropic.claude-sonnet-4-6", Low, 1024),
+            ("amazon.nova-lite", Low, 1024),
+        ] {
+            let request = build_title_request(
+                "Hello",
+                ApiBackend::BedrockConverseStream,
+                model,
+                Some(effort),
+            );
+            let wire = xai_grok_sampler::bedrock::build_request(&request).unwrap();
+            assert_eq!(
+                wire.inference_config.unwrap().max_tokens(),
+                Some(expected_limit)
+            );
+        }
+        let request = build_title_request("Hello", ApiBackend::ChatCompletions, legacy, Some(High));
+        assert_eq!(request.max_output_tokens, Some(1024));
+    }
 
     #[tokio::test]
     async fn title_override_uses_its_own_effort_and_falls_back_to_thread() {

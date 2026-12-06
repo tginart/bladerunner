@@ -37,25 +37,20 @@ fn write_title_model(path: &std::path::Path, preference: TitleModelPreference) -
     use super::persist::{atomic_write_string, read_to_string_or_empty};
     let mut doc: toml_edit::DocumentMut = read_to_string_or_empty(path)?.parse()?;
     if !doc.contains_key("models") {
-        if preference.is_none() {
-            return Ok(());
-        }
         doc["models"] = toml_edit::Item::Table(toml_edit::Table::new());
     }
     let models = doc["models"]
         .as_table_like_mut()
         .ok_or_else(|| anyhow::anyhow!("[models] must be a table"))?;
     models.remove("session_summary_reasoning_effort");
-    if let Some((id, effort)) = preference {
-        models.insert("session_summary", toml_edit::value(id));
-        if let Some(level) = effort {
-            models.insert(
-                "session_summary_reasoning_effort",
-                toml_edit::value(level.as_str()),
-            );
-        }
-    } else {
-        models.remove("session_summary");
+    // An explicit empty model overrides a title pin from managed or remote settings.
+    let (id, effort) = preference.unwrap_or_default();
+    models.insert("session_summary", toml_edit::value(id));
+    if let Some(level) = effort {
+        models.insert(
+            "session_summary_reasoning_effort",
+            toml_edit::value(level.as_str()),
+        );
     }
     atomic_write_string(path, &doc.to_string())?;
     Ok(())
@@ -496,7 +491,24 @@ mod tests {
             );
         }
         write_title_model(&path, None).unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains(original));
+        let saved: toml::Value = toml::from_str(&text).unwrap();
+        assert_eq!(saved["models"]["session_summary"].as_str(), Some(""));
+        assert!(
+            saved["models"]
+                .get("session_summary_reasoning_effort")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn use_chat_model_writes_explicit_title_choice_in_a_new_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        write_title_model(&path, None).unwrap();
+        let saved: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(saved["models"]["session_summary"].as_str(), Some(""));
     }
 
     #[test]

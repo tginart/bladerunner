@@ -1758,6 +1758,9 @@ fn model_overrides_local_session_summary_wins_over_remote() {
             };
             let cfg = ModelOverrideConfig::resolve(None, None, &config, Some(&remote));
             assert_eq!(cfg.session_summary, Some("local-ss".to_owned()));
+            let use_chat_model = toml::from_str("[models]\nsession_summary = ''").unwrap();
+            let cfg = ModelOverrideConfig::resolve(None, None, &use_chat_model, Some(&remote));
+            assert_eq!(cfg.session_summary, None);
         },
     );
 }
