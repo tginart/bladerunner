@@ -482,7 +482,8 @@ mod tests {
             None,
         ] {
             write_title_model(&path, Some(("provider/title".into(), effort))).unwrap();
-            let saved: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let saved: toml::Value = toml::from_str(&text).unwrap();
             assert_eq!(
                 saved["models"]["session_summary"].as_str(),
                 Some("provider/title")
