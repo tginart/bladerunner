@@ -1796,6 +1796,10 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
         }
         TaskResult::SettingPersisted { key, value } => {
             tracing::trace!(target: "settings", ?key, ?value, "setting persisted");
+            if key == "session_summary" {
+                super::settings::ui::refresh_open_settings_modals(app);
+                app.show_toast("Default title model saved");
+            }
             if key == crate::settings::defs::SUBAGENT_MAX_DEPTH_KEY {
                 use super::settings::ui::{
                     refresh_open_settings_modals, save_restart_toast, setting_label_l10n,

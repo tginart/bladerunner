@@ -2032,6 +2032,48 @@ fn build_minimal_agent_for_tests() -> MvpAgent {
     let cfg = AgentConfig::default();
     MvpAgent::new(gateway, &cfg, auth_manager, None).expect("valid test config")
 }
+#[tokio::test]
+async fn first_prompt_publishes_a_session_title_when_the_configured_model_is_missing() {
+    use crate::session::helpers::session_summary::TitleContext;
+    use crate::session::persistence::PersistenceMsg;
+    use crate::session::summary::SummaryGenerator;
+
+    let server = xai_grok_test_support::MockInferenceServer::start()
+        .await
+        .unwrap();
+    let expected = "Repair the session history picker";
+    server.set_response(expected);
+    let agent = build_minimal_agent_for_tests();
+
+    let primary = SamplingConfig {
+        model: "active-wire-model".into(),
+        api_backend: crate::sampling::ApiBackend::ChatCompletions,
+        base_url: server.url(),
+        ..Default::default()
+    };
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut generator = SummaryGenerator::new(tx.downgrade());
+    generator.set_model(
+        acp::ModelId::new("local/active"),
+        TitleContext::new(&agent.models_manager, &primary),
+    );
+    let mut config = agent.cfg.borrow().clone();
+    config.session_summary_model = Some("openai-codex/missing-model".into());
+    agent.models_manager.apply_config(config);
+    generator.update("I see the old rows when I open history again".into());
+    generator.update("It also happens after a restart".into());
+
+    let message = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(message, PersistenceMsg::GeneratedTitle(title) if title == expected));
+    let requests = server.request_bodies();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["model"], "active-wire-model");
+}
+
 fn session_usage_request(session_id: &str) -> acp::ExtRequest {
     acp::ExtRequest::new(
         "x.ai/session/usage",

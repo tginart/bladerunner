@@ -11,6 +11,51 @@ pub async fn set_compact_mode(value: bool) -> Result<()> {
     update_config(|cfg| cfg.ui.compact_mode = value).await
 }
 
+/// The global title model and an optional effort for that model.
+pub type TitleModelPreference = Option<(String, Option<xai_grok_sampling_types::ReasoningEffort>)>;
+
+pub fn load_title_model() -> TitleModelPreference {
+    let root = crate::config::load_effective_config().ok()?;
+    let models = root.get("models")?;
+    let id = models.get("session_summary")?.as_str()?.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let effort = models
+        .get("session_summary_reasoning_effort")
+        .and_then(|value| value.as_str()?.parse().ok());
+    Some((id.to_owned(), effort))
+}
+
+/// Save both title fields under one lock so readers always see a matching pair.
+pub async fn set_title_model(preference: TitleModelPreference) -> Result<()> {
+    let _guard = super::persist::lock_config_writes().await?;
+    write_title_model(&super::mcp::user_config_path(), preference)
+}
+
+fn write_title_model(path: &std::path::Path, preference: TitleModelPreference) -> Result<()> {
+    use super::persist::{atomic_write_string, read_to_string_or_empty};
+    let mut doc: toml_edit::DocumentMut = read_to_string_or_empty(path)?.parse()?;
+    if !doc.contains_key("models") {
+        doc["models"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    let models = doc["models"]
+        .as_table_like_mut()
+        .ok_or_else(|| anyhow::anyhow!("[models] must be a table"))?;
+    models.remove("session_summary_reasoning_effort");
+    // An explicit empty model overrides a title pin from managed or remote settings.
+    let (id, effort) = preference.unwrap_or_default();
+    models.insert("session_summary", toml_edit::value(id));
+    if let Some(level) = effort {
+        models.insert(
+            "session_summary_reasoning_effort",
+            toml_edit::value(level.as_str()),
+        );
+    }
+    atomic_write_string(path, &doc.to_string())?;
+    Ok(())
+}
+
 /// Read the user-configured subagent depth for the settings menu.
 pub fn load_subagent_max_depth() -> u32 {
     use crate::config::SubagentsConfig;
@@ -416,6 +461,55 @@ pub async fn set_auto_update(value: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_model_updates_both_fields_and_preserves_chat_defaults() {
+        use xai_grok_sampling_types::ReasoningEffort;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original =
+            "[models]\ndefault = 'chat-model' # keep\ndefault_reasoning_effort = 'high'\n";
+        std::fs::write(&path, original).unwrap();
+        for effort in [
+            Some(ReasoningEffort::None),
+            Some(ReasoningEffort::High),
+            None,
+        ] {
+            write_title_model(&path, Some(("provider/title".into(), effort))).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let saved: toml::Value = toml::from_str(&text).unwrap();
+            assert_eq!(
+                saved["models"]["session_summary"].as_str(),
+                Some("provider/title")
+            );
+            assert_eq!(
+                saved["models"]
+                    .get("session_summary_reasoning_effort")
+                    .and_then(|v| v.as_str()),
+                effort.map(|e| e.as_str())
+            );
+        }
+        write_title_model(&path, None).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains(original));
+        let saved: toml::Value = toml::from_str(&text).unwrap();
+        assert_eq!(saved["models"]["session_summary"].as_str(), Some(""));
+        assert!(
+            saved["models"]
+                .get("session_summary_reasoning_effort")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn use_chat_model_writes_explicit_title_choice_in_a_new_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        write_title_model(&path, None).unwrap();
+        let saved: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(saved["models"]["session_summary"].as_str(), Some(""));
+    }
 
     #[test]
     fn subagent_depth_write_preserves_neighboring_config() {

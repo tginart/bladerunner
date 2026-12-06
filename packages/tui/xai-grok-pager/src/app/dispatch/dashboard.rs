@@ -1418,6 +1418,7 @@ pub(super) fn dispatch_dashboard_dispatch_slash(app: &mut AppView, text: String)
                 auto_mode: app.current_ui.permission_mode.as_deref() == Some("auto")
                     && !app.default_yolo,
                 current_model_name: app.models.current_model_name(),
+                title_model: xai_grok_shell::util::config::load_title_model(),
                 available_models: app
                     .models
                     .available

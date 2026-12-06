@@ -52,8 +52,6 @@ struct DefaultModels {
     web_search: Option<String>,
     /// Falls back to `default` if not specified in JSON.
     image_description: Option<String>,
-    /// Falls back to `default` if not specified in JSON.
-    session_summary: Option<String>,
     models: Vec<DefaultModelEntry>,
 }
 
@@ -95,14 +93,6 @@ pub fn default_image_description_model() -> &'static str {
         .unwrap_or(&DEFAULTS.default)
 }
 
-/// Model for session title generation. Falls back to default model.
-pub fn default_session_summary_model() -> &'static str {
-    DEFAULTS
-        .session_summary
-        .as_deref()
-        .unwrap_or(&DEFAULTS.default)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,7 +102,6 @@ mod tests {
         assert_eq!(default_model(), "grok-4.6");
         assert_eq!(default_web_search_model(), "grok-4.6");
         assert_eq!(default_image_description_model(), "grok-4.6");
-        assert_eq!(default_session_summary_model(), "grok-4.6");
     }
 
     #[test]

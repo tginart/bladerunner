@@ -1168,6 +1168,17 @@ pub fn default_settings() -> Vec<SettingMeta> {
             restart_required: false,
             hidden_in_minimal: false,
         },
+        SettingMeta {
+            key: "session_summary",
+            category: SettingCategory::Models,
+            owner: SettingOwner::Shell,
+            label: "Default title model",
+            description: "Choose the model and reasoning effort for automatic chat titles. By default each chat uses its own model at the lowest available effort.",
+            keywords: &["title", "model", "reasoning", "effort", "rename"],
+            kind: SettingKind::TitleModel,
+            restart_required: false,
+            hidden_in_minimal: false,
+        },
         // SHARED. `u16` in UiConfig, widened to `i64` for registry.
         // Width changes apply on the next render frame.
         SettingMeta {

@@ -1251,6 +1251,23 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::SetTheme(v) => set_theme(app, v),
         Action::SetAutoDarkTheme(v) => set_auto_dark_theme(app, v),
         Action::SetAutoLightTheme(v) => set_auto_light_theme(app, v),
+        Action::OpenTitleModelPicker => {
+            if let ActiveView::Agent(id) = app.active_view
+                && let Some(agent) = app.agents.get_mut(&id)
+            {
+                agent.open_title_model_picker(None);
+            }
+            vec![]
+        }
+        Action::SetTitleModel(pin) => {
+            let mut effects = dispatch_open_settings(app, Some("session_summary"));
+            effects.push(Effect::PersistSetting {
+                key: "session_summary",
+                value: crate::settings::SettingValue::TitleModel(pin),
+                rollback_value: crate::settings::SettingValue::TitleModel(None),
+            });
+            effects
+        }
         Action::SetDefaultModel(v) => set_default_model(app, v),
         Action::SetPlatformApiKey {
             platform,

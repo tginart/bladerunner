@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use xai_grok_sampling_types::{
     AssistantItem, BedrockNativeBlock, ContentPart, ConversationItem, ConversationRequest,
-    ConversationResponse, ConversationToolChoice, ProviderNativeAssistantState,
+    ConversationResponse, ConversationToolChoice, ProviderNativeAssistantState, ReasoningEffort,
     ReasoningModelIdentity, Result, SamplingError, StopReason, TokenUsage, ToolCall,
 };
 
@@ -655,6 +655,24 @@ fn is_claude_model(model: &str) -> bool {
     s.contains("anthropic.claude") || s.contains("anthropic/claude") || s.contains("claude")
 }
 
+/// Number of output tokens Bedrock reserves for fixed-budget Claude thinking.
+pub fn fixed_thinking_budget(model: &str, effort: Option<ReasoningEffort>) -> Option<u32> {
+    let effort = effort?;
+    if !is_claude_model(model) || supports_adaptive_thinking(model) {
+        return None;
+    }
+    match effort {
+        ReasoningEffort::None => None,
+        ReasoningEffort::Minimal => Some(1024),
+        ReasoningEffort::Low => Some(2048),
+        ReasoningEffort::Medium => Some(8192),
+        ReasoningEffort::High
+        | ReasoningEffort::Xhigh
+        | ReasoningEffort::Max
+        | ReasoningEffort::Ultra => Some(16384),
+    }
+}
+
 fn build_additional_model_request_fields(req: &ConversationRequest) -> Option<Document> {
     let effort = req.reasoning_effort?;
     if effort.as_str() == "none" {
@@ -682,30 +700,7 @@ fn build_additional_model_request_fields(req: &ConversationRequest) -> Option<Do
         });
     let display = (!is_govcloud_target(model)).then_some("summarized");
     let mut root = serde_json::Map::new();
-    if supports_adaptive_thinking(model) {
-        root.insert(
-            "thinking".into(),
-            serde_json::json!({
-                "type": "adaptive",
-                "display": display,
-            }),
-        );
-        if display.is_none()
-            && let Some(thinking) = root.get_mut("thinking").and_then(Value::as_object_mut)
-        {
-            thinking.remove("display");
-        }
-        root.insert(
-            "output_config".into(),
-            serde_json::json!({"effort": mapped}),
-        );
-    } else {
-        let budget = match level {
-            "minimal" => 1024,
-            "low" => 2048,
-            "medium" => 8192,
-            _ => 16384,
-        };
+    if let Some(budget) = fixed_thinking_budget(model, Some(effort)) {
         root.insert(
             "thinking".into(),
             serde_json::json!({
@@ -722,6 +717,23 @@ fn build_additional_model_request_fields(req: &ConversationRequest) -> Option<Do
         root.insert(
             "anthropic_beta".into(),
             serde_json::json!(["interleaved-thinking-2025-05-14"]),
+        );
+    } else {
+        root.insert(
+            "thinking".into(),
+            serde_json::json!({
+                "type": "adaptive",
+                "display": display,
+            }),
+        );
+        if display.is_none()
+            && let Some(thinking) = root.get_mut("thinking").and_then(Value::as_object_mut)
+        {
+            thinking.remove("display");
+        }
+        root.insert(
+            "output_config".into(),
+            serde_json::json!({"effort": mapped}),
         );
     }
     Some(value_to_document(Value::Object(root)))

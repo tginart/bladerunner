@@ -1,13 +1,18 @@
-//! Session title generation via LLM tool call.
+//! Generate a session title from the first user prompt.
 
-use indexmap::IndexMap;
+use std::sync::Arc;
+
+use xai_grok_sampling_types::ReasoningEffort;
 
 use crate::agent::config::{ModelEntry, find_model_by_id};
+use crate::agent::models::ModelsManager;
+use crate::auth::AuthProviderRef;
 use crate::sampling::{
-    Client as OaiCompatClient, ConversationItem, ConversationRequest, ConversationToolChoice,
-    ToolSpec,
+    ApiBackend, Client as OaiCompatClient, ConversationItem, ConversationRequest,
+    ConversationToolChoice, SamplerConfig, ToolSpec,
 };
 use crate::session::helpers::chat::floor_char_boundary;
+use crate::session::persistence::sanitize_and_cap_title;
 
 /// Upper bound on the user text that feeds title generation; titles only need
 /// the opening, and this keeps the request well under the model prompt limit.
@@ -56,40 +61,6 @@ fn title_source_text(user_message: &str) -> String {
     display
 }
 
-/// Purpose: This function replaces a Fable title model with a configured Haiku
-/// model. Fable models reject the forced `session_title` tool choice.
-/// Input: The resolved title model id. The model catalog.
-/// Output: The catalog key of a Haiku model, or `model_id` without change.
-/// Method:
-///     1. If `model_id` is not a Fable model, return `model_id`.
-///     2. Find the visible Haiku models in the catalog.
-///     3. Prefer a Haiku model with the same `base_url` and `api_backend`.
-///     4. If not, use the first Haiku model.
-///     5. If there is no Haiku model, return `model_id`.
-/// Note: Step 5 keeps the old result: the request fails and the title falls
-/// back to truncated user text.
-pub(crate) fn resolve_title_model(model_id: &str, models: &IndexMap<String, ModelEntry>) -> String {
-    let fable = find_model_by_id(models, model_id);
-    let wire_model = fable.map_or(model_id, |entry| entry.info.model.as_str());
-    if !_is_model_family(wire_model, "fable") {
-        return model_id.to_owned();
-    }
-    let haikus: Vec<(&String, &ModelEntry)> = models
-        .iter()
-        .filter(|(_, entry)| !entry.info.hidden)
-        .filter(|(_, entry)| _is_model_family(&entry.info.model, "haiku"))
-        .collect();
-    let same_provider = haikus.iter().find(|(_, entry)| {
-        fable.is_some_and(|f| {
-            f.info.base_url == entry.info.base_url && f.info.api_backend == entry.info.api_backend
-        })
-    });
-    match same_provider.or(haikus.first()) {
-        Some((key, _)) => (*key).clone(),
-        None => model_id.to_owned(),
-    }
-}
-
 pub(crate) fn title_fallback_from_user_text(user_message: &str) -> String {
     let text = title_source_text(user_message);
     let s = text
@@ -104,33 +75,172 @@ pub(crate) fn title_fallback_from_user_text(user_message: &str) -> String {
     }
 }
 
-/// Generates a title for the session by looking at the first user message
-/// We do not generate more of it on next user message unless its very important
-///
-/// Ideally we should be updating it as the session continues, but ... skipping that for now
+/// Purpose: Keep the thread route and read the global override at the first prompt.
+/// Input: The live catalog and the thread's latest sampling configuration.
+/// Output: A title from the override or thread model, or a prompt preview.
+#[derive(Clone)]
+pub struct TitleContext {
+    models: ModelsManager,
+    primary: Arc<SamplerConfig>,
+}
+
+impl std::fmt::Debug for TitleContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TitleContext")
+            .field("model", &self.primary.model)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TitleContext {
+    pub(crate) fn new(models: &ModelsManager, primary: &SamplerConfig) -> Self {
+        Self {
+            models: models.clone(),
+            primary: Arc::new(primary.clone()),
+        }
+    }
+
+    pub(crate) async fn generate(&self, id: &str, prompt: &str) -> String {
+        let catalog = self.models.models();
+        let primary = find_model_by_id(&catalog, id);
+        let (pin, effort) = self.models.title_model_override();
+        let entry = pin
+            .as_deref()
+            .and_then(|slug| find_model_by_id(&catalog, slug));
+        let same = primary.zip(entry).is_some_and(|(a, b)| std::ptr::eq(a, b))
+            || pin.as_deref() == Some(id);
+        let source = title_source_text(prompt);
+        if let Some(slug) = pin.as_deref().filter(|_| !same)
+            && let Some(mut config) =
+                self.models
+                    .title_sampler_for(slug, entry, &catalog, &self.primary)
+        {
+            config.reasoning_effort = title_effort(entry, effort);
+            if let Some(title) = TitleModel::new(config, entry).request(&source).await {
+                return title;
+            }
+        }
+        let mut config = self.primary.as_ref().clone();
+        config.reasoning_effort = title_effort(primary, if same { effort } else { None });
+        TitleModel::new(config, primary)
+            .request(&source)
+            .await
+            .unwrap_or_else(|| title_fallback_from_user_text(prompt))
+    }
+}
+
+/// Use the lowest advertised level unless the selected model supports the override.
+fn title_effort(
+    entry: Option<&ModelEntry>,
+    requested: Option<ReasoningEffort>,
+) -> Option<ReasoningEffort> {
+    let info = &entry?.info;
+    if info.reasoning_efforts.is_empty() {
+        return info
+            .supports_reasoning_effort
+            .then_some(requested.unwrap_or(ReasoningEffort::Low));
+    }
+    let options = &info.reasoning_efforts;
+    requested
+        .filter(|e| options.iter().any(|o| o.value == *e))
+        .or_else(|| {
+            options
+                .iter()
+                .map(|option| option.value)
+                .min_by_key(|level| *level as u8)
+        })
+}
+
+/// Route each title request with the selected model's own credentials.
+struct TitleModel {
+    config: SamplerConfig,
+    provider: Option<AuthProviderRef>,
+}
+
+impl TitleModel {
+    fn new(config: SamplerConfig, entry: Option<&ModelEntry>) -> Self {
+        Self {
+            config,
+            provider: entry.and_then(ModelEntry::effective_auth_provider).cloned(),
+        }
+    }
+
+    async fn request(mut self, source: &str) -> Option<String> {
+        if let Some(provider) = self.provider {
+            self.config.api_key = Some(provider.ensure_fresh_token(None).await.rotated()?);
+        }
+        let model = self.config.model.clone();
+        let effort = self.config.reasoning_effort;
+        let client = OaiCompatClient::new(self.config)
+            .inspect_err(|error| tracing::warn!(%model, %error, "invalid session title client"))
+            .ok()?;
+        request_title(source, &client, &model, effort).await
+    }
+}
+
+/// Generate a title with one model, with a prompt preview as the fallback.
 pub async fn generate_session_summary(
     user_message: String,
     client: OaiCompatClient,
     model: &str,
 ) -> String {
-    let clean_message = title_source_text(&user_message);
-    let request = ConversationRequest::from_items(vec![
+    request_title(&title_source_text(&user_message), &client, model, None)
+        .await
+        .unwrap_or_else(|| title_fallback_from_user_text(&user_message))
+}
+
+/// Purpose: Accept a title as tool arguments or as a plain text response.
+/// Input: The cleaned user prompt and the model route.
+/// Output: A nonblank display title if the model supplies one.
+async fn request_title(
+    source: &str,
+    client: &OaiCompatClient,
+    model: &str,
+    effort: Option<ReasoningEffort>,
+) -> Option<String> {
+    let request = build_title_request(source, client.api_backend(), model, effort);
+    match client.conversation_collect(request).await {
+        Ok(response) => {
+            let assistant = response.assistant()?;
+            let tool_title = assistant
+                .tool_calls
+                .iter()
+                .find(|call| call.name == "session_title")
+                .and_then(|call| serde_json::from_str::<SessionTitle>(&call.arguments).ok())
+                .and_then(|args| sanitize_and_cap_title(&args.session_title));
+            tool_title.or_else(|| {
+                let line = assistant.content.trim().lines().next()?;
+                sanitize_and_cap_title(line)
+            })
+        }
+        Err(error) => {
+            tracing::warn!(%model, %error, "session title request failed");
+            None
+        }
+    }
+}
+
+/// Purpose: Reserve output tokens for both the reasoning budget and the title.
+/// Input: The prompt, wire backend, model, and selected reasoning effort.
+/// Output: The complete title request for the selected route.
+fn build_title_request(
+    source: &str,
+    backend: ApiBackend,
+    model: &str,
+    effort: Option<ReasoningEffort>,
+) -> ConversationRequest {
+    let thinking_budget = match backend {
+        ApiBackend::BedrockConverseStream => {
+            xai_grok_sampler::bedrock::fixed_thinking_budget(model, effort).unwrap_or(0)
+        }
+        _ => 0,
+    };
+    let mut request = ConversationRequest::from_items(vec![
         ConversationItem::system(
-            r#"You are tasked with generating the session title. The user is asking almost always software engineering related questions on their codebase.
-We describe the session title below
-# Session Title
-A short and distinctive 5-10 word descriptive title for the session. Super info dense, no filler.
-
-You will be given the user query below encapsulated in <user_query></user_query>.
-
-Just generate the session_title and nothing else"#,
+            "Write a distinctive 5–10 word title for the user's request. \
+             Return only the title, on one line.",
         ),
-        ConversationItem::user(format!(
-            r#"<user_query>
-{}
-</user_query>"#,
-            clean_message
-        )),
+        ConversationItem::user(source),
     ])
     .with_model(model)
     .with_tools(vec![ToolSpec {
@@ -148,150 +258,132 @@ Just generate the session_title and nothing else"#,
             "additionalProperties": false
         }),
     }])
-    .with_max_output_tokens(100)
-    .with_temperature(1.0)
-    .with_tool_choice(ConversationToolChoice::Function("session_title".to_owned()));
+    .with_max_output_tokens(1024 + thinking_budget)
+    .with_tool_choice(ConversationToolChoice::Auto);
 
-    match client.conversation_collect(request).await {
-        Ok(response) => {
-            if let Some(a) = response.assistant()
-                && let Some(tool_call) = a.tool_calls.first()
-                && let Ok(result) = serde_json::from_str::<SessionTitle>(&tool_call.arguments)
-            {
-                return result.session_title;
-            }
-            tracing::debug!(
-                model = %model,
-                "session title generation: response did not contain a session_title tool call"
-            );
-        }
-        Err(e) => {
-            tracing::warn!(
-                model = %model,
-                error = %e,
-                "session title generation failed, falling back to truncated user text"
-            );
-        }
-    }
-    title_fallback_from_user_text(&clean_message)
-}
-
-fn _is_model_family(wire_model: &str, family: &str) -> bool {
-    wire_model.to_ascii_lowercase().contains(family)
+    request.reasoning_effort = effort;
+    request
 }
 
 #[cfg(test)]
 mod tests {
-    use indexmap::IndexMap;
-
-    use super::{
-        TITLE_SOURCE_MAX_BYTES, resolve_title_model, strip_system_reminder_blocks,
-        title_fallback_from_user_text, title_source_text,
-    };
-    use crate::agent::config::{EndpointsConfig, ModelEntry};
-    use crate::sampling::ApiBackend;
-
-    const VERTEX_URL: &str = "https://aiplatform.googleapis.com";
-
-    fn entry(model: &str, base_url: &str, api_backend: ApiBackend) -> ModelEntry {
-        let mut entry = ModelEntry::fallback(model, &EndpointsConfig::default());
-        entry.info.base_url = base_url.to_owned();
-        entry.info.api_backend = api_backend;
-        entry
-    }
-
-    fn catalog(entries: Vec<(&str, ModelEntry)>) -> IndexMap<String, ModelEntry> {
-        entries
-            .into_iter()
-            .map(|(k, e)| (k.to_owned(), e))
-            .collect()
-    }
+    use super::*;
+    use crate::agent::config::EndpointsConfig;
+    use xai_grok_test_support::{MockInferenceServer, ScriptedResponse};
 
     #[test]
-    fn fable_title_model_uses_haiku_on_same_provider() {
-        let models = catalog(vec![
-            (
-                "other/claude-haiku-5-5",
-                entry("claude-haiku-5-5", "https://x", ApiBackend::default()),
-            ),
-            (
-                "vertex-claude/claude-fable-5-2",
-                entry("claude-fable-5-2", VERTEX_URL, ApiBackend::VertexMessages),
-            ),
-            (
-                "vertex-claude/claude-haiku-5-5",
-                entry("claude-haiku-5-5", VERTEX_URL, ApiBackend::VertexMessages),
-            ),
-        ]);
-        assert_eq!(
-            resolve_title_model("vertex-claude/claude-fable-5-2", &models),
-            "vertex-claude/claude-haiku-5-5"
-        );
-    }
-
-    #[test]
-    fn fable_title_model_uses_any_haiku_when_none_on_same_provider() {
-        let models = catalog(vec![
-            (
-                "vertex-claude/claude-fable-5-2",
-                entry("claude-fable-5-2", VERTEX_URL, ApiBackend::VertexMessages),
-            ),
-            (
-                "other/claude-haiku-5-5",
-                entry("claude-haiku-5-5", "https://x", ApiBackend::default()),
-            ),
-        ]);
-        assert_eq!(
-            resolve_title_model("vertex-claude/claude-fable-5-2", &models),
-            "other/claude-haiku-5-5"
-        );
-    }
-
-    #[test]
-    fn fable_title_model_without_haiku_is_unchanged() {
-        let mut hidden = entry("claude-haiku-5-5", VERTEX_URL, ApiBackend::VertexMessages);
-        hidden.info.hidden = true;
-        let models = catalog(vec![
-            (
-                "vertex-claude/claude-fable-5-2",
-                entry("claude-fable-5-2", VERTEX_URL, ApiBackend::VertexMessages),
-            ),
-            (
-                "vertex-claude/claude-sonnet-5-5",
-                entry("claude-sonnet-5-5", VERTEX_URL, ApiBackend::VertexMessages),
-            ),
-            ("vertex-claude/hidden-haiku", hidden),
-        ]);
-        assert_eq!(
-            resolve_title_model("vertex-claude/claude-fable-5-2", &models),
-            "vertex-claude/claude-fable-5-2"
-        );
-        // A Fable slug absent from the catalog also passes through.
-        assert_eq!(
-            resolve_title_model("claude-fable-5-2", &IndexMap::new()),
-            "claude-fable-5-2"
-        );
-    }
-
-    #[test]
-    fn non_fable_title_model_is_unchanged() {
-        let models = catalog(vec![
-            (
-                "vertex-claude/claude-sonnet-5-5",
-                entry("claude-sonnet-5-5", VERTEX_URL, ApiBackend::VertexMessages),
-            ),
-            (
-                "vertex-claude/claude-haiku-5-5",
-                entry("claude-haiku-5-5", VERTEX_URL, ApiBackend::VertexMessages),
-            ),
-        ]);
-        for model_id in [
-            "vertex-claude/claude-sonnet-5-5",
-            "vertex-claude/claude-haiku-5-5",
-            "grok-4",
+    fn title_output_limit_covers_legacy_bedrock_thinking_budgets() {
+        use ReasoningEffort::{High, Low, Medium, Minimal, None as Off};
+        let legacy = "us.anthropic.claude-sonnet-4-5";
+        for (model, effort, expected_limit) in [
+            (legacy, Minimal, 2048),
+            (legacy, Low, 3072),
+            (legacy, Medium, 9216),
+            (legacy, High, 17408),
+            (legacy, Off, 1024),
+            ("us.anthropic.claude-sonnet-4-6", Low, 1024),
+            ("amazon.nova-lite", Low, 1024),
         ] {
-            assert_eq!(resolve_title_model(model_id, &models), model_id);
+            let request = build_title_request(
+                "Hello",
+                ApiBackend::BedrockConverseStream,
+                model,
+                Some(effort),
+            );
+            let wire = xai_grok_sampler::bedrock::build_request(&request).unwrap();
+            assert_eq!(
+                wire.inference_config.unwrap().max_tokens(),
+                Some(expected_limit)
+            );
         }
+        let request = build_title_request("Hello", ApiBackend::ChatCompletions, legacy, Some(High));
+        assert_eq!(request.max_output_tokens, Some(1024));
+    }
+
+    #[tokio::test]
+    async fn title_override_uses_its_own_effort_and_falls_back_to_thread() {
+        let server = MockInferenceServer::start().await.unwrap();
+        let models = ModelsManager::default();
+        let mut cfg = crate::agent::config::Config::default();
+        cfg.session_summary_model = Some("title-id".into());
+        cfg.models.session_summary_reasoning_effort = Some(ReasoningEffort::High);
+        models.apply_config(cfg);
+        let mut entry = ModelEntry::fallback("title-wire", &EndpointsConfig::default());
+        entry.info.base_url = server.url();
+        entry.info.api_backend = ApiBackend::ChatCompletions;
+        entry.info.supports_reasoning_effort = true;
+        models.insert_test_entry("title-id", entry.clone());
+        entry.info.model = "session-wire".into();
+        entry.info.reasoning_efforts = serde_json::from_str(r#"["high","low","none"]"#).unwrap();
+        models.insert_test_entry("thread-id", entry);
+        let context = TitleContext::new(
+            &models,
+            &SamplerConfig {
+                model: "session-wire".into(),
+                base_url: server.url(),
+                api_backend: ApiBackend::ChatCompletions,
+                max_retries: Some(0),
+                reasoning_effort: Some(ReasoningEffort::High),
+                ..Default::default()
+            },
+        );
+        server.enqueue_response(
+            "/v1/chat/completions",
+            ScriptedResponse::json(
+                404,
+                serde_json::json!({"error":{"message":"unknown model"}}),
+            ),
+        );
+        server.set_response("Repair the session history picker");
+        assert_eq!(
+            context.generate("thread-id", "I see old rows").await,
+            "Repair the session history picker"
+        );
+        let bodies = server.request_bodies();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["model"], "title-wire");
+        assert_eq!(bodies[0]["reasoning_effort"], "high");
+        assert_eq!(bodies[1]["model"], "session-wire");
+        assert_eq!(bodies[1]["reasoning_effort"], "none");
+
+        assert_eq!(
+            context.generate("thread-id", "A second chat").await,
+            "Repair the session history picker"
+        );
+        let bodies = server.request_bodies();
+        assert_eq!(bodies.len(), 3);
+        assert_eq!(bodies[2]["model"], "title-wire");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn title_request_refreshes_named_provider_before_first_call() {
+        use crate::auth::AuthProviderConfig;
+        let server = MockInferenceServer::start_with_required_auth(vec![], "title-test-token")
+            .await
+            .unwrap();
+        server.set_response("Repair the session history picker");
+        let provider = AuthProviderRef::new(
+            "title-test-provider".into(),
+            AuthProviderConfig {
+                command: "printf".into(),
+                args: Some(vec!["title-test-token".into()]),
+                ..Default::default()
+            },
+        );
+        let model = TitleModel {
+            config: SamplerConfig {
+                model: "session-wire".into(),
+                base_url: server.url(),
+                api_backend: ApiBackend::ChatCompletions,
+                ..Default::default()
+            },
+            provider: Some(provider),
+        };
+        assert_eq!(
+            model.request("I see old rows").await.as_deref(),
+            Some("Repair the session history picker")
+        );
     }
 
     #[test]

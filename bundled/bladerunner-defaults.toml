@@ -8,7 +8,7 @@ default = "openai-codex/gpt-6.1-sol"
 allowed_models = ["openai-codex/*", "palantir-aip/*"]
 disabled_models = ["grok-*", "xai-direct/*"]
 web_search = "openai-codex/gpt-6.1-sol"
-session_summary = "openai-codex/gpt-6-luna"
+# Titles use the session model unless session_summary is set.
 image_description = "openai-codex/gpt-6.1-sol"
 prompt_suggestion = "openai-codex/gpt-6-luna"
 

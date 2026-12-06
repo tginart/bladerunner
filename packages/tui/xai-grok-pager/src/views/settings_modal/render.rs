@@ -2301,6 +2301,9 @@ pub(super) fn value_display(
         return ROW_ZDR_VALUE.to_string();
     }
     let mut display = match value {
+        SettingValue::TitleModel(Some((id, Some(effort)))) => format!("{id} · {effort}"),
+        SettingValue::TitleModel(Some((id, None))) => format!("{id} · automatic"),
+        SettingValue::TitleModel(None) => "Use chat model".to_string(),
         SettingValue::Bool(b) => {
             if *b {
                 rust_i18n::t!("settings_modal.value_on").to_string()

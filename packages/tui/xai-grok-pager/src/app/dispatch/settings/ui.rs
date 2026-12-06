@@ -94,6 +94,7 @@ pub(crate) fn refresh_open_settings_modals(app: &mut AppView) {
     let voice_stt_language_from_app = app.voice_config.language.clone();
     let scheduler_background_loops_seed = app.scheduler_background_loops_seed;
     let deadline_settings = xai_grok_shell::util::config::load_deadline_settings();
+    let title_model = xai_grok_shell::util::config::load_title_model();
     let subagent_max_depth = xai_grok_shell::util::config::load_subagent_max_depth();
     for agent in app.agents.values_mut() {
         // Walk both `Settings` and `ResetSettingsConfirm` — the
@@ -138,6 +139,7 @@ pub(crate) fn refresh_open_settings_modals(app: &mut AppView) {
                     .unwrap_or(scheduler_background_loops_seed),
                 deadline: deadline_settings.clone(),
                 subagent_max_depth,
+                title_model: title_model.clone(),
             };
         }
     }
@@ -290,6 +292,7 @@ pub(in crate::app::dispatch) fn dispatch_open_settings(
             .unwrap_or(scheduler_background_loops_seed),
         deadline: xai_grok_shell::util::config::load_deadline_settings(),
         subagent_max_depth: xai_grok_shell::util::config::load_subagent_max_depth(),
+        title_model: xai_grok_shell::util::config::load_title_model(),
     };
     let mut state = Box::new(SettingsModalState::new(
         registry,
@@ -787,6 +790,7 @@ pub(crate) fn build_pager_snapshot(app: &AppView) -> crate::settings::PagerLocal
         scheduler_background_loops: agent_scheduler_background_loops(app),
         deadline: xai_grok_shell::util::config::load_deadline_settings(),
         subagent_max_depth: xai_grok_shell::util::config::load_subagent_max_depth(),
+        title_model: xai_grok_shell::util::config::load_title_model(),
     }
 }
 
@@ -800,6 +804,9 @@ pub(in crate::app::dispatch) fn action_for_reset(
 ) -> Option<Action> {
     use crate::settings::SettingValue;
     match (key, value) {
+        ("session_summary", SettingValue::TitleModel(value)) => {
+            Some(Action::SetTitleModel(value.clone()))
+        }
         ("compact_mode", SettingValue::Bool(b)) => Some(Action::SetCompactMode(*b)),
         ("show_timestamps", SettingValue::Bool(b)) => Some(Action::SetTimestamps(*b)),
         ("show_timeline", SettingValue::Bool(b)) => Some(Action::SetTimeline(*b)),
@@ -1297,7 +1304,8 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
         }
         // Deadline settings are read directly from config.toml rather than
         // mirrored in AppView, so a failed write has no optimistic state to undo.
-        (crate::settings::defs::SUBAGENT_MAX_DEPTH_KEY, SettingValue::Int(_))
+        ("session_summary", SettingValue::TitleModel(_))
+        | (crate::settings::defs::SUBAGENT_MAX_DEPTH_KEY, SettingValue::Int(_))
         | ("deadline.enabled", SettingValue::Bool(_))
         | ("deadline.default", SettingValue::String(_))
         | ("deadline.by_effort.low", SettingValue::String(_))

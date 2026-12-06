@@ -1074,6 +1074,12 @@ pub(crate) async fn persist_setting(
                 .await
                 .map_err(|e| e.to_string())
         }
+        "session_summary" => {
+            let SettingValue::TitleModel(pin) = value else {
+                return Err(kind_mismatch(key, "TitleModel", &value));
+            };
+            xai_grok_shell::util::config::set_title_model(pin).await.map_err(|e| e.to_string())
+        }
         key @ crate::settings::defs::SUBAGENT_MAX_DEPTH_KEY => {
             let SettingValue::Int(depth) = value else {
                 return Err(kind_mismatch(key, "Int", &value));
