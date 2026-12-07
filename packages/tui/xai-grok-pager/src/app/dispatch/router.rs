@@ -185,7 +185,7 @@ fn dispatch_cycle_scoped_model(app: &mut AppView, reverse: bool) -> Vec<Effect> 
         agent.session.deferred_model_switch = Some(crate::app::agent::DeferredModelSwitch {
             model_id,
             effort: None,
-            context_window,
+            context_window: None,
             prev_model_id,
         });
         return vec![];
