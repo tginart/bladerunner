@@ -258,7 +258,7 @@ impl CommandSandbox {
         registered_worktree: Option<&Path>,
     ) -> Result<PathBuf, CommandSandboxError> {
         let refused = |error: std::io::Error| CommandSandboxError::Refused(error.to_string());
-        let root = std::fs::canonicalize(cwd).map_err(refused)?;
+        let root = dunce::canonicalize(cwd).map_err(refused)?;
         if !root.is_dir() {
             return Err(CommandSandboxError::Refused(
                 "child workspace is not a directory".into(),
@@ -269,7 +269,7 @@ impl CommandSandbox {
                 .map_err(refused)?
                 .file_type()
                 .is_symlink()
-                || root != std::fs::canonicalize(worktree).map_err(refused)?
+                || root != dunce::canonicalize(worktree).map_err(refused)?
             {
                 return Err(CommandSandboxError::Refused(
                     "child cwd does not match its registered worktree".into(),
