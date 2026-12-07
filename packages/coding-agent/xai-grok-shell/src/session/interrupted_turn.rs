@@ -55,13 +55,16 @@ pub(crate) async fn record(
         .map_err(io_error)?;
     let updates = updates_path.to_path_buf();
     let expected = prompt_id.to_string();
-    let already_terminal = recovery_io(move || {
+    let (already_terminal, max_event_seq) = recovery_io(move || {
         ensure_record_boundary(&updates)?;
-        has_terminal(&updates, &expected)
+        scan_transcript(&updates, &expected)
     })
     .await?;
     // The replay rail is authoritative if the process died between the two durable writes.
     if !already_terminal {
+        if let Some(sequence) = max_event_seq {
+            crate::util::event_id::ensure_event_counter_at_least(sequence.saturating_add(1));
+        }
         persistence
             .append_update_durably(terminal(session_id, prompt_id))
             .await
@@ -130,7 +133,7 @@ fn terminal(session_id: &acp::SessionId, prompt_id: &str) -> SessionUpdate {
             None,
         ),
         meta: Some(serde_json::json!({
-            "eventId": format!("interrupted:{prompt_id}"),
+            "eventId": crate::util::event_id::generate_event_id(session_id.0.as_ref()),
             "agentTimestampMs": chrono::Utc::now().timestamp_millis(),
         })),
     }))
@@ -138,25 +141,45 @@ fn terminal(session_id: &acp::SessionId, prompt_id: &str) -> SessionUpdate {
 
 /// Use a streaming scan so transcript size does not determine memory use.
 /// The matching terminal also prevents duplicates after a crash during the event-file update.
-fn has_terminal(path: &Path, prompt_id: &str) -> io::Result<bool> {
+fn scan_transcript(path: &Path, prompt_id: &str) -> io::Result<(bool, Option<u64>)> {
     let file = match File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((false, None)),
         Err(error) => return Err(error),
     };
+    let mut has_terminal = false;
+    let mut max_event_seq = None;
     for line in BufReader::new(file).lines() {
         let line = line?;
-        if let Ok(SessionUpdate::Xai(notification)) = SessionUpdateEnvelope::from_str(&line)
-            && let crate::extensions::notification::SessionUpdate::TurnCompleted {
-                prompt_id: id,
-                ..
-            } = notification.update
-            && id == prompt_id
+        let Ok(update) = SessionUpdateEnvelope::from_str(&line) else {
+            continue;
+        };
+        let event_id = match &update {
+            SessionUpdate::Acp(notification) => notification
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("eventId")),
+            SessionUpdate::Xai(notification) => notification
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("eventId")),
+        }
+        .and_then(serde_json::Value::as_str);
+        if let Some(sequence) = event_id.and_then(|id| id.rsplit('-').next()?.parse::<u64>().ok()) {
+            max_event_seq = Some(max_event_seq.map_or(sequence, |max: u64| max.max(sequence)));
+        }
+        if let SessionUpdate::Xai(notification) = update
+            && matches!(notification.update, crate::extensions::notification::SessionUpdate::TurnCompleted { prompt_id: id, .. } if id == prompt_id)
         {
-            return Ok(true);
+            has_terminal = true;
         }
     }
-    Ok(false)
+    Ok((has_terminal, max_event_seq))
+}
+
+#[cfg(test)]
+fn has_terminal(path: &Path, prompt_id: &str) -> io::Result<bool> {
+    scan_transcript(path, prompt_id).map(|state| state.0)
 }
 
 struct OpenTurn {
@@ -385,9 +408,27 @@ mod tests {
         )
         .unwrap();
         let updates = directory.path().join("updates.jsonl");
+        let mut previous = terminal(&info.id, "previous-turn");
+        if let SessionUpdate::Xai(notification) = &mut previous {
+            notification.meta =
+                Some(serde_json::json!({"eventId": format!("{}-5000000", info.id.0)}));
+        }
+        std::fs::write(
+            &updates,
+            format!("{}\n", serde_json::to_string(&previous).unwrap()),
+        )
+        .unwrap();
         record(&info.id, &summary, &updates, &persistence)
             .await
             .unwrap();
+        let rows = std::fs::read_to_string(&updates).unwrap();
+        let marker =
+            serde_json::from_str::<serde_json::Value>(rows.lines().last().unwrap()).unwrap();
+        let event_id = marker["params"]["_meta"]["eventId"]
+            .as_str()
+            .expect("cursor-addressable terminal");
+        assert!(event_id.starts_with(&format!("{}-", info.id.0)));
+        assert!(event_id.rsplit('-').next().unwrap().parse::<u64>().unwrap() > 5_000_000);
         assert!(has_terminal(&updates, "active-turn").unwrap());
         assert!(!has_terminal(&updates, "queued-later").unwrap());
     }
