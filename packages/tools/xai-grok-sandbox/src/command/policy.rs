@@ -218,6 +218,8 @@ pub struct PolicyInputs<'a> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
+    #[error("cannot verify read-denied files at {path}: {reason}; enforce runs no command")]
+    ReadDenyUnverified { path: PathBuf, reason: String },
     #[error("grant target is protected and can never be allowed: {path}")]
     Protected { path: PathBuf },
     #[error("grant target is denied by a `deny` entry of the sandbox profile: {path}")]

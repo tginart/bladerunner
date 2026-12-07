@@ -1143,3 +1143,30 @@ async fn synchronous_owner_withdrawal_revokes_only_its_credential_before_async_t
     );
     router.unbind_owner("sibling").await;
 }
+
+#[tokio::test]
+async fn read_denied_secret_cannot_escape_through_an_existing_read_only_hard_link() {
+    let fixture = Fixture::new().await;
+    let secret_store = fixture.temp.path().join("home/.ssh");
+    let aliases = fixture.temp.path().join("read-only-aliases");
+    std::fs::create_dir(&secret_store).unwrap();
+    std::fs::create_dir(&aliases).unwrap();
+    let secret = secret_store.join("fixture-private-key");
+    let alias = aliases.join("unclassified-name");
+    std::fs::write(&secret, "sandbox-secret-fixture").unwrap();
+    std::fs::hard_link(&secret, &alias).unwrap();
+    let backend = LocalTerminalBackend::new_with_sandbox_launch(fixture.runtime.clone());
+    let result = backend
+        .run(fixture.request("secret-hard-link", format!("/bin/cat {}", quote(&alias))))
+        .await;
+    if let Ok(result) = result {
+        assert_ne!(
+            result.exit_code,
+            Some(0),
+            "a read-only hard-link alias must not expose a denied secret: {}",
+            result.combined_output
+        );
+        assert!(!result.combined_output.contains("sandbox-secret-fixture"));
+    }
+    backend.cancel();
+}
