@@ -360,6 +360,12 @@ pub trait TerminalBackend: Send + Sync {
         false
     }
 
+    /// Transfer this owner's foreground commands to background and return their tool call IDs.
+    /// Backends without this capability return no IDs; callers use their normal stop policy.
+    async fn background_foreground_commands(&self, _owner_session_id: Option<&str>) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Wait for a background task to complete, with optional timeout.
     ///
     /// # Panics / overflow

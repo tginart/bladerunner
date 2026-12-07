@@ -94,6 +94,72 @@ fn notification_interval() -> Duration {
     Duration::from_millis(DEFAULT_NOTIFICATION_INTERVAL_MS)
 }
 
+/// Wakes the sweep when a child of this actor exits. Unix listens to the
+/// shared SIGCHLD; Windows registers one handle wait per spawned child.
+struct ChildExitWake {
+    #[cfg(unix)]
+    signal: Option<tokio::signal::unix::Signal>,
+    #[cfg(not(unix))]
+    notify: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl ChildExitWake {
+    fn new() -> Self {
+        Self {
+            #[cfg(unix)]
+            signal: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child()).ok(),
+            #[cfg(not(unix))]
+            notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    async fn recv(&mut self) {
+        #[cfg(unix)]
+        match &mut self.signal {
+            Some(signal) => {
+                signal.recv().await;
+            }
+            None => std::future::pending().await,
+        }
+        #[cfg(not(unix))]
+        self.notify.notified().await;
+    }
+
+    /// Unix needs no per-child registration; the signal covers every child.
+    #[cfg(unix)]
+    fn watch(&self, _pid: u32) {}
+
+    #[cfg(not(unix))]
+    fn watch(&self, pid: u32) {
+        let notify = std::sync::Arc::clone(&self.notify);
+        tokio::task::spawn_blocking(move || {
+            use windows::Win32::Foundation::CloseHandle;
+            use windows::Win32::System::Threading::{
+                INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+            };
+            // SAFETY: the handle is opened by pid at spawn time (the child is
+            // alive), used only for a synchronize wait, and closed here; an
+            // open failure falls back to the tick as the only trigger.
+            unsafe {
+                if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                    WaitForSingleObject(handle, INFINITE);
+                    let _ = CloseHandle(handle);
+                }
+            }
+            notify.notify_one();
+        });
+    }
+}
+
+/// Sleeps until `deadline`; pends forever when there is none, mirroring
+/// [`ChildExitWake::recv`] so the select arm needs no separate guard.
+async fn sleep_until_deadline(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await,
+        None => std::future::pending().await,
+    }
+}
+
 #[path = "lifecycle.rs"]
 mod lifecycle;
 use lifecycle::{Collection, Lifecycle};
@@ -152,6 +218,11 @@ enum TerminalCommand {
     /// List all known background tasks.
     ListTasks {
         reply: oneshot::Sender<Vec<TaskSnapshot>>,
+    },
+
+    BackgroundForegroundCommands {
+        owner_session_id: Option<String>,
+        reply: oneshot::Sender<Vec<String>>,
     },
 
     /// Query the persistent shell's current working directory.
@@ -499,6 +570,7 @@ struct LocalTerminalActor {
 
     /// task_id -> list of waiters registered by WaitForCompletion commands
     completion_waiters: HashMap<String, Vec<CompletionWaiter>>,
+    child_exit: ChildExitWake,
 
     /// Lightweight snapshots of completed background tasks that were evicted
     /// from `processes`. Prevents "Task not found" when the model queries
@@ -581,6 +653,7 @@ impl LocalTerminalActor {
             shell_env_policy,
             processes: HashMap::new(),
             completion_waiters: HashMap::new(),
+            child_exit: ChildExitWake::new(),
             completed_task_snapshots: HashMap::new(),
             completed_task_ttl,
             foreground_block_budget,
@@ -887,11 +960,21 @@ impl LocalTerminalActor {
     }
 
     /// Main actor loop
-    async fn run(mut self) {
-        let mut ticker = tokio::time::interval(notification_interval());
+    async fn run(self) {
+        self.run_with_tick_interval(notification_interval()).await;
+    }
+
+    async fn run_with_tick_interval(mut self, tick_interval: Duration) {
+        let mut ticker = tokio::time::interval(tick_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
+            let waiter_deadline = self
+                .completion_waiters
+                .values()
+                .flatten()
+                .map(|waiter| waiter.deadline)
+                .min();
             tokio::select! {
                 // Bias towards commands (cancel, kill) over periodic ticking
                 // so that kill_foreground_commands is handled promptly even
@@ -914,6 +997,13 @@ impl LocalTerminalActor {
                             break;
                         }
                     }
+                }
+
+                _ = sleep_until_deadline(waiter_deadline) => {
+                    self.poll_all_processes().await;
+                }
+                _ = self.child_exit.recv(), if !self.processes.is_empty() => {
+                    self.poll_all_processes().await;
                 }
 
                 // Periodic maintenance: check timeouts, read output, etc.
@@ -1002,6 +1092,55 @@ impl LocalTerminalActor {
                 let found = self.handle_background_foreground(&tool_call_id);
                 let _ = reply.send(found);
             }
+            TerminalCommand::BackgroundForegroundCommands {
+                owner_session_id,
+                reply,
+            } => {
+                let keys: Vec<_> = self
+                    .processes
+                    .iter()
+                    .filter(|(_, process)| {
+                        !process.bg_status.is_backgrounded()
+                            && !process.lifecycle.has_exited()
+                            && owner_session_id.as_deref().is_none_or(|owner| {
+                                process.owner_session_id.as_deref() == Some(owner)
+                            })
+                    })
+                    .map(|(key, process)| (key.clone(), process.tool_call_id.clone()))
+                    .collect();
+                let mut transferred = Vec::new();
+                for (key, tool_call_id) in keys {
+                    if self.transition_to_background(&key, BackgroundReason::UserSignal) {
+                        // The redirect aborts the foreground tool future, so the actor owns this announcement.
+                        let process = &self.processes[&tool_call_id];
+                        process.notification_handle.send_backgrounded(
+                            crate::notification::BashExecutionBackgrounded {
+                                base: BashNotificationBase {
+                                    tool_call_id: tool_call_id.clone(),
+                                    command: process.command.clone(),
+                                    output: process.output_buffer.clone(),
+                                    total_bytes: process.total_bytes,
+                                    truncated: process.truncated,
+                                    cwd: process.cwd.clone().into(),
+                                },
+                                output_file: process.output_file.clone(),
+                                task_id: tool_call_id.clone(),
+                                monitor_description: (process.kind
+                                    == crate::computer::types::TaskKind::Monitor)
+                                    .then(|| {
+                                        process
+                                            .description
+                                            .clone()
+                                            .unwrap_or_else(|| process.command.clone())
+                                    }),
+                                description: process.description.clone(),
+                            },
+                        );
+                        transferred.push(tool_call_id);
+                    }
+                }
+                let _ = reply.send(transferred);
+            }
             TerminalCommand::KillForegroundCommandsByOwner { owner_session_id } => {
                 self.kill_foreground_commands_by_owner(&owner_session_id)
                     .await;
@@ -1073,6 +1212,10 @@ impl LocalTerminalActor {
                 return;
             }
         };
+
+        if let Some(pid) = child.id() {
+            self.child_exit.watch(pid);
+        }
 
         // Move the child process into the memory-limited cgroup (best-effort).
         if let Some(pid) = child.id()
@@ -1200,6 +1343,10 @@ impl LocalTerminalActor {
                 return;
             }
         };
+
+        if let Some(pid) = child.id() {
+            self.child_exit.watch(pid);
+        }
 
         // Move the child process into the memory-limited cgroup (best-effort).
         if let Some(pid) = child.id()
@@ -2577,6 +2724,22 @@ impl TerminalBackend for LocalTerminalBackend {
             .await;
     }
 
+    async fn background_foreground_commands(&self, owner_session_id: Option<&str>) -> Vec<String> {
+        let (reply, response) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(TerminalCommand::BackgroundForegroundCommands {
+                owner_session_id: owner_session_id.map(str::to_owned),
+                reply,
+            })
+            .await
+            .is_err()
+        {
+            return Vec::new();
+        }
+        response.await.unwrap_or_default()
+    }
+
     async fn kill_all_background_tasks(&self) {
         let tasks = self.list_tasks().await;
         for task in tasks {
@@ -3329,6 +3492,156 @@ mod tests {
     use super::*;
     use crate::computer::types::TaskKind;
     use std::path::PathBuf;
+
+    /// A long sweep interval proves that a child exit wakes a registered waiter directly.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn child_exit_wakes_waiter_before_maintenance_tick() {
+        let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_CHANNEL_SIZE);
+        let cancel_token = CancellationToken::new();
+        let actor = LocalTerminalActor::new(
+            cmd_rx,
+            cancel_token.clone(),
+            CgroupGuard::noop(),
+            MemoryMonitor::noop(),
+            false,
+            false,
+            SearchShadowConfig::default(),
+            Duration::from_secs(300),
+            FOREGROUND_BLOCK_BUDGET,
+            MAX_OUTPUT_FILE_BYTES,
+            crate::util::ProcessScope::new(),
+            None,
+            None,
+        );
+        let actor = tokio::spawn(actor.run_with_tick_interval(Duration::from_secs(30)));
+        let backend = LocalTerminalBackend {
+            cmd_tx,
+            cancel_token,
+        };
+        let output = tempfile::tempdir().unwrap();
+        let gate = output.path().join("release");
+        let mut request = make_request(&format!(
+            "while [ ! -e '{}' ]; do sleep 0.01; done; printf CHILD_EXIT_OK",
+            gate.display(),
+        ));
+        request.output_file = output.path().join("output");
+        let handle = backend.run_background(request).await.unwrap();
+        // Consume the immediate first maintenance tick before the child may exit.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        std::fs::write(gate, "go").unwrap();
+        let snapshot = tokio::time::timeout(
+            Duration::from_secs(2),
+            backend.wait_for_completion(&handle.task_id, Some(Duration::from_secs(10))),
+        )
+        .await
+        .expect("exit signal must beat the 30s sweep")
+        .unwrap();
+        assert!(snapshot.completed);
+        assert_eq!(snapshot.exit_code, Some(0));
+        assert!(snapshot.output.contains("CHILD_EXIT_OK"));
+        backend.cancel();
+        actor.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn send_now_transfer_preserves_pid_output_and_other_session() {
+        let backend = std::sync::Arc::new(LocalTerminalBackend::new());
+        let directory = tempfile::tempdir().unwrap();
+        let release = directory.path().join("release");
+        let mut first = make_owned_request(
+            &format!(
+                "printf 'PID:%s\\n' $$; while [ ! -e '{}' ]; do sleep 0.01; done; printf 'DONE:%s\\n' $$",
+                release.display(),
+            ),
+            "owner-a",
+        );
+        let (notification_tx, mut notifications) = tokio::sync::mpsc::unbounded_channel();
+        first.notification_handle = ToolNotificationHandle::from_sender(notification_tx);
+        first.tool_call_id = "transfer-a".into();
+        first.output_file = directory.path().join("a.out");
+        let first_output = first.output_file.clone();
+        let first_backend = backend.clone();
+        let first_run = tokio::spawn(async move { first_backend.run(first).await });
+        let mut other = make_owned_request("printf READY; sleep 60", "owner-b");
+        other.tool_call_id = "transfer-b".into();
+        other.output_file = directory.path().join("b.out");
+        let other_output = other.output_file.clone();
+        let other_backend = backend.clone();
+        let other_run = tokio::spawn(async move { other_backend.run(other).await });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let first_ready =
+                    std::fs::read_to_string(&first_output).is_ok_and(|v| v.contains("PID:"));
+                let other_ready =
+                    std::fs::read_to_string(&other_output).is_ok_and(|v| v.contains("READY"));
+                if first_ready && other_ready {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            backend
+                .background_foreground_commands(Some("owner-a"))
+                .await,
+            vec!["transfer-a"]
+        );
+        let result = first_run.await.unwrap().unwrap();
+        assert_eq!(result.signal.as_deref(), Some("backgrounded"));
+        assert!(
+            !other_run.is_finished(),
+            "another owner's foreground must survive"
+        );
+        let task = backend.get_task("transfer-a").await.unwrap();
+        assert_eq!(task.owner_session_id.as_deref(), Some("owner-a"));
+        assert!(!task.completed);
+        let pid = result.pid.expect("original process PID");
+        std::fs::write(release, "go").unwrap();
+        let task = backend
+            .wait_for_completion("transfer-a", Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        assert_eq!(task.exit_code, Some(0));
+        assert!(
+            task.output.contains(&format!("PID:{pid}")),
+            "{}",
+            task.output
+        );
+        assert!(
+            task.output.contains(&format!("DONE:{pid}")),
+            "{}",
+            task.output
+        );
+        assert!(
+            backend
+                .background_foreground_commands(Some("owner-a"))
+                .await
+                .is_empty()
+        );
+        let mut announcements = 0;
+        let mut completions = 0;
+        while let Ok(notification) = notifications.try_recv() {
+            match notification {
+                crate::notification::types::ToolNotification::BashExecutionBackgrounded(_) => {
+                    announcements += 1
+                }
+                crate::notification::types::ToolNotification::TaskCompleted(_) => completions += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(
+            announcements, 1,
+            "the aborted tool future cannot announce its task"
+        );
+        assert_eq!(completions, 1, "the task must emit one completion snapshot");
+        backend.kill_foreground_commands_by_owner("owner-b").await;
+        other_run.await.unwrap().unwrap();
+        backend.cancel();
+    }
 
     fn make_request(command: &str) -> TerminalRunRequest {
         // Use a unique temp file for each test

@@ -93,7 +93,7 @@ impl SessionActor {
         );
     }
 
-    /// Session-end memory save, empty-session-gated dream, and memory summary
+    /// Session-end memory save, durable deferred dream, and memory summary
     /// telemetry. Shared by Shutdown and channel-closed so the dream gate cannot
     /// drift between exit arms.
     ///
@@ -159,8 +159,16 @@ impl SessionActor {
                 "MEMORY_SUBAGENT_SKIP: skipping on_session_end for subagent session"
             );
         }
-        if run_exit_dream {
-            self.maybe_run_dream().await;
+        if run_exit_dream
+            && self.memory.dream_config.enabled
+            && let Some(storage) = self.memory.storage()
+        {
+            if let Err(error) = xai_grok_memory::dream_pending::defer(
+                storage.workspace_dir(),
+                &format!("{}-{}", self.session_info.id.0, uuid::Uuid::new_v4()),
+            ) {
+                tracing::warn!(%error, "failed to persist deferred memory consolidation");
+            }
         }
         let telem = self.memory.telemetry_snapshot();
         self.emit_memory_session_summary(&telem, total_chunks_at_end, session_end_result);
@@ -194,9 +202,9 @@ impl SessionActor {
 
     /// Run dream consolidation if gates pass.
     ///
-    /// Called at session end after the session summary is written.
+    /// Called by the idle timer or a later session with durable pending work.
     /// Uses the same sampling client infrastructure as flush but sends
-    /// the dream prompt instead. The model call has a 60s timeout.
+    /// the dream prompt instead. The existing model-call budget remains unchanged.
     pub(super) async fn maybe_run_dream(&self) {
         if self.startup_hints.is_subagent {
             tracing::debug!(
@@ -212,6 +220,14 @@ impl SessionActor {
             return;
         };
 
+        // Capture requests before session discovery; a later close must remain pending.
+        let pending = match xai_grok_memory::dream_pending::snapshot(storage.workspace_dir()) {
+            Ok(pending) => pending,
+            Err(error) => {
+                tracing::warn!(%error, "failed to read deferred dream requests");
+                Vec::new()
+            }
+        };
         let gate = check_dream_gates(&self.memory.dream_config, &lock, &sessions_dir, Some(&sid8));
         let sessions = match gate {
             DreamGate::Open { sessions } => sessions,
@@ -231,8 +247,14 @@ impl SessionActor {
             "MEMORY_DREAM: gates passed, starting consolidation"
         );
 
-        self.run_dream_inner(&storage, &lock, &sessions_dir, &sessions, "MEMORY_DREAM")
-            .await;
+        if self
+            .run_dream_inner(&storage, &lock, &sessions_dir, &sessions, "MEMORY_DREAM")
+            .await
+        {
+            if let Err(error) = xai_grok_memory::dream_pending::complete(&pending) {
+                tracing::warn!(%error, "failed to acknowledge deferred dream requests");
+            }
+        }
     }
 
     /// Run dream from `/dream` slash command, bypassing time/session gates.
@@ -290,7 +312,7 @@ impl SessionActor {
         sessions_dir: &std::path::Path,
         sessions: &[String],
         log_prefix: &str,
-    ) {
+    ) -> bool {
         use crate::session::memory::dream::*;
 
         let existing_memory = std::fs::read_to_string(storage.workspace_memory_file()).ok();
@@ -303,7 +325,7 @@ impl SessionActor {
                         target: xai_grok_telemetry::memory_log::TARGET,
                         "{log_prefix}: no readable session content, skipping"
                     );
-                    return;
+                    return false;
                 }
             };
 
@@ -321,7 +343,7 @@ impl SessionActor {
                     "{log_prefix}: model call failed"
                 );
                 self.memory.record_dream_result(false);
-                return;
+                return false;
             }
             Err(_) => {
                 tracing::warn!(
@@ -329,7 +351,7 @@ impl SessionActor {
                     "{log_prefix}: model call timed out (30m)"
                 );
                 self.memory.record_dream_result(false);
-                return;
+                return false;
             }
         };
 
@@ -389,6 +411,8 @@ impl SessionActor {
             sessions_cleaned = result.cleaned_stems.len(),
             "{log_prefix}: consolidation complete"
         );
+        matches!(result.status, DreamStatus::Completed { .. })
+            && dream_msg.processed_stems.len() == sessions.len()
     }
 
     /// Make the dream model call using the session's sampling client.

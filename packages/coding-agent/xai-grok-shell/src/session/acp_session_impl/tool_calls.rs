@@ -2991,6 +2991,7 @@ impl SessionActor {
                                     cancel_subagents: false,
                                     kill_background_tasks: false,
                                     rewind_if_no_output: false,
+                                    expected_prompt_id: None,
                                     trigger: None,
                                     user_initiated: false,
                                 })

@@ -2786,3 +2786,42 @@ async fn cancel_keeps_remaining_queued_prompts_visible_to_clients() {
         })
         .await;
 }
+
+/// A cancel sent for a prompt whose acknowledgment was lost cannot stop its replacement.
+#[tokio::test(flavor = "current_thread")]
+async fn stale_prompt_timeout_cancel_has_no_side_effects() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+            let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+            let running = tokio::task::spawn_local(std::future::pending::<()>());
+            {
+                let mut state = actor.state.lock().await;
+                state
+                    .pending_inputs
+                    .push_back(user_item("new-prompt", "owner"));
+                state.running_task = Some(AgentTask {
+                    prompt_id: "new-prompt".into(),
+                    handle: running.abort_handle(),
+                });
+                state.rewindable = true;
+            }
+            *actor.current_prompt_id.lock().unwrap() = Some("new-prompt".into());
+            let barrier = actor
+                .cancel_running_task(crate::session::CancelOptions {
+                    expected_prompt_id: Some("expired-prompt".into()),
+                    rewind_if_no_output: true,
+                    trigger: Some(crate::session::CancelTrigger::CtrlC),
+                    ..Default::default()
+                })
+                .await;
+            assert_eq!(barrier, super::cancel::WakeBarrier::Clear);
+            let state = actor.state.lock().await;
+            assert_eq!(state.running_prompt_id(), Some("new-prompt"));
+            assert!(!state.notifications_suppressed);
+            assert!(!running.is_finished());
+            running.abort();
+        })
+        .await;
+}

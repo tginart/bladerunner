@@ -54,7 +54,7 @@ impl SessionActor {
         }
     }
 
-    /// Cancel the running turn for a send-now prompt: Ctrl+C parity (kills the
+    /// Cancel the running turn for a send-now prompt: Ctrl+C teardown (backgrounds the
     /// turn's foreground command; background tasks, subagents, and the queue
     /// survive). Flushes the replay buffer before teardown so streamed chunks
     /// persist; the caller's `maybe_start_running_task` then promotes the new
@@ -101,9 +101,22 @@ impl SessionActor {
             cancel_subagents,
             kill_background_tasks,
             rewind_if_no_output,
+            expected_prompt_id,
             trigger,
             user_initiated,
         } = options;
+        // The actor serializes promotion and cancellation. Check before any side effect.
+        if let Some(expected) = expected_prompt_id.as_deref() {
+            let state = self.state.lock().await;
+            if state
+                .pending_inputs
+                .front()
+                .map(|input| input.prompt_id.as_str())
+                != Some(expected)
+            {
+                return WakeBarrier::Clear;
+            }
+        }
         let suppress_task_wakes = trigger
             .as_ref()
             .is_some_and(crate::session::CancelTrigger::is_stop_gesture);
@@ -193,7 +206,42 @@ impl SessionActor {
         // Note: a narrow TOCTOU window exists — the running task could spawn a
         // new terminal between this call and the abort() below. In practice this
         // is negligible; abort() drops the future and any child handle it owns.
-        if self.startup_hints.is_subagent {
+        if matches!(trigger, Some(crate::session::CancelTrigger::SendNow)) {
+            // Stop the producer before the transfer so it cannot spawn a new foreground command afterward.
+            if let Some(task) = self.state.lock().await.running_task.as_ref() {
+                task.abort();
+            }
+            let backgrounded = self
+                .agent
+                .borrow()
+                .tool_bridge()
+                .background_foreground_commands(Some(self.session_info.id.0.as_ref()))
+                .await;
+            // Remote backends without transfer support retain their existing stop policy.
+            if backgrounded.is_empty() {
+                if self.startup_hints.is_subagent {
+                    self.agent
+                        .borrow()
+                        .tool_bridge()
+                        .kill_foreground_commands_by_owner(&self.session_info.id.0)
+                        .await;
+                } else {
+                    self.agent
+                        .borrow()
+                        .tool_bridge()
+                        .kill_foreground_commands()
+                        .await;
+                }
+            }
+            for tool_call_id in backgrounded {
+                let message = format!(
+                    "Command moved to the background because the user sent a new message. The process is still running. Retrieve its output with {} (task_id: {}).",
+                    self.tool_context.task_output_tool_name, tool_call_id,
+                );
+                self.chat_state_handle
+                    .push_tool_result(ConversationItem::tool_result(tool_call_id, message));
+            }
+        } else if self.startup_hints.is_subagent {
             // Subagent: only kill foreground processes owned by this session,
             // not the parent's or sibling's on the shared backend.
             self.agent

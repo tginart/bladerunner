@@ -203,6 +203,21 @@ pub(super) async fn run_session(
             .as_ref()
             .map(|resource| crate::session::hub::track_presence(resource.bus().clone()))
     };
+    if !session.startup_hints.is_subagent
+        && session.memory.is_enabled()
+        && let Some(storage) = session.memory.storage()
+    {
+        match xai_grok_memory::dream_pending::snapshot(storage.workspace_dir()) {
+            Ok(pending) if !pending.is_empty() => {
+                let session = session.clone();
+                tokio::task::spawn_local(async move {
+                    session.maybe_run_dream().await;
+                });
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "failed to inspect deferred dream requests"),
+        }
+    }
     let (completion_tx, mut completion_rx) =
         mpsc::unbounded_channel::<(String, PromptTurnResult)>();
     tracing::debug!("fs_notify_config: {:?}", fs_notify_config);
@@ -2113,6 +2128,7 @@ pub(super) async fn run_session(
                                         cancel_subagents: true,
                                         kill_background_tasks: true,
                                         rewind_if_no_output: false,
+                                        expected_prompt_id: None,
                                         trigger: Some(crate::session::CancelTrigger::Shutdown),
                                         user_initiated: false,
                                     })
