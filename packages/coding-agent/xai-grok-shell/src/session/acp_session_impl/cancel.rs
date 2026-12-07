@@ -93,6 +93,22 @@ impl SessionActor {
         );
     }
 
+    /// A timeout cancel names its original prompt. A replacement must keep all actor state.
+    pub(super) async fn cancel_targets_front(
+        &self,
+        options: &crate::session::CancelOptions,
+    ) -> bool {
+        let Some(expected) = options.expected_prompt_id.as_deref() else {
+            return true;
+        };
+        self.state
+            .lock()
+            .await
+            .pending_inputs
+            .front()
+            .is_some_and(|input| input.prompt_id == expected)
+    }
+
     pub(super) async fn cancel_running_task(
         &self,
         options: crate::session::CancelOptions,
@@ -105,17 +121,20 @@ impl SessionActor {
             trigger,
             user_initiated,
         } = options;
-        // The actor serializes promotion and cancellation. Check before any side effect.
-        if let Some(expected) = expected_prompt_id.as_deref() {
-            let state = self.state.lock().await;
-            if state
-                .pending_inputs
-                .front()
-                .map(|input| input.prompt_id.as_str())
-                != Some(expected)
-            {
-                return WakeBarrier::Clear;
-            }
+        // Keep direct callers safe too; the command loop checks before its own side effects.
+        if expected_prompt_id.is_some()
+            && !self
+                .cancel_targets_front(&crate::session::CancelOptions {
+                    expected_prompt_id,
+                    ..Default::default()
+                })
+                .await
+        {
+            return if self.state.lock().await.notifications_suppressed {
+                WakeBarrier::Armed
+            } else {
+                WakeBarrier::Clear
+            };
         }
         let suppress_task_wakes = trigger
             .as_ref()

@@ -1016,6 +1016,10 @@ pub(super) async fn run_session(
                             SessionActor::maybe_start_running_task(session.clone(), completion_tx.clone()).await;
                         }
                         SessionCommand::Cancel(options) => {
+                            // Reject a late timeout cancel before replay, interjections or goal state change.
+                            if !session.cancel_targets_front(&options).await {
+                                continue;
+                            }
                             // Flush the actor-owned replay buffer before tearing
                             // down the running turn so any streamed chunks
                             // (notably AgentThoughtChunk reasoning text) still
