@@ -1203,8 +1203,26 @@ async fn startup_rollback_and_stale_cleanup_cannot_remove_a_replacement_registra
     let current = router
         .register_owner("owner".into(), fixture.runtime.clone())
         .unwrap();
+    fixture.runtime.bind_owner(
+        "owner".into(),
+        Arc::new(Answers {
+            calls: AtomicUsize::new(0),
+            answer: SandboxPermissionDecision::Reject,
+        }),
+    );
+    router.refresh().await;
     router.rollback_owner("owner", &old);
+    assert!(!router.withdraw_registration("owner", &old));
     router.unbind_registration("owner", &old).await;
+    assert!(fixture.runtime.owners.read().contains_key("owner"));
+    let backend = LocalTerminalBackend::new_with_sandbox_launch(router.clone());
+    let result = backend
+        .run(fixture.request("replacement-still-live", "printf replacement".into()))
+        .await
+        .unwrap();
+    assert_eq!(result.exit_code, Some(0), "{}", result.combined_output);
+    assert!(result.combined_output.contains("replacement"));
+    backend.cancel();
     assert!(
         router
             .register_owner("owner".into(), fixture.runtime.clone())

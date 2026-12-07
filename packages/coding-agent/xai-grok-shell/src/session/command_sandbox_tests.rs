@@ -119,6 +119,11 @@ async fn saved_child_pin_opens_an_independent_boundary_and_startup_rollback_is_e
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("C11_CHILD_PIN_FIXTURE_COMPLETED"),
+            "native fixture did not execute: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
         return;
     }
     let isolated = tempfile::tempdir().unwrap();
@@ -144,7 +149,7 @@ async fn saved_child_pin_opens_an_independent_boundary_and_startup_rollback_is_e
         cwd.join(".envrc"),
         format!(
             "touch '{}'\ntouch '{}'\n",
-            inside.display(),
+            inside.as_path().display(),
             outside.display()
         ),
     )
@@ -156,7 +161,7 @@ async fn saved_child_pin_opens_an_independent_boundary_and_startup_rollback_is_e
     )
     .join()
     .await;
-    assert!(inside.exists());
+    assert!(inside.as_path().exists());
     assert!(!outside.exists());
     let registration = router
         .register_owner("build-error".into(), runtime.clone())
@@ -208,4 +213,20 @@ async fn saved_child_pin_opens_an_independent_boundary_and_startup_rollback_is_e
     router.rollback_owner("failed", &replacement);
     assert!(router.register_owner("failed".into(), runtime).is_ok());
     actor.abort();
+    println!("C11_CHILD_PIN_FIXTURE_COMPLETED");
+}
+
+#[tokio::test]
+async fn ephemeral_chat_accepts_explicit_enforcement_without_a_durable_store() {
+    let persistence = PersistenceHandle::noop();
+    assert!(
+        read_effective_mode(&persistence, true, false)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !read_effective_mode(&persistence, false, false)
+            .await
+            .unwrap()
+    );
 }
