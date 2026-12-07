@@ -1954,3 +1954,29 @@ pub(super) async fn send_changes_action(
         },
     }
 }
+
+/// Purpose: This function waits for the shell to apply initial session modes.
+/// Input: The session identity, selected modes, and ACP transport.
+/// Output: Success only after both mode operations complete.
+/// Note: Preference disk writes cannot race the first prompt through this barrier.
+pub(crate) async fn apply_initial_modes(
+    session_id: &acp::SessionId,
+    mode: Option<&xai_grok_tools::types::SessionMode>,
+    permission_mode: Option<&'static str>,
+    tx: &AcpAgentTx,
+) -> Result<(), String> {
+    let operation = async {
+        if let Some(mode) = mode {
+            acp_send(acp::SetSessionModeRequest::new(session_id.clone(), acp::SessionModeId::new(mode.as_id())), tx).await?;
+        }
+        if let Some(permission_mode) = permission_mode {
+            let params = serde_json::json!({ "sessionId": session_id.0, "permissionMode": permission_mode });
+            let request = acp::ExtRequest::new("x.ai/session/permission_mode", serde_json::value::to_raw_value(&params).expect("serialize initial permission mode").into());
+            acp_send(request, tx).await?;
+        }
+        Ok::<(), acp::Error>(())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(15), operation).await
+        .map_err(|_| "Initial permission mode timed out. The prompt remains queued.".to_string())?
+        .map_err(|error| format!("Could not apply initial permission mode: {error}. The prompt remains queued."))
+}

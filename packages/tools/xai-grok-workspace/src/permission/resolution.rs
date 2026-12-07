@@ -1710,6 +1710,11 @@ mod tests {
     /// but load returns None for each.
     #[test]
     fn discovery_with_no_settings_files() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path();
 
@@ -1757,6 +1762,11 @@ mod tests {
 
     #[test]
     fn default_mode_accept_edits_produces_allow_edit_rule() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let claude_dir = tmp.path().join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();
@@ -1780,6 +1790,11 @@ mod tests {
 
     #[test]
     fn default_mode_accept_edits_no_permissions_still_produces_rule() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let claude_dir = tmp.path().join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();
@@ -1800,6 +1815,11 @@ mod tests {
 
     #[test]
     fn claude_only_returns_claude_settings_source() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let claude_dir = tmp.path().join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();
@@ -1820,6 +1840,11 @@ mod tests {
 
     #[test]
     fn no_claude_settings_returns_none() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         assert!(
             resolve_claude_settings_inner(tmp.path(), true, None, UserDefaultModeLoad::Apply)
@@ -1829,6 +1854,11 @@ mod tests {
 
     #[test]
     fn default_mode_accept_edits_explicit_deny_takes_priority() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let claude_dir = tmp.path().join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();
@@ -2667,6 +2697,11 @@ mod tests {
 
     #[test]
     fn merge_permissions_across_project_and_global_settings() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path();
 
@@ -2723,6 +2758,11 @@ mod tests {
 
     #[test]
     fn merge_deny_from_project_with_allow_from_parent() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let repo_dir = tmp.path().join("repo");
         std::fs::create_dir_all(repo_dir.join(".git")).unwrap();
@@ -3047,6 +3087,11 @@ allow = ["Bash(evil *)"]
 
     #[test]
     fn bypass_permissions_produces_catch_all_allow() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let claude_dir = tmp.path().join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();
@@ -3075,6 +3120,11 @@ allow = ["Bash(evil *)"]
 
     #[test]
     fn bypass_permissions_with_explicit_deny_still_has_deny() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let claude_dir = tmp.path().join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();
@@ -3098,6 +3148,11 @@ allow = ["Bash(evil *)"]
 
     #[test]
     fn bypass_permissions_overrides_accept_edits_cross_file() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let repo_dir = tmp.path().join("repo");
         std::fs::create_dir_all(repo_dir.join(".git")).unwrap();
@@ -3169,6 +3224,11 @@ allow = ["Bash(evil *)"]
     /// recorded as a skip for inspect.
     #[test]
     fn bypass_permissions_blocked_by_policy_pin() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let claude_dir = tmp.path().join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();
@@ -3198,6 +3258,11 @@ allow = ["Bash(evil *)"]
     /// keeps provenance and reaches inspect instead of an early `None`.
     #[test]
     fn bypass_permissions_blocked_pin_only_file_still_resolves() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let claude_dir = tmp.path().join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();
@@ -3225,6 +3290,11 @@ allow = ["Bash(evil *)"]
     /// keeps its synthetic Allow Edit rule.
     #[test]
     fn accept_edits_unaffected_by_policy_pin() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let claude_dir = tmp.path().join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();
@@ -4148,6 +4218,11 @@ allow = ["Bash(evil *)"]
 
     #[test]
     fn default_mode_known_values_no_warnings() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let claude_dir = tmp.path().join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();

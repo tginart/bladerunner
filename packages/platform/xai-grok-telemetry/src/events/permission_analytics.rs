@@ -57,7 +57,10 @@ impl TryFrom<&str> for PermissionPromptOutcome {
             | "allow_always_mcp_tool"
             | "allow_always_mcp_server"
             | "allow_edits_for_session" => Ok(Self::Allow),
-            "reject_once" | "reject_always_bash" => Ok(Self::Reject),
+            "reject_once"
+            | "reject_always_bash"
+            | "reject_always_mcp_tool"
+            | "reject_always_domain" => Ok(Self::Reject),
             "cancelled" => Ok(Self::Cancel),
             "followup" => Ok(Self::Followup),
             "error" => Ok(Self::Error),
@@ -236,6 +239,7 @@ impl TryFrom<&str> for PermissionClassifierVerdict {
 pub enum PermissionSecurityFinding {
     FailClosedPolicy,
     UnparseableShell,
+    UnresolvedArgument,
     OpaqueShell,
     ExecOrAmbientGit,
     EnvInjection,
@@ -251,6 +255,7 @@ impl PermissionSecurityFinding {
     pub const ALL: &'static [Self] = &[
         Self::FailClosedPolicy,
         Self::UnparseableShell,
+        Self::UnresolvedArgument,
         Self::OpaqueShell,
         Self::ExecOrAmbientGit,
         Self::EnvInjection,
@@ -267,6 +272,7 @@ impl TryFrom<&str> for PermissionSecurityFinding {
         Ok(match s {
             "fail_closed_policy" => Self::FailClosedPolicy,
             "unparseable_shell" => Self::UnparseableShell,
+            "unresolved_argument" => Self::UnresolvedArgument,
             "opaque_shell" => Self::OpaqueShell,
             "exec_or_ambient_git" => Self::ExecOrAmbientGit,
             "env_injection" => Self::EnvInjection,
