@@ -46,8 +46,8 @@
     },
     {
       "path": "Cargo.lock",
-      "bytes": 413792,
-      "sha256": "e16321684601b4e7882e6ec5ead7671b2a46faf469369a1066f169ce065c04a4",
+      "bytes": 415001,
+      "sha256": "ee1119278b5e9cb66079deeb40f88c2177aaf680fe4b039a2ef70b909d6c0a96",
       "mode": "0644"
     },
     {
@@ -3226,8 +3226,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-mcp/Cargo.toml",
-      "bytes": 2655,
-      "sha256": "affe9c8886f1d2b11251f1b38fbda98312ef1cb42eabdf0b9ce50faeec3aa093",
+      "bytes": 2683,
+      "sha256": "2d92bc438922944b3af0e2b0b099076fff7bb2f957b5c427306279a614d99890",
       "mode": "0644"
     },
     {
@@ -3262,8 +3262,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-mcp/src/credentials.rs",
-      "bytes": 26008,
-      "sha256": "f2237113ba07bb23f9bc6e58a733d99861ec0339b9877b08f9040064fd88a622",
+      "bytes": 26025,
+      "sha256": "fe1b823f64b5019c9c9b5d2e3ce2eab74c625a566e01ee33a6fcfbf89fc3302c",
       "mode": "0644"
     },
     {
@@ -3274,8 +3274,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-mcp/src/lib.rs",
-      "bytes": 1886,
-      "sha256": "bf4f15be371de517d3a8cee2072f39192bbcd176f1c809ba5b63e13c963c34c8",
+      "bytes": 1888,
+      "sha256": "bcac971547b6daccac8c896c20f1d27c6e76a2c29b1a9c5cb20d41715158ac28",
       "mode": "0644"
     },
     {
@@ -3286,20 +3286,20 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-mcp/src/mcp_http_client.rs",
-      "bytes": 19896,
-      "sha256": "1169ccd35bede83aef5cf2c669da0b720dd1d7e947b5a7d2806f82536406e37f",
+      "bytes": 27225,
+      "sha256": "ce50508b9d49122c90ed7852e4160a85d4a732f43032c64b05db9809392aef55",
       "mode": "0644"
     },
     {
       "path": "packages/coding-agent/xai-grok-mcp/src/mcp_http_token_tests.rs",
-      "bytes": 4486,
-      "sha256": "ca7be9cfc0e33c0e91f9e3d3cf4c9a23c3d555592c7a8998348d29a31d9d87f9",
+      "bytes": 4492,
+      "sha256": "5c71c7e8bbeafa7f8bac5b8044a384a29560d42f9c362e865cfb976237c3ef03",
       "mode": "0644"
     },
     {
       "path": "packages/coding-agent/xai-grok-mcp/src/oauth.rs",
-      "bytes": 29243,
-      "sha256": "e3f46b6e2949e303d297328f5554c8e86c6a1319f63290dec4abfc01a29d5b46",
+      "bytes": 30418,
+      "sha256": "284fe0760fedd310ab5cf0d3d5f88b6c8deed8a900d8e2cbeb700f6c8c447fe1",
       "mode": "0644"
     },
     {
@@ -3310,8 +3310,14 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-mcp/src/servers.rs",
-      "bytes": 356749,
-      "sha256": "36dc84fb81fc5ff0075675b4b7bf484ba504a829e07f87c19f98280c928fefdf",
+      "bytes": 358294,
+      "sha256": "e76fdad9d7c8586ff103c9cb7eab526be73763e3f1443c0c74b0e36f021e1277",
+      "mode": "0644"
+    },
+    {
+      "path": "packages/coding-agent/xai-grok-mcp/src/servers_security_tests.rs",
+      "bytes": 22610,
+      "sha256": "493ac5253cf2804883e0010739fdda7ae961a1bd877d231dd0a0620f67aa6674",
       "mode": "0644"
     },
     {
@@ -11812,8 +11818,8 @@
     },
     {
       "path": "packages/tools/xai-grok-workspace/src/mcp.rs",
-      "bytes": 9010,
-      "sha256": "f94d2c80d432dde0eb0270d198261c2cb1d7f2905a44edce55f9c2cceec84a01",
+      "bytes": 9282,
+      "sha256": "931c04fb4e244d6d6bc9f1407a369febd237608f87a612da3acf0f98e3bdd603",
       "mode": "0644"
     },
     {
@@ -14032,8 +14038,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/docs/user-guide/07-mcp-servers.md",
-      "bytes": 17499,
-      "sha256": "3d5168e2da4a8e1d44d84bd347c42e0f9cc7a168853d7e49bffc9e3e5bab443f",
+      "bytes": 18221,
+      "sha256": "3cfc517ea12a6a54cdee2bc258a2febb32e03787456b1f16d685ae77ac05b17d",
       "mode": "0644"
     },
     {
