@@ -1635,12 +1635,6 @@ pub(crate) async fn run(
     // apply on first load).
     app.scroll_config = crate::input::mouse::ScrollConfig::from_settings();
 
-    // Fire-and-forget XTVERSION query; must sit immediately before the input
-    // reader thread is spawned so no earlier stdin consumer eats the reply.
-    // DA2 shares that constraint but runs earlier, in `init_terminal`, so its
-    // version is already resolved when the startup telemetry above is emitted.
-    crate::terminal::xtversion::probe_at_startup();
-
     // Read terminal events on a dedicated thread and forward them over an mpsc
     // channel. The main `select!` consumes via `input_rx.recv()`, which is
     // cancellation-safe: when another arm wins, the recv future is dropped and
@@ -1675,6 +1669,9 @@ pub(crate) async fn run(
     let reader_parked_thread = reader_parked.clone();
     let reader_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop = reader_stop.clone();
+    // Capture startup typing before this query. Only the live reader may consume
+    // its complete response, which XtversionFilter removes before composer input.
+    crate::terminal::xtversion::probe_at_startup();
     let reader_handle = std::thread::spawn(move || {
         use std::sync::atomic::Ordering;
         // Short enough that a pause / receiver-drop is observed promptly, long
