@@ -15,7 +15,7 @@ mod reachability;
 mod refs;
 mod working_tree;
 
-pub(super) use reachability::collect_reflog_tips;
+pub(super) use reachability::{collect_pseudoref_tips, collect_reflog_tips};
 
 use git_dir::{
     find_dying_stores, find_operation_in_progress, find_own_registration_state,

@@ -4,7 +4,7 @@
 //! Note: Adapted from xai-org/grok-build 2bdd1d6, under Apache-2.0.
 
 use std::collections::HashSet;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::process::Command;
 
@@ -15,6 +15,19 @@ use super::super::dirs::read_dir_if_present;
 use super::super::probe::{oids_to_stdin, run_probe};
 use super::refs::{RefsUnreadable, visit_refs};
 use super::{KeepReason, Ownership, probe_command};
+
+const RECOVERY_PSEUDOREFS: &[&str] = &[
+    "ORIG_HEAD",
+    "REBASE_HEAD",
+    "AUTO_MERGE",
+    "FETCH_HEAD",
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_HEAD",
+    "MERGE_AUTOSTASH",
+];
+const MAX_PSEUDOREF_BYTES: u64 = 1024 * 1024;
 
 #[cfg(test)]
 pub(super) fn find_reflog_only_commits(
@@ -86,10 +99,14 @@ pub(super) fn find_missing_objects(
     let (Ok(named), Ok(held)) = (find_ref_targets(repo), collect_ref_ids(surviving)) else {
         return Some(KeepReason::CheckFailed);
     };
-    let discarded = match reflog_tips_or_keep(repo) {
+    let mut discarded = match reflog_tips_or_keep(repo) {
         Ok(discarded) => discarded,
         Err(reason) => return Some(reason),
     };
+    match collect_pseudoref_tips(repo.git_dir()) {
+        Ok(tips) => discarded.extend(tips),
+        Err(_) => return Some(KeepReason::CheckFailed),
+    }
     let mut include: Vec<ObjectId> = Vec::new();
     let mut seen = HashSet::new();
     let tips = named
@@ -97,7 +114,7 @@ pub(super) fn find_missing_objects(
         .map(|(name, id)| (Some(name), id))
         .chain(discarded.into_iter().map(|id| (None, id)));
     for (name, id) in tips {
-        if held.contains(&id) || !seen.insert(id) {
+        if !seen.insert(id) {
             continue;
         }
         if !surviving.has_object(id) {
@@ -115,6 +132,9 @@ pub(super) fn find_missing_objects(
                 ),
             }
             return Some(KeepReason::OnlyCopy);
+        }
+        if held.contains(&id) {
+            continue;
         }
         include.push(id);
     }
@@ -134,6 +154,7 @@ pub(super) fn find_missing_objects(
     command.env("GIT_WORK_TREE", surviving_dir);
     command.args([
         "rev-list",
+        "--objects",
         "--max-count=1",
         "--stdin",
         "--not",
@@ -142,6 +163,60 @@ pub(super) fn find_missing_objects(
         "--",
     ]);
     probe_reachability(surviving_dir, command, revisions, KeepReason::OnlyCopy)
+}
+
+/// Purpose: Read recovery objects that can outlive their last reflog entry.
+/// Input: The Git directory whose pseudorefs disappear with the cleanup candidate.
+/// Output: Parsed object IDs, or an error that prevents automatic removal.
+/// Note: FETCH_HEAD can contain multiple tab-separated records. Other pseudorefs contain only object IDs.
+pub(crate) fn collect_pseudoref_tips(git_dir: &Path) -> std::io::Result<HashSet<ObjectId>> {
+    let mut tips = HashSet::new();
+    for name in RECOVERY_PSEUDOREFS {
+        let path = git_dir.join(name);
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if !metadata.is_file() || metadata.len() > MAX_PSEUDOREF_BYTES {
+            return Err(std::io::Error::other("uninspectable recovery pseudoref"));
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?
+            .take(MAX_PSEUDOREF_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != metadata.len() {
+            return Err(std::io::Error::other(
+                "recovery pseudoref changed during inspection",
+            ));
+        }
+        if bytes.is_empty() && *name != "FETCH_HEAD" {
+            return Err(std::io::Error::other("empty recovery pseudoref"));
+        }
+        let mut has_record = false;
+        for line in bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let mut fields = line
+                .split(|byte| byte.is_ascii_whitespace())
+                .filter(|field| !field.is_empty());
+            let id = fields
+                .next()
+                .and_then(|field| ObjectId::from_hex(field).ok())
+                .filter(|id| !id.is_null())
+                .ok_or_else(|| std::io::Error::other("invalid recovery pseudoref object ID"))?;
+            if *name != "FETCH_HEAD" && fields.next().is_some() {
+                return Err(std::io::Error::other("invalid recovery pseudoref record"));
+            }
+            tips.insert(id);
+            has_record = true;
+        }
+        if !has_record && *name != "FETCH_HEAD" {
+            return Err(std::io::Error::other("empty recovery pseudoref"));
+        }
+    }
+    Ok(tips)
 }
 
 /// Purpose: Reject borrowed object storage before a survivor can authorize candidate removal.

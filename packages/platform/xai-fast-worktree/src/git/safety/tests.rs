@@ -339,6 +339,134 @@ fn standalone_reflog_only_commit_keeps_the_only_repository_copy() {
 }
 
 #[test]
+fn recovery_pseudoref_objects_survive_linked_removal_and_prune() {
+    for name in ["ORIG_HEAD", "REBASE_HEAD", "AUTO_MERGE", "FETCH_HEAD"] {
+        let fixture = Fixture::new("");
+        let worktree = fixture.linked("pseudoref-only");
+        std::fs::write(worktree.join("tracked.txt"), "recover the pseudoref work").unwrap();
+        run_git(&worktree, &["commit", "-am", "recovery object"]);
+        let target = run_git(
+            &worktree,
+            &[
+                "rev-parse",
+                if name == "AUTO_MERGE" {
+                    "HEAD^{tree}"
+                } else {
+                    "HEAD"
+                },
+            ],
+        );
+        run_git(&worktree, &["reset", "--hard", "HEAD~1"]);
+        run_git(&worktree, &["reflog", "expire", "--expire=now", "--all"]);
+        let git_dir = gix::open(&worktree).unwrap().git_dir().to_owned();
+        std::fs::remove_file(git_dir.join("ORIG_HEAD")).unwrap();
+        let record = if name == "FETCH_HEAD" {
+            format!("{target}\t\trecovery fixture\n")
+        } else {
+            format!("{target}\n")
+        };
+        std::fs::write(git_dir.join(name), record).unwrap();
+        assert!(
+            super::reachability::collect_reflog_tips(&git_dir)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            matches!(
+                prepare_within(&worktree, None, Duration::from_secs(10)),
+                Reclaim::Now { named: 1 }
+            ),
+            "{name}"
+        );
+        crate::remove_worktree(&worktree).unwrap();
+        run_git(&fixture.source, &["gc", "--prune=now"]);
+        assert_eq!(
+            run_git(&fixture.source, &["show", &format!("{target}:tracked.txt")]),
+            "recover the pseudoref work",
+            "{name}"
+        );
+        assert!(
+            run_git(&fixture.source, &["for-each-ref", "refs/grok/reclaimed"]).contains(&target)
+        );
+    }
+}
+
+#[test]
+fn matching_pseudorefs_do_not_hide_missing_survivor_objects() {
+    for name in ["ORIG_HEAD", "AUTO_MERGE", "FETCH_HEAD"] {
+        let fixture = Fixture::new("");
+        let candidate = fixture.standalone("pseudoref-only");
+        std::fs::write(
+            candidate.join("tracked.txt"),
+            "only the candidate retains this",
+        )
+        .unwrap();
+        run_git(&candidate, &["commit", "-am", "discarded recovery object"]);
+        let target = run_git(
+            &candidate,
+            &[
+                "rev-parse",
+                if name == "AUTO_MERGE" {
+                    "HEAD^{tree}"
+                } else {
+                    "HEAD"
+                },
+            ],
+        );
+        run_git(&candidate, &["reset", "--hard", "HEAD~1"]);
+        run_git(&candidate, &["reflog", "expire", "--expire=now", "--all"]);
+        std::fs::remove_file(candidate.join(".git/ORIG_HEAD")).unwrap();
+        let record = if name == "FETCH_HEAD" {
+            format!("{target}\tnot-for-merge\trecovery fixture\n")
+        } else {
+            format!("{target}\n")
+        };
+        for repository in [&candidate, &fixture.source] {
+            std::fs::write(repository.join(".git").join(name), &record).unwrap();
+        }
+        let absent = probe_command(&fixture.source)
+            .args(["cat-file", "-e", &target])
+            .output()
+            .unwrap();
+        assert!(
+            !absent.status.success(),
+            "fixture survivor must lack {name}'s object"
+        );
+        assert_eq!(
+            verdict(&candidate, Some(&fixture.source)),
+            Safety::Keep(KeepReason::OnlyCopy),
+            "matching {name} bytes must not prove object retention"
+        );
+    }
+}
+
+#[test]
+fn malformed_recovery_pseudorefs_prevent_linked_reclamation() {
+    for record in ["", "not-an-object-id\n", "\n"] {
+        let fixture = Fixture::new("");
+        let worktree = fixture.linked("malformed-pseudoref");
+        let git_dir = gix::open(&worktree).unwrap().git_dir().to_owned();
+        std::fs::write(git_dir.join("ORIG_HEAD"), record).unwrap();
+        assert!(matches!(
+            prepare_within(&worktree, None, Duration::from_secs(10)),
+            Reclaim::Keep(_) | Reclaim::Unnamed(_)
+        ));
+        assert!(worktree.exists());
+    }
+}
+
+#[test]
+fn standalone_fetch_pseudoref_requires_a_surviving_copy() {
+    let fixture = Fixture::new("");
+    let candidate = fixture.standalone("fetch-recovery");
+    assert_eq!(verdict(&candidate, Some(&fixture.source)), Safety::Delete);
+    assert_eq!(
+        verdict(&candidate, None),
+        Safety::Keep(KeepReason::WorktreeLocalState("FETCH_HEAD".into()))
+    );
+}
+
+#[test]
 fn submodule_content_is_kept_and_an_uninitialized_gitlink_can_clear() {
     let fixture = Fixture::new("");
     let commit = run_git(&fixture.source, &["rev-parse", "HEAD"]);
