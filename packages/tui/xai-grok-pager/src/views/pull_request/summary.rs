@@ -8,7 +8,6 @@ use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Modifier, Style},
-    text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
 };
 
@@ -140,23 +139,14 @@ impl Viewer {
                 buf,
             );
         if let Some(pr) = &self.data {
-            let files = if pr.changed_files == 1 {
-                "file"
-            } else {
-                "files"
-            };
-            let stats = Line::from(vec![
-                Span::raw(format!("{} {files} · ", pr.changed_files)),
-                Span::styled(format!("+{}", pr.additions), base.fg(theme.accent_success)),
-                Span::raw(" "),
-                Span::styled(format!("−{}", pr.deletions), base.fg(theme.accent_error)),
-                Span::raw(format!(" · {}", pr.thread_status)),
-            ]);
+            let mut stats = pr.stats.styled(theme);
+            stats.push_span(" · ");
+            stats.spans.extend(pr.thread_status.styled(theme).spans);
             Paragraph::new(stats).style(base).render(
                 Rect::new(inner.x + 1, inner.y + 2, inner.width.saturating_sub(2), 1),
                 buf,
             );
-            Paragraph::new(pr.checks.as_str())
+            Paragraph::new(pr.checks.styled(theme))
                 .style(base.fg(theme.text_secondary))
                 .render(
                     Rect::new(inner.x + 1, inner.y + 3, inner.width.saturating_sub(2), 1),
