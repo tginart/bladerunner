@@ -1853,6 +1853,9 @@ fn prompt_response_formatted_401_suppresses_turn_failed_and_stashes_prompt() {
     );
 }
 
+/// Purpose: Verify formatted credit errors follow the selected build policy.
+/// Input: A prompt failure with status 402 only in its formatted message.
+/// Output: Public builds report failure. Internal builds request subscription recovery.
 #[test]
 fn prompt_response_formatted_402_takes_credit_limit_path() {
     let mut app = test_app_with_agent();
@@ -1864,7 +1867,7 @@ fn prompt_response_formatted_402_takes_credit_limit_path() {
     }
     // http_status field absent (older shell): the status must be recovered
     // from the formatted text.
-    dispatch(
+    let effects = dispatch(
         Action::TaskComplete(TaskResult::PromptResponse {
             agent_id: id,
             result: Err(
@@ -1883,10 +1886,25 @@ fn prompt_response_formatted_402_takes_credit_limit_path() {
                 if matches!(ev.event, SessionEvent::TurnFailed { .. })
         )
     });
-    assert!(
-        !has_turn_failed,
-        "a credit-limit 402 shows the upsell, not TurnFailed"
-    );
+    let has_credit_recheck = effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::CreditLimitRecheck { agent_id } if *agent_id == id));
+    if cfg!(feature = "community-build") {
+        assert!(has_turn_failed, "public builds report the provider failure");
+        assert!(
+            !has_credit_recheck,
+            "public builds do not start subscription recovery"
+        );
+    } else {
+        assert!(
+            !has_turn_failed,
+            "internal credit recovery replaces the generic failure"
+        );
+        assert!(
+            has_credit_recheck,
+            "internal credit failures must recheck the subscription"
+        );
+    }
 }
 
 #[test]
