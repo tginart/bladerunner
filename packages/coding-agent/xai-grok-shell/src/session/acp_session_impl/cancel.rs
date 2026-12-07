@@ -54,7 +54,7 @@ impl SessionActor {
         }
     }
 
-    /// Cancel the running turn for a send-now prompt: Ctrl+C parity (kills the
+    /// Cancel the running turn for a send-now prompt: Ctrl+C teardown (backgrounds the
     /// turn's foreground command; background tasks, subagents, and the queue
     /// survive). Flushes the replay buffer before teardown so streamed chunks
     /// persist; the caller's `maybe_start_running_task` then promotes the new
@@ -93,14 +93,64 @@ impl SessionActor {
         );
     }
 
+    /// Purpose: Resolve a targeted timeout cancel before the current turn changes.
+    /// Input: Cancel options with an optional prompt identity.
+    /// Output: True for the current front. A queued target is removed and answered; stale targets do nothing.
+    pub(super) async fn prepare_cancel_target(
+        &self,
+        options: &crate::session::CancelOptions,
+    ) -> bool {
+        let Some(expected) = options.expected_prompt_id.as_deref() else {
+            return true;
+        };
+        let removed = {
+            let mut state = self.state.lock().await;
+            let Some(position) = state
+                .pending_inputs
+                .iter()
+                .position(|input| input.prompt_id == expected)
+            else {
+                return false;
+            };
+            if position == 0 {
+                return true;
+            }
+            let removed = state
+                .pending_inputs
+                .remove(position)
+                .expect("position came from the queue");
+            self.broadcast_queue_changed(&state);
+            removed
+        };
+        let _ = removed.respond_to.send(Ok(PromptTurnOk {
+            stop_reason: acp::StopReason::Cancelled,
+            total_tokens: self.chat_state_handle.get_total_tokens().await,
+            turn_snapshot: None,
+            completion_kind: PromptCompletionKind::Rewound,
+            structured_output: None,
+            usage: None,
+            tool_overrides: self.effective_tool_overrides().await,
+        }));
+        false
+    }
+
     pub(super) async fn cancel_running_task(
         &self,
         options: crate::session::CancelOptions,
     ) -> WakeBarrier {
+        // Keep direct callers safe too; the command loop checks before its own side effects.
+        if !self.prepare_cancel_target(&options).await {
+            return if self.state.lock().await.notifications_suppressed {
+                WakeBarrier::Armed
+            } else {
+                WakeBarrier::Clear
+            };
+        }
         let crate::session::CancelOptions {
             cancel_subagents,
             kill_background_tasks,
             rewind_if_no_output,
+            expected_prompt_id: _,
             trigger,
             user_initiated,
         } = options;
@@ -193,7 +243,42 @@ impl SessionActor {
         // Note: a narrow TOCTOU window exists — the running task could spawn a
         // new terminal between this call and the abort() below. In practice this
         // is negligible; abort() drops the future and any child handle it owns.
-        if self.startup_hints.is_subagent {
+        if matches!(trigger, Some(crate::session::CancelTrigger::SendNow)) {
+            // Stop the producer before the transfer so it cannot spawn a new foreground command afterward.
+            if let Some(task) = self.state.lock().await.running_task.as_ref() {
+                task.abort();
+            }
+            let backgrounded = self
+                .agent
+                .borrow()
+                .tool_bridge()
+                .background_foreground_commands(Some(self.session_info.id.0.as_ref()))
+                .await;
+            // Remote backends without transfer support retain their existing stop policy.
+            if backgrounded.is_none() {
+                if self.startup_hints.is_subagent {
+                    self.agent
+                        .borrow()
+                        .tool_bridge()
+                        .kill_foreground_commands_by_owner(&self.session_info.id.0)
+                        .await;
+                } else {
+                    self.agent
+                        .borrow()
+                        .tool_bridge()
+                        .kill_foreground_commands()
+                        .await;
+                }
+            }
+            for tool_call_id in backgrounded.into_iter().flatten() {
+                let message = format!(
+                    "Command moved to the background because the user sent a new message. The process is still running. Retrieve its output with {} (task_id: {}).",
+                    self.tool_context.task_output_tool_name, tool_call_id,
+                );
+                self.chat_state_handle
+                    .push_tool_result(ConversationItem::tool_result(tool_call_id, message));
+            }
+        } else if self.startup_hints.is_subagent {
             // Subagent: only kill foreground processes owned by this session,
             // not the parent's or sibling's on the shared backend.
             self.agent

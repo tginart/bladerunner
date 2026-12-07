@@ -203,6 +203,25 @@ pub(super) async fn run_session(
             .as_ref()
             .map(|resource| crate::session::hub::track_presence(resource.bus().clone()))
     };
+    if !session.startup_hints.is_subagent
+        && session.memory.is_enabled()
+        && let Some(storage) = session.memory.storage()
+    {
+        let workspace = storage.workspace_dir().to_path_buf();
+        let pending = tokio::task::spawn_blocking(move ||
+            xai_grok_memory::dream_pending::snapshot(&workspace)
+        ).await.expect("deferred-memory IO worker panicked");
+        match pending {
+            Ok(pending) if !pending.is_empty() => {
+                let session = session.clone();
+                tokio::task::spawn_local(async move {
+                    session.maybe_run_dream().await;
+                });
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "failed to inspect deferred dream requests"),
+        }
+    }
     let (completion_tx, mut completion_rx) =
         mpsc::unbounded_channel::<(String, PromptTurnResult)>();
     tracing::debug!("fs_notify_config: {:?}", fs_notify_config);
@@ -1001,6 +1020,10 @@ pub(super) async fn run_session(
                             SessionActor::maybe_start_running_task(session.clone(), completion_tx.clone()).await;
                         }
                         SessionCommand::Cancel(options) => {
+                            // Reject a late timeout cancel before replay, interjections or goal state change.
+                            if !session.prepare_cancel_target(&options).await {
+                                continue;
+                            }
                             // Flush the actor-owned replay buffer before tearing
                             // down the running turn so any streamed chunks
                             // (notably AgentThoughtChunk reasoning text) still
@@ -2113,6 +2136,7 @@ pub(super) async fn run_session(
                                         cancel_subagents: true,
                                         kill_background_tasks: true,
                                         rewind_if_no_output: false,
+                                        expected_prompt_id: None,
                                         trigger: Some(crate::session::CancelTrigger::Shutdown),
                                         user_initiated: false,
                                     })

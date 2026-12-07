@@ -157,6 +157,12 @@ pub(super) fn finish_wake_turn(
                 Some(SessionEvent::TurnFailed { error, elapsed })
             }
         }
+        "interrupted" => Some(SessionEvent::TurnFailed {
+            error: agent_result
+                .unwrap_or(xai_grok_shell::session::interrupted_turn::INTERRUPTED_MESSAGE)
+                .to_string(),
+            elapsed,
+        }),
         "cancelled" if !had_output => None,
         // Send-now cancel: no marker (the sender's new prompt is the next turn).
         "cancelled" if send_now_cancel => None,

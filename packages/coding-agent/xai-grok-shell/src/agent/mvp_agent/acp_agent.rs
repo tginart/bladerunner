@@ -2591,6 +2591,7 @@ impl acp::Agent for MvpAgent {
                     SessionCommand::Cancel(crate::session::CancelOptions {
                         cancel_subagents,
                         rewind_if_no_output,
+                        expected_prompt_id: args.meta.as_ref().and_then(|m| m.get("rewindPromptId")).and_then(|v| v.as_str()).map(str::to_owned),
                         trigger: cancel_trigger,
                         user_initiated: true,
                         ..Default::default()

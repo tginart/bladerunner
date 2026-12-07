@@ -107,6 +107,7 @@ mod tests {
 
         writer.emit(Event::TurnStarted {
             session_id: "test-session".into(),
+            prompt_id: None,
             turn_number: 1,
             model_id: "grok-3".into(),
             yolo_mode: false,

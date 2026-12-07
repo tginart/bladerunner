@@ -13,6 +13,9 @@ pub const EVENT_SCHEMA_VERSION: &str = "1.0";
 pub enum Event {
     TurnStarted {
         session_id: String,
+        /// The promoted prompt identity. A later queued request must not replace it during crash recovery.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<String>,
         turn_number: u64,
         model_id: String,
         yolo_mode: bool,
@@ -748,6 +751,7 @@ mod tests {
     fn turn_started_redirect_kind_present_when_set_omitted_when_none() {
         let with_kind = serde_json::to_value(Event::TurnStarted {
             session_id: "s".into(),
+            prompt_id: None,
             turn_number: 2,
             model_id: "grok-4".into(),
             yolo_mode: false,
@@ -762,6 +766,7 @@ mod tests {
 
         let normal = serde_json::to_value(Event::TurnStarted {
             session_id: "s".into(),
+            prompt_id: None,
             turn_number: 1,
             model_id: "grok-4".into(),
             yolo_mode: false,
