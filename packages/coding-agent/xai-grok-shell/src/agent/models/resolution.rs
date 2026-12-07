@@ -34,7 +34,14 @@ pub(crate) fn resolve_catalog_key(
     models
         .iter()
         .rev()
-        .find(|(_, entry)| entry.info.model == id_str)
+        .find(|(_, entry)| {
+            entry.info.model == id_str
+                || entry
+                    .info
+                    .variants
+                    .iter()
+                    .any(|variant| variant.model_id == id_str)
+        })
         .map(|(key, _)| acp::ModelId::new(key.clone()))
 }
 

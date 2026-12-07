@@ -6731,15 +6731,48 @@ async fn model_switch_wire_alias_keeps_live_catalog_identity() {
     use crate::agent::config::{EndpointsConfig, ModelEntry, ModelVariant};
     use crate::session::SessionCommand;
     use xai_grok_sampling_types::ReasoningEffort;
-    for alias in ["provider-wire", "provider-high", "custom/provider"] {
+    for (alias, requested_effort, expected_effort, expected_wire) in [
+        (
+            "provider-wire",
+            None,
+            ReasoningEffort::High,
+            "provider-high",
+        ),
+        (
+            "provider-high",
+            None,
+            ReasoningEffort::High,
+            "provider-high",
+        ),
+        (
+            "custom/provider",
+            None,
+            ReasoningEffort::High,
+            "provider-high",
+        ),
+        ("provider-low", None, ReasoningEffort::Low, "provider-low"),
+        (
+            "provider-low",
+            Some(ReasoningEffort::High),
+            ReasoningEffort::High,
+            "provider-high",
+        ),
+    ] {
         let agent = build_minimal_agent_for_tests();
         let mut entry = ModelEntry::fallback("provider-wire", &EndpointsConfig::default());
         entry.info.base_url = "https://original.provider.test/v1".into();
+        entry.info.supports_reasoning_effort = true;
         entry.info.reasoning_effort = Some(ReasoningEffort::High);
-        entry.info.variants = vec![ModelVariant {
-            effort: ReasoningEffort::High,
-            model_id: "provider-high".into(),
-        }];
+        entry.info.variants = vec![
+            ModelVariant {
+                effort: ReasoningEffort::High,
+                model_id: "provider-high".into(),
+            },
+            ModelVariant {
+                effort: ReasoningEffort::Low,
+                model_id: "provider-low".into(),
+            },
+        ];
         entry.api_key = Some("original-provider-key".into());
         agent
             .models_manager
@@ -6766,7 +6799,8 @@ async fn model_switch_wire_alias_keeps_live_catalog_identity() {
                             "custom/provider",
                             "requested {alias}"
                         );
-                        assert_eq!(sampling_config.model, "provider-high");
+                        assert_eq!(sampling_config.model, expected_wire);
+                        assert_eq!(sampling_config.reasoning_effort, Some(expected_effort));
                         assert_eq!(
                             sampling_config.api_key.as_deref(),
                             Some("original-provider-key")
@@ -6778,20 +6812,28 @@ async fn model_switch_wire_alias_keeps_live_catalog_identity() {
                 }
             }
         };
+        let mut request = acp::SetSessionModelRequest::new(session_id.clone(), alias);
+        if let Some(effort) = requested_effort {
+            let mut meta = serde_json::Map::new();
+            meta.insert(
+                xai_grok_sampling_types::REASONING_EFFORT_META_KEY.to_owned(),
+                xai_grok_sampling_types::reasoning_effort_meta_value(effort),
+            );
+            request.meta = Some(meta);
+        }
         let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             tokio::join!(
-                crate::agent::handlers::model_switch::apply(
-                    &agent,
-                    acp::SetSessionModelRequest::new(session_id.clone(), alias)
-                ),
+                crate::agent::handlers::model_switch::apply(&agent, request),
                 actor
             )
         })
         .await
         .unwrap();
         response.unwrap();
-        let selected = agent.resident_handle(&session_id).unwrap().model_id;
+        let handle = agent.resident_handle(&session_id).unwrap();
+        let selected = handle.model_id;
         assert_eq!(selected.0.as_ref(), "custom/provider");
+        assert_eq!(handle.reasoning_effort, Some(expected_effort));
         let mut rotated = agent.models_manager.models()["custom/provider"].clone();
         rotated.api_key = Some("rotated-provider-key".into());
         rotated.info.base_url = "https://rotated.provider.test/v2".into();
