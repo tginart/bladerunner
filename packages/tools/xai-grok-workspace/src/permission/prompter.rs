@@ -816,6 +816,162 @@ impl AcpPrompter {
         }
     }
 
+    /// Purpose: Present exact sandbox scopes without broad Bash allow side effects.
+    /// Input: A runtime-derived proposal and its actual workspace.
+    /// Output: A scoped decision after a manual nonce acknowledgement, or a rejection.
+    pub(super) async fn request_sandbox(
+        &self,
+        request: &crate::command_sandbox::permission::SandboxPermissionRequest,
+        cwd: &xai_grok_paths::AbsPathBuf,
+    ) -> crate::command_sandbox::permission::SandboxPermissionDecision {
+        use crate::command_sandbox::permission::SandboxPermissionDecision as Answer;
+        use xai_grok_sandbox::command::grants::{Expiry, GrantScope};
+        if self.hub_permission.is_some() {
+            return Answer::Reject;
+        }
+        let workspace = GrantScope::Workspace {
+            root: std::path::Path::new(cwd.as_str()).to_path_buf(),
+        };
+        let choices = [
+            (
+                "sandbox-call",
+                "Allow for this command",
+                Answer::Allow {
+                    scope: GrantScope::Call,
+                    expires: Expiry::Never,
+                },
+            ),
+            (
+                "sandbox-session",
+                "Allow for this session",
+                Answer::Allow {
+                    scope: GrantScope::Session,
+                    expires: Expiry::Never,
+                },
+            ),
+            (
+                "sandbox-workspace-hour",
+                "Allow in this workspace for one hour",
+                Answer::Allow {
+                    scope: workspace.clone(),
+                    expires: Expiry::Ttl { seconds: 3600 },
+                },
+            ),
+            (
+                "sandbox-workspace",
+                "Always allow in this workspace",
+                Answer::Allow {
+                    scope: workspace.clone(),
+                    expires: Expiry::Never,
+                },
+            ),
+            (
+                "sandbox-global-hour",
+                "Allow in all workspaces for one hour",
+                Answer::Allow {
+                    scope: GrantScope::Global,
+                    expires: Expiry::Ttl { seconds: 3600 },
+                },
+            ),
+            (
+                "sandbox-global",
+                "Always allow in all workspaces",
+                Answer::Allow {
+                    scope: GrantScope::Global,
+                    expires: Expiry::Never,
+                },
+            ),
+            ("sandbox-reject", "Keep blocked", Answer::Reject),
+            (
+                "sandbox-never-workspace",
+                "Never allow in this workspace",
+                Answer::AlwaysReject { scope: workspace },
+            ),
+            (
+                "sandbox-never-global",
+                "Never allow in any workspace",
+                Answer::AlwaysReject {
+                    scope: GrantScope::Global,
+                },
+            ),
+        ];
+        let options = choices
+            .iter()
+            .map(|(id, name, answer)| {
+                let kind = match answer {
+                    Answer::Allow {
+                        scope: GrantScope::Call,
+                        ..
+                    } => acp::PermissionOptionKind::AllowOnce,
+                    Answer::Allow { .. } => acp::PermissionOptionKind::AllowAlways,
+                    Answer::AlwaysReject { .. } => acp::PermissionOptionKind::RejectAlways,
+                    Answer::Reject => acp::PermissionOptionKind::RejectOnce,
+                };
+                acp::PermissionOption::new(*id, *name, kind)
+            })
+            .collect();
+        let mut fields = acp::ToolCallUpdateFields::default();
+        fields.title = Some(format!(
+            "Sandbox permission: {}\nProposed access: {}",
+            request.command,
+            serde_json::to_string(&request.violation.proposed).unwrap_or_default()
+        ));
+        fields.kind = Some(acp::ToolKind::Execute);
+        fields.raw_input =
+            Some(serde_json::json!({"command": request.command, "sandbox": request.violation}));
+        let mut tool_call =
+            acp::ToolCallUpdate::new(format!("sandbox:{}", request.call_id), fields);
+        let confirmation = crate::permission::ForcedConfirmation::new();
+        confirmation.attach(&mut tool_call);
+        self.event_writer.emit(Event::PermissionRequested {
+            tool_name: "sandbox".into(),
+        });
+        let start = Instant::now();
+        let mut guard = ResolvedOnDrop {
+            event_writer: &self.event_writer,
+            tool_name: Some("sandbox".into()),
+            prompt_start: start,
+        };
+        let answer = match self
+            .gateway
+            .request_permission(acp::RequestPermissionRequest::new(
+                self.session_id.clone(),
+                tool_call,
+                options,
+            ))
+            .await
+        {
+            Ok(response) => match response.outcome {
+                acp::RequestPermissionOutcome::Selected(selected) => choices
+                    .iter()
+                    .find(|(id, _, _)| *id == selected.option_id.0.as_ref())
+                    .map(|(_, _, answer)| {
+                        if !matches!(answer, Answer::Reject)
+                            && !confirmation.accepts(response.meta.as_ref())
+                        {
+                            Answer::Reject
+                        } else {
+                            answer.clone()
+                        }
+                    })
+                    .unwrap_or(Answer::Reject),
+                _ => Answer::Reject,
+            },
+            Err(_) => Answer::Reject,
+        };
+        guard.tool_name.take();
+        self.event_writer.emit(Event::PermissionResolved {
+            tool_name: "sandbox".into(),
+            decision: if matches!(answer, Answer::Allow { .. }) {
+                PermissionDecision::Allow
+            } else {
+                PermissionDecision::Deny
+            },
+            wait_ms: start.elapsed().as_millis() as u64,
+        });
+        answer
+    }
+
     pub async fn request(
         &self,
         access: &AccessKind,

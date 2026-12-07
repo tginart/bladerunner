@@ -74,6 +74,7 @@ impl Drop for InFlightGuard {
 #[derive(Clone)]
 pub enum PermissionHandle {
     Actor {
+        sandbox_guard: Arc<crate::permission::SandboxPermissionGuard>,
         cmd_tx: mpsc::UnboundedSender<PermissionCommand>,
         yolo_state: Arc<AtomicBool>,
         /// Auto mode (LLM classifier) — mutually exclusive with yolo at runtime.
@@ -850,6 +851,56 @@ pub(crate) fn evaluate_bash_segments_inner(
 }
 
 impl PermissionHandle {
+    /// Purpose: Check current network denies without a queue behind a permission prompt.
+    /// Input: One runtime-authenticated origin and the actual owner workspace.
+    /// Output: False for unavailable managers, malformed state, or matching denies.
+    pub async fn sandbox_permits_network(
+        &self,
+        origin: &xai_grok_sandbox::WebsiteOrigin,
+        cwd: &AbsPathBuf,
+    ) -> bool {
+        match self {
+            Self::Actor {
+                cmd_tx,
+                sandbox_guard,
+                ..
+            } if !cmd_tx.is_closed() => {
+                sandbox_guard.permits(origin, cwd).await && !cmd_tx.is_closed()
+            }
+            _ => false,
+        }
+    }
+
+    /// Purpose: Request one scoped sandbox decision through the owner permission actor.
+    /// Input: A bound command proposal and its workspace.
+    /// Output: A manual decision. Cancellation or an absent actor refuses access.
+    pub async fn request_sandbox(
+        &self,
+        request: crate::command_sandbox::permission::SandboxPermissionRequest,
+        cwd: AbsPathBuf,
+    ) -> crate::command_sandbox::permission::SandboxPermissionDecision {
+        use crate::command_sandbox::permission::SandboxPermissionDecision as Answer;
+        let Self::Actor {
+            cmd_tx, in_flight, ..
+        } = self
+        else {
+            return Answer::Reject;
+        };
+        let _guard = InFlightGuard::new(in_flight);
+        let (respond_to, response) = oneshot::channel();
+        if cmd_tx
+            .send(PermissionCommand::Sandbox {
+                request,
+                cwd,
+                respond_to,
+            })
+            .is_err()
+        {
+            return Answer::Reject;
+        }
+        response.await.unwrap_or(Answer::Reject)
+    }
+
     pub fn allow_all() -> Self {
         PermissionHandle::AllowAll
     }
@@ -1471,6 +1522,12 @@ fn spawn_permission_manager_with_pin(
     yolo_pin: Option<&'static str>,
     hub_permission: Option<Arc<dyn crate::permission::PermissionHookTransport>>,
 ) -> (PermissionHandle, mpsc::UnboundedReceiver<PermissionEvent>) {
+    let sandbox_guard = crate::permission::sandbox_confirmation::SandboxPermissionGuard::new(
+        cwd.clone(),
+        client_identifier.clone(),
+        permission_config.clone().unwrap_or_default(),
+    );
+    let sandbox_guard_actor = sandbox_guard.clone();
     let (tx, mut rx) = mpsc::unbounded_channel::<PermissionCommand>();
     let (event_tx, event_rx) = mpsc::unbounded_channel::<PermissionEvent>();
     // Pin clamps the initial yolo however the client set it.
@@ -1507,6 +1564,7 @@ fn spawn_permission_manager_with_pin(
     let _task = tokio::task::spawn_local(async move {
         let client_id_ref = client_identifier.as_deref();
         let mut state = load_state_from_disk(&cwd, client_id_ref).await;
+        sandbox_guard_actor.publish(&state);
 
         // One-time migration for users who previously selected
         // "Yes, allow all edits during this session".
@@ -1574,6 +1632,68 @@ fn spawn_permission_manager_with_pin(
             .eq(DEFAULT_ALLOWED_DOMAINS.iter().copied());
         while let Some(cmd) = rx.recv().await {
             match cmd {
+                PermissionCommand::Sandbox {
+                    request,
+                    cwd: owner_cwd,
+                    mut respond_to,
+                } => {
+                    use crate::command_sandbox::permission::SandboxPermissionDecision as Answer;
+                    let mut saved_denies = state.clone();
+                    let mut readable = true;
+                    for dir in [&cwd, &owner_cwd] {
+                        match crate::permission::state::load_state_strict(dir, client_id_ref).await
+                        {
+                            Ok(snapshot) => saved_denies
+                                .disallowed_bash_commands
+                                .extend(snapshot.disallowed_bash_commands),
+                            Err(_) => readable = false,
+                        }
+                    }
+                    let denied = !readable
+                        || !request.violation.is_grantable()
+                        || matches!(prompt_policy, PromptPolicy::Deny)
+                        || crate::permission::sandbox_confirmation::policy_denies(
+                            compiled_policy.as_ref(),
+                            &request,
+                            &owner_cwd,
+                        )
+                        || matches!(
+                            evaluate_bash(&request.command, &saved_denies, false).segments,
+                            SegmentEvaluation::Reject(_)
+                        );
+                    if denied || respond_to.is_closed() {
+                        let _ = respond_to.send(Answer::Reject);
+                        continue;
+                    }
+                    {
+                        if let Some(tx) = user_prompt_notify_actor.lock().as_ref() {
+                            let _ = tx.send(());
+                        }
+                    }
+                    let decision = tokio::select! {
+                        biased;
+                        _ = respond_to.closed() => Answer::Reject,
+                        answer = prompter.request_sandbox(&request, &owner_cwd) => answer,
+                    };
+                    let mut decision = decision;
+                    // A second live session can save a Never decision while the card is open.
+                    for dir in [&cwd, &owner_cwd] {
+                        match crate::permission::state::load_state_strict(dir, client_id_ref).await
+                        {
+                            Ok(snapshot) => saved_denies
+                                .disallowed_bash_commands
+                                .extend(snapshot.disallowed_bash_commands),
+                            Err(_) => decision = Answer::Reject,
+                        }
+                    }
+                    if matches!(
+                        evaluate_bash(&request.command, &saved_denies, false).segments,
+                        SegmentEvaluation::Reject(_)
+                    ) {
+                        decision = Answer::Reject;
+                    }
+                    let _ = respond_to.send(decision);
+                }
                 PermissionCommand::SetYoloMode(enabled) => {
                     // Authoritative re-clamp: no client can enable yolo under
                     // the pin, whatever ingestion path set it.
@@ -1617,6 +1737,7 @@ fn spawn_permission_manager_with_pin(
                 }
                 PermissionCommand::ResetState => {
                     state = PermissionState::default();
+                    sandbox_guard_actor.publish(&state);
                     // Replace, not merge: persist_state unions on-disk grants
                     // back in, which would resurrect everything a reset is
                     // meant to discard. Other live sessions in this project
@@ -2764,6 +2885,7 @@ fn spawn_permission_manager_with_pin(
                                             )
                                     {
                                         state.disallowed_web_fetch_domains.insert(domain);
+                                        sandbox_guard_actor.publish(&state);
                                         persist_state(&cwd, &state, client_id_ref).await;
                                     }
                                     Decision::Reject(
@@ -2847,6 +2969,7 @@ fn spawn_permission_manager_with_pin(
 
     (
         PermissionHandle::Actor {
+            sandbox_guard,
             cmd_tx: tx,
             yolo_state,
             auto_state,
@@ -4237,6 +4360,7 @@ mod tests {
     /// the event-less resolutions the real handle returns.
     fn handle_with_cmd_tx(cmd_tx: mpsc::UnboundedSender<PermissionCommand>) -> PermissionHandle {
         PermissionHandle::Actor {
+            sandbox_guard: Arc::default(),
             cmd_tx,
             yolo_state: Arc::new(AtomicBool::new(false)),
             auto_state: Arc::new(AtomicBool::new(false)),
@@ -10823,5 +10947,196 @@ mod tests {
             )
             .await;
         assert!(matches!(result.decision, Decision::Reject(_)));
+    }
+    fn sandbox_request(
+        owner: &str,
+    ) -> crate::command_sandbox::permission::SandboxPermissionRequest {
+        use xai_grok_sandbox::command::grants::GrantSubject;
+        use xai_grok_sandbox::command::{Blocked, CallId, Disposition, Replay, Violation};
+        crate::command_sandbox::permission::SandboxPermissionRequest {
+            call_id: CallId::tool("sandbox-test"),
+            owner_session_id: owner.into(),
+            command: "echo hello".into(),
+            violation: Violation {
+                blocked: Blocked::FsWrite {
+                    path: "/tmp/sandbox-test/out".into(),
+                },
+                proposed: Some(GrantSubject::FsWriteRoot {
+                    root: "/tmp/sandbox-test".into(),
+                }),
+                disposition: Disposition::Grantable,
+                partial_output: Some(false),
+                replay: Replay::Rerun,
+                exit_code: Some(1),
+                stderr_snippet: String::new(),
+            },
+        }
+    }
+
+    struct SandboxClient {
+        option: &'static str,
+        acknowledge: bool,
+        stale: bool,
+    }
+    #[async_trait::async_trait(?Send)]
+    impl acp::Client for SandboxClient {
+        async fn request_permission(
+            &self,
+            args: acp::RequestPermissionRequest,
+        ) -> acp::Result<acp::RequestPermissionResponse> {
+            assert!(
+                !args
+                    .options
+                    .iter()
+                    .any(|option| option.option_id.0.as_ref() == "enable-always-approve")
+            );
+            let option = args
+                .options
+                .iter()
+                .find(|option| option.option_id.0.as_ref() == self.option)
+                .unwrap();
+            let mut response =
+                acp::RequestPermissionResponse::new(acp::RequestPermissionOutcome::Selected(
+                    acp::SelectedPermissionOutcome::new(option.option_id.clone()),
+                ));
+            if self.acknowledge {
+                let nonce = if self.stale {
+                    crate::permission::ForcedConfirmation::new()
+                } else {
+                    crate::permission::ForcedConfirmation::from_tool_call(&args.tool_call).unwrap()
+                };
+                nonce.acknowledge(response.meta.get_or_insert_with(Default::default));
+            }
+            Ok(response)
+        }
+        async fn session_notification(&self, _: acp::SessionNotification) -> acp::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn sandbox_scopes_require_manual_ack_and_never_mint_bash_grants() {
+        use crate::command_sandbox::permission::SandboxPermissionDecision as Answer;
+        use xai_grok_sandbox::command::grants::{Expiry, GrantScope};
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                for (acknowledge, stale, expected) in [
+                    (false, false, false),
+                    (true, true, false),
+                    (true, false, true),
+                ] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let cwd = AbsPathBuf::new(dir.path().to_path_buf()).unwrap();
+                    let (handle, _) = manager_with_recording_client_remember(
+                        &cwd,
+                        None,
+                        SandboxClient {
+                            option: "sandbox-workspace-hour",
+                            acknowledge,
+                            stale,
+                        },
+                        ClientType::GrokPager,
+                        true,
+                    );
+                    handle.set_yolo_mode(true);
+                    let answer = handle
+                        .request_sandbox(sandbox_request("owner"), cwd.clone())
+                        .await;
+                    assert_eq!(
+                        matches!(
+                            answer,
+                            Answer::Allow {
+                                scope: GrantScope::Workspace { .. },
+                                expires: Expiry::Ttl { seconds: 3600 }
+                            }
+                        ),
+                        expected
+                    );
+                    let state = load_state_from_disk(&cwd, None).await;
+                    assert!(state.allowed_bash_commands.is_empty());
+                    assert!(state.allowed_bash_globs.is_empty());
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn sandbox_denies_win_before_yolo_and_no_actor_refuses() {
+        use crate::command_sandbox::permission::SandboxPermissionDecision as Answer;
+        use crate::permission::types::{
+            PatternMode, PermissionConfig, PermissionRule, RuleAction, ToolFilter,
+        };
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let cwd = AbsPathBuf::new(dir.path().to_path_buf()).unwrap();
+                let client = RecordingClient::default();
+                let prompts = client.prompts.clone();
+                let config = PermissionConfig::new(vec![PermissionRule {
+                    action: RuleAction::Deny,
+                    tool: ToolFilter::Bash,
+                    pattern: Some("echo *".into()),
+                    pattern_mode: PatternMode::Glob,
+                }]);
+                let (handle, _) = manager_with_recording_client_remember(
+                    &cwd,
+                    Some(config),
+                    client,
+                    ClientType::GrokPager,
+                    true,
+                );
+                handle.set_yolo_mode(true);
+                assert!(matches!(
+                    handle
+                        .request_sandbox(sandbox_request("owner"), cwd.clone())
+                        .await,
+                    Answer::Reject
+                ));
+                assert!(prompts.borrow().is_empty());
+                assert!(matches!(
+                    PermissionHandle::AllowAll
+                        .request_sandbox(sandbox_request("owner"), cwd)
+                        .await,
+                    Answer::Reject
+                ));
+            })
+            .await;
+    }
+    #[tokio::test]
+    async fn sandbox_adapter_routes_only_its_bound_actual_owner() {
+        use crate::command_sandbox::{
+            AcpSandboxPermissionPrompter,
+            permission::{SandboxPermissionDecision as Answer, SandboxPermissionPrompter},
+        };
+        use xai_grok_sandbox::command::grants::GrantScope;
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let cwd = AbsPathBuf::new(dir.path().to_path_buf()).unwrap();
+                let (handle, _) = manager_with_recording_client_remember(
+                    &cwd,
+                    None,
+                    SandboxClient {
+                        option: "sandbox-call",
+                        acknowledge: true,
+                        stale: false,
+                    },
+                    ClientType::GrokPager,
+                    true,
+                );
+                let adapter = AcpSandboxPermissionPrompter::new(handle, "child".into(), cwd);
+                assert!(matches!(
+                    adapter.request(sandbox_request("parent")).await,
+                    Answer::Reject
+                ));
+                assert!(matches!(
+                    adapter.request(sandbox_request("child")).await,
+                    Answer::Allow {
+                        scope: GrantScope::Call,
+                        ..
+                    }
+                ));
+            })
+            .await;
     }
 }

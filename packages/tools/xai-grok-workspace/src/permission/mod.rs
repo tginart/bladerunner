@@ -11,8 +11,10 @@ mod policy;
 mod prompter;
 pub mod resolution;
 pub mod rules;
+mod sandbox_confirmation;
 mod shell_access;
 mod state;
+pub use sandbox_confirmation::SandboxPermissionGuard;
 pub mod types;
 
 /// Declare a data-free "wire vocabulary" enum whose variant set, iteration

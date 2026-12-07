@@ -4,6 +4,8 @@
 //! Note: Existing process profiles and host inference or MCP connections stay independent.
 
 pub mod permission;
+mod permission_adapter;
+pub use permission_adapter::AcpSandboxPermissionPrompter;
 mod router;
 pub mod settings;
 pub use router::CommandSandboxRouter;
