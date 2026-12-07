@@ -1093,7 +1093,10 @@ fn elicitation_optional_choice_can_be_cleared_through_activation_keys() {
             None,
             None,
         ));
-        assert_eq!(agent.key_owner(), KeyOwner::Card(BlockingCard::Elicitation));
+        assert_eq!(
+            agent.key_owner(),
+            KeyOwner::Card(BlockingCard::McpElicitation)
+        );
         press(&mut agent, code, KeyModifiers::NONE);
         let answer = agent
             .elicitation_view
