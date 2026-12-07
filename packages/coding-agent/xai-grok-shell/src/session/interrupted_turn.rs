@@ -274,6 +274,11 @@ mod tests {
         assert!(std::fs::read_to_string(updates).unwrap().starts_with(tool));
     }
 
+    /*
+    Purpose: This test closes a withdrawn turn without hiding a later unfinished turn.
+    Input: A real event writer and two synthetic prompt identities.
+    Output: Recovery ignores the withdrawn turn and detects the later turn.
+    */
     #[test]
     fn a_recorded_rewind_closes_recovery_but_does_not_hide_a_later_turn() {
         let directory = tempfile::tempdir().unwrap();
@@ -410,6 +415,11 @@ mod tests {
         assert_eq!(terminals, 1);
         assert!(!has_open_turn(&events).unwrap());
     }
+    /*
+    Purpose: This test preserves a torn multibyte transcript and appends one crash marker.
+    Input: Synthetic committed bytes, an invalid UTF-8 tail, and repeated cold recovery.
+    Output: The original bytes remain intact and the marker appears once.
+    */
     #[tokio::test]
     async fn invalid_utf8_transcript_tail_recovers_without_removing_original_bytes() {
         let directory = tempfile::tempdir().unwrap();

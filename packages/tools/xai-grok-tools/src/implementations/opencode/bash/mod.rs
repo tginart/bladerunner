@@ -1029,6 +1029,11 @@ mod tests {
         }
     }
 
+    /*
+    Purpose: This test preserves the session owner and output cap in the actual terminal request.
+    Input: A synthetic OpenCode tool context and a terminal backend that captures the request.
+    Output: The request carries the session identity needed for scoped command transfer.
+    */
     #[tokio::test]
     async fn foreground_request_preserves_truncation_and_session_owner() {
         use crate::types::context::TruncationConfig;
