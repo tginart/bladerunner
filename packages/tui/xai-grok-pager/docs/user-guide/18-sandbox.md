@@ -28,7 +28,7 @@ This mode requires a working macOS Seatbelt backend. Unsupported hosts, failed p
 
 The boundary covers Bash tool commands, agent terminal runners, their subprocesses, login/persistent shell setup, and trusted `.envrc` evaluation. Each session uses its registered workspace root, including child worktrees. Shell setup and `.envrc` cannot request wider access; a denied evaluator contributes no environment.
 
-A child task must start inside its parent's workspace, unless Blade Runner allocates a separate worktree. The child's canonical start directory becomes its saved boundary. A model-supplied `cwd` outside that authority refuses startup.
+A child task must start inside its parent's workspace, unless Blade Runner allocates a separate worktree. The child's canonical start directory becomes its saved boundary. A model-supplied `cwd` outside that authority refuses startup. A resumed confined child refuses startup if its saved boundary no longer exists. Code restoration on resume is unavailable in command sandbox mode; resume without code restoration instead.
 
 Commands can normally write to that workspace and permitted temporary directories. Read access excludes protected secrets, control endpoints, and configured deny paths. Product configuration, trust files, grant files, and the served repository's protected Git metadata stay protected after an approval. The mode also removes secret-like environment names and loader injection variables, including names matching `*KEY*`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*`, `*CREDENTIAL*`, and `DYLD_*`.
 
