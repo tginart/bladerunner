@@ -255,7 +255,7 @@ impl SessionActor {
                 .background_foreground_commands(Some(self.session_info.id.0.as_ref()))
                 .await;
             // Remote backends without transfer support retain their existing stop policy.
-            if backgrounded.is_empty() {
+            if backgrounded.is_none() {
                 if self.startup_hints.is_subagent {
                     self.agent
                         .borrow()
@@ -270,7 +270,7 @@ impl SessionActor {
                         .await;
                 }
             }
-            for tool_call_id in backgrounded {
+            for tool_call_id in backgrounded.into_iter().flatten() {
                 let message = format!(
                     "Command moved to the background because the user sent a new message. The process is still running. Retrieve its output with {} (task_id: {}).",
                     self.tool_context.task_output_tool_name, tool_call_id,

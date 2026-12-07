@@ -522,14 +522,14 @@ impl ToolBridge {
     pub async fn background_foreground_commands(
         &self,
         owner_session_id: Option<&str>,
-    ) -> Vec<String> {
+    ) -> Option<Vec<String>> {
         match &self.terminal {
             Some(terminal) => {
                 terminal
                     .background_foreground_commands(owner_session_id)
                     .await
             }
-            None => Vec::new(),
+            None => None,
         }
     }
 

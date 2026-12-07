@@ -2725,7 +2725,10 @@ impl TerminalBackend for LocalTerminalBackend {
             .await;
     }
 
-    async fn background_foreground_commands(&self, owner_session_id: Option<&str>) -> Vec<String> {
+    async fn background_foreground_commands(
+        &self,
+        owner_session_id: Option<&str>,
+    ) -> Option<Vec<String>> {
         let (reply, response) = oneshot::channel();
         if self
             .cmd_tx
@@ -2736,9 +2739,9 @@ impl TerminalBackend for LocalTerminalBackend {
             .await
             .is_err()
         {
-            return Vec::new();
+            return Some(Vec::new());
         }
-        response.await.unwrap_or_default()
+        Some(response.await.unwrap_or_default())
     }
 
     async fn kill_all_background_tasks(&self) {
@@ -3601,7 +3604,7 @@ mod tests {
             backend
                 .background_foreground_commands(Some("owner-a"))
                 .await,
-            vec!["transfer-a"]
+            Some(vec!["transfer-a".to_string()])
         );
         let result = first_run.await.unwrap().unwrap();
         assert_eq!(result.signal.as_deref(), Some("backgrounded"));
@@ -3633,7 +3636,7 @@ mod tests {
             backend
                 .background_foreground_commands(Some("owner-a"))
                 .await
-                .is_empty()
+                .is_some_and(|ids| ids.is_empty())
         );
         let mut announcements = 0;
         let mut completions = 0;
