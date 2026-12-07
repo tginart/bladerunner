@@ -1837,6 +1837,30 @@ context_window = 256000               # Total context window in tokens (for auto
 
 The `context_window` parameter is used to calculate when auto-compact should trigger. If not specified, Grok falls back to built-in defaults for known models.
 
+### Request and Context Controls
+
+Each `[model.*]` entry can set these optional controls:
+
+```toml
+context_window = 128000
+context_windows = [128000, 256000]   # Sizes the provider supports; the scalar remains the default
+max_request_bytes = 30000000        # Positive cap on the complete serialized request body
+reasoning_summary = "none"          # Responses API: none, auto, concise, or detailed
+rate_limit_retry_threshold = 2     # Total attempts allowed for rate-limited requests
+reasoning_efforts = ["low", "high"]
+variants = [                       # Optional wire model ID per offered effort
+    { effort = "high", model_id = "provider-model-high" },
+]
+```
+
+Use `/context-window 256k` or `/model <name> 256k high` to select an advertised context window. The selection stays with the session, survives resume, and passes to inherited subagents. A different model starts with its own default. If only `context_windows` is set, its first entry is the default.
+
+The byte cap applies to inference and compaction, including retries. Old images are removed from request copies when necessary; stored history and tool-call identities remain available. Oversized text or tool schemas produce a local size error. Unset caps default to 30 MB for Messages backends and 50 MiB for other backends. An explicit smaller cap is honored.
+
+The retry threshold overrides the shared rate-limit policy; `0` rejects the first rate-limit response. General retry budgets and server `Retry-After` behavior remain separate. `reasoning_summary = "none"` omits the summary field while retaining the selected reasoning effort.
+
+At session creation and model switch, a credential-free request can warm the model origin through the shared transport. It excludes the model path, query, user information, and provider headers. A 15-second deadline, a 64 KiB response drain budget, and a 32-origin tracker bound this work. `GROK_SAMPLER_SHARED_CLIENT=0` disables shared transport and this prewarm.
+
 ### Overriding Built-in Models
 
 You can override specific fields of built-in models without redefining everything. Only specify the fields you want to change:

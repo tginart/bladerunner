@@ -235,6 +235,10 @@ pub(crate) async fn create_test_actor_with_terminal(
     let chat_state_handle = xai_chat_state::ChatStateActor::spawn(
         vec![],
         xai_grok_sampling_types::SamplingConfig {
+            selected_context_window: None,
+            max_request_bytes: None,
+            reasoning_summary: None,
+            rate_limit_retry_threshold: None,
             base_url: "http://localhost".to_string(),
             model: "test".to_string(),
             max_completion_tokens: None,

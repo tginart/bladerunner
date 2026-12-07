@@ -104,6 +104,10 @@ async fn test_e2e_idle_resume_refreshes_model_metadata() {
             let chat_state_handle = xai_chat_state::ChatStateActor::spawn(
                 vec![],
                 xai_grok_sampling_types::SamplingConfig {
+                    selected_context_window: None,
+                    max_request_bytes: None,
+                    reasoning_summary: None,
+                    rate_limit_retry_threshold: None,
                     base_url: mock_url,
                     model: "test-model".to_string(),
                     max_completion_tokens: Some(8192),

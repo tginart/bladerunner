@@ -824,7 +824,15 @@ pub(crate) async fn run_shell_child(
         // Fork's typed effort enum; strings align 1:1 with the sampler's
         // canonical tokens (none..ultra), so parse is total.
         match effort.as_str().parse::<ReasoningEffort>() {
-            Ok(eff) => effective_sampling_config.reasoning_effort = Some(eff),
+            Ok(eff) => {
+                effective_sampling_config.reasoning_effort = Some(eff);
+                if let Some(model) = ctx
+                    .models_manager
+                    .model_for_effort(effective_model_id.0.as_ref(), eff)
+                {
+                    effective_sampling_config.model = model;
+                }
+            }
             Err(err) => {
                 tracing::warn!(
                     value = %effort,
@@ -1368,6 +1376,7 @@ pub(crate) async fn run_shell_child(
             model_id: effective_model_id.clone(),
             agent_name: Some(definition.name.clone()),
             reasoning_effort: Some(effective_sampling_config.reasoning_effort),
+            context_window_selection: Some(effective_sampling_config.selected_context_window),
             title_context: crate::session::helpers::session_summary::TitleContext::new(
                 &ctx.models_manager,
                 &effective_sampling_config,

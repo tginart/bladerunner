@@ -29,6 +29,9 @@ impl ModelsManager {
         if !self.model_supports_reasoning_effort(&sampling.model) {
             return false;
         }
+        if let Some(model) = self.model_for_effort(&sampling.model, effort) {
+            sampling.model = model;
+        }
         sampling.reasoning_effort = Some(effort);
         true
     }

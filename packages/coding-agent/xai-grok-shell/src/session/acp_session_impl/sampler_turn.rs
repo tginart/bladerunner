@@ -644,6 +644,10 @@ impl SessionActor {
             .get_sampling_config()
             .await
             .unwrap_or_else(|| xai_grok_sampling_types::SamplingConfig {
+                selected_context_window: None,
+                max_request_bytes: None,
+                reasoning_summary: None,
+                rate_limit_retry_threshold: None,
                 base_url: String::new(),
                 model: String::new(),
                 max_completion_tokens: None,
@@ -914,6 +918,10 @@ impl SessionActor {
         .then(|| crate::auth::read_bedrock_profile(&xai_grok_config::grok_home()))
         .flatten();
         SamplingConfig {
+            selected_context_window: cfg.selected_context_window,
+            max_request_bytes: cfg.max_request_bytes,
+            reasoning_summary: cfg.reasoning_summary,
+            rate_limit_retry_threshold: cfg.rate_limit_retry_threshold,
             api_key,
             base_url: cfg.base_url,
             model: cfg.model,
@@ -1313,6 +1321,7 @@ impl SessionActor {
                 if let Some(mut cfg) = self.chat_state_handle.get_sampling_config().await
                     && let Some(new_cw) = std::num::NonZeroU64::new(cw)
                     && self.compaction.context_window_override.is_none()
+                    && cfg.selected_context_window.is_none()
                 {
                     cfg.context_window = new_cw;
                     self.chat_state_handle.update_sampling_config(cfg);

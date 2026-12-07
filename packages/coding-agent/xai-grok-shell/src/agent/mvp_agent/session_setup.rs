@@ -1315,11 +1315,25 @@ impl MvpAgent {
         );
         {
             let _timer = crate::instrumentation_timer!("session.restore_model");
-            let restore_meta = reasoning_effort::reasoning_effort_meta(summary.reasoning_effort);
+            let mut restore_meta =
+                reasoning_effort::reasoning_effort_meta(summary.reasoning_effort)
+                    .unwrap_or_default();
+            if let Some(window) = summary.context_window_selection {
+                // Ignore a saved choice removed from the refreshed catalog.
+                if self
+                    .resolve_model_id(&model_id)
+                    .is_ok_and(|model| model.info().supports_context_window(window))
+                {
+                    restore_meta.insert(
+                        xai_grok_sampling_types::CONTEXT_WINDOW_META_KEY.to_owned(),
+                        xai_grok_sampling_types::context_window_meta_value(window),
+                    );
+                }
+            }
             let _ = crate::agent::handlers::model_switch::apply(
                 self,
                 acp::SetSessionModelRequest::new(session_id.to_owned(), model_id)
-                    .meta(restore_meta),
+                    .meta(Some(restore_meta)),
             )
             .await;
         }

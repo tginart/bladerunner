@@ -1063,6 +1063,39 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         }
         Action::NextModel => dispatch_cycle_scoped_model(app, false),
         Action::PrevModel => dispatch_cycle_scoped_model(app, true),
+        Action::SetContextWindow {
+            model_id,
+            effort,
+            window,
+            scope,
+        } => {
+            let ActiveView::Agent(id) = app.active_view else {
+                return vec![];
+            };
+            let Some(agent) = app.agents.get_mut(&id) else {
+                return vec![];
+            };
+            let Some(session_id) = agent.session.session_id.clone() else {
+                return vec![];
+            };
+            if !agent
+                .session
+                .models
+                .context_window_options_for(&model_id)
+                .contains(&window.get())
+            {
+                return vec![];
+            }
+            agent.session.model_switch_pending = true;
+            vec![Effect::SetContextWindow {
+                agent_id: id,
+                session_id,
+                model_id,
+                effort,
+                window,
+                scope,
+            }]
+        }
         Action::SwitchModel { model_id, effort } => {
             let ActiveView::Agent(id) = app.active_view else {
                 return vec![];

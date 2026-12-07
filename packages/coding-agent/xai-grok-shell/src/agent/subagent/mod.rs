@@ -999,6 +999,10 @@ async fn read_parent_sampling_config(
                 };
             let strip_guard = ctx.would_strip_fallback_key(effective_api_key.as_deref());
             let inherited = xai_grok_sampler::SamplerConfig {
+                selected_context_window: cfg.selected_context_window,
+                max_request_bytes: cfg.max_request_bytes,
+                reasoning_summary: cfg.reasoning_summary,
+                rate_limit_retry_threshold: cfg.rate_limit_retry_threshold,
                 api_key: effective_api_key,
                 base_url: cfg.base_url,
                 model: cfg.model.clone(),

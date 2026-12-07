@@ -48,6 +48,10 @@ async fn create_test_actor(
     let chat_state_handle = xai_chat_state::ChatStateActor::spawn(
         vec![],
         xai_grok_sampling_types::SamplingConfig {
+            selected_context_window: None,
+            max_request_bytes: None,
+            reasoning_summary: None,
+            rate_limit_retry_threshold: None,
             base_url: "http://localhost".to_string(),
             model: "test".to_string(),
             max_completion_tokens: None,
@@ -413,6 +417,44 @@ async fn test_response_header_context_window_downgrade_rejected() {
         })
         .await;
 }
+/// Purpose: Keep explicit and debug context choices stable across provider metadata updates.
+/// Input: An actor with a selected context and an optional debug override.
+/// Output: Updated completion limits with the original effective compaction window.
+#[tokio::test(flavor = "current_thread")]
+async fn selected_context_preserves_metadata_and_debug_override() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for debug_window in [None, std::num::NonZeroU64::new(100000)] {
+                let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+                let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+                let mut actor =
+                    create_test_actor(86000, 100000, 85, gateway_tx, persistence_tx).await;
+                actor.compaction.context_window_override = debug_window;
+                let mut config = actor.chat_state_handle.get_sampling_config().await.unwrap();
+                config.selected_context_window =
+                    std::num::NonZeroU64::new(if debug_window.is_some() {
+                        256000
+                    } else {
+                        100000
+                    });
+                actor.chat_state_handle.update_sampling_config(config);
+                actor
+                    .handle_model_metadata_update(crate::sampling::ResponseModelMetadata {
+                        context_window: Some(1000000),
+                        max_completion_tokens: Some(4096),
+                        models_etag: None,
+                    })
+                    .await;
+                let config = actor.chat_state_handle.get_sampling_config().await.unwrap();
+                assert_eq!(config.context_window.get(), 100000);
+                assert_eq!(config.max_completion_tokens, Some(4096));
+                assert_eq!(actor.reconstruct_full_config().await.context_window, 100000);
+                assert!(actor.check_auto_compact_needed().await.is_some());
+            }
+        })
+        .await;
+}
+
 #[test]
 fn initial_injection_backend_params_use_override_min_score() {
     let params = crate::session::memory::MemoryBackendParams {
@@ -506,6 +548,10 @@ async fn create_test_actor_with_memory(
     let chat_state_handle = xai_chat_state::ChatStateActor::spawn(
         vec![],
         xai_grok_sampling_types::SamplingConfig {
+            selected_context_window: None,
+            max_request_bytes: None,
+            reasoning_summary: None,
+            rate_limit_retry_threshold: None,
             base_url: "http://localhost".to_string(),
             model: "test".to_string(),
             max_completion_tokens: None,
@@ -1293,6 +1339,10 @@ async fn test_e2e_idle_resume_refreshes_model_metadata() {
             let chat_state_handle = xai_chat_state::ChatStateActor::spawn(
                 vec![],
                 xai_grok_sampling_types::SamplingConfig {
+                    selected_context_window: None,
+                    max_request_bytes: None,
+                    reasoning_summary: None,
+                    rate_limit_retry_threshold: None,
                     base_url: mock_url,
                     model: "test-model".to_string(),
                     max_completion_tokens: Some(8192),

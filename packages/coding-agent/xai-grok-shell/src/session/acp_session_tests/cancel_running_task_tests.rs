@@ -74,6 +74,10 @@ async fn persist_ack_waits_for_disk_flush_before_success_inner() {
             let chat_state_handle = xai_chat_state::ChatStateActor::spawn(
                 vec![],
                 xai_grok_sampling_types::SamplingConfig {
+                    selected_context_window: None,
+                    max_request_bytes: None,
+                    reasoning_summary: None,
+                    rate_limit_retry_threshold: None,
                     base_url: "http://localhost".to_string(),
                     model: "test".to_string(),
                     max_completion_tokens: None,
@@ -376,6 +380,10 @@ async fn first_turn_memory_injection_persists_to_chat_history() {
                         ConversationItem::user("<user_info>OS Version: macos</user_info>"),
                     ],
                 xai_grok_sampling_types::SamplingConfig {
+                    selected_context_window: None,
+                    max_request_bytes: None,
+                    reasoning_summary: None,
+                    rate_limit_retry_threshold: None,
                     base_url: "http://localhost".to_string(),
                     model: "test".to_string(),
                     max_completion_tokens: None,
@@ -481,6 +489,10 @@ async fn first_turn_memory_injection_disabled_does_not_persist_to_chat_history()
             let chat_state_handle = xai_chat_state::ChatStateActor::spawn(
                 initial_conversation.clone(),
                 xai_grok_sampling_types::SamplingConfig {
+                    selected_context_window: None,
+                    max_request_bytes: None,
+                    reasoning_summary: None,
+                    rate_limit_retry_threshold: None,
                     base_url: "http://localhost".to_string(),
                     model: "test".to_string(),
                     max_completion_tokens: None,
@@ -2244,6 +2256,10 @@ async fn cancel_propagates_to_sampler_handle_so_no_further_emission() {
                 let _ = axum::serve(listener, app).await;
             });
             let cfg = xai_grok_sampler::SamplerConfig {
+                selected_context_window: None,
+                max_request_bytes: None,
+                reasoning_summary: None,
+                rate_limit_retry_threshold: None,
                 api_key: Some("test-key".to_string()),
                 base_url: format!("http://{addr}/v1"),
                 model: "test-model".to_string(),

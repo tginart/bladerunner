@@ -1992,6 +1992,19 @@ pub(crate) fn execute(
                     TaskResult::CancelComplete
                 });
         }
+        Effect::SetContextWindow { agent_id, session_id, model_id, effort, window, scope } => {
+            let tx = acp_tx.clone();
+            tasks.spawn(async move {
+                let mut meta = acp::Meta::new();
+                meta.insert(xai_grok_shell::sampling::types::CONTEXT_WINDOW_META_KEY.to_owned(), xai_grok_shell::sampling::types::context_window_meta_value(window));
+                if let Some(effort) = effort {
+                    meta.insert(xai_grok_shell::sampling::types::REASONING_EFFORT_META_KEY.to_owned(), xai_grok_shell::sampling::types::reasoning_effort_meta_value(effort));
+                }
+                let result = acp_send(acp::SetSessionModelRequest::new(session_id, model_id.clone()).meta(Some(meta)), &tx)
+                    .await.map(|_| ()).map_err(|error| SwitchModelError::Other(sanitize_user_error(&error.to_string())));
+                TaskResult::SetContextWindowComplete { agent_id, model_id, effort, window, scope, result }
+            });
+        }
         Effect::SwitchModel {
             agent_id,
             session_id,

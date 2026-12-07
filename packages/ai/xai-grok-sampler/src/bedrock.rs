@@ -844,10 +844,29 @@ fn value_to_document(value: Value) -> Document {
     }
 }
 
+/// Send a Bedrock request with the protocol default byte cap.
 pub async fn converse_stream(
     client: aws_sdk_bedrockruntime::Client,
     model: String,
     request: ConversationRequest,
+) -> Result<BoxStream<'static, Result<br::ConverseStreamOutput>>> {
+    converse_stream_with_budget(
+        client,
+        model,
+        request,
+        xai_grok_sampling_types::ApiBackend::BedrockConverseStream.default_max_request_bytes(),
+    )
+    .await
+}
+
+/// Purpose: Enforce the model byte cap on the SDK body before its first upload.
+/// Input: The Bedrock client, wire model ID, conversation, and positive byte cap.
+/// Output: The response stream or a typed request error.
+pub async fn converse_stream_with_budget(
+    client: aws_sdk_bedrockruntime::Client,
+    model: String,
+    request: ConversationRequest,
+    max_request_bytes: std::num::NonZeroU64,
 ) -> Result<BoxStream<'static, Result<br::ConverseStreamOutput>>> {
     let parts = build_request(&request)?;
     let mut op = client
@@ -870,23 +889,47 @@ pub async fn converse_stream(
         op = op.request_metadata(k, v);
     }
     let custom_headers = parts.custom_headers;
-    let output = op
-        .customize()
-        .mutate_request(move |req| {
-            for (k, v) in &custom_headers {
-                req.headers_mut().insert(k.clone(), v.clone());
-            }
-        })
-        .send()
-        .await
-        .map_err(|e| SamplingError::Api {
-            status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
-            message: e.to_string(),
-            model_metadata: None,
-            retry_after_secs: None,
-            should_retry: None,
-            error_code: None,
-        })?;
+    let rejected_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let rejected = rejected_bytes.clone();
+    let output =
+        op.customize()
+            .map_request(move |mut req| {
+                let body = req.body().bytes().ok_or_else(|| {
+                    std::io::Error::other("Bedrock request body is not measurable")
+                })?;
+                if crate::request_budget::enforce_request_byte_budget(body.len(), max_request_bytes)
+                    .is_err()
+                {
+                    rejected.store(body.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    return Err(std::io::Error::other(
+                        "request body exceeds the model byte cap",
+                    ));
+                }
+                for (key, value) in &custom_headers {
+                    req.headers_mut().insert(key.clone(), value.clone());
+                }
+                Ok(req)
+            })
+            .send()
+            .await
+            .map_err(|error| {
+                let size_bytes = rejected_bytes.load(std::sync::atomic::Ordering::Relaxed);
+                if size_bytes > 0 {
+                    return crate::request_budget::enforce_request_byte_budget(
+                        size_bytes as usize,
+                        max_request_bytes,
+                    )
+                    .expect_err("rejected wire body exceeds cap");
+                }
+                SamplingError::Api {
+                    status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                    message: error.to_string(),
+                    model_metadata: None,
+                    retry_after_secs: None,
+                    should_retry: None,
+                    error_code: None,
+                }
+            })?;
     let mut receiver = output.stream;
     Ok(stream! {
         loop {

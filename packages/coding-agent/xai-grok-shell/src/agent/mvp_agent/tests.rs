@@ -1179,6 +1179,7 @@ fn make_test_handle(
         hunk_cancel,
     );
     crate::session::SessionHandle {
+        context_window_selection: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         cmd_tx,
         persistence_tx,
         current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -2025,8 +2026,10 @@ fn build_minimal_agent_for_tests() -> MvpAgent {
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let cfg = AgentConfig::default();
@@ -2046,6 +2049,10 @@ async fn first_prompt_publishes_a_session_title_when_the_configured_model_is_mis
     let agent = build_minimal_agent_for_tests();
 
     let primary = SamplingConfig {
+        selected_context_window: None,
+        max_request_bytes: None,
+        reasoning_summary: None,
+        rate_limit_retry_threshold: None,
         model: "active-wire-model".into(),
         api_backend: crate::sampling::ApiBackend::ChatCompletions,
         base_url: server.url(),
@@ -2130,8 +2137,10 @@ fn build_agent_with_auth(auth: crate::auth::GrokAuth) -> MvpAgent {
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     auth_manager.hot_swap(auth);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
@@ -2164,8 +2173,10 @@ async fn ensure_plugin_registry_lazily_populates_snapshot() {
     )
     .unwrap();
     let auth_home = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(auth_home.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        auth_home.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let mut cfg = AgentConfig::default();
@@ -2358,8 +2369,10 @@ async fn push_roster_activity_delta_broadcasts_overridden_activity() {
     use crate::agent::roster::RosterActivity;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let cfg = AgentConfig::default();
@@ -2596,6 +2609,11 @@ mod eligibility_gates {
 fn find_model_by_id_prefers_key_then_falls_back_to_slug() {
     let entry = |model: &str| ModelEntry {
         info: config::ModelInfo {
+            context_windows: Vec::new(),
+            max_request_bytes: None,
+            rate_limit_retry_threshold: None,
+            reasoning_summary: None,
+            variants: Vec::new(),
             user_selectable: true,
             id: None,
             model: model.to_string(),
@@ -2886,8 +2904,10 @@ fn build_agent_with_api_key_auth_disabled() -> MvpAgent {
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let mut cfg = AgentConfig::default();
@@ -4899,8 +4919,10 @@ fn build_agent_with_auth_and_proxy(
     // Best-effort: only effective when `grok_home()` has not been initialized
     // yet in this process (it is a `OnceLock`).
     let _isolated_home = EnvGuard::set("BLADERUNNER_HOME", temp_dir.path());
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     auth_manager.hot_swap(auth);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
@@ -5255,8 +5277,10 @@ fn build_agent_with_gateway_rx() -> (
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let cfg = AgentConfig::default();
