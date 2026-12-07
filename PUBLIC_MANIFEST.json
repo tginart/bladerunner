@@ -7126,8 +7126,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/tests/test_mcp_integration.rs",
-      "bytes": 10524,
-      "sha256": "b74bb7e8b01b8a625aaa81b0d9247ba556d53afb36f56d47cfb9bf85acd68fb1",
+      "bytes": 10608,
+      "sha256": "6b50557f90ed6c6adc8a7e56c6a39bc84e04763c8e243b4bc4258bf32e4642bb",
       "mode": "0644"
     },
     {
