@@ -291,10 +291,10 @@ async fn run_command(
     let guard = GroupGuard(Some(group));
     let pumped = tokio::time::timeout(timeout, pump(&mut child, &json)).await;
     // Signal before reaping. This prevents a stale PGID from targeting another process.
-    if guard.holds_survivors() {
-        if let Some(group) = &guard.0 {
-            let _ = group.kill();
-        }
+    if guard.holds_survivors()
+        && let Some(group) = &guard.0
+    {
+        let _ = group.kill();
     }
     guard.disarm();
     if child.id().is_some() {
