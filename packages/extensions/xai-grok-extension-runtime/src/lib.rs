@@ -180,6 +180,8 @@ impl Default for HostCtx {
             // 256 pages * 64KiB = 16MiB max linear memory (rustc guests often need >1MiB).
             limits: wasmtime::StoreLimitsBuilder::new()
                 .memory_size(256 * 64 * 1024)
+                // Bound reference storage as well as linear memory to prevent host exhaustion.
+                .table_elements(65_536)
                 .instances(1)
                 .memories(1)
                 .tables(4)
@@ -2700,13 +2702,14 @@ mod tests {
 
     /*
     Purpose: This test preserves the host limits on initial guest resources.
-    Input: Valid modules that exceed the memory size or table count limit.
+    Input: Valid modules that exceed a memory, table count, or table element limit.
     Output: The loader refuses each module before a guest worker starts.
     */
     #[test]
     fn reject_initial_resources_above_host_limits() {
         for resources in [
             "(memory 257)",
+            "(table 65537 funcref)",
             "(table 1 funcref) (table 1 funcref) (table 1 funcref) \
              (table 1 funcref) (table 1 funcref)",
         ] {
@@ -2744,6 +2747,36 @@ mod tests {
         let path = write_wasm(&dir, "memory-growth.wasm", wat);
         let mut rt = ExtensionRuntime::new();
         rt.load(&trusted_spec("memory-growth", path, vec![]))
+            .unwrap();
+
+        for _ in 0..2 {
+            let results = rt.dispatch_session_start().await;
+            assert!(matches!(&results[0], GuestCallResult::Ok { code: 0, .. }));
+        }
+        rt.shutdown_async().await;
+    }
+
+    /*
+    Purpose: This test bounds reference storage while the guest remains available.
+    Input: A guest with a table at the 65,536 element limit that attempts growth.
+    Output: The table loads, each grow fails, and two guest calls succeed.
+    */
+    #[tokio::test]
+    async fn guest_table_growth_stays_within_host_limit() {
+        let wat = r#"(module
+            (table 65536 funcref)
+            (func (export "hyper_ext_abi_version") (result i32) i32.const 1)
+            (func (export "hyper_ext_on_session_start") (result i32)
+                (if (i32.ne (table.grow (ref.null func) (i32.const 1)) (i32.const -1))
+                    (then unreachable))
+                (if (i32.ne (table.size) (i32.const 65536))
+                    (then unreachable))
+                i32.const 0)
+        )"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_wasm(&dir, "table-growth.wasm", wat);
+        let mut rt = ExtensionRuntime::new();
+        rt.load(&trusted_spec("table-growth", path, vec![]))
             .unwrap();
 
         for _ in 0..2 {
