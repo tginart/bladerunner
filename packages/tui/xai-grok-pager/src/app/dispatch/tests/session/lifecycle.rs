@@ -3810,3 +3810,100 @@ fn a_new_initial_permission_choice_replays_before_any_prompt() {
         }
     )));
 }
+
+#[test]
+fn leaving_plan_during_initial_replay_uses_the_latest_acknowledged_mode() {
+    use xai_grok_tools::types::SessionMode;
+    for failed in [false, true] {
+        let mut app = test_app_with_agent();
+        let id = AgentId(0);
+        app.auto_mode_gate = true;
+        app.agents.get_mut(&id).unwrap().session.session_id = None;
+        dispatch(Action::CycleMode, &mut app);
+        dispatch(Action::SendPrompt("held prompt".into()), &mut app);
+        dispatch(
+            Action::TaskComplete(TaskResult::SessionCreated {
+                agent_id: id,
+                session_id: "bound-session".into(),
+                models: None,
+                scheduler_background_loops: None,
+            }),
+            &mut app,
+        );
+        let generation = app.agents[&id].mode_replay_generation;
+        if failed {
+            dispatch(
+                Action::TaskComplete(TaskResult::InitialModesApplied {
+                    agent_id: id,
+                    session_id: "bound-session".into(),
+                    replay_generation: generation,
+                    mode: Some(SessionMode::Plan),
+                    permission_mode: None,
+                    result: Err("transport failed".into()),
+                }),
+                &mut app,
+            );
+        }
+        let mut effects = dispatch(Action::CycleMode, &mut app);
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SetSessionMode { .. }))
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SendPrompt { .. }))
+        );
+        assert_eq!(
+            app.agents[&id].deferred_session_mode,
+            Some(SessionMode::Default)
+        );
+        if !failed {
+            effects = dispatch(
+                Action::TaskComplete(TaskResult::InitialModesApplied {
+                    agent_id: id,
+                    session_id: "bound-session".into(),
+                    replay_generation: generation,
+                    mode: Some(SessionMode::Plan),
+                    permission_mode: None,
+                    result: Ok(()),
+                }),
+                &mut app,
+            );
+        }
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                Effect::ApplyInitialModes {
+                    mode: Some(SessionMode::Default),
+                    permission_mode: Some("auto"),
+                    ..
+                }
+            )),
+            "latest choice must use the barrier: {effects:?}"
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SendPrompt { .. }))
+        );
+        let generation = app.agents[&id].mode_replay_generation;
+        let effects = dispatch(
+            Action::TaskComplete(TaskResult::InitialModesApplied {
+                agent_id: id,
+                session_id: "bound-session".into(),
+                replay_generation: generation,
+                mode: Some(SessionMode::Default),
+                permission_mode: Some("auto"),
+                result: Ok(()),
+            }),
+            &mut app,
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SendPrompt { .. }))
+        );
+    }
+}
