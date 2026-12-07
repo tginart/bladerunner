@@ -33,6 +33,8 @@ pub enum SwitchModelError {
         /// (if any). Used to roll back `models.current` when the user
         /// declines to start a new session.
         prev_model_id: Option<acp::ModelId>,
+        /// Requested context choice retained by the new-session recovery dialog.
+        context_window: Option<std::num::NonZeroU64>,
     },
     /// Any other failure (network, auth, server error, etc.).
     Other(String),
@@ -925,6 +927,7 @@ pub enum Action {
         start_new: bool,
         model_id: acp::ModelId,
         effort: Option<ReasoningEffort>,
+        context_window: Option<std::num::NonZeroU64>,
     },
     DoctorFixConfirmed {
         target: DoctorFixTarget,

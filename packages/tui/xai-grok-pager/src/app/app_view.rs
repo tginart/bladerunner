@@ -1777,6 +1777,7 @@ impl AppView {
             Some(crate::app::agent::DeferredModelSwitch {
                 model_id: suggestion?,
                 effort: None,
+                context_window: None,
                 prev_model_id: None,
             })
         })
@@ -1785,6 +1786,7 @@ impl AppView {
         Some(crate::app::agent::DeferredModelSwitch {
             model_id: self.cli_model_override.clone()?,
             effort: None,
+            context_window: None,
             prev_model_id: None,
         })
     }

@@ -2381,6 +2381,40 @@ fn resolve_catalog_key_prefers_exact_key_match() {
 }
 
 #[test]
+fn resolve_catalog_key_maps_effort_aliases_with_exact_key_precedence() {
+    let mut models = IndexMap::new();
+    let mut first = make_model_entry("provider-wire");
+    first.info.variants = vec![config::ModelVariant {
+        effort: ReasoningEffort::Low,
+        model_id: "provider-low".into(),
+    }];
+    models.insert("first-provider".into(), first.clone());
+    assert_eq!(
+        resolve_catalog_key(&models, &acp::ModelId::new("provider-low"))
+            .unwrap()
+            .0
+            .as_ref(),
+        "first-provider"
+    );
+    models.insert("last-provider".into(), first);
+    assert_eq!(
+        resolve_catalog_key(&models, &acp::ModelId::new("provider-low"))
+            .unwrap()
+            .0
+            .as_ref(),
+        "last-provider"
+    );
+    models.insert("provider-low".into(), make_model_entry("unrelated-wire"));
+    assert_eq!(
+        resolve_catalog_key(&models, &acp::ModelId::new("provider-low"))
+            .unwrap()
+            .0
+            .as_ref(),
+        "provider-low"
+    );
+}
+
+#[test]
 fn resolve_catalog_key_last_slug_match_wins() {
     let mut models = IndexMap::new();
     models.insert(

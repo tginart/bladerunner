@@ -697,6 +697,8 @@ pub struct DeferredModelSwitch {
     /// Displayed model at stash time — the rollback target
     /// (`Effect::SwitchModel.prev_model_id`) if the switch fails.
     pub prev_model_id: Option<acp::ModelId>,
+    /// Context choice to apply with the model before the first prompt.
+    pub context_window: Option<std::num::NonZeroU64>,
 }
 /// Per-agent business logic (ACP session, models, state).
 ///
