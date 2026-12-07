@@ -1124,8 +1124,12 @@ impl PermissionHandle {
     ) -> PermissionResolution {
         match self {
             PermissionHandle::AllowAll => PermissionResolution {
-                decision: if hook_ask.is_some() {
-                    Decision::Reject("hook requires an interactive permission manager".into())
+                decision: if hook_ask.is_some()
+                    || crate::permission::ForcedConfirmation::is_required(&tool_call_update)
+                {
+                    Decision::Reject(
+                        "explicit confirmation requires an interactive permission manager".into(),
+                    )
                 } else {
                     Decision::Allow
                 },
@@ -1881,7 +1885,8 @@ fn spawn_permission_manager_with_pin(
                     let policy_decision = preflight.policy_decision();
                     let policy_forced_prompt = preflight.policy_forced_prompt();
                     // An `Ask` from either bash gate must block the YOLO/auto fast paths.
-                    let hook_forced_prompt = hook_ask.is_some();
+                    let hook_forced_prompt = hook_ask.is_some()
+                        || crate::permission::ForcedConfirmation::is_required(&tool_call_update);
                     let shell_forced_prompt = preflight.shell_forced_prompt() || hook_forced_prompt;
                     // Set when auto mode decides to prompt (needs-user fast path or
                     // classifier block). Prevents the sandbox bash auto-approve and the
