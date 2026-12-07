@@ -87,18 +87,21 @@ invalid-request errors pause the goal immediately.
 
 ## Review a GitHub pull request
 
-In a fullscreen session, type `/pr-view`, `/pr-view 42`, or
-`/pr-view <GitHub PR URL>`. `/pr` is an alias for `/pr-view`.
-The corner card shows the PR state, changes, checks, and open thread count.
-Click **[-]** to minimize it to a chip or **[x]** to close it. Click the chip
-or type `/pr-view` to bring back the card. **Refresh** fetches the latest state.
+In a fullscreen session, type `/pr`, `/pr 42`, or `/pr <GitHub PR URL>` to
+open the PR beside the main chat. `/pr-view` is an alias. The viewer uses
+your GitHub CLI sign-in (`gh auth login`).
 
-Choose **Fullscreen** (or type `/pr-view open`) to read the description, diffs, and
-review discussions alongside a dedicated review chat. Use ←/→ for tabs, ↑/↓ to
-select a file or thread, and `[` / `]` for diff hunks. Press `?` to ask about
-the selection, or `d` for an AI digest of the PR. Tab returns focus to the PR
-and Esc returns to the card. The viewer uses your GitHub CLI sign-in
-(`gh auth login`).
+**Conversation** combines the description, checks, reviews, and inline
+threads. **Files** shows the captured GitHub diff in the same read-only
+preview as the Files browser. Use ←/→ to switch tabs, ↑/↓ to scroll or
+select a file, and `[` / `]` to move between hunks. Tab moves from the file
+list to the preview to the main prompt. Press `?` to add the current PR
+context to your draft.
+
+Hover or click **Layout** to choose Left, Right, Top, Bottom, or Full. Press
+`L` to cycle through the same positions. Drag a side divider to resize the
+pane. **Refresh** reloads the snapshot, **[-]** minimizes it to a chip, and
+**Close** or Esc closes the pane. Click the chip or type `/pr` to reopen it.
 
 ## Hubs
 

@@ -30,12 +30,8 @@ const REPLIES: &str = "query($id:ID!, $after:String!) {
 #[derive(Debug)]
 pub struct Snapshot {
     pub badge: String,
-    pub subject: String,
-    pub changed_files: usize,
     pub additions: usize,
     pub deletions: usize,
-    pub thread_status: String,
-    pub checks: String,
     pub url: String,
     pub title: String,
     pub head: String,
@@ -212,12 +208,8 @@ pub async fn load(cwd: &Path, target: &str) -> Result<Snapshot> {
             pr.number,
             if pr.is_draft { "DRAFT" } else { &pr.state }
         ),
-        subject: pr.title,
-        changed_files: pr.changed_files,
         additions: pr.additions,
         deletions: pr.deletions,
-        thread_status,
-        checks,
         url: pr.url,
         title,
         head: pr.head_ref_oid,

@@ -103,7 +103,7 @@ impl SideDivider {
     Input: The active layout and a mouse event in screen coordinates.
     Output: True when the divider owns the event.
     */
-    pub(super) fn handle_mouse(
+    pub(crate) fn handle_mouse(
         &mut self,
         layout: BrowserLayout,
         kind: MouseEventKind,
@@ -134,7 +134,7 @@ impl SideDivider {
         over_divider
     }
 
-    pub(super) fn render(&self, buf: &mut Buffer, pointer: Option<(u16, u16)>) {
+    pub(crate) fn render(&self, buf: &mut Buffer, pointer: Option<(u16, u16)>) {
         let area = self.area.intersection(buf.area);
         if area.is_empty() {
             return;

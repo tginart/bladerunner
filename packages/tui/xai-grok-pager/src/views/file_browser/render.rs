@@ -7,14 +7,13 @@ Output: The frame cells and mouse hit rectangles for the current frame.
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Block, Borders, Clear, StatefulWidget, Widget};
+use ratatui::widgets::{Block, Borders, Clear, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use crate::theme::Theme;
-use crate::views::file_search::line_viewer::LineViewerState;
-use crate::views::list_pane::ListPane;
 
-use super::{FileBrowserState, Focus, HitAreas, LayoutPicker};
+use super::layout_picker::button_style;
+use super::{FileBrowserState, Focus, HitAreas};
 
 pub(super) const SPLIT_MIN_WIDTH: u16 = 64;
 
@@ -32,6 +31,7 @@ pub(super) fn render(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rec
         ..HitAreas::default()
     };
     if area.width < 8 || area.height < 5 {
+        browser.footer = Default::default();
         return;
     }
     let theme = Theme::current();
@@ -140,9 +140,6 @@ pub(super) fn render(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rec
         Style::default().fg(theme.gray),
     );
     render_buttons(browser, buf, area, &theme);
-    if let Some(picker) = browser.layout_picker {
-        picker.render(buf, &theme, browser.layout, browser.pointer);
-    }
 }
 
 /*
@@ -350,15 +347,12 @@ fn render_preview(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, 
                 );
             }
         }
-        let pane = ListPane::new(&preview.lines)
-            .horizontal_offset(if browser.markdown {
-                0
-            } else {
-                browser.horizontal as u16
-            })
-            .focused(focused)
-            .style(LineViewerState::list_pane_style());
-        StatefulWidget::render(pane, inner, buf, &mut preview.list_state);
+        let offset = if browser.markdown {
+            0
+        } else {
+            browser.horizontal as u16
+        };
+        preview.render_preview(buf, inner, focused, offset);
     } else if inner.height > 0 {
         let label = if browser.preview_pending {
             "Loading preview…"
@@ -386,30 +380,9 @@ fn render_buttons(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, 
     let mut x = area.x;
     let y = area.bottom() - 1;
     let pointer = browser.pointer;
-    let close_label = "[Close]";
-    let mut right = if area.width >= close_label.len() as u16 {
-        let close_x = area.right() - close_label.len() as u16;
-        let close = Rect::new(close_x, y, close_label.len() as u16, 1);
-        buf.set_string(close_x, y, close_label, button_style(close, pointer, theme));
-        browser.hits.close = close;
-        close_x.saturating_sub(2)
-    } else {
-        area.right()
-    };
-    if area.width >= LayoutPicker::MIN_WIDTH {
-        let full_label = format!("[Layout: {}]", browser.layout.label());
-        let label = if full_label.len() <= usize::from(right - area.x) {
-            &full_label
-        } else {
-            "[Layout]"
-        };
-        let layout_width = label.len() as u16;
-        let layout_x = right - layout_width;
-        let layout = Rect::new(layout_x, y, layout_width, 1);
-        buf.set_string(layout_x, y, label, button_style(layout, pointer, theme));
-        browser.hits.layout = layout;
-        right = layout_x.saturating_sub(2);
-    }
+    let right = browser
+        .footer
+        .render(buf, area, browser.layout, pointer, theme);
     let all_label = if browser.show_all {
         "[Hide ignored]"
     } else {
@@ -533,15 +506,4 @@ pub(super) fn thumb(width: u16, max_offset: usize, offset: usize) -> (u16, u16) 
     let length = (width * width / content.max(1)).clamp(1, width.max(1));
     let start = offset.min(max_offset) * width.saturating_sub(length) / max_offset.max(1);
     (start as u16, length as u16)
-}
-
-/// The style of a footer button: underlined and bright under the pointer.
-fn button_style(rect: Rect, pointer: Option<(u16, u16)>, theme: &Theme) -> Style {
-    let style = Style::default().fg(theme.command);
-    match pointer {
-        Some(point) if rect.contains(point.into()) => style
-            .fg(theme.text_primary)
-            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        _ => style,
-    }
 }

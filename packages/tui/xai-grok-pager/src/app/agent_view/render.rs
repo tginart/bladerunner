@@ -323,6 +323,11 @@ impl AgentView {
         {
             return ShortcutsBarContent::Surface(browser.shortcut_hints());
         }
+        if self.pr_column_focused() {
+            return ShortcutsBarContent::Surface(
+                self.pull_request.as_ref().unwrap().column_hints(),
+            );
+        }
         match self.key_owner() {
             KeyOwner::LineViewer => self.line_viewer_bar(),
             KeyOwner::BlockViewer => ShortcutsBarContent::Surface(
@@ -1004,7 +1009,7 @@ impl AgentView {
         } else if casual_commenting {
             true
         } else {
-            self.active_pane == AgentPane::Prompt && !overlay_focused
+            self.active_pane == AgentPane::Prompt && !overlay_focused && !self.pr_column_focused()
         };
         let prompt_style = PromptStyle {
             focused: prompt_focused,
@@ -1421,7 +1426,7 @@ impl AgentView {
                 .height
                 .saturating_sub(search_reserved_rows);
         }
-        let mut file_browser_area = self.place_file_browser(&mut layout);
+        let mut browser_area = self.place_workspace_browser(&mut layout);
         let overlay_blocks_rail_hover = self.jump_state.is_some()
             || self.rewind_state.is_some()
             || self.question_view.is_some()
@@ -1494,7 +1499,7 @@ impl AgentView {
                             .height
                             .saturating_sub(search_reserved_rows);
                     }
-                    file_browser_area = self.place_file_browser(&mut layout);
+                    browser_area = self.place_workspace_browser(&mut layout);
                     self.scrollback.prepare_layout(
                         layout.scrollback_content.width,
                         layout.scrollback_content.height,
@@ -2064,11 +2069,16 @@ impl AgentView {
         }
         // A split browser leaves the conversation, its scrollbar, and its
         // follow indicators live beside it.
-        let is_browser_full = file_browser_area == Some(layout.scrollback);
-        if let Some(browser_area) = file_browser_area
-            && let Some(browser) = &mut self.file_browser
-        {
-            browser.render(buf, browser_area);
+        let is_browser_full = browser_area == Some(layout.scrollback);
+        if let Some(browser_area) = browser_area {
+            if self.pr_column_is_open()
+                && let Some(pr) = &mut self.pull_request
+            {
+                pr.render(buf, browser_area, &theme);
+                pr.divider.render(buf, mouse_pos);
+            } else if let Some(browser) = &mut self.file_browser {
+                browser.render(buf, browser_area);
+            }
             self.frame_occluder_rects.push(browser_area);
             if is_browser_full {
                 self.hit_scrollbar.clear();
@@ -3591,14 +3601,6 @@ impl AgentView {
             self.draw_active_modal(area, buf, theme, compact);
             self.pane_areas = layout.pane_areas();
             let cursor = match self.active_modal.as_ref() {
-                Some(crate::views::modal::ActiveModal::PullRequest) => self
-                    .pull_request
-                    .as_ref()
-                    .and_then(|state| state.chat.as_ref())
-                    .and_then(|chat| {
-                        let chat = chat.borrow();
-                        chat.focused.then_some(chat.cursor_pos).flatten()
-                    }),
                 Some(crate::views::modal::ActiveModal::Changes { state })
                     if state.chat_focused() =>
                 {
@@ -4627,7 +4629,7 @@ impl AgentView {
             && let Some(viewer) = &mut self.pull_request
             && let Some(covered) = viewer.draw_summary(buf, layout.scrollback_content, &theme)
         {
-            if let Some((button, _)) = mouse_pos.and_then(|pos| viewer.summary.button_at(pos)) {
+            if let Some(button) = mouse_pos.and_then(|pos| viewer.summary.button_at(pos)) {
                 buf.set_style(
                     button,
                     Style::default()
@@ -4792,11 +4794,12 @@ impl AgentView {
                 }
             }
         }
-        let cursor = if self.file_browser_can_draw()
-            && self
-                .file_browser
-                .as_ref()
-                .is_some_and(|browser| browser.focused)
+        let cursor = if self.pr_column_focused()
+            || self.file_browser_can_draw()
+                && self
+                    .file_browser
+                    .as_ref()
+                    .is_some_and(|browser| browser.focused)
         {
             None
         } else if let Some(browser) = &self.hub_browser {

@@ -74,7 +74,7 @@ fn small_frames_and_resize_clear_invisible_mouse_targets() {
             browser.hits.tree,
             browser.hits.preview,
             browser.hits.open,
-            browser.hits.close,
+            browser.footer.close,
         ] {
             if hit.area() > 0 {
                 assert_eq!(hit.intersection(area), hit);
@@ -96,8 +96,8 @@ fn layout_button_uses_the_same_hover_style_as_close() {
     let area = Rect::new(0, 0, 80, 20);
     let mut buf = Buffer::empty(area);
     browser.render(&mut buf, area);
-    let layout = browser.hits.layout;
-    let close = browser.hits.close;
+    let layout = browser.footer.layout;
+    let close = browser.footer.close;
     let normal = buf[(layout.x, layout.y)].style();
 
     browser.handle_mouse(MouseEventKind::Moved, close.x, close.y);
@@ -120,24 +120,24 @@ Output: The popup stays inside the browser and closes when its target disappears
 fn layout_picker_stays_inside_a_small_browser_and_closes_on_exit_or_resize() {
     let root = tempfile::tempdir().unwrap();
     let mut browser = FileBrowserState::new(root.path()).unwrap();
-    let area = Rect::new(8, 5, LayoutPicker::MIN_WIDTH, 5);
+    let area = Rect::new(8, 5, layout_picker::LayoutPicker::MIN_WIDTH, 5);
     let mut buf = Buffer::empty(area);
     browser.render(&mut buf, area);
-    let button = browser.hits.layout;
+    let button = browser.footer.layout;
     browser.handle_mouse(MouseEventKind::Down(MouseButton::Left), button.x, button.y);
     browser.render(&mut buf, area);
-    let popup = browser.layout_picker.unwrap().area;
+    let popup = browser.footer.picker.unwrap().area;
     assert_eq!(popup.intersection(area), popup);
     assert_eq!(popup.bottom(), button.y);
     assert_eq!(browser.layout(), BrowserLayout::Full);
     browser.handle_mouse(MouseEventKind::Moved, popup.x, popup.y);
-    assert!(browser.layout_picker.is_some());
+    assert!(browser.footer.picker.is_some());
     browser.handle_mouse(MouseEventKind::Moved, area.x, area.y);
-    assert!(browser.layout_picker.is_none());
+    assert!(browser.footer.picker.is_none());
     browser.handle_mouse(MouseEventKind::Moved, button.x, button.y);
     browser.render(&mut buf, Rect::new(area.x, area.y, 8, 5));
-    assert!(browser.layout_picker.is_none());
-    assert!(browser.hits.layout.is_empty());
+    assert!(browser.footer.picker.is_none());
+    assert!(browser.footer.layout.is_empty());
 }
 
 #[test]
