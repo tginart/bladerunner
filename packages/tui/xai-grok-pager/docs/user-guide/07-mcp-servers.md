@@ -229,6 +229,20 @@ The Claude and Cursor MCP sources are scanned by default. To disable scanning fo
 
 For MCP servers that require OAuth authentication, Bladerunner handles the credential flow automatically. When an MCP server requests OAuth credentials, Bladerunner opens a browser-based authorization flow and stores the resulting tokens for future use.
 
+Usable stored tokens connect without a metadata discovery request. Expired or
+rejected tokens use OAuth discovery before refresh or a new login.
+
+OAuth discovery checks resolved addresses and rejects cross-origin redirects.
+A public server cannot direct discovery to loopback or private addresses.
+An explicitly configured `localhost`, loopback IP, or private IP permits its
+matching address class; a hostname that merely resolves to a private address
+does not grant that exception. Link-local and reserved discovery targets remain
+blocked.
+
+HTTP responses have limits of 16 MiB per JSON response or SSE event, and
+64 KiB per diagnostic prefix. When decompression is enabled, the limits count
+the decoded response bytes.
+
 ---
 
 ## Example Configurations
