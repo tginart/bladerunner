@@ -113,29 +113,22 @@ impl SessionActor {
         &self,
         options: crate::session::CancelOptions,
     ) -> WakeBarrier {
-        let crate::session::CancelOptions {
-            cancel_subagents,
-            kill_background_tasks,
-            rewind_if_no_output,
-            expected_prompt_id,
-            trigger,
-            user_initiated,
-        } = options;
         // Keep direct callers safe too; the command loop checks before its own side effects.
-        if expected_prompt_id.is_some()
-            && !self
-                .cancel_targets_front(&crate::session::CancelOptions {
-                    expected_prompt_id,
-                    ..Default::default()
-                })
-                .await
-        {
+        if !self.cancel_targets_front(&options).await {
             return if self.state.lock().await.notifications_suppressed {
                 WakeBarrier::Armed
             } else {
                 WakeBarrier::Clear
             };
         }
+        let crate::session::CancelOptions {
+            cancel_subagents,
+            kill_background_tasks,
+            rewind_if_no_output,
+            expected_prompt_id: _,
+            trigger,
+            user_initiated,
+        } = options;
         let suppress_task_wakes = trigger
             .as_ref()
             .is_some_and(crate::session::CancelTrigger::is_stop_gesture);
