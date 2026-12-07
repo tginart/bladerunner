@@ -10,6 +10,8 @@ mod prompter;
 pub mod resolution;
 pub mod rules;
 mod shell_access;
+mod persistent_denies;
+mod bash_permission_script;
 mod state;
 pub mod types;
 

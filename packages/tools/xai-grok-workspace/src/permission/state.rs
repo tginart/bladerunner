@@ -20,8 +20,7 @@ pub struct PermissionState {
     /// literal-prefix [`Self::allowed_bash_commands`]; kept separate so a command
     /// grant that happens to contain shell metacharacters is never a wildcard.
     pub allowed_bash_globs: HashSet<String>,
-    /// Domains the user has approved for `web_fetch`
-    /// during this session.
+    /// Domains the user has approved for `web_fetch` in this project store.
     pub allowed_web_fetch_domains: HashSet<String>,
     /// Exact MCP tool names (e.g. `"grok_com_notion__notion-fetch"`)
     /// the user has granted "always allow" for. Lookup is exact.
@@ -30,6 +29,10 @@ pub struct PermissionState {
     /// for which the user has granted "always allow" to every tool. Lookup
     /// validates and parses the complete qualified ID before matching.
     pub allowed_mcp_servers: HashSet<String>,
+    /// Exact tool denies take precedence over tool and server grants.
+    pub disallowed_mcp_tools: HashSet<String>,
+    /// Exact host denies also cover subdomains, without broadening to parent hosts.
+    pub disallowed_web_fetch_domains: HashSet<String>,
     /// Version proving server-wide grants were minted from validated qualified IDs.
     /// Missing or malformed markers are legacy; future integer versions are preserved.
     #[serde(
@@ -65,6 +68,8 @@ impl Default for PermissionState {
             allowed_web_fetch_domains: HashSet::new(),
             allowed_mcp_tools: HashSet::new(),
             allowed_mcp_servers: HashSet::new(),
+            disallowed_mcp_tools: HashSet::new(),
+            disallowed_web_fetch_domains: HashSet::new(),
             validated_mcp_server_grants_version: VALIDATED_MCP_SERVER_GRANTS_VERSION,
         }
     }
@@ -97,6 +102,8 @@ impl PermissionState {
             allowed_web_fetch_domains,
             allowed_mcp_tools,
             allowed_mcp_servers,
+            disallowed_mcp_tools,
+            disallowed_web_fetch_domains,
             validated_mcp_server_grants_version: _,
         } = other;
         self.allow_bash_execute |= allow_bash_execute;
@@ -108,6 +115,9 @@ impl PermissionState {
             .extend(allowed_web_fetch_domains);
         self.allowed_mcp_tools.extend(allowed_mcp_tools);
         self.allowed_mcp_servers.extend(allowed_mcp_servers);
+        self.disallowed_mcp_tools.extend(disallowed_mcp_tools);
+        self.disallowed_web_fetch_domains
+            .extend(disallowed_web_fetch_domains);
     }
 }
 
@@ -936,6 +946,12 @@ allowed_mcp_servers = ["a"]
         session_a
             .allowed_web_fetch_domains
             .insert("docs.rs".to_string());
+        session_a
+            .disallowed_mcp_tools
+            .insert("server__delete".into());
+        session_a
+            .disallowed_web_fetch_domains
+            .insert("denied.test".into());
         persist_state_merging_to_dir(dir, &session_a, None).await;
 
         // Session B loaded before A persisted, so its snapshot lacks A's state.
@@ -950,12 +966,16 @@ allowed_mcp_servers = ["a"]
         assert!(loaded.allowed_bash_commands.contains("npm test"));
         assert!(loaded.disallowed_bash_commands.contains("git push"));
         assert!(loaded.allowed_web_fetch_domains.contains("docs.rs"));
+        assert!(loaded.disallowed_mcp_tools.contains("server__delete"));
+        assert!(loaded.disallowed_web_fetch_domains.contains("denied.test"));
 
         // An explicit reset replaces instead of merging.
         persist_state_to_dir(dir, &PermissionState::default(), None).await;
         let reset = load_state_from_dir(dir, None).await;
         assert!(reset.allowed_bash_commands.is_empty());
         assert!(reset.disallowed_bash_commands.is_empty());
+        assert!(reset.disallowed_mcp_tools.is_empty());
+        assert!(reset.disallowed_web_fetch_domains.is_empty());
     }
 
     #[test]
@@ -968,6 +988,8 @@ allowed_mcp_servers = ["a"]
         b.allowed_bash_commands.insert("npm test".to_string());
         b.disallowed_bash_commands.insert("rm -rf".to_string());
         b.allowed_mcp_tools.insert("linear__get_issue".to_string());
+        b.disallowed_mcp_tools.insert("linear__delete".into());
+        b.disallowed_web_fetch_domains.insert("example.test".into());
         b.allow_bash_execute = true;
         b.edit_policy = EditPolicy::Allow;
 
@@ -976,6 +998,8 @@ allowed_mcp_servers = ["a"]
         assert!(a.allowed_bash_commands.contains("npm test"));
         assert!(a.disallowed_bash_commands.contains("rm -rf"));
         assert!(a.allowed_mcp_tools.contains("linear__get_issue"));
+        assert!(a.disallowed_mcp_tools.contains("linear__delete"));
+        assert!(a.disallowed_web_fetch_domains.contains("example.test"));
         assert!(a.allow_bash_execute);
         // Scalar policy keeps the in-memory session's value.
         assert_eq!(a.edit_policy, EditPolicy::Ask);
