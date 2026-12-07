@@ -41,6 +41,8 @@ xai-grok-version = { workspace = true }
 xai-token-estimation = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+serde_json = { workspace = true }
 # The unit tests reuse the pager's test-only view-model constructors
 # (`test_agent_view`, yolo/auto setters), gated behind its test-only
 # helpers.
