@@ -337,6 +337,9 @@ fn apply_prompt_outcome(
     }
 }
 
+/// Purpose: This function applies edited text without losing attachment ownership.
+/// Input: The app, target agent and editor text.
+/// Output: The updated draft, or the original draft when a marker is absent.
 pub(crate) fn apply_prompt_text(app: &mut AppView, agent_id: AgentId, text: String) {
     let Some(agent) = app.agents.get_mut(&agent_id) else {
         return;
@@ -356,7 +359,12 @@ pub(crate) fn apply_prompt_text(app: &mut AppView, agent_id: AgentId, text: Stri
             );
             return;
         };
-        let Some(start) = text.find(label) else {
+        let Some((start, _)) = text.match_indices(label).find(|(start, _)| {
+            let end = *start + label.len();
+            ranges
+                .iter()
+                .all(|other: &std::ops::Range<usize>| other.end <= *start || end <= other.start)
+        }) else {
             agent.prompt.restore(draft);
             report_prompt_failure(
                 app,
@@ -366,17 +374,6 @@ pub(crate) fn apply_prompt_text(app: &mut AppView, agent_id: AgentId, text: Stri
             return;
         };
         let range = start..start + label.len();
-        if ranges.iter().any(|other: &std::ops::Range<usize>| {
-            other.start < range.end && range.start < other.end
-        }) {
-            agent.prompt.restore(draft);
-            report_prompt_failure(
-                app,
-                agent_id,
-                "The attachment markers overlap; the original draft was kept.",
-            );
-            return;
-        }
         ranges.push(range);
     }
     for (chip, range) in draft.chip_elements.iter_mut().zip(ranges) {
@@ -688,6 +685,43 @@ mod tests {
         apply_prompt_text(&mut app, id, "marker removed".to_owned());
         assert_eq!(app.agents[&id].prompt.text(), "explain @src/main.rs please");
         assert_eq!(app.agents[&id].prompt.textarea.elements().len(), 1);
+    }
+
+    /// Purpose: Verify separate occurrences retain duplicate attachment chips.
+    /// Input: Two identical file references and edited text with two markers.
+    /// Output: Distinct ranges persist; a missing duplicate keeps the original draft.
+    #[test]
+    fn editor_preserves_repeated_attachment_markers_at_distinct_positions() {
+        let mut app = crate::app::app_view::tests::test_app();
+        let id = AgentId(0);
+        let mut agent = crate::test_util::make_agent_view(Some("session"), "/work");
+        agent.session.id = id;
+        for index in 0..2 {
+            if index > 0 {
+                agent.prompt.textarea.insert_str(" and ");
+            }
+            agent.prompt.textarea.insert_element(
+                "@src/main.rs",
+                crate::views::prompt_widget::KIND_FILE_REF,
+                None,
+            );
+        }
+        app.agents.insert(id, agent);
+        app.active_view = ActiveView::Agent(id);
+        let edited = "compare @src/main.rs with @src/main.rs please";
+        apply_prompt_text(&mut app, id, edited.to_owned());
+        let prompt = &app.agents[&id].prompt;
+        assert_eq!(prompt.text(), edited);
+        let ranges = prompt
+            .textarea
+            .elements()
+            .iter()
+            .map(|chip| chip.range.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(ranges, vec![8..20, 26..38]);
+        apply_prompt_text(&mut app, id, "only @src/main.rs remains".into());
+        assert_eq!(app.agents[&id].prompt.text(), edited);
+        assert_eq!(app.agents[&id].prompt.textarea.elements().len(), 2);
     }
 
     #[cfg(unix)]

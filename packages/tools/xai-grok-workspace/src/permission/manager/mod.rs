@@ -1315,8 +1315,15 @@ fn classifier_assessment(
     assessment
 }
 
-fn sandbox_may_auto_allow_bash(evaluation: Option<&BashEvaluation>, sandbox_active: bool) -> bool {
-    sandbox_active && !bash_request_floor_requires_prompt(evaluation)
+/// Purpose: This function preserves command confirmation floors under a sandbox.
+/// Input: The command assessment, sandbox state and protected target reason.
+/// Output: True only when the sandbox shortcut can approve the command.
+fn sandbox_may_auto_allow_bash(
+    evaluation: Option<&BashEvaluation>,
+    sandbox_active: bool,
+    protected_edit: Option<crate::permission::ProtectedEditReason>,
+) -> bool {
+    sandbox_active && protected_edit.is_none() && !bash_request_floor_requires_prompt(evaluation)
 }
 
 /// Policy knobs for [`bash_grant_pre_decision`].
@@ -2396,6 +2403,7 @@ fn spawn_permission_manager_with_pin(
                         && sandbox_may_auto_allow_bash(
                             bash_evaluation.as_ref(),
                             xai_grok_sandbox::should_auto_allow_bash(),
+                            protected_edit,
                         )
                         && !policy_forced_prompt
                         && !auto_forced_prompt
@@ -6651,12 +6659,36 @@ mod tests {
     }
 
     #[test]
+    fn sandbox_auto_allow_keeps_protected_creation_confirmation() {
+        let state = PermissionState::default();
+        for path in ["/work/.grok/config.toml", "/work/.git/hooks/pre-commit"] {
+            let evaluation = evaluate_bash(&format!("touch {path}"), &state, true);
+            let protected = evaluation
+                .protected_paths
+                .iter()
+                .find_map(|path| edit_target_protection(std::path::Path::new(path)));
+            assert!(
+                protected.is_some(),
+                "creation target must be protected: {path}"
+            );
+            assert!(!sandbox_may_auto_allow_bash(
+                Some(&evaluation),
+                true,
+                protected
+            ));
+        }
+        let evaluation = evaluate_bash("touch /work/ordinary.txt", &state, true);
+        assert!(sandbox_may_auto_allow_bash(Some(&evaluation), true, None));
+    }
+
+    #[test]
     fn sandbox_auto_allow_respects_real_file_write_floor() {
         let state = PermissionState::default();
         for cmd in ["cat payload > out", UNSAFE_GIT_STATUS] {
             assert!(!sandbox_may_auto_allow_bash(
                 Some(&evaluate_bash(cmd, &state, true)),
                 true,
+                None,
             ));
         }
         for cmd in [
@@ -6665,7 +6697,7 @@ mod tests {
             "RUST_LOG=debug git status",
         ] {
             assert!(
-                sandbox_may_auto_allow_bash(Some(&evaluate_bash(cmd, &state, true)), true),
+                sandbox_may_auto_allow_bash(Some(&evaluate_bash(cmd, &state, true)), true, None),
                 "sandbox control: {cmd}"
             );
         }
@@ -8363,7 +8395,7 @@ mod tests {
                 "{cmd}"
             );
             assert!(
-                !sandbox_may_auto_allow_bash(Some(&evaluation), true),
+                !sandbox_may_auto_allow_bash(Some(&evaluation), true, None),
                 "{cmd}"
             );
         }

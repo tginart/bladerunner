@@ -1259,6 +1259,7 @@ mod tests {
                 focus: ElicitationFocus::Actions,
                 action_focus: ElicitationActionFocus::Accept,
                 scroll: 0,
+                scroll_target: None,
                 stashed_prompt: Some(draft),
             }),
         );

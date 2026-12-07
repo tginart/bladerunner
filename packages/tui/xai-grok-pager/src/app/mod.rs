@@ -1097,7 +1097,7 @@ pub async fn run(
         exit_timeout::hold_teardown_for_test();
     }
     crate::unified_log::flush_blocking().await;
-    let restore_result = restore_terminal(terminal, writer_thread, screen_mode);
+    let restore_result = restore_terminal(terminal, writer_thread, current_screen_mode());
     let terminal_restored = restore_result.is_ok();
     drop(agent_guard);
     xai_tty_utils::global_process_scope().kill_all();

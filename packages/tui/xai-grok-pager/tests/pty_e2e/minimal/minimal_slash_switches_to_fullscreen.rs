@@ -95,5 +95,20 @@ async fn minimal_slash_switches_to_fullscreen() {
         .wait_for_text(&continuation, Duration::from_secs(30))
         .expect("same session answers after mode switch");
 
-    harness.quit().expect("clean quit");
+    let teardown_start = harness.raw_output().len();
+    harness.inject_keys(b"\x11").expect("arm normal quit");
+    harness.update(Duration::from_millis(200));
+    harness.inject_keys(b"\x11").expect("confirm normal quit");
+    let exit_code = harness
+        .wait_for_exit_and_drain(Duration::from_secs(15), Duration::from_millis(500))
+        .expect("normal exit and final terminal bytes");
+    assert_eq!(exit_code, 0);
+    let teardown = &harness.raw_output()[teardown_start..];
+    let left_alternate = teardown
+        .windows(b"\x1b[?1049l".len())
+        .any(|bytes| bytes == b"\x1b[?1049l");
+    assert!(
+        left_alternate,
+        "normal fullscreen teardown must leave the alternate screen"
+    );
 }
