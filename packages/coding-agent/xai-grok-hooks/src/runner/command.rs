@@ -1785,6 +1785,9 @@ mod outcome_tests {
         assert!(matches!(result, HookRunnerResult::Failed(_)));
     }
 
+    /// Purpose: Preserve actionable stderr lines within the model feedback limit.
+    /// Input: Multiline Unicode diagnostics, excess text, and empty output.
+    /// Output: Complete bounded diagnostics or the empty-output fallback.
     #[test]
     fn post_tool_exit_two_preserves_bounded_multiline_stderr() {
         let stderr = format!(
