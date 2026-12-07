@@ -608,6 +608,41 @@ impl ScrollbackState {
     ///
     /// Uses the same logic as `expand_all_thinking`: if ANY thinking block is
     /// collapsed the next toggle will expand, so the label is "expand thinking".
+    /// Restore configured thinking folds without changing manual tool-group choices.
+    pub fn reapply_thinking_fold_policy(&mut self) {
+        let target_mode = self.thinking_display_mode;
+        let respect_manual_folds = self.appearance.scrollback.scroll.respect_manual_folds;
+        let mut changed_ids = Vec::new();
+        for (id, entry) in &mut self.entries {
+            if !matches!(entry.block, RenderBlock::Thinking(_))
+                || !entry.block.is_foldable()
+                || entry.is_running
+                || (respect_manual_folds && entry.display_mode_pinned)
+                || entry.display_mode == target_mode
+            {
+                continue;
+            }
+            entry.display_mode = target_mode;
+            entry.invalidate_cache();
+            changed_ids.push(*id);
+        }
+        if changed_ids.is_empty() {
+            return;
+        }
+        for &id in &changed_ids {
+            self.dirty_heights.insert(id);
+        }
+        // Do not clear `expanded_groups`: those keys are user-expanded tool-call
+        // groups and were never stamped by minimal.
+        for id in &changed_ids {
+            if let Some(idx) = self.entries.get_index_of(id) {
+                self.rekey_verb_group_expansion(idx);
+            }
+        }
+        self.gaps_may_be_dirty = true;
+        self.bump_generation();
+    }
+
     pub fn thinking_fold_label(&self) -> &'static str {
         let any_collapsed = self.entries.values().any(|entry| {
             matches!(entry.block, RenderBlock::Thinking(_))

@@ -1201,6 +1201,8 @@ pub struct AppView {
     /// other screen mode. Driven by `/minimal` and `/fullscreen`. Captures the
     /// session id at action time so a later teardown cannot drop `--resume`.
     pub relaunch: Option<ScreenModeRelaunch>,
+    pub(crate) pending_screen_mode_switch: Option<super::ScreenMode>,
+    pub(crate) mouse_capture_before_minimal: Option<bool>,
     /// Whether importable `.claude/` settings were detected at startup.
     pub has_claude_import: bool,
     /// When set, the welcome screen renders an interactive import modal instead of normal content.
@@ -1717,6 +1719,8 @@ impl AppView {
             foreign_resume_launch: None,
             quit_for_update: false,
             relaunch: None,
+            pending_screen_mode_switch: None,
+            mouse_capture_before_minimal: None,
             has_claude_import: false,
             import_claude_modal: None,
             welcome_doc_viewer: None,
@@ -6653,6 +6657,8 @@ pub(crate) mod tests {
             foreign_resume_launch: None,
             quit_for_update: false,
             relaunch: None,
+            pending_screen_mode_switch: None,
+            mouse_capture_before_minimal: None,
             has_claude_import: false,
             import_claude_modal: None,
             welcome_doc_viewer: None,

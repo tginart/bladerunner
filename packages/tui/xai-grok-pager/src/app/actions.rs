@@ -57,7 +57,7 @@ pub enum Action {
     QuitForUpdate,
     /// Resume the recent foreign session offered on the launch welcome screen.
     ResumeForeignSession,
-    /// Re-exec into the other screen mode (`true` = minimal).
+    /// Switch the running UI to the other screen mode (`true` = minimal).
     RelaunchInScreenMode {
         minimal: bool,
     },

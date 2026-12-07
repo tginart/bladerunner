@@ -247,15 +247,12 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             super::dispatch_initial_prompt(app, prompt)
         }
         Action::RelaunchInScreenMode { minimal } => {
-            if let Some(session_id) = app.active_session_id().map(str::to_owned) {
-                app.relaunch = Some(crate::app::app_view::ScreenModeRelaunch {
-                    minimal,
-                    session_id,
-                });
-            }
-            let mut effects = unregister_all_active_sessions(app);
-            effects.push(Effect::Quit);
-            effects
+            app.pending_screen_mode_switch = Some(if minimal {
+                crate::app::ScreenMode::Minimal
+            } else {
+                crate::app::ScreenMode::Fullscreen
+            });
+            vec![]
         }
         Action::NewSession => dispatch_new_session(app),
         #[cfg(feature = "local-workspace")]

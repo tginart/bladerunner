@@ -2,10 +2,7 @@
 #[allow(unused_imports)]
 use crate::common::*;
 
-/// `/minimal` from a fullscreen session re-execs the pager with `--minimal
-/// --resume <id>` so the same conversation reopens under scrollback-native
-/// rendering. Proves the end-to-end screen-mode switch path (slash command →
-/// quit → exec → resume in minimal) that unit tests cannot cover.
+/// Switch the same session to native scrollback without another startup or resume.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
 async fn minimal_slash_switches_from_fullscreen() {
@@ -50,7 +47,7 @@ async fn minimal_slash_switches_from_fullscreen() {
     inject_keys_paced(&mut harness, b"/minimal");
     harness
         .wait_for_text(
-            "Reopen this session in minimal (scrollback-native) mode",
+            "Switch this session to minimal (scrollback-native) mode",
             Duration::from_secs(5),
         )
         .expect("slash dropdown offers /minimal");
@@ -79,18 +76,12 @@ async fn minimal_slash_switches_from_fullscreen() {
             )
         });
 
-    // Main-screen clear on relaunch: "Reopening session…" was printed just
-    // before exec and must not remain above the resumed UI (the clear wipes
-    // residual main-buffer detritus so the welcome card sits at the top).
     let screen = harness.screen_contents();
     assert!(
         !screen.contains("Reopening session"),
-        "main screen should be cleared on /minimal relaunch; leftover reopen text:\n{screen}"
+        "a screen switch must not start a resume: {screen}"
     );
-    assert!(
-        screen.contains("Grok Build") || harness.full_text().contains("Grok Build"),
-        "welcome card should re-anchor at top after /minimal relaunch\nscreen:\n{screen}"
-    );
+    assert!(harness.full_text().contains("Switched to minimal mode"));
 
     assert!(
         !harness.contains_text("panicked"),

@@ -75,6 +75,7 @@ mod inline_edit;
 #[cfg(all(test, unix))]
 mod leader_cluster;
 mod modals;
+pub(crate) mod mode_switch;
 pub(crate) mod model_config_reload;
 mod mouse;
 pub(crate) mod n_shot;
@@ -353,6 +354,21 @@ pub(crate) enum ScreenMode {
     Minimal,
 }
 impl ScreenMode {
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Fullscreen => 0,
+            Self::Inline => 1,
+            Self::Minimal => 2,
+        }
+    }
+    fn from_u8(value: u8) -> Self {
+        match value {
+            0 => Self::Fullscreen,
+            2 => Self::Minimal,
+            _ => Self::Inline,
+        }
+    }
+
     pub(crate) fn is_fullscreen(self) -> bool {
         matches!(self, Self::Fullscreen)
     }
@@ -379,7 +395,16 @@ impl ScreenMode {
 /// `is_minimal()` checks through `run`. All of these globals are no-ops outside
 /// minimal (they default to the full-TUI behavior), so calling this for every
 /// mode is safe and keeps the effective-mode source of truth singular.
+static CURRENT_SCREEN_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+pub(crate) fn set_current_screen_mode(mode: ScreenMode) {
+    CURRENT_SCREEN_MODE.store(mode.to_u8(), Ordering::Release);
+    signal_handler::set_mode(mode);
+}
+pub(crate) fn current_screen_mode() -> ScreenMode {
+    ScreenMode::from_u8(CURRENT_SCREEN_MODE.load(Ordering::Acquire))
+}
 fn apply_screen_mode_globals(screen_mode: ScreenMode) {
+    set_current_screen_mode(screen_mode);
     let minimal = screen_mode.is_minimal();
     MINIMAL_MODE_ACTIVE.store(minimal, Ordering::Release);
     crate::terminal::image::set_inline_overlay_force_off(minimal);
@@ -395,6 +420,7 @@ fn engage_startup_theme(screen_mode: ScreenMode) {
     if screen_mode.is_minimal() {
         crate::theme::cache::set_terminal_native_lock(true);
     } else {
+        mode_switch::mark_theme_resolved();
         let initial_theme = crate::theme::cache::resolve_initial_theme();
         crate::theme::cache::set(initial_theme);
     }
@@ -404,6 +430,7 @@ fn engage_startup_theme(screen_mode: ScreenMode) {
 /// theme that [`engage_startup_theme`] skipped. No-op otherwise.
 fn finish_theme_after_probe(requested_minimal: bool, effective_mode: ScreenMode) {
     if requested_minimal && !effective_mode.is_minimal() {
+        mode_switch::mark_theme_resolved();
         let late_theme = crate::theme::cache::resolve_initial_theme_no_osc11();
         crate::theme::cache::set(late_theme);
         crate::theme::apply_cursor_color();
@@ -1022,7 +1049,7 @@ pub async fn run(
                 pending_startup.finish(f.outcome);
             }
             crate::unified_log::flush_blocking().await;
-            let _ = restore_terminal(terminal, writer_thread, screen_mode);
+            let _ = restore_terminal(terminal, writer_thread, current_screen_mode());
             cancel.cancel();
             return Err(f.error);
         }
@@ -1812,8 +1839,10 @@ fn run_bounded_teardown(reset: impl FnOnce() + Send + 'static) {
 }
 
 fn set_panic_hook(mode: ScreenMode) {
+    set_current_screen_mode(mode);
     let hook = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
+        let mode = current_screen_mode();
         run_bounded_teardown(move || emit_terminal_teardown_sequences(mode, None));
         let _ = terminal::disable_raw_mode();
         signal_handler::mark_restored();

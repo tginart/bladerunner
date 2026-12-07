@@ -261,6 +261,8 @@ fn test_app() -> AppView {
         foreign_resume_launch: None,
         quit_for_update: false,
         relaunch: None,
+        pending_screen_mode_switch: None,
+        mouse_capture_before_minimal: None,
         import_claude_modal: None,
         welcome_doc_viewer: None,
         screen_mode: crate::app::ScreenMode::Inline,
