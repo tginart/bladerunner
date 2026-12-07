@@ -2971,12 +2971,10 @@ mod tests {
         );
     }
 
-    /// Metadata written by the public `write_btrfs_metadata` for a snapshot whose
-    /// worktree is gone (orphan) must be discovered and reclaimed by the orphan
-    /// scanner.
+    /// Recovery metadata stays available when neither the target nor its snapshot can be inspected.
     #[cfg(target_os = "linux")]
     #[test]
-    fn metadata_written_by_public_writer_is_reclaimed_by_orphan_scan() {
+    fn metadata_written_by_public_writer_stays_without_an_inspectable_snapshot() {
         use crate::btrfs;
         use crate::mount_info::MountEntry;
 
@@ -2985,8 +2983,7 @@ mod tests {
         let worktrees_dir = mount.join("worktrees");
         std::fs::create_dir(&worktrees_dir).unwrap();
 
-        // Orphan: the worktree's mount_target no longer exists (symlink lost),
-        // so the scanner must treat it as reclaimable rather than active.
+        // A missing target does not establish the lifetime of external backing storage.
         let snapshot_path = worktrees_dir.join("snap-orphan");
         let mount_target = tmp.path().join("gone-dest");
         btrfs::write_btrfs_metadata(&snapshot_path, &mount_target).unwrap();
@@ -3004,10 +3001,13 @@ mod tests {
         }];
 
         let report = cleanup_orphaned_btrfs_snapshots_inner(&entries);
-        assert_eq!(report.removed, 1, "orphaned snapshot must be reclaimed");
-        // Snapshot subvolume doesn't exist on disk, so no btrfs delete is attempted.
+        assert_eq!(report.removed, 0);
+        assert_eq!(report.kept_unsafe, 1);
         assert_eq!(report.btrfs_deleted, 0);
-        assert!(!meta_path.exists(), "orphan metadata must be cleaned up");
+        assert!(
+            meta_path.exists(),
+            "uninspected backing storage must remain recoverable"
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -3020,7 +3020,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn test_cleanup_orphaned_btrfs_snapshots_with_metadata() {
+    fn test_cleanup_orphaned_btrfs_keeps_unverified_missing_snapshot() {
         use crate::btrfs;
         use crate::mount_info::MountEntry;
 
@@ -3028,8 +3028,7 @@ mod tests {
         let worktrees_dir = tmp.path().join("worktrees");
         std::fs::create_dir(&worktrees_dir).unwrap();
 
-        // Orphan: the mount_target is gone but its PARENT dir exists (home is
-        // restored), so the scanner can prove it's orphaned and reclaim it.
+        // The restored parent does not prove that the inaccessible snapshot is disposable.
         let mount_parent = tmp.path().join("home-restored");
         std::fs::create_dir(&mount_parent).unwrap();
         let meta = btrfs::BtrfsSnapshotMetadata {
@@ -3052,10 +3051,10 @@ mod tests {
         }];
 
         let report = cleanup_orphaned_btrfs_snapshots_inner(&entries);
-        assert_eq!(report.removed, 1);
-        // snapshot_path doesn't exist as dir, so no btrfs delete attempted
+        assert_eq!(report.removed, 0);
+        assert_eq!(report.kept_unsafe, 1);
         assert_eq!(report.btrfs_deleted, 0);
-        assert!(!meta_path.exists(), "metadata should be cleaned up");
+        assert!(meta_path.exists(), "metadata must remain for recovery");
     }
 
     /// A snapshot whose `mount_target` parent dir is missing can't be proven orphaned,
@@ -3602,7 +3601,7 @@ mod tests {
             // Since the path doesn't exist, sweep_dead marks it dead first,
             // then dead_removed cleans it. Let's use a real existing path instead.
             let dir = tmp.path().join("real-wt");
-            std::fs::create_dir(&dir).unwrap();
+            let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
             let mut record2 = record.clone();
             record2.id = "alive-wt2".to_string();
             record2.path = dir.clone();
@@ -3676,7 +3675,7 @@ mod tests {
             let db = db_at(&tmp);
 
             let dir = tmp.path().join("force-wt");
-            std::fs::create_dir(&dir).unwrap();
+            let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
 
             let record = crate::db::WorktreeRecord {
                 id: "force-1".to_string(),
@@ -3716,7 +3715,7 @@ mod tests {
             let tmp = tempfile::TempDir::new().unwrap();
             let db = db_at(&tmp);
             let dir = tmp.path().join("fresh-wt");
-            std::fs::create_dir(&dir).unwrap();
+            let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
             let record = crate::db::WorktreeRecord {
                 id: "fresh-1".to_string(),
                 path: dir.clone(),
@@ -3757,8 +3756,8 @@ mod tests {
             let db = db_at(&tmp);
             let fresh = tmp.path().join("fresh-access");
             let stale = tmp.path().join("stale-access");
-            std::fs::create_dir(&fresh).unwrap();
-            std::fs::create_dir(&stale).unwrap();
+            let _fresh_source = crate::git::safety::tests::reclaimable_linked_worktree(&fresh);
+            let _stale_source = crate::git::safety::tests::reclaimable_linked_worktree(&stale);
             let base = crate::db::WorktreeRecord {
                 id: String::new(),
                 path: std::path::PathBuf::new(),
@@ -3843,6 +3842,7 @@ mod tests {
             let db = db_at(&tmp);
             let dir = tmp.path().join("cwd-wt");
             let nested = dir.join("nested");
+            let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
             std::fs::create_dir_all(&nested).unwrap();
             let record = crate::db::WorktreeRecord {
                 id: "cwd-1".to_string(),
@@ -3935,7 +3935,7 @@ mod tests {
             let db = db_at(&tmp);
 
             let dir = tmp.path().join("expired-wt");
-            std::fs::create_dir(&dir).unwrap();
+            let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
 
             let record = crate::db::WorktreeRecord {
                 id: "expired-1".to_string(),
@@ -4191,7 +4191,7 @@ mod tests {
             let db = WorktreeDb::open(&fx.home).unwrap();
 
             let dir = fx.home.join("expired-wt");
-            std::fs::create_dir(&dir).unwrap();
+            let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
             let record = crate::db::WorktreeRecord {
                 id: "expired-del-1".to_string(),
                 path: dir.clone(),
@@ -4314,6 +4314,7 @@ mod tests {
             let db = db_at(&tmp);
             let dir = tmp.path().join("protected-wt");
             let nested = dir.join("nested");
+            let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
             std::fs::create_dir_all(&nested).unwrap();
             let record = crate::db::WorktreeRecord {
                 id: "prot-1".to_string(),
@@ -4372,7 +4373,7 @@ mod tests {
             let tmp = tempfile::TempDir::new().unwrap();
             let db = db_at(&tmp);
             let dir = tmp.path().join("prot-real");
-            std::fs::create_dir(&dir).unwrap();
+            let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
             db.register(&crate::db::WorktreeRecord {
                 id: "prot-real".to_string(),
                 path: dir.clone(),
@@ -4412,7 +4413,7 @@ mod tests {
             let tmp = tempfile::TempDir::new().unwrap();
             let db = db_at(&tmp);
             let dir = tmp.path().join("manual-force");
-            std::fs::create_dir(&dir).unwrap();
+            let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
             db.register(&crate::db::WorktreeRecord {
                 id: "manual-force".into(),
                 path: dir.clone(),
@@ -4455,8 +4456,10 @@ mod tests {
             let db = db_at(&tmp);
             let manual_dir = tmp.path().join("manual-alive");
             let session_dir = tmp.path().join("session-alive");
-            std::fs::create_dir(&manual_dir).unwrap();
-            std::fs::create_dir(&session_dir).unwrap();
+            let _manual_dir_source =
+                crate::git::safety::tests::reclaimable_linked_worktree(&manual_dir);
+            let _session_dir_source =
+                crate::git::safety::tests::reclaimable_linked_worktree(&session_dir);
             let base = crate::db::WorktreeRecord {
                 id: String::new(),
                 path: std::path::PathBuf::new(),
@@ -4525,7 +4528,7 @@ mod tests {
 
             // dry_run must not count skipped kinds as would-expire.
             let dir2 = tmp.path().join("manual-dry");
-            std::fs::create_dir(&dir2).unwrap();
+            let _dir2_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir2);
             db.register(&crate::db::WorktreeRecord {
                 id: "manual-dry".into(),
                 path: dir2.clone(),
@@ -4572,8 +4575,10 @@ mod tests {
             let db = db_at(&tmp);
             let session_dir = tmp.path().join("session-alive");
             let manual_dir = tmp.path().join("manual-alive");
-            std::fs::create_dir(&session_dir).unwrap();
-            std::fs::create_dir(&manual_dir).unwrap();
+            let _session_dir_source =
+                crate::git::safety::tests::reclaimable_linked_worktree(&session_dir);
+            let _manual_dir_source =
+                crate::git::safety::tests::reclaimable_linked_worktree(&manual_dir);
             let base = crate::db::WorktreeRecord {
                 id: String::new(),
                 path: std::path::PathBuf::new(),
@@ -4637,8 +4642,9 @@ mod tests {
             // subagent TTL=1h → expire; session default=7d → keep.
             let sub_dir = tmp.path().join("sub");
             let sess_dir = tmp.path().join("sess");
-            std::fs::create_dir(&sub_dir).unwrap();
-            std::fs::create_dir(&sess_dir).unwrap();
+            let _sub_dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&sub_dir);
+            let _sess_dir_source =
+                crate::git::safety::tests::reclaimable_linked_worktree(&sess_dir);
             let age = 2 * 3600;
             let base = crate::db::WorktreeRecord {
                 id: String::new(),
@@ -4692,7 +4698,7 @@ mod tests {
             let tmp = tempfile::TempDir::new().unwrap();
             let db = db_at(&tmp);
             let dir = tmp.path().join("manual-never");
-            std::fs::create_dir(&dir).unwrap();
+            let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
             db.register(&crate::db::WorktreeRecord {
                 id: "manual-never".into(),
                 path: dir.clone(),
@@ -4737,9 +4743,10 @@ mod tests {
             let sub_dir = tmp.path().join("sub-dry");
             let sess_dir = tmp.path().join("sess-dry");
             let man_dir = tmp.path().join("man-dry");
-            std::fs::create_dir(&sub_dir).unwrap();
-            std::fs::create_dir(&sess_dir).unwrap();
-            std::fs::create_dir(&man_dir).unwrap();
+            let _sub_dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&sub_dir);
+            let _sess_dir_source =
+                crate::git::safety::tests::reclaimable_linked_worktree(&sess_dir);
+            let _man_dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&man_dir);
             let base = crate::db::WorktreeRecord {
                 id: String::new(),
                 path: std::path::PathBuf::new(),
@@ -4827,8 +4834,10 @@ mod tests {
             let db = db_at(&tmp);
             let pool_dir = tmp.path().join("pool-only");
             let sess_dir = tmp.path().join("sess-unlisted");
-            std::fs::create_dir(&pool_dir).unwrap();
-            std::fs::create_dir(&sess_dir).unwrap();
+            let _pool_dir_source =
+                crate::git::safety::tests::reclaimable_linked_worktree(&pool_dir);
+            let _sess_dir_source =
+                crate::git::safety::tests::reclaimable_linked_worktree(&sess_dir);
             let base = crate::db::WorktreeRecord {
                 id: String::new(),
                 path: std::path::PathBuf::new(),
@@ -4884,7 +4893,7 @@ mod tests {
             let tmp = tempfile::TempDir::new().unwrap();
             let db = db_at(&tmp);
             let dir = tmp.path().join("manual-conflict");
-            std::fs::create_dir(&dir).unwrap();
+            let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
             db.register(&crate::db::WorktreeRecord {
                 id: "manual-conflict".into(),
                 path: dir.clone(),
@@ -4938,7 +4947,7 @@ mod tests {
             let tmp = tempfile::TempDir::new().unwrap();
             let db = db_at(&tmp);
             let dir = tmp.path().join("manual-expire");
-            std::fs::create_dir(&dir).unwrap();
+            let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
             db.register(&crate::db::WorktreeRecord {
                 id: "manual-exp".into(),
                 path: dir.clone(),

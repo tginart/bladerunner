@@ -55,6 +55,25 @@ impl Fixture {
     }
 }
 
+/// Purpose: Provide a clean linked worktree for automatic cleanup policy tests.
+/// Input: A new target path whose parent already exists.
+/// Output: A source fixture that must stay alive until the test finishes.
+#[cfg(feature = "metadata")]
+pub(crate) fn reclaimable_linked_worktree(path: &Path) -> Fixture {
+    let fixture = Fixture::new("");
+    run_git(
+        &fixture.source,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            path.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    fixture
+}
+
 fn copy_tree(source: &Path, destination: &Path) {
     std::fs::create_dir(destination).unwrap();
     for entry in std::fs::read_dir(source).unwrap() {
