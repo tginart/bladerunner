@@ -1,4 +1,4 @@
-//! Purpose: Retain shared references for commits whose worktree reflog will disappear.
+//! Purpose: Retain shared references for objects whose worktree recovery pointers will disappear.
 //! Input: A worktree that passes the conservative deletion gate.
 //! Output: Durable references under refs/grok/reclaimed, or an error that prevents removal.
 //! Note: Adapted from xai-org/grok-build 2bdd1d6, under Apache-2.0. Automatic cleanup never expires these references.
@@ -63,7 +63,7 @@ fn prepare(worktree: &Path, surviving: Option<&Path>, timeout: Duration) -> Recl
     }
 }
 
-/// Purpose: Protect commits that only a linked worktree reflog names.
+/// Purpose: Protect objects that only a linked worktree reflog or pseudoref names.
 /// Input: A worktree that passes the deletion gate.
 /// Output: The number of shared recovery references, or a write or read error.
 fn name_discarded_commits(worktree: &Path) -> std::io::Result<usize> {
@@ -78,10 +78,11 @@ fn name_discarded_commits(worktree: &Path) -> std::io::Result<usize> {
         return Ok(0);
     }
     let discarded = safety::collect_reflog_tips(repo.git_dir())?;
-    if discarded.is_empty() {
-        return Ok(0);
-    }
-    let tips = unreachable_tips(worktree, &discarded)?;
+    let mut tips = unreachable_tips(worktree, &discarded)?;
+    // A pseudoref can name a tree as well as a commit. A shared ref protects either object kind.
+    tips.extend(safety::collect_pseudoref_tips(repo.git_dir())?);
+    tips.sort_unstable();
+    tips.dedup();
     if tips.is_empty() {
         return Ok(0);
     }
@@ -104,7 +105,7 @@ fn name_discarded_commits(worktree: &Path) -> std::io::Result<usize> {
     tracing::info!(
         path = %worktree.display(),
         named = tips.len(),
-        "named reflog-only commits under refs/grok/reclaimed"
+        "named recovery objects under refs/grok/reclaimed"
     );
     Ok(tips.len())
 }
