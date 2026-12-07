@@ -149,9 +149,12 @@ fn scan_transcript(path: &Path, prompt_id: &str) -> io::Result<(bool, Option<u64
     };
     let mut has_terminal = false;
     let mut max_event_seq = None;
-    for line in BufReader::new(file).lines() {
+    for line in BufReader::new(file).split(b'\n') {
         let line = line?;
-        let Ok(update) = SessionUpdateEnvelope::from_str(&line) else {
+        let Ok(line) = std::str::from_utf8(&line) else {
+            continue;
+        };
+        let Ok(update) = SessionUpdateEnvelope::from_str(line) else {
             continue;
         };
         let event_id = match &update {
@@ -386,6 +389,44 @@ mod tests {
         assert_eq!(terminals, 1);
         assert!(!has_open_turn(&events).unwrap());
     }
+    #[tokio::test]
+    async fn invalid_utf8_transcript_tail_recovers_without_removing_original_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let info = crate::session::info::Info {
+            id: acp::SessionId::new("invalid-utf8-tail"),
+            cwd: directory.path().to_string_lossy().into_owned(),
+        };
+        let persistence = crate::session::persistence::new_with_explicit_dir(
+            &info,
+            directory.path().to_path_buf(),
+            acp::ModelId::new("test-model"),
+        )
+        .await
+        .unwrap();
+        let mut summary = Summary::new(&info, acp::ModelId::new("test-model")).unwrap();
+        summary.request_id = Some("torn-unicode".into());
+        let events = directory.path().join("events.jsonl");
+        let updates = directory.path().join("updates.jsonl");
+        let original = b"{\"committed_tool_result\":\"KEEP\"}\n{\"text\":\"\xf0\x9f";
+        std::fs::write(&updates, original).unwrap();
+        for _ in 0..2 {
+            std::fs::write(&events, "{\"type\":\"turn_started\"}\n").unwrap();
+            record(&info.id, &summary, &updates, &persistence)
+                .await
+                .unwrap();
+        }
+        let rows = std::fs::read(&updates).unwrap();
+        assert!(rows.starts_with(original));
+        let terminals = rows.split(|byte| *byte == b'\n')
+            .filter_map(|line| std::str::from_utf8(line).ok())
+            .filter_map(|line| SessionUpdateEnvelope::from_str(line).ok())
+            .filter(|update| matches!(update, SessionUpdate::Xai(notification)
+                if matches!(&notification.update, crate::extensions::notification::SessionUpdate::TurnCompleted { prompt_id, .. } if prompt_id == "torn-unicode")))
+            .count();
+        assert_eq!(terminals, 1);
+        assert!(!has_open_turn(&events).unwrap());
+    }
+
     #[tokio::test]
     async fn promoted_event_identity_wins_over_a_later_queued_summary() {
         let directory = tempfile::tempdir().unwrap();

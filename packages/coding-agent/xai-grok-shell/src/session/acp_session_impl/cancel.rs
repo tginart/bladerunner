@@ -122,15 +122,7 @@ impl SessionActor {
             self.broadcast_queue_changed(&state);
             removed
         };
-        let _ = removed.respond_to.send(Ok(PromptTurnOk {
-            stop_reason: acp::StopReason::Cancelled,
-            total_tokens: self.chat_state_handle.get_total_tokens().await,
-            turn_snapshot: None,
-            completion_kind: PromptCompletionKind::Rewound,
-            structured_output: None,
-            usage: None,
-            tool_overrides: self.effective_tool_overrides().await,
-        }));
+        Self::respond_removed_prompt(removed.respond_to);
         false
     }
 
