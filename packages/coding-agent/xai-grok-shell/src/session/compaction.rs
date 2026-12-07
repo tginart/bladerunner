@@ -1562,13 +1562,21 @@ impl SessionActor {
         }
         let telemetry = observer.into_telemetry();
         if two_pass_output.is_none() {
-            let request_chat_history = build_compaction_chat_history(
-                request_turns,
-                user_context.as_deref(),
-                use_short_prompt,
-            );
+            let request_chat_history =
+                build_compaction_chat_history(
+                    request_turns,
+                    user_context.as_deref(),
+                    use_short_prompt,
+                    Some(sampling_config.max_request_bytes.unwrap_or_else(|| {
+                        sampling_config.api_backend.default_max_request_bytes()
+                    })),
+                    super::helpers::session_compact::compaction_tool_bytes(
+                        &compaction_tools,
+                        &compaction_hosted_tools,
+                    ),
+                );
             self.persist_compaction_request_artifact(
-                request_chat_history,
+                request_chat_history.items,
                 compaction_tools,
                 user_context.as_deref(),
                 use_short_prompt,
@@ -2691,6 +2699,10 @@ mod inline_auto_compact_flow_tests {
         let chat_state_handle = xai_chat_state::ChatStateActor::spawn(
             vec![],
             xai_grok_sampling_types::SamplingConfig {
+                selected_context_window: None,
+                max_request_bytes: None,
+                reasoning_summary: None,
+                rate_limit_retry_threshold: None,
                 base_url: "http://localhost".to_string(),
                 model: "test".to_string(),
                 max_completion_tokens: None,
@@ -2721,6 +2733,7 @@ mod inline_auto_compact_flow_tests {
             },
             auth_method_id: test_auth_method_id("test-auth"),
             model_auth_memo: std::cell::RefCell::new(None),
+            catalog_model_id: std::cell::RefCell::new(None),
             attribution_callback: None,
             auth_manager: None,
             is_chat_kind: false,

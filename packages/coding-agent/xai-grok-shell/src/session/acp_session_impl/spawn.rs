@@ -503,6 +503,16 @@ pub(crate) async fn spawn_session_actor(
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .and_then(std::num::NonZeroU64::new);
+    if !sampling_config.force_http1
+        && sampling_config.api_backend != xai_grok_sampling_types::ApiBackend::BedrockConverseStream
+    {
+        let base_url = sampling_config.base_url.clone();
+        tokio::spawn(async move {
+            let report = xai_grok_sampler::prewarm_transport(&base_url).await;
+            tracing::debug!(outcome = <&'static str>::from(report.outcome), duration_ms = report.duration_ms, origin = ?report.origin, "model transport prewarm");
+        });
+    }
+    let selected_context_window = sampling_config.selected_context_window;
     let baseline_context_window = std::num::NonZeroU64::new(sampling_config.context_window)
         .unwrap_or_else(|| {
             std::num::NonZeroU64::new(DEFAULT_CONTEXT_WINDOW)
@@ -516,6 +526,10 @@ pub(crate) async fn spawn_session_actor(
         );
     }
     let chat_state_sampling_config = xai_grok_sampling_types::SamplingConfig {
+        selected_context_window: sampling_config.selected_context_window,
+        max_request_bytes: sampling_config.max_request_bytes,
+        reasoning_summary: sampling_config.reasoning_summary,
+        rate_limit_retry_threshold: sampling_config.rate_limit_retry_threshold,
         base_url: sampling_config.base_url.clone(),
         model: sampling_config.model.clone(),
         max_completion_tokens: sampling_config.max_completion_tokens,
@@ -1656,6 +1670,7 @@ pub(crate) async fn spawn_session_actor(
         session_info: session_info.clone(),
         auth_method_id,
         model_auth_memo: std::cell::RefCell::new(None),
+        catalog_model_id: std::cell::RefCell::new(Some(session_model_id.clone())),
         attribution_callback,
         auth_manager,
         is_chat_kind,
@@ -2220,6 +2235,9 @@ pub(crate) async fn spawn_session_actor(
     });
     Ok((
         SessionHandle {
+            context_window_selection: Arc::new(std::sync::atomic::AtomicU64::new(
+                selected_context_window.map_or(0, |window| window.get()),
+            )),
             cmd_tx,
             persistence_tx: persistence.tx.clone(),
             current_prompt_id,

@@ -3318,6 +3318,12 @@ impl MvpAgent {
             );
             info.meta = Some(map);
         }
+        if let Some(window) = session_id.and_then(|id| self.resident_handle(id))
+            .and_then(|handle| std::num::NonZeroU64::new(handle.context_window_selection.load(std::sync::atomic::Ordering::Relaxed)))
+            && let Some(info) = available_models.iter_mut().find(|info| info.model_id == model_id)
+        {
+            info.meta.get_or_insert_with(Default::default).insert(xai_grok_sampling_types::CONTEXT_WINDOW_META_KEY.to_owned(), xai_grok_sampling_types::context_window_meta_value(window));
+        }
         acp::SessionModelState::new(model_id, available_models)
     }
     /// Resolve the session model and effort once for both option formats.
@@ -4313,7 +4319,7 @@ impl MvpAgent {
                 origin_client.clone(),
             );
         self.models_manager
-            .apply_supported_effort(&mut sampling_config, initial_reasoning_effort);
+            .apply_supported_effort(&mut sampling_config, session_model_id.0.as_ref(), initial_reasoning_effort);
         let max_turns = {
             let cfg = self.cfg.borrow();
             cfg.cli_agent_overrides
@@ -4574,6 +4580,7 @@ impl MvpAgent {
                     model_id: session_model_id.clone(),
                     agent_name: Some(agent_definition.name.clone()),
                     reasoning_effort: initial_reasoning_effort,
+                    context_window_selection: None,
                     title_context: TitleContext::new(&self.models_manager, &sampling_config),
                 });
             let acp_mcp_servers = crate::session::acp_mcp::parse_acp_mcp_servers(

@@ -209,23 +209,94 @@ fn classify_response_event_error(code: Option<&str>, message: &str) -> CompactFa
     }
     CompactFailure::Transient(acp_err)
 }
-/// Build the chat history that will be sent to the compaction model.
-///
-/// Appends the summarization prompt (selected by `use_short_prompt` and
-/// optionally splicing in the user-provided `/compact <text>` context) as
-/// the final `User` item.
-///
-/// Pure function — no I/O. Extracted so callers can persist the exact payload
-/// that will be sent (for offline prompt iteration) without duplicating the
-/// prompt-building logic that lives in `generate_session_compact`.
+/// Purpose: Keep one image transformation for the wire request and diagnostic artifact.
+/// Input: The already selected compaction history.
+/// Output: Owned request items and exact image-budget accounting.
+pub(crate) struct PreparedCompactionHistory {
+    pub(crate) items: Vec<ConversationItem>,
+    pub(crate) image_budget: xai_chat_state::image_budget::ImageBudgetOutcome,
+}
+
+pub(crate) enum CompactionHistoryInput {
+    Raw(Vec<ConversationItem>),
+    Prepared(PreparedCompactionHistory),
+}
+
+impl From<Vec<ConversationItem>> for CompactionHistoryInput {
+    fn from(items: Vec<ConversationItem>) -> Self {
+        Self::Raw(items)
+    }
+}
+
+impl From<PreparedCompactionHistory> for CompactionHistoryInput {
+    fn from(history: PreparedCompactionHistory) -> Self {
+        Self::Prepared(history)
+    }
+}
+
+impl CompactionHistoryInput {
+    fn prepare(
+        self,
+        cap: Option<std::num::NonZeroU64>,
+        reserved_bytes: usize,
+    ) -> PreparedCompactionHistory {
+        match self {
+            Self::Prepared(history) => history,
+            Self::Raw(items) => prepare_compaction_items(items, cap, reserved_bytes),
+        }
+    }
+}
+
+/// Purpose: Produce one request copy for both compaction transport and its diagnostic artifact.
+/// Input: Conversation items, the summary prompt choice, provider cap, and non-conversation bytes.
+/// Output: Image-budgeted history that must not receive a second budget pass.
 pub(crate) fn build_compaction_chat_history(
     mut chat_history: Vec<ConversationItem>,
     user_context: Option<&str>,
     use_short_prompt: bool,
-) -> Vec<ConversationItem> {
+    max_request_bytes: Option<std::num::NonZeroU64>,
+    reserved_bytes: usize,
+) -> PreparedCompactionHistory {
     let prompt = build_compaction_prompt(user_context, use_short_prompt);
     chat_history.push(ConversationItem::user(prompt));
-    chat_history
+    prepare_compaction_items(chat_history, max_request_bytes, reserved_bytes)
+}
+
+/// Purpose: Reserve tool-definition bytes before image eviction.
+/// Input: Effective function tools and hosted tools for this request.
+/// Output: A conservative JSON byte reserve. The sampler checks the exact wire size.
+pub(crate) fn compaction_tool_bytes(tools: &[ToolSpec], hosted_tools: &[HostedTool]) -> usize {
+    let hosted: Vec<serde_json::Value> = hosted_tools
+        .iter()
+        .map(|tool| match tool {
+            HostedTool::WebSearch { options } => {
+                serde_json::json!({"type": "web_search", "options": options})
+            }
+            HostedTool::XSearch { options } => {
+                serde_json::json!({"type": "x_search", "options": options})
+            }
+        })
+        .collect();
+    serde_json::to_vec(&(tools, hosted))
+        .expect("tool definitions must serialize")
+        .len()
+}
+
+fn prepare_compaction_items(
+    items: Vec<ConversationItem>,
+    cap: Option<std::num::NonZeroU64>,
+    reserved_bytes: usize,
+) -> PreparedCompactionHistory {
+    let (trigger, target) = xai_chat_state::image_budget::image_budget_limits(cap);
+    let budgeted = xai_chat_state::image_budget::apply_image_budget_with_limits(
+        items,
+        trigger.saturating_sub(reserved_bytes),
+        target.saturating_sub(reserved_bytes),
+    );
+    PreparedCompactionHistory {
+        items: budgeted.items,
+        image_budget: budgeted.outcome,
+    }
 }
 /// Build the bare summarization prompt text (no chat history). See
 /// [`build_compaction_chat_history`] for the wrapper that appends this to a
@@ -471,7 +542,7 @@ mod compact_cancel_await_tests {
 /// auth errors) while still retrying transient ones (5xx,
 /// network blips, rate limits).
 pub(crate) async fn generate_session_compact(
-    chat_history: Vec<ConversationItem>,
+    chat_history: impl Into<CompactionHistoryInput>,
     tools: Vec<ToolSpec>,
     hosted_tools: Vec<HostedTool>,
     client: OaiCompatClient,
@@ -485,6 +556,20 @@ pub(crate) async fn generate_session_compact(
     if cancel.is_cancelled() {
         return Err(CompactFailure::Cancelled);
     }
+    let prepared = chat_history.into().prepare(
+        Some(
+            sampling_config
+                .max_request_bytes
+                .unwrap_or_else(|| sampling_config.api_backend.default_max_request_bytes()),
+        ),
+        compaction_tool_bytes(&tools, &hosted_tools),
+    );
+    tracing::debug!(
+        evicted_images = prepared.image_budget.evicted,
+        request_history_bytes = prepared.image_budget.body_bytes_after,
+        "compaction image budget"
+    );
+    let chat_history = prepared.items;
     let num_messages = chat_history.len();
     let conversation_tool_choice = match tool_choice {
         crate::util::config::CompactionToolChoice::Auto => ConversationToolChoice::Auto,
@@ -1876,6 +1961,10 @@ mod reasoning_compaction_regression_tests {
     }
     fn test_config(base_url: &str) -> SamplerConfig {
         SamplerConfig {
+            selected_context_window: None,
+            max_request_bytes: None,
+            reasoning_summary: None,
+            rate_limit_retry_threshold: None,
             api_key: Some("test-api-key".to_string()),
             base_url: base_url.to_string(),
             model: "test-model".to_string(),
@@ -2678,3 +2767,48 @@ mod reasoning_compaction_regression_tests {
 #[cfg(test)]
 #[path = "session_compact_images_tests.rs"]
 mod images_tests;
+
+#[cfg(test)]
+mod prepared_history_tests {
+    use super::*;
+    use xai_grok_sampling_types::ContentPart;
+
+    #[test]
+    fn prepared_history_keeps_wire_and_artifact_identical_without_a_second_eviction() {
+        let source = vec![
+            ConversationItem::tool_result_with_images(
+                "call-1",
+                "tool result",
+                vec![ContentPart::Image {
+                    url: format!("data:image/png;base64,{}", "A".repeat(4000)).into(),
+                }],
+            ),
+            ConversationItem::user("latest query"),
+        ];
+        let original = serde_json::to_value(&source).unwrap();
+        let prepared = build_compaction_chat_history(
+            source.clone(),
+            None,
+            true,
+            std::num::NonZeroU64::new(2500),
+            100,
+        );
+        assert_eq!(prepared.image_budget.evicted, 1);
+        assert_eq!(
+            prepared.image_budget.body_bytes_after,
+            serde_json::to_vec(&prepared.items).unwrap().len()
+        );
+        let artifact = serde_json::to_value(&prepared.items).unwrap();
+        let prepared = CompactionHistoryInput::Prepared(prepared)
+            .prepare(std::num::NonZeroU64::new(1), usize::MAX);
+        assert_eq!(artifact, serde_json::to_value(&prepared.items).unwrap());
+        assert_eq!(original, serde_json::to_value(&source).unwrap());
+        assert!(
+            matches!(&prepared.items[0], ConversationItem::ToolResult(result) if result.tool_call_id == "call-1" && result.images.is_empty())
+        );
+        assert!(matches!(
+            prepared.items.last(),
+            Some(ConversationItem::User(_))
+        ));
+    }
+}

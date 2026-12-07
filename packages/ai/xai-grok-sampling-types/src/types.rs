@@ -995,6 +995,29 @@ pub fn parse_canonical_effort_token(token: &str) -> Option<ReasoningEffort> {
     token.parse().ok()
 }
 
+/// The `reasoning.summary` requested on the Responses API.
+/// `None` omits the field, for gateways that reject it (AWS Bedrock Mantle returns 400 for it as of 2026-09).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningSummary {
+    None,
+    Auto,
+    #[default]
+    Concise,
+    Detailed,
+}
+
+impl ReasoningSummary {
+    pub fn to_responses_api(self) -> Option<crate::rs::ReasoningSummary> {
+        match self {
+            Self::None => None,
+            Self::Auto => Some(crate::rs::ReasoningSummary::Auto),
+            Self::Concise => Some(crate::rs::ReasoningSummary::Concise),
+            Self::Detailed => Some(crate::rs::ReasoningSummary::Detailed),
+        }
+    }
+}
+
 pub const REASONING_EFFORT_META_KEY: &str = "reasoningEffort";
 pub const SUPPORTS_REASONING_EFFORT_META_KEY: &str = "supportsReasoningEffort";
 
@@ -1174,6 +1197,58 @@ pub const API_KEY_ENV_META_KEY: &str = "apiKeyEnv";
 pub const SETUP_HINT_META_KEY: &str = "setupHint";
 
 /// Parsed lock/setup metadata for a credential-less managed platform model.
+/// The `session/set_model` `_meta` key for the context window size, in tokens, that the client selected.
+pub const CONTEXT_WINDOW_META_KEY: &str = "contextWindow";
+/// The model `meta` key that lists the context window sizes a client can select.
+pub const CONTEXT_WINDOWS_META_KEY: &str = "contextWindows";
+
+/// Returns the selected context window, or `None` with a warning when the value is not a positive integer.
+pub fn parse_context_window_meta(
+    meta: Option<&serde_json::Map<String, Value>>,
+) -> Option<NonZeroU64> {
+    let raw = meta?.get(CONTEXT_WINDOW_META_KEY)?;
+    match parse_context_window_value(raw) {
+        Some(window) => Some(window),
+        None => {
+            tracing::warn!(value = %raw, "meta.contextWindow: expected a positive integer, ignoring");
+            None
+        }
+    }
+}
+
+/// Returns the context windows a client can select from a model's ACP `meta`, or `None` when there are none.
+pub fn parse_context_windows_meta(
+    meta: Option<&serde_json::Map<String, Value>>,
+) -> Option<Vec<NonZeroU64>> {
+    let raw = meta?.get(CONTEXT_WINDOWS_META_KEY)?;
+    let arr = match raw.as_array() {
+        Some(arr) => arr,
+        None => {
+            tracing::warn!(value = %raw, "meta.contextWindows: expected array, ignoring");
+            return None;
+        }
+    };
+    let windows: Vec<NonZeroU64> = arr.iter().filter_map(parse_context_window_value).collect();
+    (!windows.is_empty()).then_some(windows)
+}
+
+fn parse_context_window_value(value: &Value) -> Option<NonZeroU64> {
+    value.as_u64().and_then(NonZeroU64::new)
+}
+
+pub fn context_windows_meta_value(windows: &[NonZeroU64]) -> Value {
+    Value::Array(
+        windows
+            .iter()
+            .map(|w| context_window_meta_value(*w))
+            .collect(),
+    )
+}
+
+pub fn context_window_meta_value(window: NonZeroU64) -> Value {
+    Value::Number(window.get().into())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlatformLockMeta {
     pub platform: String,
@@ -1274,6 +1349,15 @@ pub enum ApiBackend {
 }
 
 impl ApiBackend {
+    /// Return the default request-body cap for this wire protocol.
+    pub const fn default_max_request_bytes(&self) -> NonZeroU64 {
+        let bytes = match self {
+            Self::Messages | Self::PiMessages | Self::VertexMessages => 30_000_000,
+            _ => 50 * 1024 * 1024,
+        };
+        NonZeroU64::new(bytes).unwrap()
+    }
+
     /// Whether the backend enforces a response JSON schema natively alongside
     /// tool calls. The Messages API does not (a schema there blocks tool use),
     /// so structured output there goes through the StructuredOutput tool.
@@ -1332,6 +1416,16 @@ impl ApiBackend {
 /// Sampling client configuration (API key excluded — that stays in the client).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SamplingConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_context_window: Option<std::num::NonZeroU64>,
+    /// Model-resolved byte cap, kept with session state for retries and resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_request_bytes: Option<NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_summary: Option<ReasoningSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_retry_threshold: Option<u32>,
+
     pub base_url: String,
     pub model: String,
     pub max_completion_tokens: Option<u32>,

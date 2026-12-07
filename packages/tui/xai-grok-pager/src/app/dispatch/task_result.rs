@@ -643,6 +643,31 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
         TaskResult::CompactComplete { agent_id, result } => {
             handle_compact_complete(app, agent_id, result)
         }
+        TaskResult::SetContextWindowComplete {
+            agent_id,
+            model_id,
+            effort,
+            window,
+            scope,
+            result,
+        } => {
+            let succeeded = result.is_ok();
+            let effects =
+                handle_switch_model_complete(app, agent_id, model_id, effort, result, None, scope);
+            if succeeded && let Some(agent) = app.agents.get_mut(&agent_id) {
+                agent
+                    .session
+                    .models
+                    .select_context_window(Some(window.get()));
+                let used = agent.context_state.as_ref().map_or(0, |state| state.used);
+                agent.apply_context_used(used, window.get());
+                agent.scrollback.push_block(RenderBlock::system(format!(
+                    "Context window set to {} tokens",
+                    window.get()
+                )));
+            }
+            effects
+        }
         TaskResult::SwitchModelComplete {
             agent_id,
             model_id,
@@ -650,15 +675,24 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
             result,
             prev_model_id,
             scope,
-        } => handle_switch_model_complete(
-            app,
-            agent_id,
-            model_id,
-            effort,
-            result,
-            prev_model_id,
-            scope,
-        ),
+        } => {
+            let effects = handle_switch_model_complete(
+                app,
+                agent_id,
+                model_id,
+                effort,
+                result,
+                prev_model_id,
+                scope,
+            );
+            if let Some(agent) = app.agents.get_mut(&agent_id)
+                && let Some(total) = agent.session.models.get_context_window()
+            {
+                let used = agent.context_state.as_ref().map_or(0, |state| state.used);
+                agent.apply_context_used(used, total);
+            }
+            effects
+        }
         TaskResult::BgTaskKilled {
             session_id,
             task_id,

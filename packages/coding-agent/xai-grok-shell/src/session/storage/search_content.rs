@@ -367,6 +367,7 @@ pub(super) fn test_summary(session_id: &str, cwd: &str, title: &str) -> Summary 
     use agent_client_protocol as acp;
 
     Summary {
+        context_window_selection: None,
         info: Info {
             id: acp::SessionId::new(session_id),
             cwd: cwd.to_string(),

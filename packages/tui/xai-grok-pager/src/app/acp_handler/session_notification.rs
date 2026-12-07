@@ -1045,6 +1045,7 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
         XaiSessionUpdate::ModelChanged {
             model_id,
             reasoning_effort,
+            context_window,
         } => {
             if agent.session.model_switch_pending {
                 tracing::debug!(
@@ -1080,6 +1081,14 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
                 .session
                 .models
                 .set_current(new_model_id.clone(), effort);
+            if let Some(window) = context_window.filter(|window| *window > 0) {
+                agent.session.models.select_context_window(None);
+                agent.session.models.override_context_window(window);
+            }
+            if let Some(total) = agent.session.models.get_context_window() {
+                let used = agent.context_state.as_ref().map_or(0, |state| state.used);
+                agent.apply_context_used(used, total);
+            }
             agent.session.user_model_preference = Some(new_model_id.clone());
             let resolved_effort = agent.session.models.reasoning_effort;
             let actually_changed =

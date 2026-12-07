@@ -414,6 +414,10 @@ mod tests {
         let _ = ChatStateCommand::IncrementPromptIndex;
         let _ = ChatStateCommand::UpdateSamplingConfig {
             config: Box::new(SamplingConfig {
+                selected_context_window: None,
+                max_request_bytes: None,
+                reasoning_summary: None,
+                rate_limit_retry_threshold: None,
                 base_url: String::new(),
                 model: String::new(),
                 max_completion_tokens: None,
