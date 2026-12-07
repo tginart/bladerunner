@@ -26,4 +26,3 @@ expires = { kind = "never" }
 decision = "deny"
 granted_at = 1758400000
 granted_by = "hub:sess-1"
-
