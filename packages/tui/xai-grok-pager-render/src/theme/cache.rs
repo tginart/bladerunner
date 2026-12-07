@@ -487,6 +487,31 @@ mod tests {
     }
 
     #[test]
+    fn terminal_theme_keeps_truecolor_themes_available_for_the_next_selection() {
+        use crate::theme::color_support::{self, ColorLevel};
+
+        with_test_env(|| {
+            color_support::force_level_for_test(Some(ColorLevel::TrueColor));
+            set(ThemeKind::Terminal);
+            assert_eq!(color_support::detect(), ColorLevel::Basic);
+            assert!(ThemeKind::available().contains(&ThemeKind::TokyoNight));
+            assert_eq!(
+                Theme::clamp_to_terminal(ThemeKind::TokyoNight),
+                ThemeKind::TokyoNight
+            );
+            set(Theme::clamp_to_terminal(ThemeKind::TokyoNight));
+            assert_eq!(current_kind(), ThemeKind::TokyoNight);
+            assert_eq!(color_support::detect(), ColorLevel::TrueColor);
+            color_support::force_level_for_test(Some(ColorLevel::Ansi256));
+            assert_eq!(
+                Theme::clamp_to_terminal(ThemeKind::TokyoNight),
+                ThemeKind::GrokNight
+            );
+            color_support::force_level_for_test(None);
+        });
+    }
+
+    #[test]
     fn cache_decodes_base16_default_dark_stable_id() {
         assert_eq!(theme_kind_from_u8(18), ThemeKind::Base16DefaultDark);
         assert_eq!(theme_kind_from_u8(u8::MAX), ThemeKind::GrokNight);
