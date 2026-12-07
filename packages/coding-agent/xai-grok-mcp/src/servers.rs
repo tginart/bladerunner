@@ -3949,8 +3949,6 @@ impl McpClient {
                 config,
                 auth_manager,
             } => {
-                let attempted = auth_manager.lock().await.get_access_token().await.ok();
-                *self.attempted_access_token.lock() = Some(attempted);
                 let mut headers = reqwest::header::HeaderMap::new();
                 for (key, value) in &config.headers {
                     if key.eq_ignore_ascii_case("Authorization") {
@@ -3992,13 +3990,17 @@ impl McpClient {
                 let transport =
                     StreamableHttpClientTransport::with_client(mcp_http_client, transport_config);
                 let handler = self.make_client_handler();
-                tokio::time::timeout(timeout, handler.serve(transport))
-                    .await
-                    .map_err(|_| McpError::timeout(name, timeout))?
-                    .map_err(|e| McpError::HandshakeFailed {
-                        server: name.to_string(),
-                        source: Box::new(e),
-                    })
+                tokio::time::timeout(timeout, async {
+                    let attempted = auth_manager.lock().await.get_access_token().await.ok();
+                    *self.attempted_access_token.lock() = Some(attempted);
+                    handler.serve(transport).await
+                })
+                .await
+                .map_err(|_| McpError::timeout(name, timeout))?
+                .map_err(|e| McpError::HandshakeFailed {
+                    server: name.to_string(),
+                    source: Box::new(e),
+                })
             }
             PendingTransport::Acp { server_id, invoker } => {
                 // Per-reverse-call backstop on `x.ai/mcp/sdk_call`: the larger of the
