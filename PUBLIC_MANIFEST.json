@@ -6220,8 +6220,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/session/slash_commands.rs",
-      "bytes": 147870,
-      "sha256": "9be69264ecf32e68ddcf7434a921187136dd3c79f49248db13edefe22f394d23",
+      "bytes": 147892,
+      "sha256": "704141539b7252e61dc60ffe7b0d863346dca07e99dd2d07ed32d3f575e672a8",
       "mode": "0644"
     },
     {
