@@ -15,7 +15,7 @@ use tokio::{
 use rmcp::{
     ClientHandler, ServiceExt,
     model::{
-        CallToolRequestParams, ClientCapabilities, ClientInfo, Implementation,
+        CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation,
         PaginatedRequestParams,
     },
     service::{
@@ -2214,10 +2214,53 @@ fn classify_anonymous_response(status: reqwest::StatusCode) -> AnonymousAccess {
     AnonymousAccess::Accepted
 }
 
+/*
+Purpose: This function reuses a disk token before OAuth metadata requests.
+Input: The MCP server name and its configured URL.
+Output: A shared auth manager if the stored token is usable without metadata.
+Note: Expired tokens continue through normal discovery and client hydration.
+*/
+async fn stored_token_disk_gate<S>(
+    server_name: &str,
+    server_url: &str,
+    adapter: S,
+) -> Option<HttpOauthPrep>
+where
+    S: rmcp::transport::auth::CredentialStore + 'static,
+{
+    match adapter.load().await {
+        Ok(Some(credentials)) if credentials.token_response.is_some() => {}
+        Ok(_) => return None,
+        Err(error) => {
+            tracing::warn!(server = server_name, %error, "Could not read stored MCP credentials");
+            return None;
+        }
+    }
+    let mut manager = match rmcp::transport::auth::AuthorizationManager::new(server_url).await {
+        Ok(manager) => manager,
+        Err(error) => {
+            tracing::warn!(server = server_name, %error, "Could not prepare stored MCP auth");
+            return None;
+        }
+    };
+    manager.set_credential_store(adapter);
+    if manager.get_access_token().await.is_err() {
+        return None;
+    }
+    tracing::info!(
+        server = server_name,
+        "Using stored MCP token before OAuth discovery"
+    );
+    Some(HttpOauthPrep::ManagerReady(Arc::new(
+        tokio::sync::Mutex::new(manager),
+    )))
+}
+
 /// Proactive OAuth discovery per RFC 8414 + 9728.
 ///
-/// Creates an `AuthorizationManager` with our `CredentialStoreAdapter`,
-/// discovers server metadata, and loads stored tokens if available.
+/// Reuses a usable disk token before metadata requests. Expired credentials
+/// use the secure discovery and hydration path. A server refusal hydrates a
+/// deferred manager before one transport retry.
 ///
 /// With no stored tokens but server OAuth support, behavior splits on `mode`:
 /// `Interactive` spawns the browser flow in the background (non-blocking; the
@@ -2227,9 +2270,8 @@ fn classify_anonymous_response(status: reqwest::StatusCode) -> AnonymousAccess {
 /// fatals with `Auth(AuthorizationRequired)` on stderr while the prompt still
 /// succeeds.
 ///
-/// Known gap: rmcp `get_access_token` returns stored tokens as-is when expiry
-/// metadata is absent, so an expiry-less revoked token can still reach
-/// `ManagerReady`.
+/// Tokens without expiry metadata remain eligible for reuse; the server's
+/// auth response decides whether they require refresh or another login.
 async fn discover_and_prepare_auth(
     server_name: &str,
     server_url: &str,
@@ -2240,61 +2282,67 @@ async fn discover_and_prepare_auth(
     };
     let adapter =
         crate::credentials::McpCredentialStoreAdapter::new(server_name.to_string(), parsed_url);
+    prepare_http_oauth(server_name, server_url, mode, adapter).await
+}
 
+/*
+Purpose: This function selects stored tokens or the secure OAuth discovery path.
+Input: A configured server, the interaction mode, and its credential store.
+Output: The auth manager, a login requirement, or the discovery failure decision.
+*/
+async fn prepare_http_oauth<S>(
+    server_name: &str,
+    server_url: &str,
+    mode: OauthInteractivity,
+    adapter: S,
+) -> HttpOauthPrep
+where
+    S: rmcp::transport::auth::CredentialStore + Clone + 'static,
+{
+    if let Some(prepared) = stored_token_disk_gate(server_name, server_url, adapter.clone()).await {
+        return prepared;
+    }
     let mut manager = match rmcp::transport::auth::AuthorizationManager::new(server_url).await {
-        Ok(m) => m,
-        Err(e) => {
-            tracing::warn!(server = server_name, %e, "Failed to create OAuth manager");
-            // Non-interactive: fail closed — unauthenticated HTTP may still fatal in rmcp.
+        Ok(manager) => manager,
+        Err(error) => {
+            tracing::warn!(server = server_name, %error, "Failed to create OAuth manager");
             return HttpOauthPrep::on_probe_failure(mode);
         }
     };
     manager.set_credential_store(adapter);
-
-    if let Ok(true) = manager.initialize_from_store().await {
-        // Stored creds may be expired/unrefreshable; in non-interactive mode that
-        // still yields rmcp worker fatal AuthorizationRequired on stderr. This probe
-        // shares the caller's 5s discovery timeout budget.
+    let hydrated = match crate::oauth::hydrate_stored_credentials(&mut manager).await {
+        Ok(hydrated) => hydrated,
+        Err(rmcp::transport::auth::AuthError::NoAuthorizationSupport) => {
+            return HttpOauthPrep::NoOauthSupport;
+        }
+        Err(error) => {
+            tracing::warn!(server = server_name, %error, "OAuth discovery failed");
+            return HttpOauthPrep::on_probe_failure(mode);
+        }
+    };
+    if hydrated {
         if mode == OauthInteractivity::NonInteractive
-            && let Err(e) = manager.get_access_token().await
+            && let Err(error) = manager.get_access_token().await
         {
             tracing::warn!(
-                server = server_name,
-                error = %e,
-                "Skipping OAuth MCP in non-interactive mode (stored credentials unusable); re-authenticate in TUI"
+                server = server_name, %error,
+                "Stored MCP credentials require interactive login"
             );
             return HttpOauthPrep::NeedsInteractiveLogin;
         }
-        tracing::info!(server = server_name, "Loaded stored OAuth credentials");
         return HttpOauthPrep::ManagerReady(Arc::new(tokio::sync::Mutex::new(manager)));
     }
-
-    match manager.discover_metadata().await {
-        Ok(metadata) => {
-            manager.set_metadata(metadata);
-            if mode == OauthInteractivity::NonInteractive {
-                tracing::warn!(
-                    server = server_name,
-                    "Skipping OAuth MCP in non-interactive mode (no stored tokens); authenticate in TUI or set an Authorization header"
-                );
-                return HttpOauthPrep::NeedsInteractiveLogin;
-            }
-            tracing::info!(
-                server = server_name,
-                "Server supports OAuth but has no stored tokens"
-            );
+    match mode {
+        OauthInteractivity::NonInteractive => HttpOauthPrep::NeedsInteractiveLogin,
+        OauthInteractivity::Interactive => {
             HttpOauthPrep::ManagerReady(Arc::new(tokio::sync::Mutex::new(manager)))
-        }
-        Err(rmcp::transport::auth::AuthError::NoAuthorizationSupport) => {
-            tracing::debug!(server = server_name, "Server does not support OAuth");
-            HttpOauthPrep::NoOauthSupport
-        }
-        Err(e) => {
-            tracing::warn!(server = server_name, %e, "OAuth discovery failed");
-            HttpOauthPrep::on_probe_failure(mode)
         }
     }
 }
+
+#[cfg(test)]
+#[path = "servers_security_tests.rs"]
+mod security_tests;
 
 /// Configuration for HTTP MCP server connection.
 #[derive(Clone)]
@@ -2708,9 +2756,9 @@ enum PendingTransport {
 }
 
 /// A connected MCP service (rmcp's RunningService wrapped in Arc).
-/// Uses [`GrokClientHandler`] rather than rmcp's default `ClientInfo`
+/// Uses [`GrokClientHandler`] rather than rmcp's default `ClientConfig`
 /// handler: rmcp 2.1 parameterizes `RunningService` over the handler
-/// type, and `ClientInfo` is only a `ClientHandler` impl with no
+/// type, and `ClientConfig` is only a `ClientHandler` impl with no
 /// notification routing. The custom handler keeps the same protocol
 /// behavior (same `get_info`) while plumbing
 /// `tools/list_changed` / `resources/list_changed` notifications
@@ -3240,20 +3288,20 @@ impl McpClient {
         {
             use oauth2::TokenResponse as _;
             let mut mgr = auth_mgr.lock().await;
-            let token_before = mgr
-                .get_credentials()
-                .await
+            let before = mgr.get_credentials().await;
+            let was_hydrated = before.is_ok();
+            let token_before = before
                 .ok()
-                .and_then(|(_, tok)| tok)
-                .map(|t| t.access_token().secret().to_string());
-            if let Ok(true) = mgr.initialize_from_store().await {
+                .and_then(|(_, token)| token)
+                .map(|token| token.access_token().secret().to_string());
+            if let Ok(true) = crate::oauth::hydrate_stored_credentials(&mut mgr).await {
                 let token_after = mgr
                     .get_credentials()
                     .await
                     .ok()
                     .and_then(|(_, tok)| tok)
                     .map(|t| t.access_token().secret().to_string());
-                if token_after.is_some() && token_after != token_before {
+                if was_hydrated && token_after.is_some() && token_after != token_before {
                     tracing::info!(
                         server = self.server_name.as_str(),
                         "Loaded fresh tokens from disk"
@@ -3318,20 +3366,20 @@ impl McpClient {
         {
             use oauth2::TokenResponse as _;
             let mut mgr = auth_mgr.lock().await;
-            let token_before = mgr
-                .get_credentials()
-                .await
+            let before = mgr.get_credentials().await;
+            let was_hydrated = before.is_ok();
+            let token_before = before
                 .ok()
-                .and_then(|(_, tok)| tok)
-                .map(|t| t.access_token().secret().to_string());
-            if let Ok(true) = mgr.initialize_from_store().await {
+                .and_then(|(_, token)| token)
+                .map(|token| token.access_token().secret().to_string());
+            if let Ok(true) = crate::oauth::hydrate_stored_credentials(&mut mgr).await {
                 let token_after = mgr
                     .get_credentials()
                     .await
                     .ok()
                     .and_then(|(_, tok)| tok)
                     .map(|t| t.access_token().secret().to_string());
-                if token_after.is_some() && token_after != token_before {
+                if was_hydrated && token_after.is_some() && token_after != token_before {
                     tracing::info!(
                         server = self.server_name.as_str(),
                         "Loaded fresh tokens from disk (background auth or other process)"
@@ -3960,7 +4008,8 @@ impl McpClient {
                     auth_client,
                     name.as_str(),
                     self.warn_budget.clone(),
-                );
+                )
+                .with_oauth_manager(auth_manager.clone());
                 let transport_config =
                     StreamableHttpClientTransportConfig::with_uri(config.url.as_str());
                 let transport =
@@ -3998,7 +4047,7 @@ impl McpClient {
         }
     }
 
-    fn make_client_info(server_name: &str) -> ClientInfo {
+    fn make_client_info(server_name: &str) -> ClientConfig {
         let mut extensions = rmcp::model::ExtensionCapabilities::new();
         extensions.insert(
             "io.modelcontextprotocol/ui".to_string(),
@@ -4009,7 +4058,7 @@ impl McpClient {
         );
         let mut capabilities = ClientCapabilities::default();
         capabilities.extensions = Some(extensions);
-        ClientInfo::new(
+        ClientConfig::new(
             capabilities,
             Implementation::new(
                 format!("grok-shell-{server_name}"),
@@ -4926,7 +4975,7 @@ impl McpClient {
 
 /// rmcp [`ClientHandler`] used by all MCP transports.
 ///
-/// Replaces the previous bare [`ClientInfo`] handler at the three
+/// Replaces the previous bare [`ClientConfig`] handler at the three
 /// `client.serve(...)` call sites in [`McpClient::try_handshake`].
 /// Plumbs server-pushed notifications through an
 /// [`tokio::sync::mpsc::UnboundedSender<McpClientEvent>`] so the
@@ -4957,9 +5006,9 @@ impl McpClient {
 /// notification handler or the service loop tears down.
 #[derive(Debug)]
 pub struct GrokClientHandler {
-    /// Static `ClientInfo` returned by [`Self::get_info`]; built once
+    /// Static `ClientConfig` returned by [`Self::get_info`]; built once
     /// at handshake time and stored to avoid re-allocating per call.
-    info: ClientInfo,
+    info: ClientConfig,
     /// MCP server name this handler is bound to. Cloned into emitted
     /// events so the dispatcher can route per-server.
     server_name: McpServerName,
@@ -5006,7 +5055,7 @@ impl ClientHandler for GrokClientHandler {
         });
     }
 
-    fn get_info(&self) -> ClientInfo {
+    fn get_info(&self) -> ClientConfig {
         self.info.clone()
     }
 }
@@ -8509,7 +8558,7 @@ mod tests {
         // No assertion needed — reaching this line means no panic.
     }
 
-    /// Contract: get_info returns a clone of the stored ClientInfo.
+    /// Contract: get_info returns a clone of the stored ClientConfig.
     #[tokio::test]
     async fn client_handler_get_info_round_trips() {
         let info = McpClient::make_client_info("test-srv");
@@ -8519,7 +8568,7 @@ mod tests {
             notify_tx: Arc::new(parking_lot::Mutex::new(None)),
         };
         let got = handler.get_info();
-        // ClientInfo doesn't derive PartialEq; check the visible
+        // ClientConfig doesn't derive PartialEq; check the visible
         // fields the constructor sets.
         assert_eq!(got.client_info.name, info.client_info.name);
         assert_eq!(got.client_info.version, info.client_info.version);

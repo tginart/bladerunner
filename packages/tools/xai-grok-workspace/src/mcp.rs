@@ -41,8 +41,16 @@ impl McpTransport for McpClientTransportAdapter {
             xai_computer_hub_mcp_adapter::McpError::Transport("no peer info after init".into())
         })?;
         Ok(McpServerInfo {
-            name: info.server_info.name.clone(),
-            version: info.server_info.version.clone(),
+            name: info
+                .server_info
+                .as_ref()
+                .map(|server| server.name.clone())
+                .unwrap_or_else(|| self.client.server_name().to_owned()),
+            version: info
+                .server_info
+                .as_ref()
+                .map(|server| server.version.clone())
+                .unwrap_or_default(),
             capabilities: serde_json::to_value(&info.capabilities).unwrap_or_default(),
         })
     }
