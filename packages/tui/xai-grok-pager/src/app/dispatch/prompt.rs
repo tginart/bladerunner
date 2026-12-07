@@ -576,14 +576,15 @@ pub(super) fn dispatch_send_prompt_inner(
     } else {
         None
     };
-    let text = hoisted.unwrap_or_else(|| {
-        if consume_input && text.trim().starts_with('/') {
-            slash_text
-        } else {
-            text
-        }
-    });
-    let trimmed = text.trim();
+    let slash_prefixed_input = text.trim().starts_with('/');
+    let text = hoisted.unwrap_or(text);
+    // Parse command arguments without image chips. The queued snapshot keeps
+    // the original text so its attachment ranges remain valid after rewind.
+    let trimmed = if consume_input && slash_prefixed_input {
+        slash_text.trim()
+    } else {
+        text.trim()
+    };
 
     let mut effects = Vec::new();
 

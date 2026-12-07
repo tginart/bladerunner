@@ -2885,8 +2885,11 @@ async fn queued_prompt_timeout_cancel_preserves_the_running_turn() {
             let response = lost_response.await.unwrap().unwrap();
             assert!(matches!(
                 response.completion_kind,
-                PromptCompletionKind::Rewound
+                PromptCompletionKind::RemovedFromQueue
             ));
+            assert_eq!(response.total_tokens, 0);
+            assert!(response.tool_overrides.is_none());
+            assert!(response.usage.is_none());
             let state = actor.state.lock().await;
             assert_eq!(state.running_prompt_id(), Some("active"));
             assert_eq!(

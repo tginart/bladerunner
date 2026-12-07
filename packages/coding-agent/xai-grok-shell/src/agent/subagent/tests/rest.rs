@@ -3686,3 +3686,35 @@ async fn child_sampling_config_workflow_fork_keeps_alternate_context_limits() {
     assert_eq!(config.context_window, 96000);
     assert_eq!(config.selected_context_window, None);
 }
+
+
+/// Purpose: Verify wire aliases retain the catalog identity used for live credential refresh.
+/// Input: A provider entry with base and effort aliases, then a rotated catalog key.
+/// Output: Both aliases select the provider key and retain its stable catalog identity.
+#[test]
+fn wire_model_override_keeps_catalog_identity_for_credential_rotation() {
+    use crate::agent::config::ModelVariant;
+    use xai_grok_sampling_types::ReasoningEffort;
+    let mut ctx = ctx_with_toggle(HashMap::new());
+    let mut entry = test_model_entry("wire-model");
+    entry.info.base_url = "https://custom-provider.invalid/v1".into();
+    entry.info.reasoning_effort = Some(ReasoningEffort::High);
+    entry.info.variants = vec![ModelVariant {
+        effort: ReasoningEffort::High,
+        model_id: "wire-model-high".into(),
+    }];
+    entry.api_key = Some("original-fixture-credential".into());
+    ctx.available_models.insert("custom/provider".into(), entry);
+    for alias in ["wire-model", "wire-model-high", "custom/provider"] {
+        let (config, selected_id) = resolve_model_override_to_config(alias, &ctx).unwrap();
+        assert_eq!(selected_id.0.as_ref(), "custom/provider");
+        assert_eq!(config.model, "wire-model-high");
+        assert_eq!(config.base_url, "https://custom-provider.invalid/v1");
+        assert_eq!(config.api_key.as_deref(), Some("original-fixture-credential"));
+        ctx.available_models.get_mut("custom/provider").unwrap().api_key =
+            Some("rotated-fixture-credential".into());
+        assert_eq!(ctx.available_models.get(selected_id.0.as_ref()).unwrap().own_credential().as_deref(), Some("rotated-fixture-credential"));
+        ctx.available_models.get_mut("custom/provider").unwrap().api_key =
+            Some("original-fixture-credential".into());
+    }
+}

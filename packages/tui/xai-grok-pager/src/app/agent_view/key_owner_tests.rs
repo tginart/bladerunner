@@ -996,3 +996,64 @@ fn vim_mode_permission_tab_and_esc_match_default() {
     assert_eq!(agent.active_pane, AgentPane::Prompt);
     assert_eq!(agent.key_owner(), KeyOwner::Card(BlockingCard::Permission));
 }
+
+#[test]
+fn cancel_turn_card_is_visible_when_it_owns_keys_over_elicitation() {
+    use crate::scrollback::render::ScratchBuffer;
+    use crate::views::elicitation_view::ElicitationViewState;
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use xai_grok_tools::mcp_elicitation::{McpElicitExtRequest, McpElicitModeFields};
+
+    let mut agent = make_agent();
+    agent.session.state = crate::app::agent::AgentState::TurnRunning;
+    open_cancel_turn(&mut agent);
+    agent.cancel_turn_view.as_mut().unwrap().active_idx = 2;
+    agent.elicitation_view = Some(ElicitationViewState::from_request(
+        McpElicitExtRequest {
+            session_id: "s".into(),
+            tool_call_id: "waiting-elicit".into(),
+            server_name: "demo".into(),
+            message: "ELICITATION_MUST_WAIT".into(),
+            mode: McpElicitModeFields::Form {
+                requested_schema: Some(serde_json::json!({"type": "object", "properties": {}})),
+            },
+        },
+        None,
+        None,
+    ));
+    let area = Rect::new(0, 0, 100, 40);
+    let mut buffer = Buffer::empty(area);
+    agent.draw(
+        area,
+        &mut buffer,
+        &ActionRegistry::defaults(),
+        &mut ScratchBuffer::new(),
+        None,
+        false,
+        super::BannerSlotParams::none(),
+        &crate::app::bundle::BundleState::default(),
+        false,
+        false,
+        &mut Vec::new(),
+        super::render::AppRenderParams::default(),
+    );
+    let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(text.contains("Continue to run"), "{text}");
+    assert!(!text.contains("ELICITATION_MUST_WAIT"), "{text}");
+    assert_eq!(agent.focused_card(), Some(BlockingCard::CancelTurn));
+    let outcome = agent.handle_input(
+        &crossterm::event::Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &ActionRegistry::defaults(),
+    );
+    assert!(
+        matches!(
+            outcome,
+            crate::app::app_view::InputOutcome::Action(
+                crate::app::actions::Action::CancelTurnChoice(CancelTurnChoice::ContinueToRun)
+            )
+        ),
+        "{outcome:?}"
+    );
+    assert!(agent.elicitation_view.is_some());
+}
