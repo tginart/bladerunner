@@ -7,8 +7,8 @@ use serde_json::json;
 use xai_grok_mcp::rmcp;
 use xai_grok_mcp::rmcp::ServerHandler;
 use xai_grok_mcp::rmcp::model::{
-    CallToolRequestParams, CallToolResult, ContentBlock, ErrorData as McpError, JsonObject,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerInfo, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData as McpError,
+    JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
 };
 
 #[derive(Clone)]
@@ -52,8 +52,8 @@ struct EchoArgs {
 }
 
 impl ServerHandler for TestMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        let mut info = ServerInfo::default();
+    fn get_info(&self) -> ServerConfig {
+        let mut info = ServerConfig::default();
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info
     }
@@ -69,6 +69,7 @@ impl ServerHandler for TestMcpServer {
                 tools: (*tools).clone(),
                 next_cursor: None,
                 meta: None,
+                ..Default::default()
             })
         }
     }
@@ -77,7 +78,7 @@ impl ServerHandler for TestMcpServer {
         &self,
         request: CallToolRequestParams,
         _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
-    ) -> Result<CallToolResult, McpError> {
+    ) -> Result<CallToolResponse, McpError> {
         match request.name.as_ref() {
             "echo" => {
                 let args: EchoArgs = match request.arguments {
@@ -101,7 +102,8 @@ impl ServerHandler for TestMcpServer {
                 Ok(CallToolResult::success(vec![ContentBlock::text(format!(
                     "ECHO: {}",
                     args.message
-                ))]))
+                ))])
+                .into())
             }
             other => Err(McpError::invalid_params(
                 format!("unknown tool: {other}"),
@@ -182,13 +184,13 @@ mod mcp_apps_tests {
             Arc::new(schema),
         );
         let meta_map: JsonObject = serde_json::from_value(json!({ "ui": ui_meta })).unwrap();
-        tool.meta = Some(rmcp::model::Meta(meta_map));
+        tool.meta = Some(meta_map.into());
         tool
     }
 
     #[test]
     fn test_meta_ui_survives_serialization_roundtrip() {
-        // rmcp Meta is #[serde(transparent)] over JsonObject.
+        // rmcp MetaObject preserves the JSON object's metadata fields.
         // Our pipeline does: tool.meta → serde_json::to_value → Option<Value>.
         // Verify the ui.resourceUri survives this conversion.
         let tool = ui_tool("dashboard", "ui://server/dash", None);
