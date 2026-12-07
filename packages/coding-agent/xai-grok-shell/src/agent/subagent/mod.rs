@@ -784,6 +784,50 @@ async fn resolve_effective_model_config(
     }
     resolve_subagent_sampling_config(subagent_type, definition_model, ctx).await
 }
+/// Purpose: This function validates the child route and preserves a fork's live context choice.
+/// Input: The request, model override, agent model and parent session context.
+/// Output: The child sampler and catalog identity, with parent fallback for unknown wire models.
+async fn resolve_child_sampling_config(
+    request: &SubagentRequest,
+    runtime_override_model: Option<&str>,
+    definition_model: &xai_grok_agent::config::ModelOverride,
+    ctx: &SubagentSpawnContext,
+) -> (xai_grok_sampler::SamplerConfig, acp::ModelId) {
+    let (mut config, mut model_id) = resolve_effective_model_config(
+        runtime_override_model,
+        &request.subagent_type,
+        definition_model,
+        ctx,
+    )
+    .await;
+    let model_unknown = !config.model.is_empty()
+        && !ctx.available_models.is_empty()
+        && !ctx.available_models.contains_key(&config.model)
+        && !ctx
+            .available_models
+            .values()
+            .any(|entry| entry.info().has_model_id(&config.model));
+    if model_unknown {
+        let (parent_config, parent_model_id) = read_parent_sampling_config(ctx).await;
+        tracing::warn!(
+            subagent_id = %request.id,
+            resolved_model = %config.model,
+            parent_model = %parent_config.model,
+            "Resolved subagent model not found in available models — falling back to parent model"
+        );
+        config = parent_config;
+        model_id = parent_model_id;
+    }
+    if request.fork_context && model_id == ctx.model_id {
+        let (parent_config, parent_model_id) = read_parent_sampling_config(ctx).await;
+        if model_id == parent_model_id {
+            config.context_window = parent_config.context_window;
+            config.selected_context_window = parent_config.selected_context_window;
+        }
+    }
+    (config, model_id)
+}
+
 /// Truncate an API key to a safe prefix for logging. Counts characters, not
 /// bytes: a configured key with a multi-byte character would panic a byte
 /// slice, and this only ever runs to build a log line.
