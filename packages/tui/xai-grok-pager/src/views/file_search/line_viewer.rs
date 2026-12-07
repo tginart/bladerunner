@@ -149,6 +149,10 @@ impl SourceLine {
             }
             if marker != ' ' {
                 self.content.style = style;
+                // An empty span keeps blank diff lines in the source renderer.
+                if self.content.spans.is_empty() {
+                    self.content.spans.push(Span::raw(""));
+                }
                 for span in &mut self.content.spans {
                     span.style = span.style.patch(style);
                 }
@@ -592,6 +596,13 @@ impl PlanViewerItem {
 }
 
 impl ListItem for PlanViewerItem {
+    fn background(&self) -> Option<Color> {
+        match self {
+            Self::Source(line) if line.browser_source => line.content.style.bg,
+            _ => None,
+        }
+    }
+
     fn content(&self) -> &Line<'_> {
         match self {
             Self::Source(s) => s.content(),

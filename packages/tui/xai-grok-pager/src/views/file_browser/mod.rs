@@ -74,6 +74,12 @@ struct TreeRow {
     depth: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HunkAction {
+    index: usize,
+    action: ReviewAction,
+}
+
 #[derive(Default)]
 struct HitAreas {
     area: Rect,
@@ -87,6 +93,7 @@ struct HitAreas {
     close: Rect,
     editor_choices: [Rect; 3],
     controls: Vec<(Rect, char)>,
+    hover_action: Option<(Rect, HunkAction)>,
     horizontal: Rect,
 }
 
@@ -114,7 +121,7 @@ pub struct FileBrowserState {
     preview: Option<LineViewerState>,
     source: Option<fs::TextPreview>,
     review: review::Review,
-    row_hunks: Vec<Option<usize>>,
+    row_hunks: Vec<Option<HunkAction>>,
     jump_to_hunk: bool,
     restore_line: Option<usize>,
     wrap: bool,
@@ -133,6 +140,7 @@ pub struct FileBrowserState {
     /// The mouse pointer cell from the last move over the browser, for the
     /// hover style of the buttons.
     pointer: Option<(u16, u16)>,
+    pressed_action: Option<(Position, HunkAction)>,
     layout_picker: Option<LayoutPicker>,
     editor: Option<EditorPane>,
     editor_choice: Option<usize>,
@@ -188,6 +196,7 @@ impl FileBrowserState {
             responses,
             hits: HitAreas::default(),
             pointer: None,
+            pressed_action: None,
             layout_picker: None,
             editor: None,
             editor_choice: None,
@@ -321,6 +330,7 @@ impl FileBrowserState {
     Output: A host action, or a request to redraw the browser.
     */
     pub(crate) fn handle_key(&mut self, key: &KeyEvent) -> BrowserAction {
+        self.cancel_hover_click();
         self.layout_picker = None;
         if self.editor_choice.is_some() {
             return self.handle_editor_choice(key);
@@ -431,11 +441,32 @@ impl FileBrowserState {
         if left_click {
             self.focused = true;
         }
-        if kind == MouseEventKind::Moved || left_click {
+        if matches!(
+            kind,
+            MouseEventKind::Moved | MouseEventKind::Drag(MouseButton::Left)
+        ) || left_click
+        {
             self.pointer = Some((column, row));
         }
+        let pressed = self.pressed_action.take();
         if self.handle_layout_mouse(kind, point) {
             return BrowserAction::Changed;
+        }
+        if let Some((rect, target)) = self.hits.hover_action
+            && rect.contains(point)
+            && self.review.confirm.is_none()
+        {
+            if left_click {
+                self.focus = Focus::Preview;
+                self.pressed_action = Some((point, target));
+                return BrowserAction::Changed;
+            }
+            if kind == MouseEventKind::Up(MouseButton::Left) && pressed == Some((point, target)) {
+                self.review.selected = Some(target.index);
+                self.decide(target.action, review::Scope::Hunk);
+                self.cancel_hover_click();
+                return BrowserAction::Changed;
+            }
         }
         if self.hits.horizontal.contains(point) && left_click
             || self.drag_offset.is_some() && kind == MouseEventKind::Drag(MouseButton::Left)
@@ -595,11 +626,14 @@ impl FileBrowserState {
             'M' if self.editor.is_none() => self.toggle_markdown(),
             '[' | ']' if self.copilot() => self.navigate_review(key == ']'),
             'S' if self.copilot() => self.cycle_scope(),
-            'K' | 'X' if self.copilot() && !self.markdown => self.decide(if key == 'K' {
-                ReviewAction::Keep
-            } else {
-                ReviewAction::Reject
-            }),
+            'K' | 'X' if self.copilot() && !self.markdown => {
+                let action = if key == 'K' {
+                    ReviewAction::Keep
+                } else {
+                    ReviewAction::Reject
+                };
+                self.decide(action, self.review.scope);
+            }
             'y' | 'n' if self.review.confirm.is_some() => self.confirm_review(key == 'y'),
             _ => return false,
         }
@@ -616,7 +650,7 @@ impl FileBrowserState {
             .and_then(|p| p.list_state.selected_index())
             && let Some(Some(hunk)) = self.row_hunks.get(index)
         {
-            self.review.selected = Some(*hunk);
+            self.review.selected = Some(hunk.index);
         }
     }
 
@@ -634,6 +668,10 @@ impl FileBrowserState {
         self.drag_offset.is_some()
     }
 
+    pub(crate) fn has_mouse_capture(&self) -> bool {
+        self.dragging_horizontal() || self.pressed_action.is_some()
+    }
+
     pub(crate) fn handle_divider_mouse(&mut self, mouse: &MouseEvent) -> bool {
         let point = (mouse.column, mouse.row).into();
         if self.dragging_horizontal() || !self.divider.handle_mouse(self.layout, mouse.kind, point)
@@ -641,6 +679,7 @@ impl FileBrowserState {
             return false;
         }
         self.layout_picker = None;
+        self.cancel_hover_click();
         self.pointer = Some((mouse.column, mouse.row));
         true
     }
@@ -649,7 +688,13 @@ impl FileBrowserState {
     /// button loses its hover style.
     pub(crate) fn clear_pointer(&mut self) -> bool {
         self.layout_picker = None;
+        self.cancel_hover_click();
         self.pointer.take().is_some()
+    }
+
+    fn cancel_hover_click(&mut self) {
+        self.pressed_action = None;
+        self.hits.hover_action = None;
     }
 
     pub(crate) fn contains(&self, column: u16, row: u16) -> bool {
@@ -688,6 +733,7 @@ impl FileBrowserState {
     }
 
     pub(crate) fn handle_scroll(&mut self, lines: i32, column: u16, row: u16) {
+        self.cancel_hover_click();
         if self
             .layout_picker
             .is_some_and(|picker| picker.area.contains((column, row).into()))
@@ -994,6 +1040,7 @@ impl FileBrowserState {
             self.horizontal = 0;
         }
         self.source = None;
+        self.cancel_hover_click();
         self.row_hunks.clear();
         self.preview_generation = self.preview_generation.wrapping_add(1);
         self.preview_path = Some(path.to_path_buf());

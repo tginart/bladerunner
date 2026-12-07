@@ -14,7 +14,7 @@ use crate::theme::Theme;
 use crate::views::file_search::line_viewer::LineViewerState;
 use crate::views::list_pane::ListPane;
 
-use super::{FileBrowserState, Focus, HitAreas, LayoutPicker};
+use super::{FileBrowserState, Focus, HitAreas, LayoutPicker, ReviewAction, review::Scope};
 
 pub(super) const SPLIT_MIN_WIDTH: u16 = 64;
 
@@ -127,9 +127,17 @@ pub(super) fn render(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rec
     } else {
         None
     };
+    let hovered_action = browser
+        .hits
+        .hover_action
+        .map(|(_, target)| match target.action {
+            ReviewAction::Keep => "Keep this change",
+            ReviewAction::Reject => "Reject this change",
+        });
     let notice = browser
         .notice
         .as_deref()
+        .or(hovered_action)
         .or(review_status.as_deref())
         .unwrap_or(default_hint);
     buf.set_stringn(
@@ -359,6 +367,7 @@ fn render_preview(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, 
             .focused(focused)
             .style(LineViewerState::list_pane_style());
         StatefulWidget::render(pane, inner, buf, &mut preview.list_state);
+        render_hover_action(browser, buf, theme);
     } else if inner.height > 0 {
         let label = if browser.preview_pending {
             "Loading preview…"
@@ -375,6 +384,69 @@ fn render_preview(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, 
             Style::default().fg(theme.gray),
         );
     }
+}
+
+/*
+Purpose: Put the changed row's action under the pointer.
+Input: The pointer cell and the list layout from this frame.
+Output: One visible button and its click target, clipped to the source pane.
+*/
+fn render_hover_action(browser: &mut FileBrowserState, buf: &mut Buffer, theme: &Theme) {
+    let Some((x, y)) = browser.pointer else {
+        return;
+    };
+    let Some(view) = &browser.preview else { return };
+    let list = &view.list_state;
+    let area = browser.hits.preview;
+    if !area.contains((x, y).into())
+        || y - area.y >= list.viewport_height()
+        || browser.review.confirm.is_some()
+        || browser.review.decision_pending()
+        || browser.layout_picker.is_some()
+        || browser.dragging_horizontal()
+        || list.is_scrollbar_dragging()
+        || list.visual_mode
+        || list.input_mode().is_some()
+    {
+        return;
+    }
+    let offset = list.scroll_offset() + usize::from(y - area.y);
+    if offset >= list.total_height() {
+        return;
+    }
+    let Some(vi) = list.layout().item_at_y(offset) else {
+        return;
+    };
+    let Some(&Some(target)) = browser.row_hunks.get(list.to_physical(vi)) else {
+        return;
+    };
+    let right = list.scrollbar_area().map_or(area.right(), |bar| {
+        crate::render::scrollbar::scrollbar_grab_zone(bar).x
+    });
+    if x >= right {
+        return;
+    }
+    let (label, compact, color) = match target.action {
+        ReviewAction::Keep => ("[Keep]", "✓", theme.diff_insert_fg),
+        ReviewAction::Reject => ("[Reject]", "×", theme.diff_delete_fg),
+    };
+    let label = if label.width() <= usize::from(right - area.x) {
+        label
+    } else {
+        compact
+    };
+    let width = label.width() as u16;
+    let left = x.saturating_sub(width / 2).clamp(area.x, right - width);
+    buf.set_string(
+        left,
+        y,
+        label,
+        Style::default()
+            .fg(theme.bg_base)
+            .bg(color)
+            .add_modifier(Modifier::BOLD),
+    );
+    browser.hits.hover_action = Some((Rect::new(left, y, width, 1), target));
 }
 
 /*
@@ -504,13 +576,13 @@ fn render_review_bar(
     } else if browser.markdown {
         vec![("[‹]", '['), ("[›]", ']')]
     } else {
-        vec![
-            ("[‹]", '['),
-            ("[›]", ']'),
-            (scope.as_str(), 'S'),
-            ("[Keep]", 'K'),
-            ("[Reject]", 'X'),
-        ]
+        let mut buttons = vec![("[‹]", '['), ("[›]", ']'), (scope.as_str(), 'S')];
+        match browser.review.scope {
+            Scope::File => buttons.extend([("[Keep file]", 'K'), ("[Reject file]", 'X')]),
+            Scope::All => buttons.extend([("[Keep all]", 'K'), ("[Reject all]", 'X')]),
+            Scope::Hunk => buttons.extend([("[Keep hunk]", 'K'), ("[Reject hunk]", 'X')]),
+        }
+        buttons
     };
     for (label, key) in buttons {
         let width = label.width() as u16;
