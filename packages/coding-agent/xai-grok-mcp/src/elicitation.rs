@@ -13,6 +13,7 @@ use rmcp::model::{
 };
 use rmcp::service::InboundStreamOrigin;
 use tokio::sync::{Notify, oneshot};
+use tokio_util::sync::CancellationToken;
 
 /// Caps the notes on one tool result against a server that loops on elicitation.
 const MAX_REFUSAL_NOTES: usize = 3;
@@ -163,6 +164,8 @@ pub(crate) struct ServiceId(u64);
 struct CallAsks {
     state: parking_lot::Mutex<CallAskState>,
     ask_changed: Notify,
+    /// Ends owned input waits across every wire round of this logical request.
+    ended: CancellationToken,
 }
 
 /// Notes describe the latest `tools/call` send. That covers the answers it carried and the input requests raised during it.
@@ -260,7 +263,7 @@ impl RequestTracker {
     }
 }
 
-/// One running request and the input requests raised during it. Dropping it forgets them.
+/// One running request and its owned input requests. Drop withdraws any input still open.
 #[must_use]
 pub(crate) struct RunningRequest {
     tracker: Arc<RequestTracker>,
@@ -372,6 +375,7 @@ impl Drop for RunningRequest {
             .running
             .lock()
             .retain(|asks| !Arc::ptr_eq(asks, &self.asks));
+        self.asks.ended.cancel();
     }
 }
 
@@ -483,7 +487,12 @@ pub fn accept_result(content: Option<serde_json::Value>) -> ElicitResult {
     result
 }
 
-/// Show one server input request to the user and record how it ended on `ask`.
+/*
+Purpose: This function shows one server input request and records its outcome on the owner.
+Input: The UI bridge, server request, and optional request owner.
+Output: The user response, or cancellation when the owner ends or the response deadline expires.
+Note: An unowned request retains its full response window when other requests end.
+*/
 pub(crate) async fn bridge_elicit(
     bridge: &SharedElicitationTx,
     server_name: &str,
@@ -514,6 +523,14 @@ pub(crate) async fn bridge_elicit(
         return decline_result();
     };
 
+    let owner_ended = ask.owner.as_ref().map(|(owner, _)| owner.ended.clone());
+    if owner_ended
+        .as_ref()
+        .is_some_and(CancellationToken::is_cancelled)
+    {
+        return cancel_result();
+    }
+
     let (response_tx, response_rx) = oneshot::channel();
     let job = ElicitationJob {
         server_name: server_name.to_string(),
@@ -529,7 +546,17 @@ pub(crate) async fn bridge_elicit(
         return cancel_result();
     }
 
-    let result = match tokio::time::timeout(ELICITATION_RESPONSE_TIMEOUT, response_rx).await {
+    let response = tokio::select! {
+        biased;
+        _ = async {
+            match &owner_ended {
+                Some(ended) => ended.cancelled().await,
+                None => std::future::pending().await,
+            }
+        } => return cancel_result(),
+        result = tokio::time::timeout(ELICITATION_RESPONSE_TIMEOUT, response_rx) => result,
+    };
+    let result = match response {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => {
             tracing::warn!(
@@ -967,6 +994,87 @@ mod tests {
             .map(|refusal| ContentBlock::text(refusal_note("srv", *refusal)))
             .chain(std::iter::once(ContentBlock::text("tool output")))
             .collect()
+    }
+
+    /*
+    Purpose: This test restricts request-end cancellation to input owned by that request.
+    Input: Two concurrent tagged calls and one explicitly unowned server input request.
+    Output: Each call cancels only its own input. The unowned input still accepts an answer.
+    */
+    #[tokio::test(start_paused = true)]
+    async fn ending_call_withdraws_only_its_owned_elicitation() {
+        let tracker = Arc::new(RequestTracker::default());
+        let first = tracker.begin_request();
+        let second = tracker.begin_request();
+        send(&first, RequestId::Number(7));
+        send(&second, RequestId::Number(8));
+        let (inbox, bridge) = installed_bridge();
+        let start = |ask| {
+            let bridge = Arc::clone(&bridge);
+            tokio::spawn(
+                async move { bridge_elicit(&bridge, "srv", url_params("input"), ask).await },
+            )
+        };
+        let first_wait = start(tracker.begin_server_ask(
+            ServiceId(0),
+            Some(&InboundStreamOrigin::OutboundRequest(RequestId::Number(7))),
+        ));
+        let mut first_job = inbox.recv().await.unwrap();
+        let second_wait = start(tracker.begin_server_ask(
+            ServiceId(0),
+            Some(&InboundStreamOrigin::OutboundRequest(RequestId::Number(8))),
+        ));
+        let mut second_job = inbox.recv().await.unwrap();
+        let unowned_wait =
+            start(tracker.begin_server_ask(ServiceId(0), Some(&InboundStreamOrigin::Unassociated)));
+        let unowned_job = inbox.recv().await.unwrap();
+
+        drop(first);
+        tokio::time::timeout(Duration::from_secs(1), first_job.response_tx.closed())
+            .await
+            .expect("the ended call must promptly withdraw its input");
+        assert_eq!(first_wait.await.unwrap().action, ElicitationAction::Cancel);
+        assert!(!second_job.response_tx.is_closed());
+        assert!(!unowned_job.response_tx.is_closed());
+
+        drop(second);
+        tokio::time::timeout(Duration::from_secs(1), second_job.response_tx.closed())
+            .await
+            .expect("the second call must withdraw only its own input");
+        assert_eq!(second_wait.await.unwrap().action, ElicitationAction::Cancel);
+        assert!(!unowned_job.response_tx.is_closed());
+        unowned_job.response_tx.send(accept_result(None)).unwrap();
+        assert_eq!(
+            unowned_wait.await.unwrap().action,
+            ElicitationAction::Accept
+        );
+    }
+
+    /*
+    Purpose: This test withdraws input after a tool returns without its server cancellation.
+    Input: A completed call with a visible, unanswered server input request.
+    Output: The result records withdrawal and the input receiver closes after the bounded grace.
+    */
+    #[tokio::test(start_paused = true)]
+    async fn completed_call_withdraws_pending_elicitation_after_grace() {
+        let tracker = Arc::new(RequestTracker::default());
+        let call = tracker.begin_request();
+        send(&call, RequestId::Number(7));
+        let ask = tracker.begin_server_ask(ServiceId(0), None);
+        let (inbox, bridge) = installed_bridge();
+        let wait =
+            tokio::spawn(
+                async move { bridge_elicit(&bridge, "srv", url_params("input"), ask).await },
+            );
+        let mut job = inbox.recv().await.unwrap();
+        assert_eq!(
+            expected(&[ElicitationRefusal::Withdrawn]),
+            annotated(call).await
+        );
+        tokio::time::timeout(Duration::from_secs(1), job.response_tx.closed())
+            .await
+            .expect("completed calls must not retain input for the user-response window");
+        assert_eq!(wait.await.unwrap().action, ElicitationAction::Cancel);
     }
 
     #[tokio::test]
