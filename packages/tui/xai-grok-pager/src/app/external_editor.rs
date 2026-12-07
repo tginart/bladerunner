@@ -463,6 +463,21 @@ mod tests {
     }
 
     #[test]
+    fn editor_atomic_replace_preserves_the_returned_draft() {
+        let file = PromptEditorFile::create("original").unwrap();
+        let replacement = file.path().with_extension("replacement");
+        std::fs::write(&replacement, "atomic replacement\n").unwrap();
+        std::fs::rename(&replacement, file.path()).unwrap();
+        assert_eq!(file.read().unwrap(), "atomic replacement\n");
+        let (mut app, _) = app_with_prompt_request();
+        apply_prompt_outcome(&mut app, AgentId(0), "original".to_owned(), file.read());
+        assert_eq!(
+            app.agents[&AgentId(0)].prompt.text(),
+            "atomic replacement\n"
+        );
+    }
+
+    #[test]
     fn prepared_prompt_file_cleans_up_when_never_spawned() {
         let file = PromptEditorFile::create("cancelled draft").expect("prepare prompt file");
         let prepared = PreparedEditorRequest::PromptDraft {

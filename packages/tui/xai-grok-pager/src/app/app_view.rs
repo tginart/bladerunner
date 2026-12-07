@@ -3024,28 +3024,27 @@ impl AppView {
                 if !self.screen_mode.is_minimal()
                     && let Some(columns) = self.n_shot_columns.as_mut()
                     && matches!(self.active_view, ActiveView::Agent(id) if Some(id) == columns.parent)
+                    && let Event::Key(key) = ev
                 {
-                    if let Event::Key(key) = ev {
-                        if key.kind == KeyEventKind::Release {
-                            return InputOutcome::Unchanged;
-                        }
-                        return match key.code {
-                            KeyCode::Left | KeyCode::Char('h') => {
-                                columns.focus = columns.focus.saturating_sub(1);
-                                InputOutcome::Changed
-                            }
-                            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => {
-                                columns.focus += 1;
-                                InputOutcome::Changed
-                            }
-                            KeyCode::Enter => InputOutcome::Action(Action::NShotColumnsAttach),
-                            KeyCode::Esc | KeyCode::Char('q') => {
-                                self.n_shot_columns = None;
-                                InputOutcome::Changed
-                            }
-                            _ => InputOutcome::Unchanged,
-                        };
+                    if key.kind == KeyEventKind::Release {
+                        return InputOutcome::Unchanged;
                     }
+                    return match key.code {
+                        KeyCode::Left | KeyCode::Char('h') => {
+                            columns.focus = columns.focus.saturating_sub(1);
+                            InputOutcome::Changed
+                        }
+                        KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => {
+                            columns.focus += 1;
+                            InputOutcome::Changed
+                        }
+                        KeyCode::Enter => InputOutcome::Action(Action::NShotColumnsAttach),
+                        KeyCode::Esc | KeyCode::Char('q') => {
+                            self.n_shot_columns = None;
+                            InputOutcome::Changed
+                        }
+                        _ => InputOutcome::Unchanged,
+                    };
                 }
                 if let Some(modal) = self.import_claude_modal.as_mut() {
                     use crate::views::import_claude_modal::ImportClaudeModalOutcome;

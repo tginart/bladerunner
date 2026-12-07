@@ -15418,8 +15418,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/external_editor.rs",
-      "bytes": 26668,
-      "sha256": "4bc4ed6b07699a06d1e3e7dbd2f69e9b7ccb8c68cb4928af6441a8f8586e5829",
+      "bytes": 27341,
+      "sha256": "bae26f881ab18a9b57563f1d4405a96d31b272ba505e85285392ff80ade68ae2",
       "mode": "0644"
     },
     {
@@ -16642,8 +16642,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/scrollback/state/nav.rs",
-      "bytes": 108119,
-      "sha256": "044f3c233bc45e7cfbad12e816c1572d6a85f6cdb455a9b539cb110ab2b1e663",
+      "bytes": 108524,
+      "sha256": "3bb953fbd39ff7cd7679158c990422a8033d0e43d63bf5c0560910d94f5df631",
       "mode": "0644"
     },
     {
