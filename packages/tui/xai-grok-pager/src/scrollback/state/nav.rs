@@ -1622,12 +1622,23 @@ mod tests {
         let mut h = ScrollTestHarness::new(80, 20);
         h.push_prompt("old");
         h.send_prompt("new prompt");
+        let old_prompt_pose = h.scroll_offset();
+        h.push_agent("earlier output\nsecond output row\nthird output row");
         h.push_agent("slash result");
         let result = h.state.len() - 1;
+        let result_pose = h.state.entry_top_scroll_offset(result).unwrap();
+        assert_ne!(
+            result_pose, old_prompt_pose,
+            "the result must select a new pose"
+        );
         h.state.scroll_to_entry_top(result);
         h.state.enable_follow_with_preserve();
         h.frame();
-        h.assert_entry_at_top(result, "non-turn preserve must own its new pose");
+        assert_eq!(
+            h.scroll_offset(),
+            result_pose,
+            "the result keeps its content-area pose below the sticky header"
+        );
         assert!(h.state.pin_reserve_prompt_id.is_none());
     }
 
