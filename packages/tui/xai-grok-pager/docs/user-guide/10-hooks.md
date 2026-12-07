@@ -413,7 +413,7 @@ Press `r` in the Hooks tab to reload all hooks from disk. Bladerunner re-reads e
 
 ## Hook Annotations in Scrollback
 
-When hooks execute, their results appear as annotations in the TUI scrollback. You can see which hooks ran, whether they allowed or denied an action, and any output they produced. These annotations appear only when the plugins UI is enabled (the default).
+Hook results are muted by default. Run `/hooks unmute` to see which hooks ran, whether they allowed or denied an action, and any output they produced. Hook messages appear when the plugins UI is enabled (the default).
 
 ---
 

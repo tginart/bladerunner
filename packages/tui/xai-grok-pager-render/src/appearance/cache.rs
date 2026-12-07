@@ -33,8 +33,6 @@ const TIMELINE_DEFAULT: bool = UiConfig::SHOW_TIMELINE_DEFAULT;
 const PAGE_FLIP_ON_SEND_DEFAULT: bool = UiConfig::PAGE_FLIP_ON_SEND_DEFAULT;
 /// Combine-queued-prompts rollout flag defaults OFF (opt-in).
 const COMBINE_QUEUED_PROMPTS_DEFAULT: bool = false;
-/// `/hooks mute` defaults OFF: hook results show in the transcript.
-const HOOKS_MUTED_DEFAULT: bool = false;
 /// Inference-speed status chip defaults OFF (opt-in).
 const SHOW_INFERENCE_SPEED_DEFAULT: bool = false;
 const SIMPLE_MODE_DEFAULT: bool = true;
@@ -202,7 +200,7 @@ pub fn set_combine_queued_prompts(enabled: bool) {
 // -- Hooks muted --------------------------------------------------------------
 
 thread_local! {
-    static HOOKS_MUTED_CURRENT: Cell<bool> = const { Cell::new(HOOKS_MUTED_DEFAULT) };
+    static HOOKS_MUTED_CURRENT: Cell<bool> = const { Cell::new(UiConfig::HOOKS_MUTED_DEFAULT) };
     static HOOKS_MUTED_LOADED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -213,7 +211,7 @@ pub fn load_hooks_muted() -> bool {
             HOOKS_MUTED_CURRENT.with(|c| {
                 c.set(load_bool_from_effective_config(
                     "hooks_muted",
-                    HOOKS_MUTED_DEFAULT,
+                    UiConfig::HOOKS_MUTED_DEFAULT,
                 ))
             });
             loaded.set(true);
@@ -671,7 +669,7 @@ pub fn prime(ui: &UiConfig) {
         ui.combine_queued_prompts
             .unwrap_or(COMBINE_QUEUED_PROMPTS_DEFAULT),
     );
-    set_hooks_muted(ui.hooks_muted.unwrap_or(HOOKS_MUTED_DEFAULT));
+    set_hooks_muted(ui.hooks_muted());
     set_show_inference_speed(
         ui.show_inference_speed
             .unwrap_or(SHOW_INFERENCE_SPEED_DEFAULT),
@@ -793,10 +791,7 @@ mod tests {
             ui.combine_queued_prompts
                 .unwrap_or(COMBINE_QUEUED_PROMPTS_DEFAULT)
         );
-        assert_eq!(
-            HOOKS_MUTED_DEFAULT,
-            ui.hooks_muted.unwrap_or(HOOKS_MUTED_DEFAULT)
-        );
+        assert!(ui.hooks_muted());
         assert_eq!(
             SHOW_INFERENCE_SPEED_DEFAULT,
             ui.show_inference_speed
