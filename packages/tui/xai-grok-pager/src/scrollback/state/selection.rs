@@ -604,15 +604,46 @@ impl ScrollbackState {
         }
     }
 
-    /// Returns "expand thinking" or "collapse thinking" based on current state.
-    ///
-    /// Uses the same logic as `expand_all_thinking`: if ANY thinking block is
-    /// collapsed the next toggle will expand, so the label is "expand thinking".
-    /// Restore configured thinking folds without changing manual tool-group choices.
+    /// Purpose: Save manual thinking choices before minimal mode replaces the display modes.
+    /// Input: The current transcript with optional pinned thinking entries.
+    /// Output: One snapshot that repeated minimal reseeds cannot replace.
+    pub fn suspend_thinking_fold_policy(&mut self) {
+        if self.suspended_thinking_modes.is_some() {
+            return;
+        }
+        self.suspended_thinking_modes = Some(
+            self.entries
+                .iter()
+                .filter(|(_, entry)| {
+                    entry.display_mode_pinned && matches!(entry.block, RenderBlock::Thinking(_))
+                })
+                .map(|(id, entry)| (*id, entry.display_mode))
+                .collect(),
+        );
+    }
+
+    /// Purpose: Restore manual thinking choices and then apply the configured fold policy.
+    /// Input: The current transcript and the optional pre-minimal snapshot.
+    /// Output: Restored display modes with valid layout caches and tool-group choices.
     pub fn reapply_thinking_fold_policy(&mut self) {
         let target_mode = self.thinking_display_mode;
         let respect_manual_folds = self.appearance.scrollback.scroll.respect_manual_folds;
         let mut changed_ids = Vec::new();
+        if let Some(saved) = self.suspended_thinking_modes.take() {
+            for (id, mode) in saved {
+                let Some(entry) = self.entries.get_mut(&id) else {
+                    continue;
+                };
+                if respect_manual_folds
+                    && entry.display_mode_pinned
+                    && matches!(entry.block, RenderBlock::Thinking(_))
+                    && entry.display_mode != mode
+                {
+                    entry.set_display_mode(mode);
+                    changed_ids.push(id);
+                }
+            }
+        }
         for (id, entry) in &mut self.entries {
             if !matches!(entry.block, RenderBlock::Thinking(_))
                 || !entry.block.is_foldable()
@@ -643,6 +674,7 @@ impl ScrollbackState {
         self.bump_generation();
     }
 
+    /// Returns the action that the next thinking-fold toggle performs.
     pub fn thinking_fold_label(&self) -> &'static str {
         let any_collapsed = self.entries.values().any(|entry| {
             matches!(entry.block, RenderBlock::Thinking(_))

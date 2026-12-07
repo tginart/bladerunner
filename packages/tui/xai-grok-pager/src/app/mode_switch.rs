@@ -170,6 +170,7 @@ pub(crate) fn reseed_screen_mode(app: &mut AppView, mode: ScreenMode) {
 fn reseed_agent_screen_mode(agent: &mut AgentView, mode: ScreenMode) {
     if mode.is_minimal() {
         suspend_surfaces(agent);
+        agent.scrollback.suspend_thinking_fold_policy();
     }
     agent.prompt.set_screen_mode(mode);
     clear_mode_hover(agent);
@@ -518,6 +519,25 @@ mod tests {
             ScreenMode::Minimal,
         ] {
             reseed_screen_mode(&mut app, mode);
+            if mode.is_minimal() {
+                // The minimal commit pass stamps even pinned entries as collapsed.
+                app.agents
+                    .get_mut(&agent_id)
+                    .unwrap()
+                    .scrollback
+                    .get_by_id_mut(pinned)
+                    .unwrap()
+                    .set_display_mode(DisplayMode::Collapsed);
+            } else {
+                assert_eq!(
+                    app.agents[&agent_id]
+                        .scrollback
+                        .get_by_id(pinned)
+                        .unwrap()
+                        .display_mode(),
+                    DisplayMode::Expanded
+                );
+            }
             assert_eq!(app.screen_mode, mode);
             assert_eq!(crate::app::current_screen_mode(), mode);
             assert_eq!(crate::app::minimal_mode_active(), mode.is_minimal());
