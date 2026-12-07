@@ -486,6 +486,9 @@ mod tests {
         });
     }
 
+    /// Purpose: Keep theme selection independent of the current palette cap.
+    /// Input: Truecolor and indexed terminal capabilities with the terminal theme active.
+    /// Output: Truecolor themes remain selectable when the terminal supports them.
     #[test]
     fn terminal_theme_keeps_truecolor_themes_available_for_the_next_selection() {
         use crate::theme::color_support::{self, ColorLevel};
