@@ -46,12 +46,12 @@ async fn opt_in_sandbox_blocks_command_reads_and_keeps_host_inference() {
         let tool_turn = expect_tool_turn(
             &content,
             &format!("call_command_sandbox_read_{attempt}"),
-            "run_terminal_cmd",
+            "run_terminal_command",
             json!({
                 "command": command,
                 "description": "Check the isolated command sandbox read boundary",
                 "timeout": 10_000,
-                "is_background": false,
+                "background": false,
             })
             .to_string(),
         );
@@ -93,17 +93,29 @@ async fn opt_in_sandbox_blocks_command_reads_and_keeps_host_inference() {
             .expect("host inference response completes within the deadline");
         tool_turn.assert_satisfied();
         done_turn.assert_satisfied();
-        assert_eq!(
-            std::fs::read(&proof).expect("the actual command writes its project proof"),
-            b"blocked",
-            "the {attempt} command must retain the opt-in kernel read boundary",
-        );
-        let captured = std::fs::read_to_string(&capture)
-            .expect("the actual command creates its project capture through redirection");
-        assert!(
-            !captured.contains(SECRET_MARKER),
-            "the protected synthetic fixture must not reach the {attempt} project capture",
-        );
+        let fail = |message: String| -> ! {
+            command_proof_failure(&content, &harness, attempt, &proof, &capture, &message)
+        };
+        let proof_bytes = std::fs::read(&proof).unwrap_or_else(|error| {
+            fail(format!(
+                "the actual command did not write its project proof: {error}"
+            ))
+        });
+        if proof_bytes != b"blocked" {
+            fail(format!(
+                "the {attempt} command lost the opt-in kernel read boundary: {proof_bytes:?}"
+            ));
+        }
+        let captured = std::fs::read_to_string(&capture).unwrap_or_else(|error| {
+            fail(format!(
+                "the actual command did not create its project capture: {error}"
+            ))
+        });
+        if captured.contains(SECRET_MARKER) {
+            fail(format!(
+                "the protected synthetic fixture reached the {attempt} project capture"
+            ));
+        }
         harness
             .wait_for_turn_idle(Duration::from_secs(15))
             .expect("the completed tool turn becomes idle before quit");
@@ -117,6 +129,40 @@ async fn opt_in_sandbox_blocks_command_reads_and_keeps_host_inference() {
         content.request_count() >= 4,
         "all model turns reached the host"
     );
+}
+
+/*
+Purpose: Save the actual schema and tool result when the synthetic command proof fails.
+Input: The isolated test server, terminal, fixture paths, and failure reason.
+Output: The test fails after it saves synthetic request diagnostics outside the fixture HOME.
+Note: The test server and terminal contain only the isolated fixture state.
+*/
+fn command_proof_failure(
+    content: &ContentController,
+    harness: &PtyHarness,
+    attempt: &str,
+    proof: &Path,
+    capture: &Path,
+    message: &str,
+) -> ! {
+    let screen = harness.full_text();
+    let evidence = json!({
+        "attempt": attempt,
+        "proof": proof,
+        "capture": capture,
+        "screen": screen,
+        "requests": content.request_bodies(),
+    });
+    let path = std::env::temp_dir().join(format!(
+        "bladerunner-command-sandbox-{}-{attempt}.json",
+        std::process::id(),
+    ));
+    let bytes = serde_json::to_vec_pretty(&evidence).expect("serialize synthetic diagnostics");
+    let saved = match std::fs::write(&path, bytes) {
+        Ok(()) => format!("synthetic request/schema diagnostics: {}", path.display()),
+        Err(error) => format!("could not save synthetic diagnostics: {error}"),
+    };
+    panic!("{message}\n{saved}\nscreen:\n{screen}");
 }
 
 fn quote_path(path: &Path) -> String {
