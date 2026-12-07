@@ -4126,8 +4126,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/agent/subagent/tests/rest.rs",
-      "bytes": 146599,
-      "sha256": "50ff130ab86aaca279dbdb04619710f5d5f703d36c3757b0837efa5e78b8a0d3",
+      "bytes": 146671,
+      "sha256": "01852e3f35850691147a55663609c7ac03b8f0891efd568358c7f80f5f483d22",
       "mode": "0644"
     },
     {
@@ -10078,8 +10078,8 @@
     },
     {
       "path": "packages/tools/xai-grok-sandbox/tests/fixtures/sandbox_grants.toml",
-      "bytes": 1040,
-      "sha256": "83f9f3965bc74aba457187d1c57c02847874db6009fcd58ec56c611563b11d78",
+      "bytes": 1039,
+      "sha256": "d92519eb76da19caaad5ba0013cf814107631b080527219c9e58ab8af02c768a",
       "mode": "0644"
     },
     {
