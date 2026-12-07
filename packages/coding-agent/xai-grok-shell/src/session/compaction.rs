@@ -18,7 +18,7 @@ use crate::session::helpers::compaction_context::to_system_reminder;
 use crate::session::helpers::session_compact::{
     CompactOutput, CompactionOutcome, build_compaction_chat_history,
     build_two_pass_compaction_prompt, generate_session_compact, is_context_length_error,
-    verify_compaction_images,
+    prepare_remote_compaction_history, verify_compaction_images,
 };
 use crate::session::persistence::PersistenceMsg;
 use crate::session::two_pass::{
@@ -1207,8 +1207,23 @@ impl SessionActor {
         );
         if sampling_config.api_backend == ApiBackend::CodexResponses && user_context.is_none() {
             let prompt_index_at_compaction = self.chat_state_handle.get_prompt_index().await;
+            let remote_instructions = system_message.text_content();
+            let remote_history = prepare_remote_compaction_history(
+                remote_compact_conversation.clone(),
+                &compaction_tools,
+                &compaction_hosted_tools,
+                &remote_instructions,
+                sampling_config
+                    .max_request_bytes
+                    .unwrap_or_else(|| sampling_config.api_backend.default_max_request_bytes()),
+            );
+            tracing::debug!(
+                evicted_images = remote_history.image_budget.evicted,
+                request_history_bytes = remote_history.image_budget.body_bytes_after,
+                "remote compaction image budget"
+            );
             let remote_request = ConversationRequest {
-                items: remote_compact_conversation.clone(),
+                items: remote_history.items,
                 tools: compaction_tools.clone(),
                 hosted_tools: compaction_hosted_tools.clone(),
                 model: Some(sampling_config.model.clone()),
@@ -1222,7 +1237,7 @@ impl SessionActor {
                 ..Default::default()
             };
             match sampling_client
-                .compact_conversation(remote_request, system_message.text_content())
+                .compact_conversation(remote_request, remote_instructions)
                 .await
             {
                 Ok(Some(remote_items)) => {
