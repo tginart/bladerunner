@@ -157,6 +157,14 @@ fn drain_pending_events_with(
 /// If a login/trust/paywall screen is still up, [`run`] drops the events rather than let that screen swallow (or be answered by) the keys.
 fn normalize_startup_event(event: Event) -> Event {
     match event {
+        Event::Key(mut key)
+            if key.code == KeyCode::Char('j') && key.modifiers == KeyModifiers::CONTROL =>
+        {
+            // Cooked-mode ICRNL translates an early carriage return to LF.
+            key.code = KeyCode::Enter;
+            key.modifiers = KeyModifiers::NONE;
+            Event::Key(key)
+        }
         Event::Key(mut key) if matches!(key.code, KeyCode::Char('\u{0008}' | '\u{007f}')) => {
             key.code = KeyCode::Backspace;
             key.modifiers = KeyModifiers::NONE;
@@ -4585,6 +4593,22 @@ mod tests {
         assert!(
             filter_startup_typeahead(vec![TimedInputEvent::now(Event::FocusGained)]).is_empty()
         );
+    }
+    #[test]
+    fn startup_typeahead_normalizes_cooked_mode_line_feed() {
+        use super::*;
+        let enter = normalize_startup_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('j'),
+            KeyModifiers::CONTROL,
+        )));
+        assert!(matches!(
+            enter,
+            Event::Key(KeyEvent {
+                code: KeyCode::Enter,
+                modifiers: KeyModifiers::NONE,
+                ..
+            })
+        ));
     }
     #[test]
     fn startup_typeahead_backspace_cannot_submit_an_empty_prompt() {

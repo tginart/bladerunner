@@ -297,7 +297,7 @@ mod bounded_write_tests {
     use super::*;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     #[test]
-    fn full_pipe_write_times_out_and_restores_status_flags() {
+    fn full_pipe_write_times_out_and_restores_blocking_mode() {
         let mut descriptors = [-1; 2];
         assert_eq!(unsafe { libc::pipe(descriptors.as_mut_ptr()) }, 0);
         let _read = unsafe { OwnedFd::from_raw_fd(descriptors[0]) };
@@ -311,6 +311,10 @@ mod bounded_write_tests {
             started + Duration::from_millis(20)
         ));
         assert!(started.elapsed() < Duration::from_secs(1));
-        assert_eq!(file_status_flags(fd), Some(before));
+        // Darwin also adds an internal pipe-written bit after the write.
+        // F_SETFL cannot clear that bit; only the blocking flag is ours.
+        let after = file_status_flags(fd).unwrap();
+        assert_eq!(after & libc::O_NONBLOCK, before & libc::O_NONBLOCK);
+        assert_eq!(after & libc::O_ACCMODE, before & libc::O_ACCMODE);
     }
 }

@@ -10,6 +10,12 @@ use std::time::{Duration, Instant};
 
 static READER_STOPPED: AtomicBool = AtomicBool::new(true);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReaderStatus {
+    Stopped,
+    TimedOut,
+}
+
 pub(super) struct ReaderThread {
     handle: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
@@ -44,15 +50,39 @@ impl Drop for ReaderThread {
     }
 }
 pub(super) fn is_stopped() -> bool {
-    READER_STOPPED.load(Ordering::Acquire)
+    status() == ReaderStatus::Stopped
+}
+pub(super) fn status() -> ReaderStatus {
+    if READER_STOPPED.load(Ordering::Acquire) {
+        ReaderStatus::Stopped
+    } else {
+        ReaderStatus::TimedOut
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    static READER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
+    fn stuck_reader_refuses_relaunch_even_after_the_writer_drained() {
+        let _test = READER_TEST_LOCK.lock().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _ = release_rx.recv();
+        });
+        drop(ReaderThread::new(handle, stop));
+        let outcome = super::super::finish_terminal_restore(Ok(()), status());
+        assert_eq!(outcome.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        release_tx.send(()).unwrap();
+        // Restore the test fixture's process-wide state after the assertion.
+        READER_STOPPED.store(true, Ordering::Release);
+    }
+    #[test]
     fn reader_owner_requests_stop_and_joins_without_receiver_drop() {
+        let _test = READER_TEST_LOCK.lock().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let handle = std::thread::spawn(move || {

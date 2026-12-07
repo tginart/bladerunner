@@ -1071,7 +1071,7 @@ pub async fn run(
     }
     crate::unified_log::flush_blocking().await;
     let restore_result = restore_terminal(terminal, writer_thread, screen_mode);
-    let output_drained = restore_result.is_ok();
+    let terminal_restored = restore_result.is_ok();
     drop(agent_guard);
     xai_tty_utils::global_process_scope().kill_all();
     if let Err(cleanup_error) = restore_result {
@@ -1091,10 +1091,10 @@ pub async fn run(
             }
         }
     }
-    if !output_drained && forced_exit_code.is_none() {
+    if !terminal_restored && forced_exit_code.is_none() {
         exit_timeout::arm(1);
         return Err(anyhow::anyhow!(
-            "terminal output did not drain before relaunch"
+            "terminal input or output did not stop before relaunch"
         ));
     }
     match result {
@@ -1117,7 +1117,7 @@ pub async fn run(
                 }
                 return Ok(false);
             }
-            if let Some(info) = run_result.exit_info.filter(|_| output_drained) {
+            if let Some(info) = run_result.exit_info.filter(|_| terminal_restored) {
                 let width = crossterm::terminal::size().map_or(80, |(cols, _)| cols as usize);
                 print_exit_resume_hint(&info, width, &mut io::stderr());
             }
@@ -1733,8 +1733,25 @@ fn restore_terminal_with(
     signal_handler::mark_restored();
     xai_crash_handler::disable_terminal_escape_restore();
     xai_tty_utils::restore_native_stderr();
-    drain_result
+    finish_terminal_restore(drain_result, reader_thread::status())
 }
+/// Purpose: This function checks both terminal thread shutdown results.
+/// Input: The writer result and reader status. Output: A safe restore result.
+/// Note: A live reader must not survive an update or screen-mode relaunch.
+fn finish_terminal_restore(
+    writer_result: io::Result<()>,
+    reader: reader_thread::ReaderStatus,
+) -> io::Result<()> {
+    writer_result?;
+    match reader {
+        reader_thread::ReaderStatus::Stopped => Ok(()),
+        reader_thread::ReaderStatus::TimedOut => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "terminal input reader did not stop",
+        )),
+    }
+}
+
 fn restore_terminal(
     terminal: PagerTerminal,
     writer_thread: crate::render::draw::WriterThread,
