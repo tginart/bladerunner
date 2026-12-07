@@ -193,6 +193,29 @@ async fn saved_child_pin_opens_an_independent_boundary_and_startup_rollback_is_e
         .register_owner("cancelled".into(), runtime.clone())
         .unwrap();
     router.rollback_owner("cancelled", &replacement);
+    for owner in ["before-first-poll", "actor-panic"] {
+        let registration = router
+            .register_owner(owner.into(), runtime.clone())
+            .unwrap();
+        let guard = StartupRegistration::new(router.clone(), owner.into(), registration);
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            if owner == "actor-panic" {
+                panic!("isolated actor task panic");
+            }
+            std::future::pending::<()>().await;
+        });
+        if owner == "before-first-poll" {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+        } else {
+            assert!(task.await.unwrap_err().is_panic());
+        }
+        let replacement = router
+            .register_owner(owner.into(), runtime.clone())
+            .unwrap();
+        router.rollback_owner(owner, &replacement);
+    }
     let registration = router
         .register_owner("failed".into(), runtime.clone())
         .unwrap();
