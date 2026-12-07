@@ -2514,6 +2514,7 @@ pub(crate) mod test_fixtures {
         crate::app::subagent::SubagentInfo {
             subagent_id: Arc::from(format!("sa-{child_sid}")),
             child_session_id: Arc::from(child_sid),
+            spawner_session_id: None,
             description: Arc::from("test"),
             subagent_type: Arc::from("general-purpose"),
             persona: None,

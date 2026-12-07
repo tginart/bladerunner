@@ -1149,6 +1149,7 @@ mod tests {
         SubagentInfo {
             subagent_id: Arc::from(format!("sa-{child_id}")),
             child_session_id: Arc::from(child_id),
+            spawner_session_id: None,
             description: Arc::from("test task"),
             subagent_type: Arc::from("explore"),
             persona: None,

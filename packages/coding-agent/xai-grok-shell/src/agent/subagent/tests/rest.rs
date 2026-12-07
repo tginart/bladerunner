@@ -1866,6 +1866,7 @@ fn notification_subagent_spawned_includes_resumed_from() {
     let notification = SessionUpdate::SubagentSpawned {
         subagent_id: "sa-resumed".into(),
         parent_session_id: "parent".into(),
+        spawner_session_id: None,
         parent_prompt_id: Some("prompt-1".into()),
         child_session_id: "child-resumed".into(),
         subagent_type: "general-purpose".into(),
@@ -1888,6 +1889,7 @@ fn notification_subagent_spawned_includes_resumed_from() {
     let fresh = SessionUpdate::SubagentSpawned {
         subagent_id: "sa-fresh".into(),
         parent_session_id: "p".into(),
+        spawner_session_id: None,
         parent_prompt_id: None,
         child_session_id: "c".into(),
         subagent_type: "explore".into(),
