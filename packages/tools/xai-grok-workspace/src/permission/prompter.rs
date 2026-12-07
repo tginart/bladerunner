@@ -910,19 +910,30 @@ impl AcpPrompter {
                 acp::PermissionOption::new(*id, *name, kind)
             })
             .collect();
+        let Some(display) = sandbox_permission_display(request, cwd) else {
+            return Answer::Reject;
+        };
         let mut fields = acp::ToolCallUpdateFields::default();
-        fields.title = Some(format!(
-            "Sandbox permission: {}\nProposed access: {}",
-            request.command,
-            serde_json::to_string(&request.violation.proposed).unwrap_or_default()
-        ));
+        fields.title = Some("Sandbox permission".into());
         fields.kind = Some(acp::ToolKind::Execute);
-        fields.raw_input =
-            Some(serde_json::json!({"command": request.command, "sandbox": request.violation}));
-        let mut tool_call =
-            acp::ToolCallUpdate::new(format!("sandbox:{}", request.call_id), fields);
+        fields.raw_input = Some(serde_json::json!({"command": request.command}));
+        let tool_call_id = format!("sandbox:{}:{}", request.call_id, display.request_id);
+        let mut tool_call = acp::ToolCallUpdate::new(tool_call_id.clone(), fields);
+        tool_call.meta.get_or_insert_with(Default::default).insert(
+            xai_grok_workspace_types::sandbox_permission::SANDBOX_PERMISSION_META_KEY.into(),
+            serde_json::json!(&display),
+        );
         let confirmation = crate::permission::ForcedConfirmation::new();
         confirmation.attach(&mut tool_call);
+        let _withdrawal = SandboxPromptWithdrawal {
+            gateway: &self.gateway,
+            request: xai_grok_workspace_types::sandbox_permission::SandboxPermissionWithdrawn {
+                session_id: self.session_id.0.to_string(),
+                owner_session_id: request.owner_session_id.clone(),
+                tool_call_id,
+                request_id: display.request_id,
+            },
+        };
         self.event_writer.emit(Event::PermissionRequested {
             tool_name: "sandbox".into(),
         });
@@ -1077,6 +1088,80 @@ impl AcpPrompter {
 
         outcome
     }
+}
+
+/*
+Purpose: This guard retracts a sandbox card when its request future completes or stops.
+Input: The client gateway and one unique sandbox request identity.
+Output: An ordered, exact withdrawal on drop, including timeout and cancellation paths.
+*/
+struct SandboxPromptWithdrawal<'a> {
+    gateway: &'a GatewaySender,
+    request: xai_grok_workspace_types::sandbox_permission::SandboxPermissionWithdrawn,
+}
+
+impl Drop for SandboxPromptWithdrawal<'_> {
+    fn drop(&mut self) {
+        let params = serde_json::value::to_raw_value(&self.request)
+            .expect("sandbox permission withdrawal contains only serializable wire data");
+        self.gateway
+            .forward_fire_and_forget(acp::ExtNotification::new(
+                xai_grok_workspace_types::sandbox_permission::SANDBOX_PERMISSION_WITHDRAW_METHOD,
+                params.into(),
+            ));
+    }
+}
+
+/*
+Purpose: This function projects an authenticated sandbox proposal into client display data.
+Input: The runtime request and actual owner workspace.
+Output: Exact typed resources, replay behavior, and a fresh card identity, or no grant proposal.
+*/
+fn sandbox_permission_display(
+    request: &crate::command_sandbox::permission::SandboxPermissionRequest,
+    cwd: &xai_grok_paths::AbsPathBuf,
+) -> Option<xai_grok_workspace_types::sandbox_permission::SandboxPermissionPrompt> {
+    use xai_grok_sandbox::command::grants::GrantSubject;
+    use xai_grok_sandbox::command::{Blocked, Replay};
+    use xai_grok_workspace_types::sandbox_permission::{
+        SandboxPermissionBlocked as Block, SandboxPermissionPrompt,
+        SandboxPermissionReplay as ReplayKind, SandboxPermissionResource as Resource,
+    };
+    let path = |path: &std::path::Path| path.to_str().map(str::to_owned);
+    let proposed = match request.violation.proposed.as_ref()? {
+        GrantSubject::FsRead { root } => Resource::Read { root: path(root)? },
+        GrantSubject::FsWriteRoot { root } => Resource::Write { root: path(root)? },
+        GrantSubject::NetHost { host, port } => Resource::Network {
+            host: host.to_string(),
+            port: *port,
+        },
+        GrantSubject::BuildCaches => Resource::BuildCaches,
+    };
+    let blocked = match &request.violation.blocked {
+        Blocked::FsRead { path: value } => Block::Read { path: path(value)? },
+        Blocked::FsWrite { path: value } => Block::Write { path: path(value)? },
+        Blocked::Net { host, port } => Block::Network {
+            host: host.clone(),
+            port: *port,
+        },
+        other => Block::Other {
+            description: format!("{other:?}"),
+        },
+    };
+    Some(SandboxPermissionPrompt {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        call_id: request.call_id.to_string(),
+        owner_session_id: request.owner_session_id.clone(),
+        workspace: cwd.as_str().to_owned(),
+        command: request.command.clone(),
+        proposed,
+        blocked,
+        replay: match request.violation.replay {
+            Replay::Rerun => ReplayKind::Rerun,
+            Replay::Resume { .. } => ReplayKind::ResumeConnection,
+        },
+        partial_output: request.violation.partial_output,
+    })
 }
 
 struct ResolvedOnDrop<'a> {
@@ -2154,5 +2239,168 @@ mod tests {
         );
         let outcome = prompter.request(&access, &tool_call_update, None).await;
         assert!(matches!(outcome, PromptOutcome::Error(_)));
+    }
+    /*
+    Purpose: This test exercises the real reverse request through answer, timeout, and cancellation.
+    Input: One owner-bound sandbox proposal and the actual gateway request queue.
+    Output: Typed resource metadata, exact scope choices, and one matching withdrawal for each request.
+    */
+    #[tokio::test]
+    async fn sandbox_prompt_withdrawal_matches_only_the_completed_cancelled_or_timed_out_card() {
+        use crate::command_sandbox::permission::{
+            SandboxPermissionDecision as Answer, SandboxPermissionRequest,
+        };
+        use xai_grok_sandbox::command::grants::{Expiry, GrantScope, GrantSubject};
+        use xai_grok_sandbox::command::{Blocked, CallId, Disposition, Replay, Violation};
+        use xai_grok_workspace_types::sandbox_permission::{
+            SANDBOX_PERMISSION_META_KEY, SANDBOX_PERMISSION_WITHDRAW_METHOD,
+            SandboxPermissionPrompt, SandboxPermissionWithdrawn,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = xai_grok_paths::AbsPathBuf::new(dir.path().to_path_buf()).unwrap();
+        let request = SandboxPermissionRequest {
+            call_id: CallId::tool("same-runtime-call"),
+            owner_session_id: "actual-child".into(),
+            command: "python hidden_operation.py".into(),
+            violation: Violation {
+                blocked: Blocked::FsWrite {
+                    path: "/outside/parent/blocked.txt".into(),
+                },
+                proposed: Some(GrantSubject::FsWriteRoot {
+                    root: "/outside/parent".into(),
+                }),
+                disposition: Disposition::Grantable,
+                partial_output: Some(true),
+                replay: Replay::Rerun,
+                exit_code: Some(1),
+                stderr_snippet: String::new(),
+            },
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let prompter = AcpPrompter::new(
+            acp::SessionId::new("routing-parent"),
+            GatewaySender::new(tx),
+            ClientType::GrokPager,
+        );
+        let mut request_ids = std::collections::HashSet::new();
+        for end in ["cancel", "timeout", "answer"] {
+            let mut future = Box::pin(prompter.request_sandbox(&request, &cwd));
+            let args = tokio::select! {
+                message = rx.recv() => match message.unwrap() { xai_acp_lib::AcpClientMessage::RequestPermission(args) => args, _ => panic!("expected the permission card") },
+                _ = &mut future => panic!("a sandbox card must wait for its client"),
+            };
+            let display: SandboxPermissionPrompt = serde_json::from_value(
+                args.request.tool_call.meta.as_ref().unwrap()[SANDBOX_PERMISSION_META_KEY].clone(),
+            )
+            .unwrap();
+            assert_eq!(display.owner_session_id, "actual-child");
+            assert_eq!(display.workspace, cwd.as_str());
+            assert_eq!(display.command, request.command);
+            assert!(
+                request_ids.insert(display.request_id.clone()),
+                "each retry needs a unique card identity"
+            );
+            assert_eq!(
+                args.request
+                    .options
+                    .iter()
+                    .map(|option| option.option_id.0.as_ref())
+                    .collect::<Vec<_>>(),
+                [
+                    "sandbox-call",
+                    "sandbox-session",
+                    "sandbox-workspace-hour",
+                    "sandbox-workspace",
+                    "sandbox-global-hour",
+                    "sandbox-global",
+                    "sandbox-reject",
+                    "sandbox-never-workspace",
+                    "sandbox-never-global"
+                ]
+            );
+            let call_id = args.request.tool_call.tool_call_id.0.to_string();
+            match end {
+                "cancel" => {
+                    drop(future);
+                    assert!(args.response_tx.is_closed());
+                }
+                "timeout" => {
+                    assert!(
+                        tokio::time::timeout(std::time::Duration::from_millis(1), future)
+                            .await
+                            .is_err()
+                    );
+                    assert!(args.response_tx.is_closed());
+                }
+                "answer" => {
+                    let mut response = acp::RequestPermissionResponse::new(
+                        acp::RequestPermissionOutcome::Selected(
+                            acp::SelectedPermissionOutcome::new("sandbox-workspace-hour"),
+                        ),
+                    );
+                    crate::permission::ForcedConfirmation::from_tool_call(&args.request.tool_call)
+                        .unwrap()
+                        .acknowledge(response.meta.get_or_insert_with(Default::default));
+                    args.response_tx.send(Ok(response)).unwrap();
+                    assert!(matches!(
+                        future.await,
+                        Answer::Allow {
+                            scope: GrantScope::Workspace { .. },
+                            expires: Expiry::Ttl { seconds: 3600 }
+                        }
+                    ));
+                }
+                _ => unreachable!(),
+            }
+            let message = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let xai_acp_lib::AcpClientMessage::ExtNotification(args) = message else {
+                panic!("expected exact card withdrawal")
+            };
+            assert_eq!(
+                args.request.method.as_ref(),
+                SANDBOX_PERMISSION_WITHDRAW_METHOD
+            );
+            let withdrawal: SandboxPermissionWithdrawn =
+                serde_json::from_str(args.request.params.get()).unwrap();
+            assert_eq!(withdrawal.session_id, "routing-parent");
+            assert_eq!(withdrawal.owner_session_id, "actual-child");
+            assert_eq!(withdrawal.tool_call_id, call_id);
+            assert_eq!(withdrawal.request_id, display.request_id);
+            assert!(
+                rx.try_recv().is_err(),
+                "one request must emit one withdrawal"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sandbox_prompt_refuses_a_resource_that_cannot_be_displayed_exactly() {
+        use crate::command_sandbox::permission::SandboxPermissionRequest;
+        use std::os::unix::ffi::OsStringExt;
+        use xai_grok_sandbox::command::grants::GrantSubject;
+        use xai_grok_sandbox::command::{Blocked, CallId, Disposition, Replay, Violation};
+        let invalid = std::path::PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', b'x', 255]));
+        let request = SandboxPermissionRequest {
+            call_id: CallId::tool("invalid"),
+            owner_session_id: "owner".into(),
+            command: "python script.py".into(),
+            violation: Violation {
+                blocked: Blocked::FsWrite {
+                    path: invalid.clone(),
+                },
+                proposed: Some(GrantSubject::FsWriteRoot { root: invalid }),
+                disposition: Disposition::Grantable,
+                partial_output: None,
+                replay: Replay::Rerun,
+                exit_code: Some(1),
+                stderr_snippet: String::new(),
+            },
+        };
+        let cwd = xai_grok_paths::AbsPathBuf::new(std::env::temp_dir()).unwrap();
+        assert!(sandbox_permission_display(&request, &cwd).is_none());
     }
 }

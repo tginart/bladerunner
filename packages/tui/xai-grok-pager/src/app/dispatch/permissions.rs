@@ -173,7 +173,17 @@ pub(super) fn dispatch_permission_select(
     //  - "allow all edits during this session" is edit-scoped (kind
     //    `AllowAlways`) — letting it stick would steer an unrelated later
     //    prompt onto its "always allow this command" row, escalating scope.
+    let sandbox_choice = perm
+        .request
+        .request
+        .tool_call
+        .meta
+        .as_ref()
+        .is_some_and(|meta| {
+            meta.contains_key(xai_grok_workspace::sandbox_permission::SANDBOX_PERMISSION_META_KEY)
+        });
     let steers_next_cursor = !enable_always_approve
+        && !sandbox_choice
         && option_id.0.as_ref() != xai_grok_workspace::permission::ALLOW_EDITS_SESSION_OPTION_ID;
     if steers_next_cursor
         && let Some(kind) = perm

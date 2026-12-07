@@ -83,6 +83,7 @@ pub mod metadata;
 pub mod request;
 pub mod requests;
 pub mod rpc;
+pub mod sandbox_permission;
 pub mod types;
 
 /// MCP tool name delimiter: server names are qualified as `"server__tool"`.
