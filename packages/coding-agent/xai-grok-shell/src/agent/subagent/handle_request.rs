@@ -845,9 +845,23 @@ pub(crate) async fn run_shell_child(
     let subagent_id = request.id.clone();
     let child_session_id = acp::SessionId::new(subagent_id.clone());
     let override_cwd = select_override_cwd(resume_source.as_ref(), request.cwd.as_deref());
-    let effective_cwd = resolve_child_cwd(worktree_path.as_deref(), override_cwd, &ctx.parent_cwd)
-        .to_string_lossy()
-        .into_owned();
+    let resolved_cwd = resolve_child_cwd(worktree_path.as_deref(), override_cwd, &ctx.parent_cwd);
+    // Persist the exact served root so a later pinned resume cannot inherit a wider model cwd.
+    let authorized_cwd = if let Some((runtime, _)) = &ctx.command_sandbox {
+        match runtime.authorize_child_workspace(&resolved_cwd, worktree_path.as_deref()) {
+            Ok(root) => root,
+            Err(error) => {
+                return child_run_output(
+                    failure_result(&request, &format!("Command sandbox refused: {error}")),
+                    completion_data,
+                    None,
+                );
+            }
+        }
+    } else {
+        resolved_cwd
+    };
+    let effective_cwd = authorized_cwd.to_string_lossy().into_owned();
     let child_session_info = SessionInfo {
         id: child_session_id.clone(),
         cwd: effective_cwd,
@@ -1055,7 +1069,7 @@ pub(crate) async fn run_shell_child(
             return child_run_output(result, completion_data, None);
         }
     };
-    let child_cwd = resolve_child_cwd(worktree_path.as_deref(), override_cwd, &ctx.parent_cwd);
+    let child_cwd = authorized_cwd;
     let covered_by_parent = xai_fsnotify::watch_root_covers(&ctx.parent_cwd, &child_cwd);
     let subagent_fs_watch = FsWatchCapabilities {
         hunk_tracking: ctx.hunk_tracking_enabled && !covered_by_parent,

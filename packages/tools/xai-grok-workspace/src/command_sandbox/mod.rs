@@ -249,14 +249,54 @@ impl CommandSandbox {
         .await
     }
 
-    /// Purpose: Give a task the parent's boundary unless the host allocated a validated worktree.
-    /// Input: An optional host worktree. The task's requested execution cwd is not an input.
-    /// Output: A child runtime with the inherited root or the validated host worktree root.
+    /// Purpose: Refuse a model cwd that expands its confined parent's workspace authority.
+    /// Input: The execution cwd and an optional host-validated worktree path.
+    /// Output: One canonical served root. The saved child cwd must use this same root.
+    pub fn authorize_child_workspace(
+        &self,
+        cwd: &Path,
+        registered_worktree: Option<&Path>,
+    ) -> Result<PathBuf, CommandSandboxError> {
+        let refused = |error: std::io::Error| CommandSandboxError::Refused(error.to_string());
+        let root = std::fs::canonicalize(cwd).map_err(refused)?;
+        if !root.is_dir() {
+            return Err(CommandSandboxError::Refused(
+                "child workspace is not a directory".into(),
+            ));
+        }
+        if let Some(worktree) = registered_worktree {
+            if std::fs::symlink_metadata(worktree)
+                .map_err(refused)?
+                .file_type()
+                .is_symlink()
+                || root != std::fs::canonicalize(worktree).map_err(refused)?
+            {
+                return Err(CommandSandboxError::Refused(
+                    "child cwd does not match its registered worktree".into(),
+                ));
+            }
+        } else if !root.starts_with(self.workspace_root()) {
+            return Err(CommandSandboxError::Refused("child cwd is outside its parent's command sandbox workspace; use an authorized worktree or a cwd within that workspace".into()));
+        }
+        Ok(root)
+    }
+
+    /// Purpose: Keep the saved cwd and the actual child boundary at the same authorized root.
+    /// Input: The execution cwd and an optional host-validated worktree path.
+    /// Output: A narrower child boundary, or a refusal before the child accepts commands.
     pub async fn open_child_for_registered_worktree(
         &self,
-        worktree: Option<&Path>,
+        cwd: &Path,
+        registered_worktree: Option<&Path>,
     ) -> Result<Arc<Self>, CommandSandboxError> {
-        self.open_child(worktree.unwrap_or_else(|| self.workspace_root()).to_owned()).await
+        let root = self.authorize_child_workspace(cwd, registered_worktree)?;
+        let child = self.open_child(root.clone()).await?;
+        if child.workspace_root() != root.as_path() {
+            return Err(CommandSandboxError::Refused(
+                "child workspace changed while its boundary opened".into(),
+            ));
+        }
+        Ok(child)
     }
 
     /// Purpose: Construct the same runtime with injected host facts for integration tests.

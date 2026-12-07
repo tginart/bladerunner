@@ -1303,28 +1303,59 @@ async fn read_denied_secret_cannot_escape_through_an_existing_read_only_hard_lin
 }
 
 /*
-Purpose: Verify that a task cwd cannot become a new default writable root.
-Input: A parent boundary without temporary-directory grants and a host-allocated worktree.
-Output: The model cwd stays outside the boundary. The registered worktree permits ordinary local writes.
+Purpose: Verify that a task cwd cannot expand its confined parent's authority.
+Input: A parent boundary, a model path outside it, and a host-allocated worktree.
+Output: Outside paths refuse startup. Allowed subdirectories and registered worktrees execute inside their own boundaries.
 */
 #[tokio::test]
-async fn task_execution_cwd_cannot_widen_the_parent_boundary_but_a_registered_worktree_can() {
+async fn task_cwd_stays_inside_parent_unless_the_host_registered_a_worktree() {
     let fixture = Fixture::new().await;
     let model_cwd = fixture.temp.path().join("model-selected-cwd");
+    let allowed_subdir = fixture.runtime.workspace_root().join("allowed-subdir");
     let host_worktree = fixture.temp.path().join("host-allocated-worktree");
-    std::fs::create_dir(&model_cwd).unwrap();
-    std::fs::create_dir(&host_worktree).unwrap();
+    for path in [&model_cwd, &allowed_subdir, &host_worktree] {
+        std::fs::create_dir(path).unwrap();
+    }
     assert!(fixture.runtime.tmp_dirs.is_empty());
-    for registered in [None, Some(host_worktree.as_path())] {
+    assert!(
+        fixture
+            .runtime
+            .authorize_child_workspace(&model_cwd, None)
+            .is_err()
+    );
+    assert!(
+        fixture
+            .runtime
+            .open_child_for_registered_worktree(&model_cwd, None)
+            .await
+            .is_err()
+    );
+    let alias = fixture.runtime.workspace_root().join("outside-alias");
+    std::os::unix::fs::symlink(&model_cwd, &alias).unwrap();
+    assert!(
+        fixture
+            .runtime
+            .authorize_child_workspace(&alias, None)
+            .is_err()
+    );
+    assert!(
+        fixture
+            .runtime
+            .authorize_child_workspace(&allowed_subdir, Some(&host_worktree))
+            .is_err()
+    );
+    for (cwd, registered) in [
+        (&allowed_subdir, None),
+        (&host_worktree, Some(host_worktree.as_path())),
+    ] {
         let runtime = fixture
             .runtime
-            .open_child_for_registered_worktree(registered)
+            .open_child_for_registered_worktree(cwd, registered)
             .await
             .unwrap();
-        let expected_root = registered.unwrap_or_else(|| fixture.runtime.workspace_root());
         assert_eq!(
             runtime.workspace_root(),
-            xai_grok_sandbox::command::canonical_path(expected_root)
+            xai_grok_sandbox::command::canonical_path(cwd)
         );
         let answers = Arc::new(Answers {
             calls: AtomicUsize::new(0),
@@ -1333,22 +1364,16 @@ async fn task_execution_cwd_cannot_widen_the_parent_boundary_but_a_registered_wo
         runtime.bind_owner("owner".into(), answers.clone());
         runtime.refresh().await;
         let backend = LocalTerminalBackend::new_with_sandbox_launch(runtime);
-        let execution_cwd = registered.unwrap_or(&model_cwd);
-        let target = execution_cwd.join("created-by-task");
+        let target = cwd.join("created-by-task");
         let mut request = fixture.request(
             "task-cwd-scope",
             format!("/usr/bin/touch {}", quote(&target)),
         );
-        request.working_directory = execution_cwd.to_owned();
+        request.working_directory = cwd.to_owned();
         let result = backend.run(request).await.unwrap();
-        if registered.is_some() {
-            assert_eq!(result.exit_code, Some(0), "{}", result.combined_output);
-            assert!(target.exists());
-            assert_eq!(answers.calls.load(Ordering::SeqCst), 0);
-        } else {
-            assert_ne!(result.exit_code, Some(0), "{}", result.combined_output);
-            assert!(!target.exists());
-        }
+        assert_eq!(result.exit_code, Some(0), "{}", result.combined_output);
+        assert!(target.exists());
+        assert_eq!(answers.calls.load(Ordering::SeqCst), 0);
         backend.cancel();
     }
 }
