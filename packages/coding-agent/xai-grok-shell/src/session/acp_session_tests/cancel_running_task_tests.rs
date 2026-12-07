@@ -127,7 +127,7 @@ async fn persist_ack_waits_for_disk_flush_before_success_inner() {
                 mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
                 mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
                 delivery_tools: std::cell::RefCell::new(Vec::new()),
-                attach_non_interactive: std::cell::Cell::new(false),
+                attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
                 chat_state_handle,
                 unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
                 current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -252,7 +252,7 @@ async fn persist_ack_waits_for_disk_flush_before_success_inner() {
                 ),
                 goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
                 managed_mcp_handle: Default::default(),
-                initial_client_mcp_servers: vec![],
+                initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
                 tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
                 mcp_announced_servers: Mutex::new(HashMap::new()),
                 mcp_reminder_mode: McpReminderMode::Delta,
@@ -550,7 +550,7 @@ async fn first_turn_memory_injection_disabled_does_not_persist_to_chat_history()
                 mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
                 mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
                 delivery_tools: std::cell::RefCell::new(Vec::new()),
-                attach_non_interactive: std::cell::Cell::new(false),
+                attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
                 chat_state_handle,
                 unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
                 current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -678,7 +678,7 @@ async fn first_turn_memory_injection_disabled_does_not_persist_to_chat_history()
                 ),
                 goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
                 managed_mcp_handle: Default::default(),
-                initial_client_mcp_servers: vec![],
+                initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
                 tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
                 mcp_announced_servers: Mutex::new(HashMap::new()),
                 mcp_reminder_mode: McpReminderMode::Delta,
@@ -848,7 +848,7 @@ async fn cancel_running_task_teardown_clears_running_and_pending_work() {
                 mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
                 mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
                 delivery_tools: std::cell::RefCell::new(Vec::new()),
-                attach_non_interactive: std::cell::Cell::new(false),
+                attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
                 chat_state_handle: xai_chat_state::ChatStateHandle::noop(),
                 unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
                 current_prompt_id: std::sync::Arc::new(
@@ -990,7 +990,7 @@ async fn cancel_running_task_teardown_clears_running_and_pending_work() {
                 ),
                 goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
                 managed_mcp_handle: Default::default(),
-                initial_client_mcp_servers: vec![],
+                initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
                 tool_metadata_snapshot: Arc::new(
                     std::sync::Mutex::new(Default::default()),
                 ),
@@ -2364,7 +2364,7 @@ async fn cancel_propagates_to_sampler_handle_so_no_further_emission() {
                 mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
                 mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
                 delivery_tools: std::cell::RefCell::new(Vec::new()),
-                attach_non_interactive: std::cell::Cell::new(false),
+                attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
                 chat_state_handle: xai_chat_state::ChatStateHandle::noop(),
                 unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
                 current_prompt_id: std::sync::Arc::new(
@@ -2506,7 +2506,7 @@ async fn cancel_propagates_to_sampler_handle_so_no_further_emission() {
                 ),
                 goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
                 managed_mcp_handle: Default::default(),
-                initial_client_mcp_servers: vec![],
+                initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
                 tool_metadata_snapshot: Arc::new(
                     std::sync::Mutex::new(Default::default()),
                 ),
@@ -2783,6 +2783,194 @@ async fn cancel_keeps_remaining_queued_prompts_visible_to_clients() {
                     .is_none(),
                 "cancel must clear current_prompt_id so the next prompt can start"
             );
+        })
+        .await;
+}
+
+/// A cancel sent for a prompt whose acknowledgment was lost cannot stop its replacement.
+#[tokio::test(flavor = "current_thread")]
+async fn stale_prompt_timeout_cancel_has_no_side_effects() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+            let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+            let running = tokio::task::spawn_local(std::future::pending::<()>());
+            {
+                let mut state = actor.state.lock().await;
+                state
+                    .pending_inputs
+                    .push_back(user_item("new-prompt", "owner"));
+                state.running_task = Some(AgentTask {
+                    prompt_id: "new-prompt".into(),
+                    handle: running.abort_handle(),
+                });
+                state.rewindable = true;
+            }
+            *actor.current_prompt_id.lock().unwrap() = Some("new-prompt".into());
+            let barrier = actor
+                .cancel_running_task(crate::session::CancelOptions {
+                    expected_prompt_id: Some("expired-prompt".into()),
+                    rewind_if_no_output: true,
+                    trigger: Some(crate::session::CancelTrigger::CtrlC),
+                    ..Default::default()
+                })
+                .await;
+            assert_eq!(barrier, super::cancel::WakeBarrier::Clear);
+            let state = actor.state.lock().await;
+            assert_eq!(state.running_prompt_id(), Some("new-prompt"));
+            assert!(!state.notifications_suppressed);
+            assert!(!running.is_finished());
+            running.abort();
+        })
+        .await;
+}
+
+/// A missing queued acknowledgment removes just that identity and keeps the active turn and other queued work.
+#[tokio::test(flavor = "current_thread")]
+async fn queued_prompt_timeout_cancel_preserves_the_running_turn() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway_tx, mut gateway_rx) = mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+            let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+            let running = tokio::task::spawn_local(std::future::pending::<()>());
+            let (lost, lost_response) = user_item_with_rx("lost-ack", "owner");
+            {
+                let mut state = actor.state.lock().await;
+                state.pending_inputs.push_back(user_item("active", "owner"));
+                state.pending_inputs.push_back(lost);
+                state.pending_inputs.push_back(user_item("later", "owner"));
+                state.running_task = Some(AgentTask {
+                    prompt_id: "active".into(),
+                    handle: running.abort_handle(),
+                });
+            }
+            *actor.current_prompt_id.lock().unwrap() = Some("active".into());
+            let _ = actor
+                .cancel_running_task(crate::session::CancelOptions {
+                    expected_prompt_id: Some("lost-ack".into()),
+                    rewind_if_no_output: true,
+                    ..Default::default()
+                })
+                .await;
+            let response = lost_response.await.unwrap().unwrap();
+            assert!(matches!(
+                response.completion_kind,
+                PromptCompletionKind::Rewound
+            ));
+            let state = actor.state.lock().await;
+            assert_eq!(state.running_prompt_id(), Some("active"));
+            assert_eq!(
+                state
+                    .pending_inputs
+                    .iter()
+                    .map(|input| input.prompt_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["active", "later"]
+            );
+            assert!(!running.is_finished());
+            assert!(!state.notifications_suppressed);
+            assert!(
+                gateway_rx.try_recv().is_ok(),
+                "clients must receive the updated queue"
+            );
+            running.abort();
+        })
+        .await;
+}
+
+/// Supported-empty differs from unsupported: a parent redirect cannot kill a child's foreground command.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn send_now_without_owned_foreground_preserves_another_owner() {
+    use xai_grok_tools::computer::local::LocalTerminalBackend;
+    use xai_grok_tools::computer::types::{TaskKind, TerminalBackend, TerminalRunRequest};
+    use xai_grok_tools::implementations::grok_build::{
+        bash::BashTool, kill_task::KillTaskTool, task_output::TaskOutputTool,
+    };
+    use xai_grok_tools::notification::ToolNotificationHandle;
+    use xai_grok_tools::registry::types::{ToolConfig, ToolServerConfig};
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+            let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+            assert!(!actor.startup_hints.is_subagent);
+            let backend = Arc::new(LocalTerminalBackend::new());
+            let agent = test_agent_from_config(
+                ToolServerConfig {
+                    tools: vec![
+                        ToolConfig::for_tool::<BashTool>(),
+                        ToolConfig::for_tool::<TaskOutputTool>(),
+                        ToolConfig::for_tool::<KillTaskTool>(),
+                    ],
+                    behavior_preset: None,
+                },
+                xai_grok_agent::AgentDefinition::default_grok_build(),
+                backend.clone(),
+            )
+            .await;
+            *actor.agent.borrow_mut() = agent;
+            let directory = tempfile::tempdir().unwrap();
+            let output = directory.path().join("child.out");
+            let request = TerminalRunRequest {
+                command: "printf READY; sleep 60".into(),
+                working_directory: directory.path().to_path_buf(),
+                env: Default::default(),
+                timeout: Duration::from_secs(120),
+                output_byte_limit: 1024,
+                output_file: output.clone(),
+                notification_handle: ToolNotificationHandle::noop(),
+                tool_call_id: "other-owner-foreground".into(),
+                display_command: None,
+                auto_background_on_timeout: false,
+                foreground_block_budget: None,
+                kind: TaskKind::Bash,
+                owner_session_id: Some("other-owner".into()),
+                description: None,
+            };
+            let run_backend = backend.clone();
+            let running = tokio::spawn(async move { run_backend.run(request).await });
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if std::fs::read_to_string(&output).is_ok_and(|text| text.contains("READY")) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let bridge = actor.agent.borrow().tool_bridge().clone();
+            assert_eq!(
+                bridge
+                    .background_foreground_commands(Some(actor.session_info.id.0.as_ref()))
+                    .await,
+                Some(Vec::new())
+            );
+            let _ = actor
+                .cancel_running_task(crate::session::CancelOptions {
+                    trigger: Some(crate::session::CancelTrigger::SendNow),
+                    ..Default::default()
+                })
+                .await;
+            // This actor query is a barrier after any fallback kill command.
+            assert_eq!(
+                backend
+                    .background_foreground_commands(Some(actor.session_info.id.0.as_ref()))
+                    .await,
+                Some(Vec::new())
+            );
+            assert!(
+                !running.is_finished(),
+                "supported-empty must not fall back to an unscoped kill"
+            );
+            backend
+                .kill_foreground_commands_by_owner("other-owner")
+                .await;
+            running.await.unwrap().unwrap();
+            backend.cancel();
         })
         .await;
 }

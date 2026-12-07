@@ -102,7 +102,7 @@ pub(crate) async fn test_agent_with_user_message_template(
     .await
 }
 #[cfg(test)]
-async fn test_agent_from_config(
+pub(crate) async fn test_agent_from_config(
     config: xai_grok_tools::registry::types::ToolServerConfig,
     definition: xai_grok_agent::AgentDefinition,
     backend: std::sync::Arc<dyn xai_grok_tools::computer::types::TerminalBackend>,
@@ -280,7 +280,7 @@ pub(crate) async fn create_test_actor_with_terminal(
         mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
         mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
         delivery_tools: std::cell::RefCell::new(Vec::new()),
-        attach_non_interactive: std::cell::Cell::new(false),
+        attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
         chat_state_handle,
         unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
         current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -397,7 +397,7 @@ pub(crate) async fn create_test_actor_with_terminal(
         pending_classifier_completions: parking_lot::Mutex::new(std::collections::VecDeque::new()),
         goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
         managed_mcp_handle: Default::default(),
-        initial_client_mcp_servers: vec![],
+        initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
         tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
         mcp_announced_servers: Mutex::new(HashMap::new()),
         mcp_reminder_mode: McpReminderMode::Delta,

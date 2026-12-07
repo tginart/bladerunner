@@ -358,6 +358,13 @@ impl AgentView {
                     .map(|qv| self.question_shortcut_hints(qv))
                     .unwrap_or_default(),
             ),
+            KeyOwner::Card(BlockingCard::McpElicitation) => ShortcutsBarContent::Surface(vec![
+                HintItem::new(key!(Enter), "accept / toggle"),
+                HintItem::new(key!('d'), "decline"),
+                HintItem::new(key!('c', CONTROL), "cancel"),
+                HintItem::new(key!(Tab), "next field"),
+                self.card_esc_hint(),
+            ]),
             KeyOwner::Pane => {
                 ShortcutsBarContent::Pane(self.normal_pane_hints(registry, esc_owned_before_agent))
             }
@@ -959,7 +966,7 @@ impl AgentView {
                 || self.active_modal.is_some())
         {
             self.inline_media_active = false;
-            xai_grok_shell::util::with_locked_stderr(|stderr| {
+            crate::render::draw::with_queued_stderr(|stderr| {
                 for &id in self.inline_media_ids.values() {
                     let clear = crate::terminal::image::clear_kitty_image(id);
                     let _ = std::io::Write::write_all(stderr, clear.as_bytes());
@@ -970,7 +977,7 @@ impl AgentView {
         }
         if let Some(ref child_sid) = self.active_subagent.clone() {
             if let Some(esc) = self.take_own_inline_media_clear_escapes() {
-                xai_grok_shell::util::with_locked_stderr(|stderr| {
+                crate::render::draw::with_queued_stderr(|stderr| {
                     let _ = std::io::Write::write_all(stderr, esc.as_bytes());
                 });
             }
@@ -989,7 +996,7 @@ impl AgentView {
             );
         }
         if let Some(esc) = self.take_subagent_inline_media_clear_escapes() {
-            xai_grok_shell::util::with_locked_stderr(|stderr| {
+            crate::render::draw::with_queued_stderr(|stderr| {
                 let _ = std::io::Write::write_all(stderr, esc.as_bytes());
             });
         }
@@ -1146,7 +1153,21 @@ impl AgentView {
         } else {
             0
         };
-        let question_view_h = if permission_view_h == 0 {
+        let elicitation_view_h = if permission_view_h == 0 {
+            self.elicitation_view
+                .as_ref()
+                .map(|view| {
+                    crate::views::elicitation_view::elicitation_view_height(
+                        view,
+                        area.height,
+                        overlay_content_w,
+                    )
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let question_view_h = if permission_view_h == 0 && elicitation_view_h == 0 {
             if let Some(ref mut qv) = self.question_view {
                 crate::views::question_view::question_view_height(
                     qv,
@@ -1159,25 +1180,29 @@ impl AgentView {
         } else {
             0
         };
-        let rewind_view_h = if permission_view_h == 0 && question_view_h == 0 {
-            if let Some(ref rw) = self.rewind_state {
-                crate::views::rewind::rewind_overlay_height(&rw.phase, area.height)
-            } else {
-                0
-            }
-        } else {
-            0
-        };
-        let cancel_turn_view_h =
-            if permission_view_h == 0 && question_view_h == 0 && rewind_view_h == 0 {
-                if self.cancel_turn_view.is_some() {
-                    modal::cancel_turn_panel_height(area.height)
+        let rewind_view_h =
+            if permission_view_h == 0 && question_view_h == 0 && elicitation_view_h == 0 {
+                if let Some(ref rw) = self.rewind_state {
+                    crate::views::rewind::rewind_overlay_height(&rw.phase, area.height)
                 } else {
                     0
                 }
             } else {
                 0
             };
+        let cancel_turn_view_h = if permission_view_h == 0
+            && question_view_h == 0
+            && elicitation_view_h == 0
+            && rewind_view_h == 0
+        {
+            if self.cancel_turn_view.is_some() {
+                modal::cancel_turn_panel_height(area.height)
+            } else {
+                0
+            }
+        } else {
+            0
+        };
         let jump_view_h = if !self.jump_slot_taken() {
             if let Some(ref js) = self.jump_state {
                 crate::views::jump::jump_overlay_height(js, area.height)
@@ -1261,6 +1286,8 @@ impl AgentView {
             } else {
                 permission_view_h
             }
+        } else if elicitation_view_h > 0 {
+            elicitation_view_h
         } else if question_view_h > 0 {
             let freeform_offset = if is_question_input_mode { 1u16 } else { 0 };
             question_view_h.saturating_sub(freeform_offset)
@@ -2807,6 +2834,18 @@ impl AgentView {
                         }
                     }
                 }
+            }
+        } else if elicitation_view_h > 0 {
+            self.elicit_hits.clear();
+            if let Some(view) = self.elicitation_view.as_mut() {
+                crate::views::elicitation_view::render_elicitation_view(
+                    buf,
+                    layout.prompt,
+                    view,
+                    &theme,
+                    prompt_focused,
+                    Some(&mut self.elicit_hits),
+                );
             }
         } else if question_view_h > 0 {
             let question_accent = if effective_plan {

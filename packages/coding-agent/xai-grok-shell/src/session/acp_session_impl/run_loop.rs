@@ -203,6 +203,25 @@ pub(super) async fn run_session(
             .as_ref()
             .map(|resource| crate::session::hub::track_presence(resource.bus().clone()))
     };
+    if !session.startup_hints.is_subagent
+        && session.memory.is_enabled()
+        && let Some(storage) = session.memory.storage()
+    {
+        let workspace = storage.workspace_dir().to_path_buf();
+        let pending = tokio::task::spawn_blocking(move ||
+            xai_grok_memory::dream_pending::snapshot(&workspace)
+        ).await.expect("deferred-memory IO worker panicked");
+        match pending {
+            Ok(pending) if !pending.is_empty() => {
+                let session = session.clone();
+                tokio::task::spawn_local(async move {
+                    session.maybe_run_dream().await;
+                });
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "failed to inspect deferred dream requests"),
+        }
+    }
     let (completion_tx, mut completion_rx) =
         mpsc::unbounded_channel::<(String, PromptTurnResult)>();
     tracing::debug!("fs_notify_config: {:?}", fs_notify_config);
@@ -270,11 +289,30 @@ pub(super) async fn run_session(
             None,
         )
     };
-    if !session.startup_hints.is_subagent && liveness_watchers_enabled {
+    let _elicitation_coordinator = if !session.startup_hints.is_subagent {
+        let elicit_inbox = xai_grok_mcp::elicitation::ElicitationInbox::new();
+        {
+            let mut mcp_state = session.mcp_state.lock().await;
+            mcp_state.set_elicitation_tx(Some(elicit_inbox.clone()));
+        }
+        Some(
+            crate::session::mcp_elicitation::spawn_elicitation_coordinator(
+                elicit_inbox,
+                session.notifications.gateway.clone(),
+                session.session_info.id.clone(),
+                session.pending_interactions.clone(),
+                std::rc::Rc::clone(&session.attach_non_interactive),
+            ),
+        )
+    } else {
+        None
+    };
+    if !session.startup_hints.is_subagent {
         let (event_tx, event_rx) =
             tokio::sync::mpsc::unbounded_channel::<xai_grok_mcp::servers::McpClientEvent>();
         {
             let mut mcp_state = session.mcp_state.lock().await;
+            mcp_state.set_liveness_watchers_enabled(liveness_watchers_enabled);
             mcp_state.set_client_event_tx(Some(event_tx));
         }
         let dispatcher_session_id = session.session_info.id.0.to_string();
@@ -292,7 +330,7 @@ pub(super) async fn run_session(
             )
         };
         let restart_actions: Option<std::rc::Rc<dyn crate::session::mcp_restart::RestartActions>> =
-            if auto_restart_enabled {
+            if liveness_watchers_enabled && auto_restart_enabled {
                 Some(std::rc::Rc::new(SessionRestartActions::new(
                     session.clone(),
                     Arc::clone(&shutdown_state),
@@ -1001,6 +1039,10 @@ pub(super) async fn run_session(
                             SessionActor::maybe_start_running_task(session.clone(), completion_tx.clone()).await;
                         }
                         SessionCommand::Cancel(options) => {
+                            // Reject a late timeout cancel before replay, interjections or goal state change.
+                            if !session.prepare_cancel_target(&options).await {
+                                continue;
+                            }
                             // Flush the actor-owned replay buffer before tearing
                             // down the running turn so any streamed chunks
                             // (notably AgentThoughtChunk reasoning text) still
@@ -1313,7 +1355,7 @@ pub(super) async fn run_session(
                         SessionCommand::UpdateAttachPolicy { startup_hints } => {
                             session.apply_attach_policy(&startup_hints);
                         }
-                        SessionCommand::UpdateMcpServers { mcp_servers, respond_to } => {
+                        SessionCommand::UpdateMcpServers { mcp_servers, client_seed, respond_to } => {
                             if session.startup_hints.is_subagent {
                                 tracing::debug!(
                                     session_id = %session.session_info.id.0,
@@ -1322,6 +1364,9 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(Ok(()));
                                 continue;
                             }
+                            if let Some(seed) = client_seed { *session.initial_client_mcp_servers.borrow_mut() = seed; }
+                            let mut mcp_servers = mcp_servers;
+                            crate::session::agent_mcp::apply_agent_mcp_overlay(&mut mcp_servers, session.agent.borrow().definition(), std::path::Path::new(&session.session_info.cwd));
                             tracing::info!(
                                 "Updating MCP servers for session '{}' ({} servers)",
                                 session.session_info.id.0,
@@ -1362,8 +1407,7 @@ pub(super) async fn run_session(
                             // `mcp/server_status` with
                             // `reason: ConfigAdded` / `ConfigRemoved`.
                             // Best-effort — a dropped dispatcher
-                            // means `mcp.liveness_watchers` is
-                            // off or the session has shut down; the
+                            // means the session has shut down; the
                             // tool-bridge tear-down and re-init below
                             // still happen.
                             if (!diff.added.is_empty() || !diff.removed.is_empty())
@@ -2113,6 +2157,7 @@ pub(super) async fn run_session(
                                         cancel_subagents: true,
                                         kill_background_tasks: true,
                                         rewind_if_no_output: false,
+                                        expected_prompt_id: None,
                                         trigger: Some(crate::session::CancelTrigger::Shutdown),
                                         user_initiated: false,
                                     })

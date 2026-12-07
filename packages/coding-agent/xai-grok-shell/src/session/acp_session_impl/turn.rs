@@ -602,6 +602,7 @@ impl SessionActor {
         };
         self.emit_event(crate::session::events::Event::TurnStarted {
             session_id: self.session_id_string(),
+            prompt_id: Some(prompt_id.to_string()),
             turn_number,
             model_id: model_id.clone(),
             yolo_mode,
@@ -620,6 +621,7 @@ impl SessionActor {
             )
             .await;
         self.send_before_turn_event(xai_tool_protocol::turn_hook::BeforeTurnPayload {
+            prompt_id: Some(prompt_id.to_string()),
             turn_number: self.chat_state_handle.get_prompt_index().await as u64,
             model_id: model_id.clone(),
             yolo_mode: self.permissions.is_yolo_mode(),

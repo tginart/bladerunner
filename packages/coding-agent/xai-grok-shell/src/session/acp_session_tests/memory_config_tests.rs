@@ -147,7 +147,7 @@ async fn create_test_actor_with_memory(
         mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
         mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
         delivery_tools: std::cell::RefCell::new(Vec::new()),
-        attach_non_interactive: std::cell::Cell::new(false),
+        attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
         chat_state_handle,
         unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
         current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -274,7 +274,7 @@ async fn create_test_actor_with_memory(
         pending_classifier_completions: parking_lot::Mutex::new(std::collections::VecDeque::new()),
         goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
         managed_mcp_handle: Default::default(),
-        initial_client_mcp_servers: vec![],
+        initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
         tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
         mcp_announced_servers: Mutex::new(HashMap::new()),
         mcp_reminder_mode: McpReminderMode::Delta,
@@ -677,6 +677,67 @@ async fn test_idle_flush_timeout_from_config() {
             )
             .await;
             assert_eq!(actor2.idle_flush_timeout, None);
+        })
+        .await;
+}
+
+/// Close persists a request while all consolidation inference stays outside the close path.
+#[tokio::test(flavor = "current_thread")]
+async fn session_close_defers_consolidation_without_model_work() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+            let mut actor =
+                create_test_actor_with_memory(1_000, 100_000, 85, gateway_tx, persistence_tx, None)
+                    .await;
+            let directory = tempfile::tempdir().unwrap();
+            let storage = crate::session::memory::MemoryStorage::with_paths(
+                directory.path().join("global"),
+                directory.path().join("workspace"),
+            );
+            std::fs::create_dir_all(storage.sessions_dir()).unwrap();
+            std::fs::write(
+                storage.sessions_dir().join("prior-session.md"),
+                "a substantial prior session log",
+            )
+            .unwrap();
+            *actor.memory.storage.borrow_mut() = Some(storage.clone());
+            actor.memory.save_on_end = false;
+            actor.memory.dream_config.enabled = true;
+            actor.memory.dream_config.min_hours = 0;
+            actor.memory.dream_config.min_sessions = 0;
+            actor.chat_state_handle.replace_conversation(vec![
+                xai_grok_sampling_types::ConversationItem::user(
+                    "first substantial user request about the project",
+                ),
+                xai_grok_sampling_types::ConversationItem::user(
+                    "second substantial user request about the project",
+                ),
+                xai_grok_sampling_types::ConversationItem::user(
+                    "third substantial user request about the project",
+                ),
+            ]);
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                actor.run_session_end_memory_pipeline("test-close"),
+            )
+            .await
+            .expect("close must not wait on consolidation inference");
+            assert_eq!(
+                actor
+                    .memory
+                    .dream_count
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                0
+            );
+            assert_eq!(
+                xai_grok_memory::dream_pending::snapshot(storage.workspace_dir())
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert!(storage.sessions_dir().join("prior-session.md").exists());
         })
         .await;
 }

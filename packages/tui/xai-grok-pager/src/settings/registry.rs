@@ -757,7 +757,7 @@ pub fn current_value_for(
             "ask"
         })),
         // remember_tool_approvals: reflects the user-config layer the modal
-        // toggles (other layers feed the effective gate at spawn). None → false.
+        // toggles (other layers feed the effective gate at spawn). None → true.
         "remember_tool_approvals" => Some(SettingValue::Bool(
             ui.remember_tool_approvals.unwrap_or(true),
         )),

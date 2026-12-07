@@ -751,6 +751,12 @@ impl MvpAgent {
             goal_mode_state: _persisted_goal_mode,
             workflow_runs: persisted_workflow_runs,
         } = persistence_info;
+        if !self.is_resident(&session_id)
+            && let Some(path) = updates_file_path.as_deref()
+        {
+            crate::session::interrupted_turn::record(&session_id, &summary, path, &persistence)
+                .await?;
+        }
         let restored =
             RestoredSignals::read(persisted_signals.as_ref(), persisted_plan_mode.as_ref());
         self.set_turn_number(&session_id, summary.next_trace_turn);
@@ -898,6 +904,7 @@ impl MvpAgent {
                 let _ = handle
                     .cmd_tx
                     .send(crate::session::SessionCommand::UpdateMcpServers {
+                        client_seed: Some(handle.initial_client_mcp_servers.clone()),
                         mcp_servers,
                         respond_to: tx,
                     });
@@ -1484,7 +1491,10 @@ mod tool_overrides_echo_tests {
         // `join!` keeps the received command (and its responder) alive until
         // both finish, so only the budget can end the wait.
         let (echo, held) = tokio::join!(read_applied_tool_overrides(&cmd_tx), cmd_rx.recv());
-        assert!(matches!(held, Some(SessionCommand::GetToolOverrides { .. })));
+        assert!(matches!(
+            held,
+            Some(SessionCommand::GetToolOverrides { .. })
+        ));
         assert!(echo.is_none());
         assert!(started.elapsed() >= TOOL_OVERRIDES_ECHO_BUDGET);
     }

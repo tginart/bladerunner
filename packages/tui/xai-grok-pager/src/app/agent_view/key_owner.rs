@@ -22,6 +22,7 @@ pub(crate) enum BlockingCard {
     Permission,
     CancelTurn,
     Question,
+    McpElicitation,
 }
 
 impl BlockingCard {
@@ -33,6 +34,7 @@ impl BlockingCard {
             Self::Permission => "permission",
             Self::CancelTurn => "cancel turn",
             Self::Question => "question",
+            Self::McpElicitation => "elicitation",
         };
         HintItem {
             keys: vec![crate::key!(Tab), crate::key!(' ')],
@@ -81,6 +83,7 @@ pub(crate) enum EscStep {
     LeaveTextInput,
     /// Close the bare `/feedback` pane, which has no rows to leave the input for.
     DismissFeedbackPane,
+    DismissElicitWaiting,
     /// Throw away an in-progress always-allow pattern edit.
     DiscardPatternEdit,
     /// Unmark this question's answer.
@@ -99,6 +102,7 @@ impl EscStep {
         match self {
             Self::DismissFileSearch => "dismiss",
             Self::LeaveTextInput => "back",
+            Self::DismissElicitWaiting => "dismiss",
             Self::DismissFeedbackPane => "dismiss",
             Self::DiscardPatternEdit => "cancel",
             Self::ClearSelection => "unselect",
@@ -117,6 +121,8 @@ impl AgentView {
             Some(BlockingCard::Permission)
         } else if self.cancel_turn_view.is_some() {
             Some(BlockingCard::CancelTurn)
+        } else if self.elicitation_view.is_some() {
+            Some(BlockingCard::McpElicitation)
         } else if self.question_view.is_some() {
             Some(BlockingCard::Question)
         } else {
@@ -218,6 +224,17 @@ impl AgentView {
                     EscStep::ParkFocus
                 }
             }
+            BlockingCard::McpElicitation => {
+                use crate::views::elicitation_view::ElicitationFocus;
+                let ev = self.elicitation_view.as_ref()?;
+                if ev.focus == ElicitationFocus::Editing {
+                    EscStep::LeaveTextInput
+                } else if ev.is_url_waiting() {
+                    EscStep::DismissElicitWaiting
+                } else {
+                    EscStep::ParkFocus
+                }
+            }
         })
     }
 
@@ -231,10 +248,15 @@ impl AgentView {
             EscStep::LeaveTextInput => {
                 if self.focused_card() == Some(BlockingCard::Permission) {
                     self.permission_back_to_options();
+                } else if self.focused_card() == Some(BlockingCard::McpElicitation) {
+                    if let Some(view) = self.elicitation_view.as_mut() {
+                        view.focus = crate::views::elicitation_view::ElicitationFocus::Fields;
+                    }
                 } else {
                     self.commit_question_freeform();
                 }
             }
+            EscStep::DismissElicitWaiting => return self.resolve_elicitation_cancel(),
             EscStep::DismissFeedbackPane => return self.submit_question_answers(true),
             EscStep::DiscardPatternEdit => {
                 self.permission_pattern_edit = None;

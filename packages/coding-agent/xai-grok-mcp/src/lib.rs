@@ -2,7 +2,7 @@
 //!
 //! Two responsibilities:
 //!
-//! 1. **Quarantines `rmcp` 2.1 and `reqwest` 0.13.** `rmcp` 2.1 requires
+//! 1. **Quarantines `rmcp` 3.12 and `reqwest` 0.13.** `rmcp` 3.12 requires
 //!    `reqwest >= 0.13.2`. The rest of the workspace consumes `reqwest` 0.12
 //!    and a transitive ecosystem (`opentelemetry-otlp`, `oauth2`,
 //!    `xai-mixpanel`, `xai-grok-tools`, ...) also pinned to 0.12. Bumping every
@@ -31,6 +31,7 @@ pub use rmcp;
 
 pub mod acp_transport;
 pub mod credentials;
+pub mod elicitation;
 pub mod liveness;
 pub mod mcp_http_client;
 pub mod oauth;
