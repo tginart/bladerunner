@@ -851,6 +851,27 @@ pub(crate) fn evaluate_bash_segments_inner(
 }
 
 impl PermissionHandle {
+    /// Purpose: Snapshot the actual manager rules for a command's immutable kernel deny floor.
+    /// Input: The current owner permission handle, including inherited and CLI rules.
+    /// Output: The effective rules, or an error when no initialized live manager exists.
+    pub async fn sandbox_filesystem_permissions(
+        &self,
+    ) -> Result<Option<crate::permission::types::PermissionConfig>, String> {
+        match self {
+            Self::Actor {
+                cmd_tx,
+                sandbox_guard,
+                ..
+            } if !cmd_tx.is_closed() => {
+                let config = sandbox_guard.filesystem_permissions().await?;
+                if cmd_tx.is_closed() {
+                    return Err("permission manager is unavailable".into());
+                }
+                Ok(config)
+            }
+            _ => Err("permission manager is unavailable".into()),
+        }
+    }
     /// Purpose: Check current network denies without a queue behind a permission prompt.
     /// Input: One runtime-authenticated origin and the actual owner workspace.
     /// Output: False for unavailable managers, malformed state, or matching denies.

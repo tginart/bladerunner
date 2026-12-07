@@ -33,6 +33,15 @@ impl AcpSandboxPermissionPrompter {
 
 #[async_trait]
 impl SandboxPermissionPrompter for AcpSandboxPermissionPrompter {
+    async fn filesystem_permissions(
+        &self,
+    ) -> Result<Option<crate::permission::types::PermissionConfig>, String> {
+        if self.owner_session_id.is_empty() {
+            return Err("sandbox owner is unavailable".into());
+        }
+        self.permissions.sandbox_filesystem_permissions().await
+    }
+
     async fn permits_network(&self, request: SandboxNetworkPreflight) -> bool {
         if self.owner_session_id.is_empty() || request.owner_session_id != self.owner_session_id {
             return false;

@@ -21,6 +21,7 @@ use xai_grok_sandbox::command::grants::GrantSubject;
 pub struct SandboxPermissionGuard {
     context: Option<(AbsPathBuf, Option<String>, PermissionConfig)>,
     domains: RwLock<Option<HashSet<String>>>,
+    ready: tokio::sync::Notify,
 }
 
 impl SandboxPermissionGuard {
@@ -32,11 +33,37 @@ impl SandboxPermissionGuard {
         Arc::new(Self {
             context: Some((cwd, client, config)),
             domains: RwLock::new(None),
+            ready: tokio::sync::Notify::new(),
         })
+    }
+
+    /// Purpose: Wait only for initial state publication, without joining the prompt queue.
+    /// Input: The effective immutable policy and its readiness signal.
+    /// Output: The policy, or a bounded refusal when the manager cannot initialize.
+    pub(super) async fn filesystem_permissions(&self) -> Result<Option<PermissionConfig>, String> {
+        let Some((_, _, config)) = &self.context else {
+            return Err("permission policy is unavailable".into());
+        };
+        let wait = async {
+            loop {
+                let notified = self.ready.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.domains.read().is_some() {
+                    return;
+                }
+                notified.await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+            .await
+            .map_err(|_| "permission manager did not initialize".to_owned())?;
+        Ok((!config.rules.is_empty()).then(|| config.clone()))
     }
 
     pub(super) fn publish(&self, state: &PermissionState) {
         *self.domains.write() = Some(state.disallowed_web_fetch_domains.clone());
+        self.ready.notify_waiters();
     }
 
     /// Purpose: Recheck live and atomic saved denies before a proxy request resumes.
@@ -281,5 +308,33 @@ mod tests {
             };
             assert!(policy_denies(Some(&policy), &request, &cwd));
         }
+    }
+    #[tokio::test]
+    async fn filesystem_snapshot_waits_for_initial_state_without_a_prompt_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = AbsPathBuf::new(dir.path().to_path_buf()).unwrap();
+        let rule = PermissionRule {
+            action: RuleAction::Deny,
+            tool: ToolFilter::Read,
+            pattern: Some("/outside/secret".into()),
+            pattern_mode: PatternMode::Glob,
+        };
+        let guard = SandboxPermissionGuard::new(cwd, None, PermissionConfig::new(vec![rule]));
+        let waiting = guard.filesystem_permissions();
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(1), &mut waiting)
+                .await
+                .is_err()
+        );
+        guard.publish(&PermissionState::default());
+        let config = waiting.await.unwrap().unwrap();
+        assert_eq!(config.rules.len(), 1);
+        assert!(
+            SandboxPermissionGuard::default()
+                .filesystem_permissions()
+                .await
+                .is_err()
+        );
     }
 }
