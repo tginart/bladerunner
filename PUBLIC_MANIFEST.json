@@ -8002,14 +8002,14 @@
     },
     {
       "path": "packages/platform/xai-fast-worktree/docs/automatic-cleanup.md",
-      "bytes": 2412,
-      "sha256": "6aa1e4bb08e031a62d3eb2a0478f47efc8f1ad946abe935c850f45893f5dcee1",
+      "bytes": 3024,
+      "sha256": "449cb29c1a965473999906a78315ed13bae7e781d221894fc17f9aaa78ffa45b",
       "mode": "0644"
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/api.rs",
-      "bytes": 190745,
-      "sha256": "eaf807d8c210b66e36a692c206c1ce5b2b1b490dc7bca502d79be878f5b35013",
+      "bytes": 195621,
+      "sha256": "027aee4728418fd5bbc9d4057a4754e7e19878660355086b840ba220b354e9cf",
       "mode": "0644"
     },
     {
@@ -8194,8 +8194,8 @@
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/git/safety.rs",
-      "bytes": 8714,
-      "sha256": "71c2f6f6d6bb24f9b9a1e965a8f8f1f575cc836ec24f9f4ef37e74de17f62d27",
+      "bytes": 8860,
+      "sha256": "dfffc35b9e130008c9b79aa7df67aaf8d7015adb599fd9025a69282f5fd1b4c9",
       "mode": "0644"
     },
     {
@@ -8206,8 +8206,8 @@
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/git/safety/git_dir.rs",
-      "bytes": 11106,
-      "sha256": "59ac72950002dd6377647b0149c030ca7542d96e32dd7e1a6e851ec97664f5bc",
+      "bytes": 13823,
+      "sha256": "5db094bcc2b61b4e4c44ce312474bc912636701a2032f98edd8fb5e87ce92898",
       "mode": "0644"
     },
     {
@@ -8224,8 +8224,8 @@
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/git/safety/tests.rs",
-      "bytes": 13895,
-      "sha256": "d95b59fafa8b0e4a49b6c1f07e397553918aa256148faa86bb909614a8ad663c",
+      "bytes": 17058,
+      "sha256": "1a4d72f79c8b7a2255b8482d7fbb5381ea582513f752014695cae683f6a5aac0",
       "mode": "0644"
     },
     {
