@@ -135,9 +135,9 @@ pub(crate) async fn restore_code(
 }
 
 /*
-Purpose: This guard revokes a fresh registration if actor setup fails or its future is cancelled.
+Purpose: This guard revokes a registration if actor setup fails or its task drops before normal teardown.
 Input: The router, actual owner, and exact registration token from actor setup.
-Output: Synchronous rollback until the actor task takes responsibility for normal teardown.
+Output: Synchronous fallback cleanup. Completed normal teardown makes the guard a no-op.
 */
 pub(crate) struct StartupRegistration {
     router: Arc<CommandSandboxRouter>,
@@ -163,10 +163,6 @@ impl StartupRegistration {
             .as_ref()
             .expect("startup has not committed")
             .clone()
-    }
-
-    pub(crate) fn commit(&mut self) {
-        self.registration = None;
     }
 }
 

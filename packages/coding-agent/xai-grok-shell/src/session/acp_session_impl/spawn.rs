@@ -2272,6 +2272,8 @@ pub(crate) async fn spawn_session_actor(
         .as_ref()
         .map(|guard| guard.registration());
     tokio::task::spawn_local(async move {
+        // This capture also revokes the exact registration if the task drops before its first poll.
+        let _sandbox_registration = sandbox_registration;
         xai_grok_telemetry::session_ctx::with_session_ctx(
             telemetry_ctx,
             run_session(
@@ -2289,9 +2291,6 @@ pub(crate) async fn spawn_session_actor(
         .await;
         let _ = session_done_tx.send(());
     });
-    if let Some(registration) = &mut sandbox_registration {
-        registration.commit();
-    }
     Ok((
         SessionHandle {
             context_window_selection: Arc::new(std::sync::atomic::AtomicU64::new(
