@@ -12976,8 +12976,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager-pty-harness/src/content.rs",
-      "bytes": 20171,
-      "sha256": "a3cfb73ddbddf26ed0cdf7d7d407fc796e3b11687c213f83acc95b68370a1321",
+      "bytes": 20739,
+      "sha256": "0602d924ce5d24a3c9dd86bf919df4b739e0547f0b29bc36de80a0487ecbfcea",
       "mode": "0644"
     },
     {
