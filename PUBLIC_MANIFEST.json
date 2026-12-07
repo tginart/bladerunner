@@ -12964,8 +12964,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager-minimal/src/overlay.rs",
-      "bytes": 56524,
-      "sha256": "f7259a3645245e62d236200c7beb3dd70ad85ef7c4f6876f3cc8dafe72e339cb",
+      "bytes": 59445,
+      "sha256": "0f726ec53ad2cb98aec2284d5330d46a6939905efc16892695a3499ec33862f3",
       "mode": "0644"
     },
     {
