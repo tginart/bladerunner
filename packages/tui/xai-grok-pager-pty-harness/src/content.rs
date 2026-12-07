@@ -134,21 +134,22 @@ impl ContentController {
         server.set_response(default_response_text());
 
         let mut sandbox = TestSandbox::builder().mock_url(server.url()).build();
-        // The public catalog includes offline providers before the mock fetch completes.
-        // Pin the fixture model so early input cannot choose an external provider.
-        if let Some(model) = default_model {
-            sandbox.set_env("GROK_DEFAULT_MODEL", model);
-        }
         // Keep unrelated autocomplete work out of PTY timing assertions.
         sandbox.set_env("GROK_PROMPT_SUGGESTIONS", "false");
         // PTY assertions match English chrome ("Quit", "request changes", …).
         // Force UI language so host OS locale (e.g. zh-CN) cannot flip labels.
         std::fs::create_dir_all(sandbox.grok_home()).context("create sandbox grok home")?;
-        std::fs::write(
-            sandbox.grok_home().join("config.toml"),
-            "[ui]\nlanguage = \"en\"\n",
-        )
-        .context("write English UI language for hermetic PTY tests")?;
+        // Install the fixture before launch. Typeahead can submit before remote discovery ends.
+        let mut config = "[ui]\nlanguage = \"en\"\n".to_string();
+        if let Some(model) = default_model {
+            let model = serde_json::to_string(&model)?;
+            let base_url = serde_json::to_string(&server.url())?;
+            config.push_str(&format!(
+                "\n[models]\ndefault = {model}\nallowed_models = []\n[model.{model}]\nmodel = {model}\nbase_url = {base_url}\napi_key = \"test-key\"\n"
+            ));
+        }
+        std::fs::write(sandbox.grok_home().join("config.toml"), config)
+            .context("write English UI language for hermetic PTY tests")?;
 
         Ok(Self { server, sandbox })
     }
