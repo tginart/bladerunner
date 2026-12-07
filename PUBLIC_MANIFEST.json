@@ -8206,8 +8206,8 @@
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/git/safety/git_dir.rs",
-      "bytes": 13805,
-      "sha256": "02e4de3a763e290d72a9eda810a7ab548ffe6dd37f14f6353ae63453a3b281e9",
+      "bytes": 13823,
+      "sha256": "5db094bcc2b61b4e4c44ce312474bc912636701a2032f98edd8fb5e87ce92898",
       "mode": "0644"
     },
     {
@@ -8224,8 +8224,8 @@
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/git/safety/tests.rs",
-      "bytes": 30210,
-      "sha256": "ba7811f5196871a3be1533d8d1228ab0993bab3c80ebbfa488685214bf89138d",
+      "bytes": 31228,
+      "sha256": "856c9dbb2133cd142716ce5fc642711ef205a3851afd32128859f61635dc512a",
       "mode": "0644"
     },
     {
