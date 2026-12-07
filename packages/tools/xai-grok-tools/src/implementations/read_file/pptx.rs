@@ -24,25 +24,26 @@ use zip::ZipArchive;
 /// against zip bombs (the compressed input is already capped by the caller).
 const MAX_XML_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Extract plain text from PPTX bytes.
-///
-/// Returns the concatenated slide texts, or an error string suitable for
-/// `ReadFileOutput::FileReadError`.
+/// Purpose: Extract slide text and speaker notes from a PPTX archive.
+/// Input: The compressed archive bytes.
+/// Output: The slide text in numeric order, or a file-read error.
 pub(crate) fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| format!("Failed to open PPTX archive: {e}"))?;
 
     // Collect slide numbers from `ppt/slides/slideN.xml` entries and sort
     // numerically so slide ordering matches the presentation.
-    let mut slide_numbers: Vec<u32> = archive
-        .file_names()
-        .filter_map(|name| {
-            name.strip_prefix("ppt/slides/slide")?
-                .strip_suffix(".xml")?
-                .parse()
-                .ok()
-        })
-        .collect();
+    let mut slide_numbers: Vec<u32> = Vec::new();
+    for name in archive.file_names() {
+        let name = name.map_err(|error| format!("Failed to read PPTX entry name: {error}"))?;
+        if let Some(number) = name
+            .strip_prefix("ppt/slides/slide")
+            .and_then(|name| name.strip_suffix(".xml"))
+            .and_then(|number| number.parse().ok())
+        {
+            slide_numbers.push(number);
+        }
+    }
     slide_numbers.sort_unstable();
 
     if slide_numbers.is_empty() {
@@ -90,6 +91,9 @@ fn read_entry(
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
         Err(e) => return Err(format!("Failed to open {name}: {e}")),
     };
+    if file.size() > MAX_XML_ENTRY_BYTES {
+        return Err(format!("{name} exceeds the decompressed size limit"));
+    }
     let mut content = String::new();
     file.take(MAX_XML_ENTRY_BYTES)
         .read_to_string(&mut content)
@@ -268,5 +272,22 @@ mod tests {
         let bytes = build_zip(&[("[Content_Types].xml", "<Types/>")]);
         let err = extract_pptx_text_from_bytes(&bytes).unwrap_err();
         assert_eq!(err, "No slides found in PPTX");
+    }
+
+    /// Purpose: Refuse an oversized declared entry before the XML reader allocates its body.
+    /// Input: A small ZIP fixture with a forged decompressed size.
+    /// Output: A decompressed-size error.
+    #[test]
+    fn oversized_xml_is_rejected_before_decompression() {
+        let mut bytes = build_zip(&[("ppt/slides/slide1.xml", "<a:t>small</a:t>")]);
+        let central = bytes
+            .windows(4)
+            .position(|signature| signature == b"PK\x01\x02")
+            .unwrap();
+        let declared_size = u32::try_from(MAX_XML_ENTRY_BYTES + 1).unwrap();
+        bytes[central + 24..central + 28].copy_from_slice(&declared_size.to_le_bytes());
+
+        let error = extract_pptx_text_from_bytes(&bytes).unwrap_err();
+        assert!(error.contains("decompressed size limit"), "{error}");
     }
 }
