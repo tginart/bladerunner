@@ -28,7 +28,7 @@ pub(crate) const GATE_TIMEOUT: Duration = Duration::from_secs(120);
 const NO_SUCH_PATH: &str = "/nonexistent/xai-fast-worktree/no-such-file";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ownership {
+pub(crate) enum Ownership {
     Linked,
     Standalone,
 }

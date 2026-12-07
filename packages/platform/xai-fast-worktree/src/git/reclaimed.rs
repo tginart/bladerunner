@@ -77,7 +77,7 @@ fn name_discarded_commits(worktree: &Path) -> std::io::Result<usize> {
     if repo.common_dir() == repo.git_dir() {
         return Ok(0);
     }
-    let discarded = safety::collect_reflog_tips(repo.git_dir())?;
+    let discarded = safety::collect_reflog_tips(repo.git_dir(), safety::Ownership::Linked)?;
     let mut tips = unreachable_tips(worktree, &discarded)?;
     // A pseudoref can name a tree as well as a commit. A shared ref protects either object kind.
     tips.extend(safety::collect_pseudoref_tips(repo.git_dir())?);

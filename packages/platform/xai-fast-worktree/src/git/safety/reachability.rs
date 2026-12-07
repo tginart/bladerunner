@@ -34,7 +34,7 @@ pub(super) fn find_reflog_only_commits(
     worktree: &Path,
     repo: &gix::Repository,
 ) -> Option<KeepReason> {
-    let discarded = match reflog_tips_or_keep(repo) {
+    let discarded = match reflog_tips_or_keep(repo, Ownership::Linked) {
         Ok(discarded) => discarded,
         Err(reason) => return Some(reason),
     };
@@ -105,7 +105,7 @@ pub(super) fn find_missing_objects(
     let (Ok(named), Ok(held)) = (find_ref_targets(repo), collect_ref_ids(surviving)) else {
         return Some(KeepReason::CheckFailed);
     };
-    let mut discarded = match reflog_tips_or_keep(repo) {
+    let mut discarded = match reflog_tips_or_keep(repo, Ownership::Standalone) {
         Ok(discarded) => discarded,
         Err(reason) => return Some(reason),
     };
@@ -292,17 +292,23 @@ fn find_ref_targets(repo: &gix::Repository) -> Result<Vec<(String, ObjectId)>, R
     Ok(targets)
 }
 
-fn reflog_tips_or_keep(repo: &gix::Repository) -> Result<HashSet<ObjectId>, KeepReason> {
-    collect_reflog_tips(repo.git_dir()).map_err(|error| {
+fn reflog_tips_or_keep(
+    repo: &gix::Repository,
+    ownership: Ownership,
+) -> Result<HashSet<ObjectId>, KeepReason> {
+    collect_reflog_tips(repo.git_dir(), ownership).map_err(|error| {
         tracing::warn!(git_dir = %repo.git_dir().display(), %error, "failed to read reflogs");
         KeepReason::CheckFailed
     })
 }
 
 /// Purpose: Read recovery tips without silently accepting malformed or unreadable logs.
-/// Input: A Git directory.
-/// Output: All non-null reflog object IDs, or an error.
-pub(crate) fn collect_reflog_tips(git_dir: &Path) -> std::io::Result<HashSet<ObjectId>> {
+/// Input: A Git directory and its repository ownership.
+/// Output: Recovery object IDs that disappear with the candidate, or an error.
+pub(crate) fn collect_reflog_tips(
+    git_dir: &Path,
+    ownership: Ownership,
+) -> std::io::Result<HashSet<ObjectId>> {
     if git_dir.join("reftable").try_exists()? {
         return Err(std::io::Error::other(
             "reftable repositories store reflogs in a format this reader does not support",
@@ -316,7 +322,8 @@ pub(crate) fn collect_reflog_tips(git_dir: &Path) -> std::io::Result<HashSet<Obj
         }
     }
     while let Some(path) = pending.pop() {
-        if path.ends_with("refs/remotes") {
+        // Shared remote logs survive linked removal. Standalone removal deletes those logs too.
+        if ownership == Ownership::Linked && path.ends_with("refs/remotes") {
             continue;
         }
         if path.is_dir() {
