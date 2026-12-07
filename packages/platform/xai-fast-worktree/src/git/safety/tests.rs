@@ -460,10 +460,37 @@ fn standalone_fetch_pseudoref_requires_a_surviving_copy() {
     let fixture = Fixture::new("");
     let candidate = fixture.standalone("fetch-recovery");
     assert_eq!(verdict(&candidate, Some(&fixture.source)), Safety::Delete);
-    assert_eq!(
-        verdict(&candidate, None),
-        Safety::Keep(KeepReason::WorktreeLocalState("FETCH_HEAD".into()))
+    std::fs::write(candidate.join("tracked.txt"), "recover fetched work").unwrap();
+    run_git(&candidate, &["commit", "-am", "fetched recovery object"]);
+    let target = run_git(&candidate, &["rev-parse", "HEAD"]);
+    run_git(
+        &fixture.source,
+        &["fetch", candidate.to_str().unwrap(), "HEAD"],
     );
+    run_git(&candidate, &["reset", "--hard", "HEAD~1"]);
+    run_git(&candidate, &["reflog", "expire", "--expire=now", "--all"]);
+    std::fs::remove_file(candidate.join(".git/ORIG_HEAD")).unwrap();
+    std::fs::write(
+        candidate.join(".git/FETCH_HEAD"),
+        format!("{target}\tnot-for-merge\tcandidate recovery description\n"),
+    )
+    .unwrap();
+    assert!(
+        probe_command(&fixture.source)
+            .args(["cat-file", "-e", &target])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        verdict(&candidate, Some(&fixture.source)),
+        Safety::Keep(KeepReason::OnlyCopy)
+    );
+    run_git(
+        &fixture.source,
+        &["update-ref", "refs/heads/recovery", &target],
+    );
+    assert_eq!(verdict(&candidate, Some(&fixture.source)), Safety::Delete);
 }
 
 #[test]

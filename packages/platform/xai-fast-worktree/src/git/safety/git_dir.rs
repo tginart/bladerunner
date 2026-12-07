@@ -54,6 +54,7 @@ const RECONSTRUCTIBLE_GIT_ENTRIES: &[&str] = &[
     "refs",
     "logs",
     "packed-refs",
+    "FETCH_HEAD",
     "COMMIT_EDITMSG",
     "fsmonitor--daemon",
     "fsmonitor--daemon.ipc",
