@@ -184,6 +184,19 @@ async fn persistent_always_reject_survives_reload_and_suppresses_later_asks() {
         .await
         .workspace_file()
         .to_owned();
+    let persisted: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        persisted["grant"][0]["scope"]["root"].as_str(),
+        fixture.runtime.workspace_root().to_str()
+    );
+    assert_eq!(
+        path,
+        xai_grok_config::sessions_cwd_dir_in(
+            &fixture.runtime.grok_home,
+            &fixture.runtime.workspace_root().to_string_lossy()
+        )
+        .join("sandbox_grants.toml")
+    );
     assert!(
         std::fs::read_to_string(path)
             .unwrap()
@@ -1030,4 +1043,103 @@ async fn envrc_setup_runs_inside_the_boundary_and_never_prompts_for_more_access(
         fixture.runtime.calls.lock().is_empty(),
         "setup never receives a grantable command identity"
     );
+}
+
+#[tokio::test]
+async fn missing_and_capacity_refused_tool_owners_never_use_shell_setup_policy() {
+    let fixture = Fixture::new().await;
+    let id = xai_grok_tools::sandbox_launch::call_id(Some("owner"), "unregistered-call");
+    let mut command = tokio::process::Command::new("/usr/bin/true");
+    command.current_dir(fixture.runtime.workspace_root());
+    let original = xai_grok_tools::sandbox_launch::original_argv(&command);
+    assert!(
+        fixture
+            .runtime
+            .prepare(&mut command, &original, &id)
+            .is_err()
+    );
+    assert_eq!(command.as_std().get_program(), "/usr/bin/true");
+    for index in 0..MAX_CALLS {
+        let occupied =
+            xai_grok_tools::sandbox_launch::call_id(Some("owner"), &format!("live-{index}"));
+        fixture.runtime.started(&occupied, Some("owner"), "true");
+        fixture
+            .runtime
+            .calls
+            .lock()
+            .get_mut(&occupied)
+            .unwrap()
+            .running = true;
+    }
+    fixture.runtime.started(&id, Some("owner"), "true");
+    assert!(!fixture.runtime.calls.lock().contains_key(&id));
+    assert!(
+        fixture
+            .runtime
+            .prepare(&mut command, &original, &id)
+            .is_err()
+    );
+    assert_eq!(command.as_std().get_program(), "/usr/bin/true");
+}
+
+#[tokio::test]
+async fn failed_background_spawn_revokes_its_prepared_proxy_credential() {
+    let fixture = Fixture::new().await;
+    let backend = LocalTerminalBackend::new_with_sandbox_launch(fixture.runtime.clone());
+    let mut request = fixture.request("bad-cwd", "true".into());
+    request.working_directory = fixture.runtime.workspace_root().join("missing-cwd");
+    assert!(backend.run_background(request).await.is_err());
+    let id = xai_grok_tools::sandbox_launch::call_id(Some("owner"), "bad-cwd");
+    let calls = fixture.runtime.calls.lock();
+    let call = calls.get(&id).unwrap();
+    assert!(!call.running);
+    assert!(call.cancel.is_cancelled());
+    backend.cancel();
+}
+
+#[tokio::test]
+async fn synchronous_owner_withdrawal_revokes_only_its_credential_before_async_teardown() {
+    let fixture = Fixture::new().await;
+    let router = CommandSandboxRouter::new(fixture.runtime.clone());
+    fixture.runtime.bind_owner(
+        "sibling".into(),
+        Arc::new(Answers {
+            calls: AtomicUsize::new(0),
+            answer: SandboxPermissionDecision::Reject,
+        }),
+    );
+    router
+        .register_owner("owner".into(), fixture.runtime.clone())
+        .unwrap();
+    router
+        .register_owner("sibling".into(), fixture.runtime.clone())
+        .unwrap();
+    router.refresh().await;
+    let mut commands = Vec::new();
+    for owner in ["owner", "sibling"] {
+        let id = xai_grok_tools::sandbox_launch::call_id(Some(owner), "same-tool-id");
+        router.started(&id, Some(owner), "true");
+        let mut command = tokio::process::Command::new("/usr/bin/true");
+        command.current_dir(fixture.runtime.workspace_root());
+        let original = xai_grok_tools::sandbox_launch::original_argv(&command);
+        router.prepare(&mut command, &original, &id).unwrap();
+        commands.push(command);
+    }
+    router.withdraw_owner("owner");
+    assert_eq!(
+        proxy_status_for_command(&fixture.runtime, &commands[0]).await,
+        407
+    );
+    assert_eq!(
+        proxy_status_for_command(&fixture.runtime, &commands[1]).await,
+        403
+    );
+    assert!(!fixture.runtime.owners.read().contains_key("owner"));
+    assert!(fixture.runtime.owners.read().contains_key("sibling"));
+    router.unbind_owner("owner").await;
+    assert_eq!(
+        proxy_status_for_command(&fixture.runtime, &commands[1]).await,
+        403
+    );
+    router.unbind_owner("sibling").await;
 }
