@@ -450,6 +450,7 @@ pub fn render(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Modal {
     Permission,
+    Elicitation,
     Question,
     Rewind,
     /// The "subagents are still running — stop them?" confirm shown when
@@ -477,6 +478,9 @@ pub fn active_modal(agent: &AgentView) -> Option<Modal> {
     if !agent.permission_queue.is_empty() {
         return Some(Modal::Permission);
     }
+    if minimal_api::elicitation_view(agent).is_some() {
+        return Some(Modal::Elicitation);
+    }
     if minimal_api::question_view(agent).is_some() {
         return Some(Modal::Question);
     }
@@ -497,6 +501,13 @@ pub fn modal_height(modal: Modal, agent: &mut AgentView, screen_h: u16, content_
             .map(|p| {
                 xai_grok_pager::views::permission_view::permission_view_height(
                     p, screen_h, content_w,
+                )
+            })
+            .unwrap_or(0),
+        Modal::Elicitation => minimal_api::elicitation_view(agent)
+            .map(|view| {
+                xai_grok_pager::views::elicitation_view::elicitation_view_height(
+                    view, screen_h, content_w,
                 )
             })
             .unwrap_or(0),
@@ -553,6 +564,21 @@ pub fn render_modal(
 ) -> Option<(u16, u16)> {
     match modal {
         Modal::Permission => render_permission(buf, area, agent, theme),
+        Modal::Elicitation => {
+            let mut hits = Vec::new();
+            if let Some(view) = minimal_api::elicitation_view_mut(agent) {
+                xai_grok_pager::views::elicitation_view::render_elicitation_view(
+                    buf,
+                    area,
+                    view,
+                    theme,
+                    true,
+                    Some(&mut hits),
+                );
+            }
+            minimal_api::set_elicitation_hits(agent, hits);
+            None
+        }
         Modal::Question => render_question(buf, area, agent, theme, screen_h),
         Modal::Rewind => {
             if let Some(rw) = minimal_api::rewind_state(agent) {
@@ -1201,5 +1227,165 @@ mod tests {
         assert_eq!(visible(3, 80, 3), 3);
         assert_eq!(content_target(0, 0, visible(3, 11, 40), 1, 1, 40), 3);
         assert_eq!(content_target(0, 0, visible(3, 80, 2), 1, 1, 5), 3);
+    }
+    fn elicitation_agent() -> (
+        AgentView,
+        impl std::future::Future<Output = serde_json::Value>,
+    ) {
+        use xai_grok_pager::views::elicitation_view::{
+            ElicitationActionFocus, ElicitationFocus, ElicitationStage, ElicitationViewState,
+            FormStage,
+        };
+        let mut agent =
+            minimal_api::test_agent_view(Some("minimal-elicit"), std::path::PathBuf::from("/tmp"));
+        agent.active_pane = xai_grok_pager::app::agent_view::AgentPane::Prompt;
+        agent.prompt.set_text("saved composer draft");
+        let draft = agent.prompt.stash();
+        agent.prompt.set_text("");
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        minimal_api::set_elicitation_view(
+            &mut agent,
+            Some(ElicitationViewState {
+                tool_call_id: "tool".to_owned(),
+                server_name: "minimal fixture".to_owned(),
+                server_name_wire: "minimal fixture".to_owned(),
+                message: "MCP input request".to_owned(),
+                stage: ElicitationStage::Form(FormStage {
+                    fields: Vec::new(),
+                    parse_error: None,
+                    field_cursor: 0,
+                    response_tx: Some(tx),
+                }),
+                focus: ElicitationFocus::Actions,
+                action_focus: ElicitationActionFocus::Accept,
+                scroll: 0,
+                stashed_prompt: Some(draft),
+            }),
+        );
+        (agent, async move {
+            let response = rx
+                .await
+                .expect("card must reply")
+                .expect("card reply must succeed");
+            let body: serde_json::Value =
+                serde_json::from_str(response.0.get()).expect("card reply must be JSON");
+            body
+        })
+    }
+
+    fn render_elicitation_card(agent: &mut AgentView) {
+        assert_eq!(active_modal(agent), Some(Modal::Elicitation));
+        let height = modal_height(Modal::Elicitation, agent, 32, 80);
+        let area = Rect::new(0, 0, 80, height);
+        let mut buffer = Buffer::empty(area);
+        render_modal(
+            &mut buffer,
+            area,
+            Modal::Elicitation,
+            agent,
+            &Theme::terminal_default(),
+            32,
+        );
+        let text = buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(text.contains("MCP input request"), "{text}");
+        assert!(text.contains("Accept"), "{text}");
+        assert!(text.contains("Decline"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn minimal_elicitation_submit_is_visible_and_restores_the_draft() {
+        let (mut agent, response) = elicitation_agent();
+        render_elicitation_card(&mut agent);
+        agent.handle_input(
+            &crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Enter,
+                crossterm::event::KeyModifiers::NONE,
+            )),
+            &xai_grok_pager::actions::ActionRegistry::defaults(),
+        );
+        assert_eq!(response.await["outcome"], "accept");
+        assert!(minimal_api::elicitation_view(&agent).is_none());
+        assert_eq!(agent.prompt.text(), "saved composer draft");
+    }
+
+    #[tokio::test]
+    async fn minimal_elicitation_reject_is_visible_and_restores_the_draft() {
+        let (mut agent, response) = elicitation_agent();
+        render_elicitation_card(&mut agent);
+        agent.handle_input(
+            &crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('d'),
+                crossterm::event::KeyModifiers::NONE,
+            )),
+            &xai_grok_pager::actions::ActionRegistry::defaults(),
+        );
+        assert_eq!(response.await["outcome"], "decline");
+        assert!(minimal_api::elicitation_view(&agent).is_none());
+        assert_eq!(agent.prompt.text(), "saved composer draft");
+    }
+
+    #[tokio::test]
+    async fn minimal_elicitation_cancel_is_visible_and_restores_the_draft() {
+        let (mut agent, response) = elicitation_agent();
+        render_elicitation_card(&mut agent);
+        agent.handle_input(
+            &crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('c'),
+                crossterm::event::KeyModifiers::CONTROL,
+            )),
+            &xai_grok_pager::actions::ActionRegistry::defaults(),
+        );
+        assert_eq!(response.await["outcome"], "cancel");
+        assert!(minimal_api::elicitation_view(&agent).is_none());
+        assert_eq!(agent.prompt.text(), "saved composer draft");
+    }
+    #[test]
+    fn minimal_elicitation_url_consent_has_a_visible_destination_and_actions() {
+        use xai_grok_pager::views::elicitation_view::{
+            ElicitationStage, UrlConsentStage, UrlDisplay,
+        };
+        let (mut agent, _response) = elicitation_agent();
+        minimal_api::elicitation_view_mut(&mut agent).unwrap().stage =
+            ElicitationStage::UrlConsent(UrlConsentStage {
+                display: UrlDisplay {
+                    url: "https://example.invalid/authorize?scope=read".to_owned(),
+                    host: Some("example.invalid".to_owned()),
+                    punycode_host: false,
+                },
+                invalid: None,
+                elicitation_id: "consent".to_owned(),
+                response_tx: None,
+            });
+        assert_eq!(active_modal(&agent), Some(Modal::Elicitation));
+        let area = Rect::new(
+            0,
+            0,
+            80,
+            modal_height(Modal::Elicitation, &mut agent, 40, 80),
+        );
+        let mut buffer = Buffer::empty(area);
+        render_modal(
+            &mut buffer,
+            area,
+            Modal::Elicitation,
+            &mut agent,
+            &Theme::terminal_default(),
+            40,
+        );
+        let text = buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(
+            text.contains("example.invalid/authorize?scope=read"),
+            "{text}"
+        );
+        assert!(text.contains("Open URL"), "{text}");
+        assert!(text.contains("Decline"), "{text}");
     }
 }
