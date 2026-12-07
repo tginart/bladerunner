@@ -46,14 +46,14 @@
     },
     {
       "path": "Cargo.lock",
-      "bytes": 415001,
-      "sha256": "ee1119278b5e9cb66079deeb40f88c2177aaf680fe4b039a2ef70b909d6c0a96",
+      "bytes": 419453,
+      "sha256": "f5501cb93cfe29a3651457ac36cff7cf8304826877f3309ec74efdb03330e782",
       "mode": "0644"
     },
     {
       "path": "Cargo.toml",
-      "bytes": 18270,
-      "sha256": "012ab1ed509f009ef08a1545617d41f9c7e9ed0d10622319f50823e5a1f0a288",
+      "bytes": 18272,
+      "sha256": "ee25adb3d4a820e8b1dce7e3aa44a3949b716653731c95d09ef571aa4130fa22",
       "mode": "0644"
     },
     {
@@ -7210,14 +7210,14 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-update/Cargo.toml",
-      "bytes": 2333,
-      "sha256": "10be0d7bc50c1ea849e9c2fb93405cee404b9a61fb31be4d39c1586710559d7b",
+      "bytes": 2337,
+      "sha256": "f19b9555f559afbfa641a73201452a364e52786e7480aed5e008e050927d45f5",
       "mode": "0644"
     },
     {
       "path": "packages/coding-agent/xai-grok-update/src/auto_update.rs",
-      "bytes": 211518,
-      "sha256": "d07d75b9bdf5e1c7be0169e8e8e7a8d3c7f7dafdf843c48ddbd729f143da7a08",
+      "bytes": 212328,
+      "sha256": "907914958858c1af2156f2bc37b81bc16c1d830db45701d965169098824016d7",
       "mode": "0644"
     },
     {
@@ -7240,8 +7240,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-update/src/community.rs",
-      "bytes": 145498,
-      "sha256": "f95e06171ea42c661874f4cfac2a617c2d56cf72a67c33155d2f8a99c8f82401",
+      "bytes": 146811,
+      "sha256": "4b65217a79fa0e05f86e8b2eed33d768768190889fc42ed62ac198373b8c6851",
       "mode": "0644"
     },
     {
@@ -9574,8 +9574,8 @@
     },
     {
       "path": "packages/tools/xai-grok-tools/Cargo.toml",
-      "bytes": 4692,
-      "sha256": "30bd06fa1cbe57af0e34fdfb7ab619a8bedb80c84792eba3333807f1deba693a",
+      "bytes": 4694,
+      "sha256": "a2d9ae095e4351e28e5cf436b3cc55bcfeb5fbb194bf1ab6bf139c7074b83456",
       "mode": "0644"
     },
     {
@@ -10606,8 +10606,8 @@
     },
     {
       "path": "packages/tools/xai-grok-tools/src/implementations/read_file/pptx.rs",
-      "bytes": 11037,
-      "sha256": "625782f5f4ae4e3504d028c8b3c40f55b0da9083b5292711baf19681df284577",
+      "bytes": 12171,
+      "sha256": "f4fd337147a0160c300cdbdc8d20853e87bdbb13138e132039fe4df3b1766e69",
       "mode": "0644"
     },
     {
