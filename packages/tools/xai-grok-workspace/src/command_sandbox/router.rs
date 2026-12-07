@@ -4,6 +4,16 @@
 
 use super::*;
 
+enum Owner {
+    Ready(Arc<CommandSandbox>),
+    Pending(Arc<PendingOwner>),
+}
+
+struct PendingOwner {
+    cwd: PathBuf,
+    prompter: Arc<dyn SandboxPermissionPrompter>,
+}
+
 struct Route {
     owner: String,
     runtime: Arc<CommandSandbox>,
@@ -15,7 +25,8 @@ struct Route {
 /// Output: One launch hook. No tool call inherits the fallback owner's permission authority.
 pub struct CommandSandboxRouter {
     setup: Arc<CommandSandbox>,
-    owners: RwLock<HashMap<String, Arc<CommandSandbox>>>,
+    owners: RwLock<HashMap<String, Owner>>,
+    initialization: tokio::sync::Mutex<()>,
     calls: Mutex<HashMap<CallId, Route>>,
 }
 
@@ -24,6 +35,7 @@ impl CommandSandboxRouter {
         Arc::new(Self {
             setup,
             owners: RwLock::new(HashMap::new()),
+            initialization: tokio::sync::Mutex::new(()),
             calls: Mutex::new(HashMap::new()),
         })
     }
@@ -42,19 +54,72 @@ impl CommandSandboxRouter {
                 "an owner's live sandbox route cannot be replaced".into(),
             ));
         }
-        self.owners.write().insert(owner, runtime);
+        self.owners.write().insert(owner, Owner::Ready(runtime));
+        Ok(())
+    }
+
+    /// Purpose: Record a host-authorized workspace before an asynchronous boundary can open.
+    /// Input: The actual owner, its registered cwd, and its owner-bound permission adapter.
+    /// Output: A pending registration. No command can use it until refresh succeeds.
+    pub fn register_pending_owner(
+        &self,
+        owner: String,
+        cwd: PathBuf,
+        prompter: Arc<dyn SandboxPermissionPrompter>,
+    ) -> Result<(), CommandSandboxError> {
+        let mut owners = self.owners.write();
+        if owners.contains_key(&owner) {
+            return Err(CommandSandboxError::Refused(
+                "a registered sandbox owner cannot be registered again".into(),
+            ));
+        }
+        owners.insert(
+            owner,
+            Owner::Pending(Arc::new(PendingOwner { cwd, prompter })),
+        );
         Ok(())
     }
 
     pub async fn unbind_owner(&self, owner: &str) {
         let runtime = self.owners.write().remove(owner);
         self.calls.lock().retain(|_, route| route.owner != owner);
-        if let Some(runtime) = runtime {
+        if let Some(Owner::Ready(runtime)) = runtime {
             runtime.unbind_owner(owner).await;
         }
     }
 
-    fn route(&self, id: &CallId) -> Result<Arc<CommandSandbox>, SandboxLaunchError> {
+    /// Purpose: Open pending boundaries without a synchronous factory or permission wait.
+    /// Input: The pending host registrations present when refresh begins.
+    /// Output: Ready routes. Removal or replacement during an await prevents publication.
+    async fn initialize_pending(&self) {
+        let _initialization = self.initialization.lock().await;
+        let pending: Vec<_> = self
+            .owners
+            .read()
+            .iter()
+            .filter_map(|(owner, state)| match state {
+                Owner::Pending(pending) => Some((owner.clone(), pending.clone())),
+                Owner::Ready(_) => None,
+            })
+            .collect();
+        for (owner, pending) in pending {
+            let runtime = match self.setup.open_child(pending.cwd.clone()).await {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    tracing::warn!(%owner, %error, "sandbox owner initialization refused");
+                    continue;
+                }
+            };
+            let mut owners = self.owners.write();
+            if matches!(owners.get(&owner), Some(Owner::Pending(current)) if Arc::ptr_eq(current, &pending))
+            {
+                runtime.bind_owner(owner.clone(), pending.prompter.clone());
+                owners.insert(owner, Owner::Ready(runtime));
+            }
+        }
+    }
+
+    pub(super) fn route(&self, id: &CallId) -> Result<Arc<CommandSandbox>, SandboxLaunchError> {
         if id.kind() == CallKind::ShellInit {
             return Ok(self.setup.clone());
         }
@@ -73,7 +138,16 @@ impl CommandSandboxRouter {
 #[async_trait]
 impl SandboxLaunch for CommandSandboxRouter {
     async fn refresh(&self) {
-        let mut runtimes: Vec<_> = self.owners.read().values().cloned().collect();
+        self.initialize_pending().await;
+        let mut runtimes: Vec<_> = self
+            .owners
+            .read()
+            .values()
+            .filter_map(|owner| match owner {
+                Owner::Ready(runtime) => Some(runtime.clone()),
+                Owner::Pending(_) => None,
+            })
+            .collect();
         runtimes.push(self.setup.clone());
         runtimes.sort_by_key(Arc::as_ptr);
         runtimes.dedup_by(|left, right| Arc::ptr_eq(left, right));
@@ -86,8 +160,9 @@ impl SandboxLaunch for CommandSandboxRouter {
         let Some(owner) = owner else {
             return;
         };
-        let Some(runtime) = self.owners.read().get(owner).cloned() else {
-            return;
+        let runtime = match self.owners.read().get(owner) {
+            Some(Owner::Ready(runtime)) => runtime.clone(),
+            _ => return,
         };
         let mut calls = self.calls.lock();
         if let Some(route) = calls.get(id) {

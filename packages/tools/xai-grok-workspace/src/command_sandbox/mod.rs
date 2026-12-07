@@ -287,7 +287,7 @@ impl CommandSandbox {
             profile: &profile,
             grants: &[],
             proxy: None,
-            tmp_dirs: &tmp_dirs,
+            tmp_dirs,
             control_socket_dir: &control_socket_dir,
             grok_home: &grok_home,
             user_home: user_home.as_deref(),
@@ -338,6 +338,11 @@ impl CommandSandbox {
             .set(Arc::new(proxy))
             .map_err(|_| CommandSandboxError::Refused("proxy already started".into()))?;
         Ok(runtime)
+    }
+
+    /// The canonical workspace root that bounds persisted workspace grants.
+    pub fn workspace_root(&self) -> &Path {
+        self.root.real()
     }
 
     pub fn bind_owner(&self, session_id: String, prompter: Arc<dyn SandboxPermissionPrompter>) {
@@ -533,10 +538,10 @@ impl CommandSandbox {
         let Some(prompter) = self.owners.read().get(&owner).cloned() else {
             return false;
         };
-        if let Some(origin) = origin {
-            if !self.network_permitted(id, origin).await {
-                return false;
-            }
+        if let Some(origin) = origin
+            && !self.network_permitted(id, origin).await
+        {
+            return false;
         }
         let Some(subject) = violation
             .proposed
@@ -652,10 +657,10 @@ impl CommandSandbox {
         if !self.subject_permitted(&owner, &grant) {
             return false;
         }
-        if let Some(origin) = origin {
-            if !self.network_permitted(id, origin).await {
-                return false;
-            }
+        if let Some(origin) = origin
+            && !self.network_permitted(id, origin).await
+        {
+            return false;
         }
         let once = self
             .calls
@@ -704,7 +709,7 @@ impl CommandSandbox {
             proxy: (id.kind() == CallKind::Tool).then_some(ProxyEndpoint {
                 port: proxy.address().port(),
             }),
-            tmp_dirs: &self.tmp_dirs,
+            tmp_dirs: self.tmp_dirs,
             control_socket_dir: &self.control_socket_dir,
             grok_home: &self.grok_home,
             user_home: self.user_home.as_deref(),
@@ -1111,3 +1116,19 @@ impl Drop for CommandSandbox {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod unsupported_host_tests {
+    use super::*;
+    #[tokio::test]
+    async fn explicit_enforcement_refuses_a_host_without_a_command_backend() {
+        let directory = tempfile::tempdir().unwrap();
+        let result = CommandSandbox::open_with_permissions(
+            directory.path().to_owned(),
+            directory.path().join("control"),
+            None,
+        )
+        .await;
+        assert!(matches!(result, Err(CommandSandboxError::Unavailable(_))));
+    }
+}
