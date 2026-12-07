@@ -6722,3 +6722,88 @@ async fn mcp_update_rpc_keeps_replacement_seed_for_agent_switches() {
         })
         .await;
 }
+
+/// Purpose: Keep top-level wire-ID switches attached to the live provider catalog.
+/// Input: Base and effort aliases, followed by a provider credential and endpoint rotation.
+/// Output: The actor and resident handle retain the catalog key and use the rotated provider.
+#[tokio::test]
+async fn model_switch_wire_alias_keeps_live_catalog_identity() {
+    use crate::agent::config::{EndpointsConfig, ModelEntry, ModelVariant};
+    use crate::session::SessionCommand;
+    use xai_grok_sampling_types::ReasoningEffort;
+    for alias in ["provider-wire", "provider-high", "custom/provider"] {
+        let agent = build_minimal_agent_for_tests();
+        let mut entry = ModelEntry::fallback("provider-wire", &EndpointsConfig::default());
+        entry.info.base_url = "https://original.provider.test/v1".into();
+        entry.info.reasoning_effort = Some(ReasoningEffort::High);
+        entry.info.variants = vec![ModelVariant {
+            effort: ReasoningEffort::High,
+            model_id: "provider-high".into(),
+        }];
+        entry.api_key = Some("original-provider-key".into());
+        agent
+            .models_manager
+            .insert_test_entry("custom/provider", entry);
+        let session_id = acp::SessionId::new(format!("alias-{alias}"));
+        let mut handle = make_test_handle("initial", false, None);
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        handle.cmd_tx = sender;
+        agent.insert_resident(&session_id, handle);
+        let actor = async {
+            while let Some(command) = receiver.recv().await {
+                match command {
+                    SessionCommand::GetActiveAgent { responds_to } => {
+                        let _ = responds_to.send(None);
+                    }
+                    SessionCommand::SetSessionModel {
+                        catalog_id,
+                        sampling_config,
+                        responds_to,
+                        ..
+                    } => {
+                        assert_eq!(
+                            catalog_id.0.as_ref(),
+                            "custom/provider",
+                            "requested {alias}"
+                        );
+                        assert_eq!(sampling_config.model, "provider-high");
+                        assert_eq!(
+                            sampling_config.api_key.as_deref(),
+                            Some("original-provider-key")
+                        );
+                        let _ = responds_to.send(Ok(acp::ModelId::new(sampling_config.model)));
+                        break;
+                    }
+                    _ => panic!("unexpected model-switch command"),
+                }
+            }
+        };
+        let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                crate::agent::handlers::model_switch::apply(
+                    &agent,
+                    acp::SetSessionModelRequest::new(session_id.clone(), alias)
+                ),
+                actor
+            )
+        })
+        .await
+        .unwrap();
+        response.unwrap();
+        let selected = agent.resident_handle(&session_id).unwrap().model_id;
+        assert_eq!(selected.0.as_ref(), "custom/provider");
+        let mut rotated = agent.models_manager.models()["custom/provider"].clone();
+        rotated.api_key = Some("rotated-provider-key".into());
+        rotated.info.base_url = "https://rotated.provider.test/v2".into();
+        agent
+            .models_manager
+            .insert_test_entry("custom/provider", rotated);
+        let live = agent.models_manager.models();
+        let current = live
+            .get(selected.0.as_ref())
+            .expect("live key lookup must retain provider ownership");
+        let config = agent.prepare_sampling_config_for_model(current, None);
+        assert_eq!(config.api_key.as_deref(), Some("rotated-provider-key"));
+        assert_eq!(config.base_url, "https://rotated.provider.test/v2");
+    }
+}
