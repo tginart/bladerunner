@@ -121,7 +121,7 @@ hook_events! {
             "afterAgentResponse",
             "afterAgentThought",
         ],
-        traits: (Observe, Tested, true),
+        traits: (PostTool, Tested, true),
     },
     PostToolUseFailure {
         display: "post_tool_use_failure",
@@ -141,6 +141,11 @@ hook_events! {
         traits: (Stop, Ignored, true),
     },
     /// Fires when the turn ends due to an API error. Output and exit code are ignored.
+    StopCancelled {
+        display: "stop_cancelled",
+        aliases: ["StopCancelled", "stop_cancelled", "stopCancelled"],
+        traits: (Observe, Tested, true),
+    },
     StopFailure {
         display: "stop_failure",
         aliases: ["StopFailure", "stop_failure", "stopFailure"],
@@ -193,6 +198,8 @@ pub enum GateKind {
     Tool,
     /// Stop decision control (`block`, `continue: false`, `additionalContext`).
     Stop,
+    /// Completed-tool feedback. This mode cannot undo the tool call.
+    PostTool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +236,10 @@ impl HookEventName {
 
 /// Max characters for free-text fields in `StopBackgroundTask`/`StopSessionCron` entries.
 pub const MAX_STOP_ENTRY_TEXT_CHARS: usize = 1000;
+
+/// Maximum model-visible text contributed by one hook.
+pub const MAX_HOOK_FEEDBACK_CHARS: usize = 8192;
+pub const MAX_CANCEL_TRIGGER_CHARS: usize = 64;
 
 /// Clip `text` to `max` chars (on a char boundary) with a `… [+N chars]` marker.
 pub fn clip_text(text: &str, max: usize) -> String {
@@ -315,6 +326,47 @@ impl StopFailureKind {
 
 /// The normalized event envelope sent to hook commands on stdin as JSON:
 /// common metadata plus an event-specific payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopCancelledReason {
+    UserInterrupt,
+    PermissionRejected,
+    PermissionCancelled,
+    MaxTurns,
+    NoProgress,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CancelledBy {
+    User,
+    Runtime,
+    Unknown,
+}
+
+impl StopCancelledReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UserInterrupt => "user_interrupt",
+            Self::PermissionRejected => "permission_rejected",
+            Self::PermissionCancelled => "permission_cancelled",
+            Self::MaxTurns => "max_turns",
+            Self::NoProgress => "no_progress",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn cancelled_by(self) -> CancelledBy {
+        match self {
+            Self::UserInterrupt | Self::PermissionRejected | Self::PermissionCancelled => {
+                CancelledBy::User
+            }
+            Self::MaxTurns | Self::NoProgress => CancelledBy::Runtime,
+            Self::Unknown => CancelledBy::Unknown,
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HookEventEnvelope {
@@ -372,6 +424,22 @@ pub enum HookPayload {
         background_tasks: Option<Vec<StopBackgroundTask>>,
         #[serde(rename = "sessionCrons", skip_serializing_if = "Option::is_none")]
         session_crons: Option<Vec<StopSessionCron>>,
+    },
+    StopCancelled {
+        reason: StopCancelledReason,
+        #[serde(rename = "cancelledBy")]
+        cancelled_by: CancelledBy,
+        #[serde(rename = "cancelTrigger", skip_serializing_if = "Option::is_none")]
+        cancel_trigger: Option<String>,
+        #[serde(rename = "reasonDetails", skip_serializing_if = "Option::is_none")]
+        reason_details: Option<String>,
+        #[serde(
+            rename = "lastAssistantMessage",
+            skip_serializing_if = "Option::is_none"
+        )]
+        last_assistant_message: Option<String>,
+        #[serde(rename = "subagentType", skip_serializing_if = "Option::is_none")]
+        subagent_type: Option<String>,
     },
     StopFailure {
         error: StopFailureKind,
@@ -520,6 +588,7 @@ impl HookPayload {
             Self::SessionEnd { reason, .. } => reason,
             // Always a non-empty name, unlike the free-text arms above.
             Self::StopFailure { error, .. } => return Some(error.as_str()),
+            Self::StopCancelled { reason, .. } => return Some(reason.as_str()),
             // Ignored events listed explicitly so a new Tested event can't silently return None.
             Self::Stop { .. } | Self::UserPromptSubmit { .. } => return None,
         };
@@ -565,6 +634,11 @@ mod tests {
             ("SessionEnd", "session_end", HookEventName::SessionEnd),
             ("Stop", "stop", HookEventName::Stop),
             ("StopFailure", "stop_failure", HookEventName::StopFailure),
+            (
+                "StopCancelled",
+                "stop_cancelled",
+                HookEventName::StopCancelled,
+            ),
             ("Notification", "notification", HookEventName::Notification),
             (
                 "UserPromptSubmit",
@@ -610,6 +684,7 @@ mod tests {
             (HookEventName::SessionEnd, "session_end"),
             (HookEventName::Stop, "stop"),
             (HookEventName::StopFailure, "stop_failure"),
+            (HookEventName::StopCancelled, "stop_cancelled"),
             (HookEventName::Notification, "notification"),
             (HookEventName::UserPromptSubmit, "user_prompt_submit"),
             (HookEventName::PermissionDenied, "permission_denied"),
@@ -643,6 +718,7 @@ mod tests {
             ("subagentEnd", HookEventName::SubagentEnd),
             ("preCompact", HookEventName::PreCompact),
             ("stopFailure", HookEventName::StopFailure),
+            ("stopCancelled", HookEventName::StopCancelled),
         ];
         for (spelling, expected) in cases {
             let parsed: HookEventName = serde_json::from_str(&format!("\"{spelling}\"")).unwrap();
@@ -668,7 +744,7 @@ mod tests {
             GateKind::Stop,
             "alias resolves through canonical()"
         );
-        assert_eq!(HookEventName::PostToolUse.traits().gate, GateKind::Observe);
+        assert_eq!(HookEventName::PostToolUse.traits().gate, GateKind::PostTool);
 
         assert_eq!(HookEventName::Stop.traits().matcher, MatcherPolicy::Ignored);
         assert_eq!(

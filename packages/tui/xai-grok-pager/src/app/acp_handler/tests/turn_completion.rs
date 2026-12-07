@@ -1234,6 +1234,7 @@
             &xai_hook_execution_notif_for_prompt(
                 "sess-idle-foreign",
                 "stop_failure",
+                "stop_cancelled",
                 Some("pid-old"),
                 false,
             ),

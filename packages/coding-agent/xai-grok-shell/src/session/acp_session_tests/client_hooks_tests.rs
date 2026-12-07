@@ -249,7 +249,7 @@ async fn subagent_inherits_parent_pre_tool_use_client_hook() {
             .expect("the gate must not error");
 
             assert!(
-                matches!(result, Some(ToolLoop::HookDenied { .. })),
+                matches!(result, Err(ToolLoop::HookDenied { .. })),
                 "a subagent tool call must be blocked by the parent's inherited PreToolUse hook"
             );
             assert_eq!(
@@ -338,7 +338,7 @@ async fn pre_tool_use_slow_callback_does_not_starve_a_deny() {
             .await
             .expect("a deny must resolve without waiting on the hung callback")
             .expect("the gate must not error");
-            assert!(matches!(result, Some(ToolLoop::HookDenied { .. })));
+            assert!(matches!(result, Err(ToolLoop::HookDenied { .. })));
         })
         .await;
 }
@@ -348,91 +348,54 @@ async fn pre_tool_use_slow_callback_does_not_starve_a_deny() {
 /// PostToolUse.
 #[tokio::test(flavor = "current_thread")]
 async fn post_tool_use_and_failure_never_double_fire() {
-    let local = tokio::task::LocalSet::new();
-    local
-        .run_until(async {
-            let (gateway_tx, mut gateway_rx) =
-                tokio::sync::mpsc::unbounded_channel::<xai_acp_lib::AcpClientMessage>();
-            let (persistence_tx, _persistence_rx) =
-                tokio::sync::mpsc::unbounded_channel::<PersistenceMsg>();
-            let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
-            // The agent's tool bridge must know `todo_write` for it to parse + dispatch.
-            *actor.agent.borrow_mut() = test_grok_build_agent_with_todo().await;
-
-            let mut client_hooks = crate::extensions::hooks::ClientHooks::new();
-            for event in [
-                xai_grok_hooks::event::HookEventName::PostToolUse,
-                xai_grok_hooks::event::HookEventName::PostToolUseFailure,
-            ] {
-                client_hooks.insert(
-                    event,
-                    vec![crate::extensions::hooks::ClientHookGroup {
-                        matcher: None,
-                        callback_ids: vec!["cb".to_string()],
-                        timeout: None,
-                    }],
-                );
-            }
-            *actor.client_hooks.borrow_mut() = client_hooks;
-
-            let drain =
-                |rx: &mut tokio::sync::mpsc::UnboundedReceiver<xai_acp_lib::AcpClientMessage>| {
-                    let mut events = Vec::new();
-                    while let Ok(msg) = rx.try_recv() {
-                        if let xai_acp_lib::AcpClientMessage::ExtNotification(args) = msg
-                            && args.request.method.as_ref() == "x.ai/hooks/event"
-                        {
-                            let params: serde_json::Value =
-                                serde_json::from_str(args.request.params.get()).unwrap();
-                            if let Some(name) = params["hookEventName"].as_str() {
-                                events.push(name.to_string());
-                            }
-                        }
+    tokio::task::LocalSet::new().run_until(async {
+        let (gateway_tx, mut gateway_rx) = tokio::sync::mpsc::unbounded_channel::<xai_acp_lib::AcpClientMessage>();
+        let (persistence_tx, _persistence_rx) = tokio::sync::mpsc::unbounded_channel::<PersistenceMsg>();
+        let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+        *actor.agent.borrow_mut() = test_grok_build_agent_with_todo().await;
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let captured = events.clone();
+        tokio::task::spawn_local(async move {
+            while let Some(message) = gateway_rx.recv().await {
+                match message {
+                    xai_acp_lib::AcpClientMessage::ExtMethod(args) => {
+                        assert_eq!(args.request.method.as_ref(), "x.ai/hooks/run");
+                        let payload: serde_json::Value = serde_json::from_str(args.request.params.get()).unwrap();
+                        captured.borrow_mut().push(payload["hookEventName"].as_str().unwrap().into());
+                        let raw = serde_json::value::to_raw_value(&serde_json::json!({
+                            "decision":"block", "systemMessage":"post-tool correction", "additionalContext":"post-tool context"
+                        })).unwrap();
+                        let _ = args.response_tx.send(Ok(acp::ExtResponse::new(raw.into())));
                     }
-                    events
-                };
-
-            let todo_call = |id: &str| crate::sampling::types::ToolCallResponse {
-                id: id.to_string(),
-                kind: "function".to_string(),
-                function: crate::sampling::types::ToolCallFunction::new(
-                    "todo_write",
-                    r#"{"todos":[{"id":"t1","content":"do","status":"completed"}]}"#,
-                ),
-            };
-
-            // Failure: no workspace session is bound, so the dispatch hard-errors.
-            actor
-                .execute_tool_calls(vec![todo_call("call_err")])
-                .await
-                .expect("execute_tool_calls must not error");
-            assert_eq!(
-                drain(&mut gateway_rx),
-                ["post_tool_use_failure"],
-                "an errored tool must fire only PostToolUseFailure, never PostToolUse"
-            );
-
-            actor
-                .workspace_ops
-                .bind_local_session(
-                    &actor.session_id_string(),
-                    actor.tool_context.cwd.as_path().to_path_buf(),
-                    actor.tool_context.hunk_tracker_handle.clone(),
-                    actor.agent.borrow().tool_bridge().toolset(),
-                    None,
-                )
-                .expect("bind_local_session must succeed");
-            actor
-                .execute_tool_calls(vec![todo_call("call_ok")])
-                .await
-                .expect("execute_tool_calls must not error");
-            assert_eq!(
-                drain(&mut gateway_rx),
-                ["post_tool_use"],
-                "a successful tool must fire PostToolUse exactly once, never PostToolUseFailure"
-            );
-        })
-        .await;
+                    xai_acp_lib::AcpClientMessage::ExtNotification(args) if args.request.method.as_ref() == "x.ai/hooks/event" => {
+                        let payload: serde_json::Value = serde_json::from_str(args.request.params.get()).unwrap();
+                        captured.borrow_mut().push(payload["hookEventName"].as_str().unwrap().into());
+                    }
+                    xai_acp_lib::AcpClientMessage::SessionNotification(args) => { let _ = args.response_tx.send(Ok(())); }
+                    _ => {}
+                }
+            }
+        });
+        for event in [xai_grok_hooks::event::HookEventName::PostToolUse, xai_grok_hooks::event::HookEventName::PostToolUseFailure] {
+            actor.client_hooks.borrow_mut().insert(event, vec![crate::extensions::hooks::ClientHookGroup { matcher: None, callback_ids: vec!["cb".into()], timeout: None }]);
+        }
+        let call = |id: &str| ToolCallResponse { id: id.into(), kind: "function".into(), function: crate::sampling::types::ToolCallFunction::new("todo_write", r#"{"todos":[{"id":"t1","content":"do","status":"completed"}]}"#) };
+        actor.execute_tool_calls(vec![call("call_err")]).await.unwrap();
+        for _ in 0..8 { tokio::task::yield_now().await; }
+        assert_eq!(events.borrow().as_slice(), ["post_tool_use_failure"]);
+        events.borrow_mut().clear();
+        actor.workspace_ops.bind_local_session(&actor.session_id_string(), actor.tool_context.cwd.as_path().to_path_buf(), actor.tool_context.hunk_tracker_handle.clone(), actor.agent.borrow().tool_bridge().toolset(), None).unwrap();
+        actor.execute_tool_calls(vec![call("call_ok")]).await.unwrap();
+        assert_eq!(events.borrow().as_slice(), ["post_tool_use"]);
+        let conversation = actor.chat_state_handle.get_conversation().await;
+        for feedback in ["post-tool correction", "post-tool context"] {
+            assert_eq!(conversation.iter().filter(|item| item.text_content().contains(feedback)).count(), 1);
+            assert!(conversation.iter().filter(|item| item.role() == crate::sampling::types::Role::Tool).all(|item| !item.text_content().contains(feedback)), "the original tool result must stay intact");
+            for item in conversation.iter().filter(|item| item.text_content().contains(feedback)) {
+                assert_eq!(serde_json::to_value(item).unwrap()["synthetic_reason"], "system_reminder", "hook feedback must not create a real user prompt boundary");
+            }
+        }
+    }).await;
 }
 
 /// A `pre_tool_use` deny must NOT cancel the turn: `execute_tool_calls` feeds the deny
@@ -952,6 +915,91 @@ async fn alias_envelope_serializes_canonical_event_name() {
             assert_eq!(value["hookEventName"], "subagent_stop");
             // The test actor runs yolo, so permissionMode pins that state.
             assert_eq!(value["permissionMode"], "bypassPermissions");
+        })
+        .await;
+}
+
+/*
+Purpose: This test enforces the managed-only pin on actual client gates, notifications, and enable actions.
+Input: A fresh process with an isolated global configuration and registered client callbacks.
+Output: No client hook runs, and the hooks UI cannot enable an unmanaged hook.
+*/
+#[tokio::test(flavor = "current_thread")]
+async fn managed_only_policy_blocks_client_gate_observe_and_enable() {
+    const CHILD: &str = "BLADERUNNER_C07_MANAGED_POLICY_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("config.toml"),
+            "allow_managed_hooks_only = true\n",
+        )
+        .unwrap();
+        #[allow(clippy::disallowed_methods)] // This isolated test process is waited on before the fixture is removed.
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "session::acp_session::client_hooks_tests::managed_only_policy_blocks_client_gate_observe_and_enable", "--nocapture"])
+            .env(CHILD, "1")
+            .env("BLADERUNNER_HOME", home.path())
+            .status().unwrap();
+        assert!(status.success(), "isolated policy test failed");
+        return;
+    }
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway_tx, mut gateway_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = tokio::sync::mpsc::unbounded_channel();
+            let actor =
+                Arc::new(create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await);
+            assert!(xai_grok_config::managed_hooks_only());
+            for event in [
+                xai_grok_hooks::event::HookEventName::PreToolUse,
+                xai_grok_hooks::event::HookEventName::PostToolUse,
+                xai_grok_hooks::event::HookEventName::SessionEnd,
+            ] {
+                actor.client_hooks.borrow_mut().insert(
+                    event,
+                    vec![crate::extensions::hooks::ClientHookGroup {
+                        matcher: None,
+                        callback_ids: vec!["unmanaged".into()],
+                        timeout: None,
+                    }],
+                );
+            }
+            let call = ToolCallResponse {
+                id: "policy".into(),
+                kind: "function".into(),
+                function: crate::sampling::types::ToolCallFunction::new("read_file", "{}"),
+            };
+            let envelope = actor.make_hook_envelope(
+                xai_grok_hooks::event::HookEventName::PreToolUse,
+                None,
+                xai_grok_hooks::event::HookPayload::PreToolUse {
+                    tool_name: "read_file".into(),
+                    tool_use_id: call.id.clone(),
+                    tool_input: serde_json::json!({}),
+                    tool_input_truncated: false,
+                    subagent_type: None,
+                },
+            );
+            let gate = actor
+                .run_pre_tool_use_client_hook(&call, &acp::ToolCallId::new("policy"), &envelope)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(gate.hook_ask.is_none());
+            assert!(gate.additional_context.is_empty());
+            actor.notify_client_hooks(&envelope);
+            let post = actor.run_post_tool_use_client_hooks(&envelope).await;
+            assert!(post.results.is_empty());
+            let outcome = actor
+                .handle_hooks_action(xai_hooks_plugins_types::HooksAction::Enable {
+                    hook_name: "unmanaged".into(),
+                })
+                .await;
+            assert_eq!(
+                outcome.status,
+                xai_hooks_plugins_types::OutcomeStatus::ValidationError
+            );
+            assert!(gateway_rx.try_recv().is_err());
         })
         .await;
 }

@@ -414,6 +414,9 @@ fn auto_respond_to_permissions(
     args: &acp::RequestPermissionRequest,
     option_kinds: &[acp::PermissionOptionKind],
 ) -> Option<acp::RequestPermissionResponse> {
+    if xai_grok_workspace::permission::ForcedConfirmation::is_required(&args.tool_call) {
+        return None;
+    }
     for &option_kind in option_kinds {
         for option in &args.options {
             if option.kind == option_kind {

@@ -79,11 +79,16 @@ pub(crate) fn merge_and_send_managed_mcp_update(
     plugin_registry: Option<&xai_grok_agent::plugins::PluginRegistry>,
     compat: &xai_grok_tools::types::compat::CompatConfig,
 ) -> bool {
-    let merged =
-        merge_managed_mcp_servers(initial_client_mcp_servers, cwd, plugin_registry, compat);
+    let merged = merge_managed_mcp_servers(
+        initial_client_mcp_servers.clone(),
+        cwd,
+        plugin_registry,
+        compat,
+    );
     let (tx, _rx) = tokio::sync::oneshot::channel();
     cmd_tx
         .send(crate::session::SessionCommand::UpdateMcpServers {
+            client_seed: Some(initial_client_mcp_servers),
             mcp_servers: merged,
             respond_to: tx,
         })
@@ -167,6 +172,24 @@ pub(crate) fn merge_managed_mcp_servers_with_policy(
     let merged = crate::agent::folder_trust::filter_untrusted_project_mcp(cwd, merged);
     let allowlist = &xai_grok_workspace::permission::resolution::managed_settings().mcp_allowlist;
     apply_mcp_server_policy(merged, &disabled, allowlist)
+}
+
+/*
+Purpose: This function keeps agent overlays inside current managed and disabled-server policy.
+Input: The materialized servers and the parent project directory.
+Output: Only servers that the existing policy permits.
+*/
+pub(crate) fn filter_policy_blocked_agent_mcp(
+    servers: Vec<acp::McpServer>,
+    cwd: &std::path::Path,
+) -> Vec<acp::McpServer> {
+    let disabled = crate::util::config::disabled_mcp_server_names(cwd);
+    let allowlist = &xai_grok_workspace::permission::resolution::managed_settings().mcp_allowlist;
+    apply_mcp_server_policy(servers, &disabled, allowlist)
+        .into_iter()
+        .filter(|entry| entry.disabled_reason.is_none())
+        .map(|entry| entry.server)
+        .collect()
 }
 
 /// Why an MCP server was disabled by policy.
@@ -589,6 +612,7 @@ mod tests {
             format!(r#"{{"mcpServers": {{"{name}": {{"command": "true"}}}}}}"#),
         )
         .unwrap();
+        crate::agent::folder_trust::record_for_test(cwd, true);
     }
 
     fn client_stdio(name: &str) -> acp::McpServer {

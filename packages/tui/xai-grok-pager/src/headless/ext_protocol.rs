@@ -30,6 +30,9 @@ pub(crate) fn reply_headless_ext_method(args: AcpArgsBox<acp::ExtRequest>) {
         // Model sees the tool's NO_OPERATOR_TEXT (headless sessions are
         // non-interactive), not the interactive "user declined" cancel text.
         "x.ai/ask_user_question" => ext_response_from(&AskUserQuestionExtResponse::Cancelled),
+        "x.ai/mcp/elicit" => {
+            ext_response_from(&xai_grok_tools::mcp_elicitation::McpElicitExtResponse::Cancel)
+        }
         // Model sees an instruction to implement the approved plan at its
         // canonical absolute path.
         "x.ai/exit_plan_mode" => ext_response_from(&ExitPlanModeExtResponse {

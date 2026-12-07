@@ -320,6 +320,9 @@ pub async fn run_command_hook(
                 GateKind::Stop => {
                     parse_stop_result(&stdout, &stderr, exit_code, &spec.name, elapsed)
                 }
+                GateKind::PostTool => {
+                    parse_post_tool_use_result(&stdout, &stderr, exit_code, &spec.name, elapsed)
+                }
             }
         }
     }
@@ -547,6 +550,9 @@ fn parse_blocking_result(
             }
             Ok(
                 result @ (HookRunnerResult::Decision(HookDecision::Allow)
+                | HookRunnerResult::Decision(HookDecision::Defer { .. })
+                | HookRunnerResult::Decision(HookDecision::Ask { .. })
+                | HookRunnerResult::PreToolUse { .. }
                 | HookRunnerResult::Rewrite(_)),
             ) => {
                 if exit_code == GATE_EXIT_CODE {
@@ -557,7 +563,7 @@ fn parse_blocking_result(
                         hook_name,
                         "JSON decision is 'allow' but exit code is 2 — denying (stdout is ignored on exit 2)"
                     );
-                } else {
+                } else if exit_code == 0 {
                     return (result, elapsed);
                 }
             }
@@ -591,6 +597,48 @@ fn parse_blocking_result(
             elapsed,
         ),
     }
+}
+
+/*
+Purpose: This function converts completed-tool hook output into model feedback.
+Input: Captured stdout, stderr, exit status, hook name, and duration.
+Output: Bounded feedback from a healthy hook, or a visible hook failure.
+Note: Exit 2 provides feedback. It cannot roll back the completed tool.
+*/
+fn parse_post_tool_use_result(
+    stdout: &str,
+    stderr: &str,
+    exit_code: i32,
+    hook_name: &str,
+    elapsed: Duration,
+) -> (HookRunnerResult, Duration) {
+    if exit_code != 0 && exit_code != GATE_EXIT_CODE {
+        return (
+            HookRunnerResult::Failed(append_stderr_line(
+                &format!("exit code {exit_code}"),
+                stderr,
+            )),
+            elapsed,
+        );
+    }
+    let mut outcome = if !stdout.trim_start().starts_with('{') {
+        crate::result::PostToolUseHookOutcome::default()
+    } else {
+        match serde_json::from_str::<super::PostToolUseHookJson>(stdout.trim())
+            .map_err(|error| error.to_string())
+            .and_then(|json| super::post_tool_use_json_to_outcome(json, hook_name))
+        {
+            Ok(outcome) => outcome,
+            Err(error) => return (HookRunnerResult::Failed(error), elapsed),
+        }
+    };
+    if exit_code == GATE_EXIT_CODE {
+        outcome.block_reason = Some(
+            stderr_first_line(stderr)
+                .unwrap_or_else(|| format!("Feedback from hook '{hook_name}'")),
+        );
+    }
+    (HookRunnerResult::PostToolUse(outcome), elapsed)
 }
 
 /// Parse the result of a `Stop`/`SubagentStop` gate hook from stdout, stderr,
@@ -1695,5 +1743,45 @@ mod tests {
             matches!(result, HookRunnerResult::Failed(_)),
             "got {result:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::*;
+
+    #[test]
+    fn ask_defer_and_exit_status_keep_deny_precedence() {
+        for decision in ["ask", "defer"] {
+            let output = format!(r#"{{"decision":"{decision}"}}"#);
+            let (result, _) = parse_blocking_result(&output, "", 0, "guard", Duration::ZERO);
+            assert!(matches!(
+                result,
+                HookRunnerResult::PreToolUse { .. }
+                    | HookRunnerResult::Decision(HookDecision::Defer { .. })
+            ));
+            let (result, _) =
+                parse_blocking_result(&output, "stopped", GATE_EXIT_CODE, "guard", Duration::ZERO);
+            assert!(matches!(
+                result,
+                HookRunnerResult::Decision(HookDecision::Deny { .. })
+            ));
+            let (result, _) = parse_blocking_result(&output, "crashed", 1, "guard", Duration::ZERO);
+            assert!(matches!(result, HookRunnerResult::Failed(_)));
+        }
+    }
+
+    #[test]
+    fn post_tool_exit_two_is_feedback_and_crashes_contribute_nothing() {
+        let output = r#"{"decision":"block","reason":"json feedback","hookSpecificOutput":{"additionalContext":"context"}}"#;
+        let (result, _) =
+            parse_post_tool_use_result(output, "stderr feedback", 2, "guard", Duration::ZERO);
+        let HookRunnerResult::PostToolUse(outcome) = result else {
+            panic!("no feedback");
+        };
+        assert_eq!(outcome.block_reason.as_deref(), Some("stderr feedback"));
+        assert_eq!(outcome.additional_context.as_deref(), Some("context"));
+        let (result, _) = parse_post_tool_use_result(output, "crash", 1, "guard", Duration::ZERO);
+        assert!(matches!(result, HookRunnerResult::Failed(_)));
     }
 }

@@ -1072,8 +1072,53 @@ impl SessionActor {
                 model_id: turn_model_id.clone(),
             })
             .await;
+        let terminal_epoch = self.turn_report.epoch();
+        let cancellation = match &result {
+            Ok(TurnOutcome::Cancelled { category, context }) => {
+                use xai_grok_hooks::event::StopCancelledReason as Reason;
+                let reason = match category {
+                    Some(crate::session::events::CancellationCategory::PermissionRejected) => {
+                        Reason::PermissionRejected
+                    }
+                    Some(crate::session::events::CancellationCategory::PermissionCancelled) => {
+                        Reason::PermissionCancelled
+                    }
+                    Some(crate::session::events::CancellationCategory::MidTurnAbort) => {
+                        Reason::UserInterrupt
+                    }
+                    _ => Reason::Unknown,
+                };
+                Some((reason, context.as_ref().map(serde_json::Value::to_string)))
+            }
+            Ok(TurnOutcome::MaxTurnsReached { limit }) => Some((
+                xai_grok_hooks::event::StopCancelledReason::MaxTurns,
+                Some(format!("turn limit: {limit}")),
+            )),
+            Ok(TurnOutcome::StationarityEnded { .. }) => {
+                Some((xai_grok_hooks::event::StopCancelledReason::NoProgress, None))
+            }
+            _ => None,
+        };
+        if let Some((reason, reason_details)) = cancellation {
+            let last_assistant_message = self.last_assistant_message_for_cancel().await;
+            self.claim_and_queue(
+                prompt_id,
+                terminal_epoch,
+                super::turn_end_hooks::TurnEnd::Cancelled {
+                    reason,
+                    reason_details,
+                    trigger: None,
+                    last_assistant_message,
+                },
+            );
+        }
         match &result {
             Ok(TurnOutcome::Completed { refusal, .. }) => {
+                if refusal.is_none()
+                    && let Some(claim) = self.turn_report.claim_at(terminal_epoch)
+                {
+                    let _ = claim.commit();
+                }
                 self.emit_turn_ended(
                     crate::session::events::TurnOutcomeLabel::Completed,
                     None,
@@ -1081,17 +1126,14 @@ impl SessionActor {
                 );
                 if let Some(explanation) = refusal {
                     let details = (!explanation.is_empty()).then(|| explanation.clone());
-                    self.dispatch_hook(
-                        xai_grok_hooks::event::HookEventName::StopFailure,
-                        xai_grok_hooks::event::HookPayload::StopFailure {
+                    self.report_turn_end(
+                        prompt_id,
+                        super::turn_end_hooks::TurnEnd::Failed {
                             error: xai_grok_hooks::event::StopFailureKind::InvalidRequest,
                             error_details: details.clone(),
                             last_assistant_message: details,
                         },
-                        Some(prompt_id),
-                        None,
-                    )
-                    .await;
+                    );
                 }
                 self.send_after_turn_event(xai_tool_protocol::turn_hook::AfterTurnPayload {
                     turn_number: current_prompt_index as u64,
@@ -1241,17 +1283,14 @@ impl SessionActor {
                         error_category: Some(error_category),
                     },
                 );
-                self.dispatch_hook(
-                    xai_grok_hooks::event::HookEventName::StopFailure,
-                    xai_grok_hooks::event::HookPayload::StopFailure {
+                self.report_turn_end(
+                    prompt_id,
+                    super::turn_end_hooks::TurnEnd::Failed {
                         error: Self::stop_failure_error_type(err),
                         error_details: Self::turn_error_detail(err),
                         last_assistant_message: Some(Self::format_turn_error_message(err)),
                     },
-                    Some(prompt_id),
-                    None,
-                )
-                .await;
+                );
             }
         }
         xai_grok_telemetry::session_ctx::log_session_event(
