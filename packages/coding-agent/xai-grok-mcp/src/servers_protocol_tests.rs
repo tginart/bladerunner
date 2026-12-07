@@ -634,6 +634,132 @@ async fn short_startup_budget_probes_then_falls_back_to_initialize() {
     );
 }
 
+/*
+Purpose: This test preserves OAuth tokens across modern discovery and legacy fallback.
+Input: Synthetic HTTP servers and a usable credential without metadata or a refresh token.
+Output: Both negotiated sessions keep the bearer and the attempted-token snapshot.
+*/
+#[tokio::test(flavor = "multi_thread")]
+async fn oauth_handshake_preserves_discovery_fallback_and_token_snapshot() {
+    use rmcp::transport::auth::{AuthorizationManager, CredentialStore, InMemoryCredentialStore};
+
+    for modern in [false, true] {
+        let (url, handles) = spawn_fake_mcp_with(
+            CallToolBehavior::HangThenOk { hang_ms: 0 },
+            FakeMcpOptions {
+                discover: if modern {
+                    DiscoverBehavior::Modern
+                } else {
+                    DiscoverBehavior::MethodNotFound
+                },
+                ..Default::default()
+            },
+        )
+        .await;
+        let store = InMemoryCredentialStore::new();
+        store
+            .save(
+                serde_json::from_value(serde_json::json!({
+                    "client_id": "fixture-client",
+                    "token_response": {"access_token": "fixture-token", "token_type": "bearer"},
+                    "granted_scopes": []
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let mut manager = AuthorizationManager::new(url.as_str()).await.unwrap();
+        manager.set_credential_store(store);
+        let client = McpClient::new_http_auth(
+            "fixture".into(),
+            HttpConfig {
+                url,
+                headers: vec![],
+                bearer_token_file: None,
+            },
+            Arc::new(tokio::sync::Mutex::new(manager)),
+            None,
+            Some(&McpClientTimeoutOverrides {
+                startup_timeout_sec: Some(1),
+                ..Default::default()
+            }),
+            None,
+        );
+        client.ensure_initialized().await.expect("OAuth handshake");
+        assert_eq!(handles.discovers.load(Ordering::Relaxed), 1);
+        assert_eq!(handles.inits.load(Ordering::Relaxed), usize::from(!modern));
+        let authorizations = handles.authorizations.lock().clone();
+        assert!(!authorizations.is_empty());
+        assert!(
+            authorizations
+                .iter()
+                .all(|header| header == "Bearer fixture-token")
+        );
+        assert_eq!(
+            *client.attempted_access_token.lock(),
+            Some(Some("fixture-token".into()))
+        );
+        client.shutdown().await;
+    }
+}
+
+/*
+Purpose: This test includes a blocked credential read in the complete OAuth handshake deadline.
+Input: A credential store that never completes its read and a one-second phase budget.
+Output: The handshake returns its typed timeout within the combined two-second budget.
+*/
+#[tokio::test]
+async fn oauth_handshake_budget_includes_the_attempted_token_snapshot() {
+    use rmcp::transport::auth::{
+        AuthError, AuthorizationManager, CredentialStore, StoredCredentials,
+    };
+
+    struct BlockedCredentials;
+    #[async_trait::async_trait]
+    impl CredentialStore for BlockedCredentials {
+        async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
+            std::future::pending().await
+        }
+        async fn save(&self, _credentials: StoredCredentials) -> Result<(), AuthError> {
+            panic!("the snapshot must not save credentials");
+        }
+        async fn clear(&self) -> Result<(), AuthError> {
+            panic!("the snapshot must not clear credentials");
+        }
+    }
+    let config = HttpConfig {
+        url: "http://127.0.0.1:1/mcp".into(),
+        headers: vec![],
+        bearer_token_file: None,
+    };
+    let mut manager = AuthorizationManager::new(config.url.as_str())
+        .await
+        .unwrap();
+    manager.set_credential_store(BlockedCredentials);
+    let manager = Arc::new(tokio::sync::Mutex::new(manager));
+    let client = McpClient::new_http_auth(
+        "fixture".into(),
+        config.clone(),
+        manager.clone(),
+        None,
+        Some(&McpClientTimeoutOverrides {
+            startup_timeout_sec: Some(1),
+            ..Default::default()
+        }),
+        None,
+    );
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.try_handshake(PendingTransport::HttpAuth {
+            config,
+            auth_manager: manager,
+        }),
+    )
+    .await
+    .expect("the inner handshake budget must fire first");
+    assert!(matches!(result, Err(McpError::Timeout { .. })));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn junk_discover_response_still_handshakes_via_initialize() {
     let (url, handles) = spawn_fake_mcp_with(

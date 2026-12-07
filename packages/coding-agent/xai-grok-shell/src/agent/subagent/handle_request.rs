@@ -764,36 +764,14 @@ pub(crate) async fn run_shell_child(
     if request.fork_context {
         effective_runtime.model = Some(fork_model_override(&request, ctx.model_id.0.as_ref()));
     }
-    let (mut effective_sampling_config, mut effective_model_id) = resolve_effective_model_config(
+    let (mut effective_sampling_config, mut effective_model_id) = resolve_child_sampling_config(
+        &request,
         effective_runtime.model.as_deref(),
-        &request.subagent_type,
         &definition.model,
         &ctx,
     )
     .await;
     let subagent_max_turns = resolve_subagent_max_turns(definition.max_turns, ctx.parent_max_turns);
-    {
-        let model_str = &effective_sampling_config.model;
-        let model_unknown = !model_str.is_empty()
-            && !ctx.available_models.is_empty()
-            && !ctx.available_models.contains_key(model_str)
-            && !ctx
-                .available_models
-                .values()
-                .any(|e| e.info().model == *model_str);
-        if model_unknown {
-            let (parent_config, parent_mid) = read_parent_sampling_config(&ctx).await;
-            tracing::warn!(
-                subagent_id = %request.id,
-                resolved_model = %model_str,
-                parent_model = %parent_config.model,
-                "Resolved subagent model not found in available models — \
-                 falling back to parent model"
-            );
-            effective_sampling_config = parent_config;
-            effective_model_id = parent_mid;
-        }
-    }
     if let Some(ref source) = resume_source
         && let Some(ref source_model) = source.model_id
         && effective_model_id.0.as_ref() != source_model.as_str()
