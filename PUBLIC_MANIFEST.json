@@ -8188,14 +8188,14 @@
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/git/reclaimed.rs",
-      "bytes": 6586,
-      "sha256": "6d28a952c034e0a6425469b47ef0a32723f923e1598aec4f5dcdba87fea61f28",
+      "bytes": 6613,
+      "sha256": "cf0b41373a723fe1d4a364266d98f6977a1bc56702d0e1f2fba9c80616b6831b",
       "mode": "0644"
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/git/safety.rs",
-      "bytes": 8757,
-      "sha256": "d0f2fc9a134c631b6f5dde996c39ce6d26af4ff7b0cc55c0d3567b3d311bf19e",
+      "bytes": 8768,
+      "sha256": "eb04f69ca737a6a6b3f2ac51818339d00d50a2d27a779c395fe43c01805e8db4",
       "mode": "0644"
     },
     {
@@ -8212,8 +8212,8 @@
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/git/safety/reachability.rs",
-      "bytes": 15068,
-      "sha256": "9b33c7964589b32e250f5a65bcca9914b41387f872a7d3497f58fe2181acc57e",
+      "bytes": 15370,
+      "sha256": "9e4e8c6a65f82f926c0b2f6a7de5c8058abc34e613c847dab5527b61c791f7e7",
       "mode": "0644"
     },
     {
@@ -8224,8 +8224,8 @@
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/git/safety/tests.rs",
-      "bytes": 31228,
-      "sha256": "856c9dbb2133cd142716ce5fc642711ef205a3851afd32128859f61635dc512a",
+      "bytes": 35979,
+      "sha256": "8b9149ee2d35a7b28b16ad8c9ef5170af095d28723a7d6e2d8fb11274023b2c2",
       "mode": "0644"
     },
     {
