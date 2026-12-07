@@ -292,6 +292,14 @@ pub(super) fn set_yolo_mode_inner(app: &mut AppView, new: bool) {
     };
 
     let previous_state = agent.session.is_yolo();
+    let always_approve = crate::app::actions::PermissionModeKind::AlwaysApprove.as_canonical();
+    if new {
+        if agent.session.session_id.is_none() || agent.deferred_permission_mode.is_some() {
+            agent.deferred_permission_mode = Some(always_approve);
+        }
+    } else if agent.deferred_permission_mode == Some(always_approve) {
+        agent.deferred_permission_mode = Some("ask");
+    }
 
     // Drain ordering invariant: flag flip BEFORE the drain (see fn
     // doc-comment). Do NOT reorder these without re-reading the
@@ -453,6 +461,11 @@ pub(super) fn set_permission_mode(
     // Restore the "default" distinction the inner's bool-projection
     // collapses. No-op for `AlwaysApprove` and `Ask`.
     app.current_ui.permission_mode = Some(kind.as_canonical().to_string());
+    if let Some(agent) = app.agents.get_mut(&id)
+        && (agent.session.session_id.is_none() || agent.deferred_permission_mode.is_some())
+    {
+        agent.deferred_permission_mode = Some(kind.as_canonical());
+    }
 
     // Refresh modal so its snapshot reflects the overridden canonical.
     refresh_open_settings_modals(app);
@@ -750,15 +763,13 @@ fn dispatch_cycle_mode_inner(app: &mut AppView) -> Vec<Effect> {
                 }
             }
         };
+        if let Some(canonical) = persist_canonical {
+            agent.deferred_permission_mode = Some(canonical);
+        }
         refresh_open_settings_modals(app);
         let mut effects = Vec::new();
-        // Persist the displayed mode to disk like the with-session arms do —
-        // otherwise a restart re-reads the stale launch value (e.g. cycling
-        // Always-Approve off pre-session still relaunched in yolo).
-        // `session_id: None` skips the ACP yolo_mode_changed push because there is no session to address yet.
-        // Known gap: the `_meta` seeds were already frozen when CreateSession went out, so a yolo or auto choice made
-        // here reaches the shell only on the next explicit switch. Plan is the one mode that replays, via
-        // `deferred_session_mode` in `handle_session_created`.
+        // Persist the launch default. SessionCreated also replays this choice
+        // because the in-flight CreateSession may already contain the old value.
         if let Some(canonical) = persist_canonical {
             effects.push(Effect::PersistPermissionMode {
                 canonical,

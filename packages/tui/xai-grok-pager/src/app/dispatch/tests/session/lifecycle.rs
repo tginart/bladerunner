@@ -3645,3 +3645,43 @@ mod welcome_workspace_mode {
         set_active_local_workspace(None).unwrap();
     }
 }
+
+#[test]
+fn deferred_permission_choice_precedes_the_first_prompt() {
+    use crate::app::actions::PermissionModeKind;
+    for mode in [
+        PermissionModeKind::Ask,
+        PermissionModeKind::Auto,
+        PermissionModeKind::AlwaysApprove,
+    ] {
+        let mut app = test_app_with_agent();
+        let id = AgentId(0);
+        app.auto_mode_gate = true;
+        app.agents.get_mut(&id).unwrap().session.session_id = None;
+        dispatch(Action::SetPermissionMode(mode), &mut app);
+        assert_eq!(
+            app.agents[&id].deferred_permission_mode,
+            Some(mode.as_canonical())
+        );
+        dispatch(Action::SendPrompt("first prompt".into()), &mut app);
+        let effects = dispatch(
+            Action::TaskComplete(TaskResult::SessionCreated {
+                agent_id: id,
+                session_id: "bound-session".into(),
+                models: None,
+                scheduler_background_loops: None,
+            }),
+            &mut app,
+        );
+        let mode_index = effects.iter().position(|effect| matches!(effect,
+            Effect::PersistPermissionMode { canonical, session_id: Some(_), .. } if *canonical == mode.as_canonical()));
+        let prompt_index = effects
+            .iter()
+            .position(|effect| matches!(effect, Effect::SendPrompt { .. }));
+        assert!(
+            matches!((mode_index, prompt_index), (Some(mode_index), Some(prompt_index)) if mode_index < prompt_index),
+            "{effects:?}"
+        );
+        assert_eq!(app.agents[&id].deferred_permission_mode, None);
+    }
+}
