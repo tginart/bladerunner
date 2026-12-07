@@ -16138,6 +16138,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shellexpand",
+ "strum 0.27.2",
  "tempfile",
  "thiserror 2.0.18",
  "toml 0.9.12+spec-1.1.0",
@@ -16186,6 +16187,20 @@ dependencies = [
  "webbrowser",
  "xai-grok-config",
  "xai-grok-tools",
+]
+
+[[package]]
+name = "xai-grok-egress-proxy"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "httparse",
+ "rand 0.9.3",
+ "subtle",
+ "thiserror 2.0.18",
+ "tokio",
+ "xai-grok-sandbox",
 ]
 
 [[package]]
@@ -16741,6 +16756,7 @@ dependencies = [
  "chrono",
  "dirs 5.0.1",
  "dunce",
+ "fs2",
  "globset",
  "ignore",
  "libc",
@@ -16750,12 +16766,16 @@ dependencies = [
  "serde_json",
  "serial_test",
  "sha2 0.10.9",
+ "strum 0.27.2",
  "tempfile",
  "thiserror 2.0.18",
+ "tokio",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
+ "unicode-normalization",
  "url",
  "xai-grok-config",
+ "xai-tty-utils",
 ]
 
 [[package]]
