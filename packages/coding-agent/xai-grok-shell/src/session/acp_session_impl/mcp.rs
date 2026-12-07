@@ -286,6 +286,11 @@ impl SessionActor {
         if let Some(tx) = event_tx {
             new_client.set_event_tx(Some(tx));
         }
+        {
+            let state = self.mcp_state.lock().await;
+            new_client.set_elicitation_tx(state.elicitation_tx());
+            new_client.set_liveness_watchers_enabled(state.liveness_watchers_enabled());
+        }
         let arc = std::sync::Arc::new(new_client);
         {
             let mut mcp_state = self.mcp_state.lock().await;
@@ -1001,6 +1006,11 @@ impl SessionActor {
         )
         .await
         .map_err(|e| e.to_string())?;
+        {
+            let state = self.mcp_state.lock().await;
+            new_client.set_elicitation_tx(state.elicitation_tx());
+            new_client.set_liveness_watchers_enabled(state.liveness_watchers_enabled());
+        }
         new_client
             .ensure_initialized()
             .await
@@ -1987,12 +1997,12 @@ async fn discover_tools_bounded(
     Vec<crate::session::mcp_servers::McpToolRegistration>,
     crate::session::mcp_servers::McpError,
 > {
-    let budget = std::time::Duration::from_secs(
-        client
-            .startup_timeout_sec()
-            .saturating_mul(2)
-            .saturating_add(5),
-    );
+    {
+        let state = mcp_state.lock().await;
+        client.set_elicitation_tx(state.elicitation_tx());
+        client.set_liveness_watchers_enabled(state.liveness_watchers_enabled());
+    }
+    let budget = std::time::Duration::from_secs(client.discovery_timeout_secs());
     match tokio::time::timeout(budget, client.get_tool_registrations(mcp_state)).await {
         Ok(result) => result,
         Err(_) => Err(crate::session::mcp_servers::McpError::Timeout {

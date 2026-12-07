@@ -123,11 +123,9 @@ pub struct SessionHandle {
     /// Stored on the handle so forked sessions can inherit the parent's
     /// MCP servers without requiring a round-trip through the session actor.
     ///
-    /// **Note:** This is a snapshot from `spawn_session_actor` time. If the
-    /// client later sends `UpdateMcpServers`, the handle's copy is NOT updated.
-    /// This is fine for forks that happen immediately after spawn, but callers
-    /// that need the latest MCP state should query the session actor via command.
-    pub mcp_servers: Vec<acp::McpServer>,
+    /// The actor updates this admitted list after reload and primary-agent switches.
+    /// A fork copies the list so later changes do not alter the child snapshot.
+    pub mcp_servers: crate::session::mcp_servers::AdmittedMcpServers,
     /// Client-provided MCP servers after vendor `mcps` kill-switch admission
     /// (still pre-merge with disk/plugins/managed). Hot-reloads re-merge from
     /// this seed so disabled-vendor servers rejected at ingress cannot reappear

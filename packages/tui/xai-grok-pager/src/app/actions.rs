@@ -1938,6 +1938,14 @@ pub enum Effect {
         new_text: Option<String>,
     },
     /// Set the session mode via ACP `session/set_mode`.
+    /// Apply initial modes and wait for the shell before any queued prompt.
+    ApplyInitialModes {
+        agent_id: AgentId,
+        session_id: acp::SessionId,
+        replay_generation: u32,
+        mode: Option<xai_grok_tools::types::SessionMode>,
+        permission_mode: Option<&'static str>,
+    },
     SetSessionMode {
         session_id: acp::SessionId,
         mode_id: acp::SessionModeId,
@@ -3302,6 +3310,14 @@ pub enum TaskResult {
         generation: u64,
     },
     /// Setting persisted successfully. No reconciliation needed today.
+    InitialModesApplied {
+        agent_id: AgentId,
+        session_id: acp::SessionId,
+        replay_generation: u32,
+        mode: Option<xai_grok_tools::types::SessionMode>,
+        permission_mode: Option<&'static str>,
+        result: Result<(), String>,
+    },
     SettingPersisted {
         key: crate::settings::SettingKey,
         value: crate::settings::SettingValue,

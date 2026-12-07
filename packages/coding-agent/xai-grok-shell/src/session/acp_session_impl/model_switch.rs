@@ -176,6 +176,7 @@ impl SessionActor {
                     .data("rebuild_agent: turn in flight, refusing to rebuild harness"));
             }
         }
+        let previous_mcp_servers = self.agent.borrow().definition().mcp_servers.clone();
         let new_agent_name = definition.name.clone();
         tracing::info!(
             session_id = %self.session_info.id.0,
@@ -272,6 +273,42 @@ impl SessionActor {
                 bridge.update_resource(gate).await;
             }
             self.inject_deny_read_globs().await;
+        }
+        if !self.startup_hints.is_subagent {
+            let definition = self.agent.borrow().definition().clone();
+            if !previous_mcp_servers.is_empty() || !definition.mcp_servers.is_empty() {
+                let live = self.mcp_state.lock().await.configs.clone();
+                let registry = self.plugin_registry.borrow().clone();
+                let desired = crate::session::agent_mcp::rematerialize_live_for_agent_seat(
+                    &live,
+                    &previous_mcp_servers,
+                    crate::session::agent_mcp::RematerializeParams {
+                        initial_client_mcp_servers: self
+                            .initial_client_mcp_servers
+                            .borrow()
+                            .clone(),
+                        cwd: self.tool_context.cwd.as_path(),
+                        parent_cwd: None,
+                        plugin_registry: registry.as_deref(),
+                        compat: &self.rebuild_spec.compat,
+                        definition: &definition,
+                    },
+                );
+                let (diff, event_tx) = {
+                    let mut state = self.mcp_state.lock().await;
+                    let diff = state.update_configs_diff(desired);
+                    (diff, state.client_event_tx())
+                };
+                if let Some(diff) = diff {
+                    if let Some(tx) = event_tx {
+                        let _ = tx.send(xai_grok_mcp::servers::McpClientEvent::ConfigDiff {
+                            added: diff.added,
+                            removed: diff.removed,
+                        });
+                    }
+                    self.ensure_mcp_tools_initialized().await;
+                }
+            }
         }
         if !self
             .wait_for_mcp_handshake_completion(std::time::Duration::from_secs(5))

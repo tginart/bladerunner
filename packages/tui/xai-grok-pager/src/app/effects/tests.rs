@@ -2800,3 +2800,22 @@ fn configured_agent_is_not_overridden_by_builtin_startup_profile() {
     };
     assert_eq!(flags.agent_profile(), None);
 }
+
+#[tokio::test]
+async fn initial_mode_effect_waits_for_the_permission_actor_ack() {
+    let (tx, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let (progress_tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let mut tasks = JoinSet::new();
+    execute(Effect::ApplyInitialModes {
+        agent_id: AgentId(7), session_id: "session".into(), replay_generation: 1,
+        mode: None, permission_mode: Some("ask"),
+    }, &mut tasks, &tx, Path::new("."), &SessionFlags::default(), &progress_tx);
+    let xai_acp_lib::AcpAgentMessage::ExtMethod(request) = receiver.recv().await.expect("permission request") else {
+        panic!("expected an acknowledged permission request");
+    };
+    assert_eq!(request.request.method.as_ref(), "x.ai/session/permission_mode");
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(25), tasks.join_next()).await.is_err(), "completion must wait for the actor");
+    let raw = serde_json::value::RawValue::from_string("{}".into()).unwrap();
+    request.response_tx.send(Ok(acp::ExtResponse::new(Arc::from(raw)))).unwrap();
+    assert!(matches!(tasks.join_next().await.unwrap().unwrap(), TaskResult::InitialModesApplied { result: Ok(()), .. }));
+}

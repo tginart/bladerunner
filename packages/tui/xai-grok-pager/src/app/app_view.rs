@@ -4799,7 +4799,7 @@ impl AppView {
                 .hyperlink_capabilities()
                 .osc22_cursor
             {
-                xai_grok_shell::util::with_locked_stderr(|stderr| {
+                crate::render::draw::with_queued_stderr(|stderr| {
                     let _ = crossterm::execute!(stderr, crate::terminal::SetDefaultCursor);
                 });
             }
@@ -4810,7 +4810,7 @@ impl AppView {
             && matches!(self.auth_state, AuthState::Authenticating { .. });
         if want_mouse_off && !self.auth_mouse_disabled {
             self.auth_mouse_disabled = true;
-            xai_grok_shell::util::with_locked_stderr(|stderr| {
+            crate::render::draw::with_queued_stderr(|stderr| {
                 let _ = crossterm::execute!(stderr, crossterm::event::DisableMouseCapture);
             });
             #[cfg(windows)]
@@ -4818,7 +4818,7 @@ impl AppView {
             super::MOUSE_CAPTURE_ENABLED.store(false, std::sync::atomic::Ordering::Release);
         } else if !want_mouse_off && self.auth_mouse_disabled {
             self.auth_mouse_disabled = false;
-            xai_grok_shell::util::with_locked_stderr(|stderr| {
+            crate::render::draw::with_queued_stderr(|stderr| {
                 let _ = crossterm::execute!(stderr, crossterm::event::EnableMouseCapture);
             });
             super::MOUSE_CAPTURE_ENABLED.store(true, std::sync::atomic::Ordering::Release);

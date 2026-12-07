@@ -2750,7 +2750,7 @@ mod inline_auto_compact_flow_tests {
             mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
             mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
             delivery_tools: std::cell::RefCell::new(Vec::new()),
-            attach_non_interactive: std::cell::Cell::new(false),
+            attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
             chat_state_handle,
             current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
             deadline: crate::session::acp_session::deadline::SessionDeadline::new(
@@ -2873,7 +2873,7 @@ mod inline_auto_compact_flow_tests {
             ),
             goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
             managed_mcp_handle: Default::default(),
-            initial_client_mcp_servers: vec![],
+            initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
             tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
             mcp_announced_servers: parking_lot::Mutex::new(std::collections::HashMap::new()),
             mcp_reminder_mode: McpReminderMode::Delta,

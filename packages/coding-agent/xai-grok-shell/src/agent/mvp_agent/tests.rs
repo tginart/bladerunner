@@ -1196,7 +1196,7 @@ fn make_test_handle(
         chat_state_handle: xai_chat_state::ChatStateHandle::noop(),
         signals_handle: crate::session::signals::SessionSignalsHandle::new(),
         gateway_enabled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-        mcp_servers: vec![],
+        mcp_servers: vec![].into(),
         initial_client_mcp_servers: vec![],
         display_cwd: None,
         feedback_manager: std::sync::Arc::new(

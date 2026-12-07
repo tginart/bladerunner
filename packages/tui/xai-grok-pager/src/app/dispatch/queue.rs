@@ -240,6 +240,26 @@ pub(super) fn maybe_drain_queue(agent: &mut AgentView) -> QueueDrain {
         log_blocked("model_switch_pending", sid);
         return QueueDrain::blocked();
     }
+    if agent.mode_replay_in_flight {
+        log_blocked("initial_modes_pending", sid);
+        return QueueDrain::blocked();
+    }
+    if (agent.deferred_session_mode.is_some() || agent.deferred_permission_mode.is_some())
+        && let Some(session_id) = agent.session.session_id.clone()
+    {
+        agent.mode_replay_in_flight = true;
+        agent.mode_replay_generation = agent.mode_replay_generation.wrapping_add(1);
+        return QueueDrain {
+            effects: vec![Effect::ApplyInitialModes {
+                agent_id: agent.session.id,
+                session_id,
+                replay_generation: agent.mode_replay_generation,
+                mode: agent.deferred_session_mode.clone(),
+                permission_mode: agent.deferred_permission_mode,
+            }],
+            page_flip_entry: None,
+        };
+    }
     if agent.session.loading_replay {
         log_blocked("loading_replay", sid);
         return QueueDrain::blocked();

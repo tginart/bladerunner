@@ -10,7 +10,7 @@ fn remember_tool_approvals_from_toml(v: Option<&TomlValue>) -> Option<bool> {
 }
 
 /// Precedence core shared by the typed resolver and the disk reader so they
-/// can't drift: requirement > env > config > managed > remote > default `false`.
+/// can't drift: requirement > env > config > managed > remote > default `true`.
 fn resolve_remember_tool_approvals_layers(
     requirement: Option<bool>,
     config: Option<bool>,
@@ -23,12 +23,13 @@ fn resolve_remember_tool_approvals_layers(
         .config(config)
         .managed(managed)
         .feature_flag(feature_flag)
+        .default(true)
         .resolve()
 }
 
 /// Resolve whether the granular per-tool "Always allow …" prompt options are
 /// shown. Precedence: requirements > env (`GROK_REMEMBER_TOOL_APPROVALS`) >
-/// `[ui].remember_tool_approvals` > managed > remote settings > default `false`.
+/// `[ui].remember_tool_approvals` > managed > remote settings > default `true`.
 pub fn resolve_remember_tool_approvals(
     requirements: Option<&TomlValue>,
     user: Option<&TomlValue>,
@@ -63,7 +64,7 @@ fn cached_remote_remember_tool_approvals() -> Option<bool> {
 
 /// Free-function form of [`resolve_remember_tool_approvals`] for the
 /// permission-manager spawn (no live `RemoteSettings`): env + requirements +
-/// effective `config.toml` + cached remote tier. Defaults `false`.
+/// effective `config.toml` + cached remote tier. Defaults `true`.
 pub(crate) fn remember_tool_approvals_from_disk() -> bool {
     let requirements = crate::config::load_merged_requirements();
     let effective = crate::config::load_effective_config().ok();
@@ -103,10 +104,10 @@ mod remember_tool_approvals_gate_tests {
     }
 
     #[test]
-    fn defaults_off_when_nothing_set() {
+    fn defaults_on_when_nothing_set() {
         let _g = guard();
         let r = resolve_remember_tool_approvals(None, None, None, None);
-        assert!(!r.value, "gate must default OFF");
+        assert!(r.value, "remember choices must be visible by default");
         assert_eq!(r.source, ConfigSource::Default);
     }
 
@@ -139,7 +140,7 @@ mod remember_tool_approvals_gate_tests {
         assert!(!r.value);
         assert_eq!(r.source, ConfigSource::Remote);
         let r = resolve_remember_tool_approvals(None, None, None, Some(&remote(None)));
-        assert!(!r.value);
+        assert!(r.value);
         assert_eq!(r.source, ConfigSource::Default);
     }
 

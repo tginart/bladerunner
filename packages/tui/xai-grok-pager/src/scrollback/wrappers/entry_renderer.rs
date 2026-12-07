@@ -575,6 +575,56 @@ impl<'a> EntryRenderer<'a> {
         (starts, last_content_row)
     }
 
+    /// Purpose: This method marks continuation rows for native terminal copy.
+    /// Input: The painted height after the layout cache is ready.
+    /// Output: One soft-wrap flag for each painted row.
+    /// Per painted buffer row: WRAPLINE only when the next `BlockLine` is a mid-word
+    /// soft wrap (`joiner == Some("")`). Word (`" "`) and hard (`"\n"`) joiners stay
+    /// `false` so native copy keeps those separators.
+    ///
+    /// Exact-width hard breaks stay `false`. Last-column occupancy is not a wrap signal.
+    pub fn row_soft_wraps(&self, height: u16) -> Vec<bool> {
+        let mut flags = vec![false; usize::from(height)];
+        if height == 0 || (self.group_header_count > 0 && !self.group_collapse_header) {
+            return flags;
+        }
+        let output = self.entry.cached_output_ref();
+        let vpad_top = u16::from(self.entry.block.has_vpad_for(self.appearance()));
+        let (header_rows, skip_remaining) = if self.group_collapse_header {
+            if self.skip_rows == 0 {
+                (1u16, 0u16)
+            } else {
+                (0u16, self.skip_rows.saturating_sub(1))
+            }
+        } else {
+            (0u16, self.skip_rows)
+        };
+        let vpad_top_visible = skip_remaining < vpad_top;
+        let content_skip = skip_remaining.saturating_sub(vpad_top);
+        let start_y = header_rows.saturating_add(u16::from(vpad_top_visible));
+
+        let mut painted = 0u16;
+        for (i, line) in output.lines.iter().enumerate() {
+            if i < usize::from(content_skip) {
+                continue;
+            }
+            if painted > 0 && line.joiner.as_deref().is_some_and(str::is_empty) {
+                let wrap_y = start_y.saturating_add(painted.saturating_sub(1));
+                let cont_y = start_y.saturating_add(painted);
+                if cont_y < height
+                    && let Some(flag) = flags.get_mut(usize::from(wrap_y))
+                {
+                    *flag = true;
+                }
+            }
+            painted = painted.saturating_add(1);
+            if start_y.saturating_add(painted) >= height {
+                break;
+            }
+        }
+        flags
+    }
+
     /// Rendered-row offset from the entry's top (including any top vpad row) at
     /// which the search index's `logical_line`-th logical (newline-delimited)
     /// line begins, at viewport `width`.

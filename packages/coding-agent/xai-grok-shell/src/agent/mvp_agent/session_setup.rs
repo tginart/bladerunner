@@ -898,6 +898,7 @@ impl MvpAgent {
                 let _ = handle
                     .cmd_tx
                     .send(crate::session::SessionCommand::UpdateMcpServers {
+                        client_seed: Some(handle.initial_client_mcp_servers.clone()),
                         mcp_servers,
                         respond_to: tx,
                     });
@@ -1498,7 +1499,10 @@ mod tool_overrides_echo_tests {
         // `join!` keeps the received command (and its responder) alive until
         // both finish, so only the budget can end the wait.
         let (echo, held) = tokio::join!(read_applied_tool_overrides(&cmd_tx), cmd_rx.recv());
-        assert!(matches!(held, Some(SessionCommand::GetToolOverrides { .. })));
+        assert!(matches!(
+            held,
+            Some(SessionCommand::GetToolOverrides { .. })
+        ));
         assert!(echo.is_none());
         assert!(started.elapsed() >= TOOL_OVERRIDES_ECHO_BUDGET);
     }

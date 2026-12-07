@@ -180,47 +180,179 @@ fn render_entry_to_ansi(
     out.push('\n');
 }
 
+/// Last glyph column. Trailing spaces — including painted diff/code pads — are not
+/// visible for ANSI serialization, so `/transcript` and commit emit stay short in a
+/// narrower pager. [`trim_trailing_pads`] still keeps those painted cells in the buffer.
+pub(crate) fn last_visible_column(buf: &Buffer, y: u16) -> Option<u16> {
+    let area = buf.area;
+    for x in (area.x..area.x.saturating_add(area.width)).rev() {
+        if let Some(cell) = buf.cell((x, y)) {
+            if cell.skip {
+                continue;
+            }
+            let s = cell.symbol();
+            if !s.is_empty() && s != " " {
+                return Some(x);
+            }
+        }
+    }
+    None
+}
+
+fn row_fills_width(buf: &Buffer, y: u16, last_x: u16) -> bool {
+    let last_col = buf.area.x.saturating_add(buf.area.width.saturating_sub(1));
+    if last_x >= last_col {
+        return true;
+    }
+    let Some(cell) = buf.cell((last_x, y)) else {
+        return false;
+    };
+    // Ratatui 0.29 stores a wide glyph's covered cell as `" "`, not `""`.
+    // Width-aware coverage still treats CJK/emoji that end at the margin as full.
+    let extra = ratatui::text::Span::raw(cell.symbol())
+        .width()
+        .saturating_sub(1);
+    let covered = last_x.saturating_add(u16::try_from(extra).unwrap_or(0));
+    if covered < last_col {
+        return false;
+    }
+    (last_x.saturating_add(1)..=last_col).all(|x| {
+        buf.cell((x, y)).is_some_and(|c| {
+            let s = c.symbol();
+            s.is_empty() || s == " "
+        })
+    })
+}
+
+/// Skip trailing pads; leave wide-glyph continuation cells and semantic line-bg spaces.
+pub(crate) fn trim_trailing_pads(buf: &mut Buffer) {
+    let area = buf.area;
+    for y in area.y..area.y.saturating_add(area.height) {
+        let last_glyph = last_visible_column(buf, y);
+        let mut start = last_glyph.map(|x| x.saturating_add(1)).unwrap_or(area.x);
+        if let Some(x) = last_glyph
+            && let Some(cell) = buf.cell((x, y))
+        {
+            let extra = ratatui::text::Span::raw(cell.symbol())
+                .width()
+                .saturating_sub(1);
+            if extra > 0 {
+                start = start.saturating_add(u16::try_from(extra).unwrap_or(0));
+            }
+        }
+        for x in start..area.x.saturating_add(area.width) {
+            let Some(cell) = buf.cell_mut((x, y)) else {
+                continue;
+            };
+            if cell.symbol().is_empty() {
+                continue;
+            }
+            // Diff insert/delete bands live on these spaces; resetting them drops the color from committed ANSI.
+            if cell.bg != Color::Reset {
+                continue;
+            }
+            cell.reset();
+            cell.skip = true;
+        }
+    }
+}
+
+/// Visit painted glyphs through `last_x`, skipping wide-glyph continuation cells
+/// (`""` or Ratatui 0.29 `" "`).
+fn for_each_row_glyph(
+    buf: &Buffer,
+    y: u16,
+    last_x: u16,
+    mut visit: impl FnMut(&str, Color, Color, Modifier),
+) {
+    let mut skip = 0usize;
+    for x in buf.area.x..=last_x {
+        let Some(cell) = buf.cell((x, y)) else {
+            continue;
+        };
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
+        let sym = cell.symbol();
+        if sym.is_empty() {
+            continue;
+        }
+        skip = ratatui::text::Span::raw(sym).width().saturating_sub(1);
+        visit(sym, cell.fg, cell.bg, cell.modifier);
+    }
+}
+
+/// Write styled glyphs through `last_x` with no trailing newline or reset.
+fn write_row_ansi(buf: &Buffer, y: u16, last_x: u16, out: &mut String) {
+    // Track the current style as the raw (fg, bg, modifier) tuple and only build the escape string on a run boundary
+    // Comparing three Copy fields per cell is far cheaper than building and comparing an SGR string per cell
+    // The per-cell string build was the hot spot on long transcripts
+    let mut cur: Option<(Color, Color, Modifier)> = None;
+    let mut sgr = String::with_capacity(32);
+    for_each_row_glyph(buf, y, last_x, |sym, fg, bg, modifier| {
+        let style = (fg, bg, modifier);
+        if cur != Some(style) {
+            cell_sgr(style.0, style.1, style.2, &mut sgr);
+            out.push_str(&sgr);
+            cur = Some(style);
+        }
+        if sym.chars().any(char::is_control) {
+            out.extend(sym.chars().filter(|character| !character.is_control()));
+        } else {
+            out.push_str(sym);
+        }
+    });
+}
+
+/// `(ansi without trailing newline, fills the last column, soft-wraps onto the next row)`.
+/// `wraps` is the renderer joiner / WRAPLINE signal, not "row is full-width".
+pub(crate) type SemanticRow = (String, bool, bool);
+
+fn row_wraps(wraps: &[bool], area_y: u16, y: u16) -> bool {
+    y.checked_sub(area_y)
+        .and_then(|i| wraps.get(usize::from(i)).copied())
+        .unwrap_or(false)
+}
+
+/// Trim pads. Soft-wrap only when `wraps` says the next row is a continuation.
+/// Purpose: This function serializes painted rows with wrap metadata.
+/// Input: The cell buffer and renderer continuation flags.
+/// Output: Trimmed ANSI rows and their full-width and wrap flags.
+pub(crate) fn buffer_to_semantic_rows(buf: &Buffer, wraps: &[bool]) -> Vec<SemanticRow> {
+    let area = buf.area;
+    let mut rows = Vec::with_capacity(area.height as usize);
+    for y in area.y..area.y.saturating_add(area.height) {
+        match last_visible_column(buf, y) {
+            Some(last_x) => {
+                let mut ansi = String::new();
+                write_row_ansi(buf, y, last_x, &mut ansi);
+                let fills = row_fills_width(buf, y, last_x);
+                let next_y = y.saturating_add(1);
+                let next_has = next_y < area.y.saturating_add(area.height)
+                    && last_visible_column(buf, next_y).is_some();
+                let wraps_row = row_wraps(wraps, area.y, y);
+                // Omit the trailing reset only when xenl will consume: CSI would clear wrap-pending.
+                // A short joiner (wraps, not full-width) still hard-breaks.
+                if !(wraps_row && fills && next_has) {
+                    ansi.push_str("\x1b[0m");
+                }
+                rows.push((ansi, fills, wraps_row));
+            }
+            None => rows.push((String::new(), false, false)),
+        }
+    }
+    rows
+}
+
 /// Serialize a rendered cell [`Buffer`] to ANSI text (one `\n`-terminated line
 /// per row), emitting an SGR sequence whenever the style changes and resetting
 /// at each row end. Trailing blank cells are trimmed so lines stay short.
 fn buffer_to_ansi(buf: &Buffer, out: &mut String) {
     let area = buf.area;
     for y in area.y..area.y.saturating_add(area.height) {
-        // Last column carrying a visible glyph (trim trailing spaces).
-        let mut last: Option<u16> = None;
-        for x in (area.x..area.x.saturating_add(area.width)).rev() {
-            if let Some(cell) = buf.cell((x, y)) {
-                let s = cell.symbol();
-                if !s.is_empty() && s != " " {
-                    last = Some(x);
-                    break;
-                }
-            }
-        }
-        if let Some(last_x) = last {
-            // Track the current style as the raw (fg, bg, modifier) tuple and
-            // only build the escape string on a run boundary — comparing three
-            // Copy fields per cell is far cheaper than building + comparing an
-            // SGR string per cell (the previous hot spot on long transcripts).
-            let mut cur: Option<(Color, Color, Modifier)> = None;
-            let mut sgr = String::with_capacity(32);
-            for x in area.x..=last_x {
-                let Some(cell) = buf.cell((x, y)) else {
-                    continue;
-                };
-                let sym = cell.symbol();
-                if sym.is_empty() {
-                    // Continuation cell of a wide glyph — already emitted.
-                    continue;
-                }
-                let style = (cell.fg, cell.bg, cell.modifier);
-                if cur != Some(style) {
-                    cell_sgr(style.0, style.1, style.2, &mut sgr);
-                    out.push_str(&sgr);
-                    cur = Some(style);
-                }
-                out.push_str(sym);
-            }
+        if let Some(last_x) = last_visible_column(buf, y) {
+            write_row_ansi(buf, y, last_x, out);
             out.push_str("\x1b[0m");
         }
         out.push('\n');
@@ -478,5 +610,33 @@ mod tests {
             "trailing spaces not trimmed: {:?}",
             lines[0]
         );
+    }
+}
+
+#[cfg(test)]
+mod semantic_row_tests {
+    use super::*;
+    use ratatui::style::Style;
+
+    #[test]
+    fn semantic_rows_preserve_wide_wrap_and_real_blank_lines() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 8, 3));
+        buffer.set_string(0, 0, "汉字abcd", Style::default());
+        buffer.set_string(0, 1, "é", Style::default());
+        let rows = buffer_to_semantic_rows(&buffer, &[true, false, false]);
+        assert!(rows[0].1 && rows[0].2);
+        assert!(!rows[0].0.ends_with("\x1b[0m"));
+        assert!(rows[0].0.contains("汉字abcd"));
+        assert_eq!(rows[2], (String::new(), false, false));
+        assert!(!rows[1].1 && !rows[1].2);
+    }
+
+    #[test]
+    fn semantic_rows_do_not_emit_controls_from_cell_text() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 12, 1));
+        buffer.cell_mut((0, 0)).unwrap().set_symbol("x\x1b[?1000l");
+        let rows = buffer_to_semantic_rows(&buffer, &[false]);
+        assert!(rows[0].0.contains("x[?1000l"));
+        assert!(!rows[0].0.contains("x\x1b[?1000l"));
     }
 }
