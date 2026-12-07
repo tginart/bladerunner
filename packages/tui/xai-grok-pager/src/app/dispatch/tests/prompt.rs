@@ -2,6 +2,46 @@
 
 use super::*;
 
+/// Purpose: Keep a mid-message goal notice from closing the live minimal reply.
+/// Input: An advertised goal command and an active reply.
+/// Output: The notice precedes the reply, which keeps its running state and prompt.
+#[test]
+fn mid_message_goal_notice_stays_before_the_live_minimal_reply() {
+    let mut app = test_app_with_agent();
+    app.screen_mode = crate::app::ScreenMode::Minimal;
+    let id = AgentId(0);
+    let agent = app.agents.get_mut(&id).unwrap();
+    let models = agent.session.models.clone();
+    agent.prompt.sync_acp_commands(
+        &[acp::AvailableCommand::new("goal", "Set a goal")],
+        None,
+        &models,
+    );
+    agent.session.state = AgentState::TurnRunning;
+    agent.prompt.set_text("please /goal investigate");
+    let stream = agent
+        .scrollback
+        .push_block(RenderBlock::agent_message("partial reply"));
+    agent.scrollback.set_last_running(true);
+
+    let effects = dispatch(
+        Action::SendPrompt("please /goal investigate".into()),
+        &mut app,
+    );
+
+    assert!(effects.is_empty());
+    let agent = &app.agents[&id];
+    assert_eq!(agent.prompt.text(), "please /goal investigate");
+    assert!(agent.session.state.is_turn_running());
+    assert_eq!(agent.scrollback.len(), 2);
+    assert!(matches!(
+        &agent.scrollback.entry(0).unwrap().block,
+        RenderBlock::System(_)
+    ));
+    assert_eq!(agent.scrollback.entry(1).unwrap().id, stream);
+    assert!(agent.scrollback.entry(1).unwrap().is_running);
+}
+
 /// Sending a prompt is a submit: it retires the active ephemeral tip.
 #[test]
 fn send_prompt_clears_active_ephemeral_tip() {

@@ -1057,6 +1057,7 @@ fn agent_type_mismatch_cancel_is_noop() {
             start_new: false,
             model_id,
             effort: None,
+            context_window: None,
         },
         &mut app,
     );
@@ -1075,6 +1076,7 @@ fn agent_type_mismatch_with_effort_stashes_deferred_switch() {
             start_new: true,
             model_id: model_id.clone(),
             effort,
+            context_window: None,
         },
         &mut app,
     );
@@ -1095,6 +1097,7 @@ fn agent_type_mismatch_with_effort_stashes_deferred_switch() {
             Some(crate::app::agent::DeferredModelSwitch {
                 model_id,
                 effort,
+                context_window: None,
                 prev_model_id: None,
             }),
             "effort override must be stashed for the shell via deferred_model_switch",
@@ -1115,6 +1118,7 @@ fn deferred_model_switch_still_works_for_cli_override() {
         Some(crate::app::agent::DeferredModelSwitch {
             model_id: cli_model,
             effort: None,
+            context_window: None,
             prev_model_id: None,
         }),
         "CLI -m override must still populate deferred_model_switch",
@@ -1549,6 +1553,7 @@ fn deferred_switch_overwritten_by_second_switch() {
         Some(crate::app::agent::DeferredModelSwitch {
             model_id: model_b.clone(),
             effort: None,
+            context_window: None,
             prev_model_id: Some(model_a),
         })
     );
@@ -1566,6 +1571,7 @@ fn pick_over_cli_seed_keeps_display_as_rollback_target() {
     agent.session.deferred_model_switch = Some(crate::app::agent::DeferredModelSwitch {
         model_id: cli_model,
         effort: None,
+        context_window: None,
         prev_model_id: None,
     });
     dispatch(
@@ -1580,6 +1586,7 @@ fn pick_over_cli_seed_keeps_display_as_rollback_target() {
         Some(crate::app::agent::DeferredModelSwitch {
             model_id: picked,
             effort: None,
+            context_window: None,
             prev_model_id: Some(displayed),
         })
     );
@@ -1608,6 +1615,7 @@ fn deferred_switch_updates_display_and_persists() {
         Some(crate::app::agent::DeferredModelSwitch {
             model_id: model_id.clone(),
             effort: None,
+            context_window: None,
             prev_model_id: None,
         }),
         "switch must still round-trip once the session exists"

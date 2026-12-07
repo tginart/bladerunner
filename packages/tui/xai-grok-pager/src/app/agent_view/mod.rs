@@ -1888,12 +1888,17 @@ fn translate_local_submit(
             }
             InputOutcome::Action(Action::OpenUrl(action_id.to_string()))
         }
-        LocalQuestionKind::AgentTypeMismatch { model_id, effort } => {
+        LocalQuestionKind::AgentTypeMismatch {
+            model_id,
+            effort,
+            context_window,
+        } => {
             let start_new = *idx == 0;
             InputOutcome::Action(Action::AgentTypeMismatchAnswered {
                 start_new,
                 model_id: model_id.clone(),
                 effort,
+                context_window,
             })
         }
         LocalQuestionKind::DoctorFix { target, plan } => {

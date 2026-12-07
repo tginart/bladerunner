@@ -560,9 +560,10 @@ pub(super) fn dispatch_send_prompt_inner(
         )
     {
         if app.screen_mode.is_minimal() {
-            agent.scrollback.push_block(RenderBlock::system(
-                crate::slash::mid_text_hoist::MID_TEXT_GOAL_NOTICE,
-            ));
+            crate::app::mode_switch::push_block_behind_live_stream(
+                &mut agent.scrollback,
+                RenderBlock::system(crate::slash::mid_text_hoist::MID_TEXT_GOAL_NOTICE),
+            );
         } else {
             agent.show_toast(crate::slash::mid_text_hoist::MID_TEXT_GOAL_NOTICE);
         }

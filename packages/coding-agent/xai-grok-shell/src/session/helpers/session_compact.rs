@@ -282,6 +282,27 @@ pub(crate) fn compaction_tool_bytes(tools: &[ToolSpec], hosted_tools: &[HostedTo
         .len()
 }
 
+/*
+Purpose: This function removes excess images from an owned remote compact request copy.
+Input: Conversation items, effective tools, instructions, and the provider request byte cap.
+Output: Prepared history with space reserved for tools, escaped instructions, and the request envelope.
+Note: The caller retains the source history for fallback and recovery.
+*/
+pub(crate) fn prepare_remote_compaction_history(
+    items: Vec<ConversationItem>,
+    tools: &[ToolSpec],
+    hosted_tools: &[HostedTool],
+    instructions: &str,
+    max_request_bytes: std::num::NonZeroU64,
+) -> PreparedCompactionHistory {
+    let instructions_bytes = serde_json::to_vec(instructions)
+        .expect("compaction instructions must serialize")
+        .len();
+    let reserved_bytes =
+        compaction_tool_bytes(tools, hosted_tools).saturating_add(instructions_bytes);
+    prepare_compaction_items(items, Some(max_request_bytes), reserved_bytes)
+}
+
 fn prepare_compaction_items(
     items: Vec<ConversationItem>,
     cap: Option<std::num::NonZeroU64>,
@@ -2772,6 +2793,133 @@ mod images_tests;
 mod prepared_history_tests {
     use super::*;
     use xai_grok_sampling_types::ContentPart;
+
+    /*
+    Purpose: This test sends remote compaction after image eviction with the effective request cap.
+    Input: A stored image, large escaped instructions, function tools, and a hosted tool.
+    Output: The real HTTP request fits the cap and the complete source history remains intact.
+    */
+    #[tokio::test]
+    async fn remote_compact_budgets_request_images_and_preserves_source_history() {
+        use axum::{Json, Router, body::Bytes, routing::post};
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use xai_grok_sampler::{SamplerConfig, SamplingClient};
+
+        let captured = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let handler_capture = captured.clone();
+        let app = Router::new().route("/v1/responses/compact", post(move |body: Bytes| {
+            let captured = handler_capture.clone();
+            async move {
+                captured.lock().unwrap().push(body.to_vec());
+                Json(json!({"output": [{"type": "compaction", "encrypted_content": "compact-state"}]}))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cap = std::num::NonZeroU64::new(10_000).unwrap();
+        let client = SamplingClient::new(SamplerConfig {
+            api_key: Some("test-key".into()),
+            base_url: format!("http://{address}/v1"),
+            model: "gpt-test".into(),
+            api_backend: ApiBackend::CodexResponses,
+            max_request_bytes: Some(cap),
+            ..SamplerConfig::default()
+        })
+        .unwrap();
+        let source = vec![
+            ConversationItem::system("system instructions"),
+            ConversationItem::user_with_parts(vec![
+                ContentPart::Text {
+                    text: "preserve this user text".into(),
+                },
+                ContentPart::Image {
+                    url: format!("data:image/png;base64,{}", "A".repeat(3_000)).into(),
+                },
+            ]),
+        ];
+        let original = serde_json::to_value(&source).unwrap();
+        let tools = vec![ToolSpec {
+            name: "read_file".into(),
+            description: Some("tool description".repeat(50)),
+            parameters: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        }];
+        let hosted_tools = vec![HostedTool::WebSearch { options: None }];
+        let instructions = "large \"instruction\"\n".repeat(300);
+        assert_eq!(
+            prepare_compaction_items(source.clone(), Some(cap), 0)
+                .image_budget
+                .evicted,
+            0,
+            "instructions and tools must trigger eviction that history alone does not need"
+        );
+        let unbudgeted = client
+            .compact_conversation(
+                ConversationRequest {
+                    items: source.clone(),
+                    tools: tools.clone(),
+                    hosted_tools: hosted_tools.clone(),
+                    ..Default::default()
+                },
+                instructions.clone(),
+            )
+            .await
+            .expect_err("the stored images exceed the exact remote wire cap");
+        assert!(unbudgeted.is_payload_too_large());
+        assert!(captured.lock().unwrap().is_empty());
+        let prepared = prepare_remote_compaction_history(
+            source.clone(),
+            &tools,
+            &hosted_tools,
+            &instructions,
+            cap,
+        );
+        assert_eq!(prepared.image_budget.evicted, 1);
+        let request = ConversationRequest {
+            items: prepared.items,
+            tools: tools.clone(),
+            hosted_tools: hosted_tools.clone(),
+            ..Default::default()
+        };
+        let compacted = client
+            .compact_conversation(request, instructions.clone())
+            .await
+            .expect("removable images must not block remote compact")
+            .expect("supported endpoint");
+        assert!(matches!(&compacted[0], ConversationItem::Compaction(_)));
+        {
+            let requests = captured.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert!(requests[0].len() <= cap.get() as usize);
+            let body: serde_json::Value = serde_json::from_slice(&requests[0]).unwrap();
+            assert_eq!(body["instructions"], instructions);
+            assert_eq!(body["tools"].as_array().unwrap().len(), 2);
+            assert!(body.to_string().contains("preserve this user text"));
+            assert!(!body.to_string().contains("data:image/"));
+        }
+        assert_eq!(original, serde_json::to_value(&source).unwrap());
+
+        let non_image_error = client
+            .compact_conversation(
+                ConversationRequest {
+                    items: vec![ConversationItem::user("ordinary text")],
+                    tools,
+                    hosted_tools,
+                    ..Default::default()
+                },
+                "non-image instructions".repeat(1_000),
+            )
+            .await
+            .expect_err("non-image excess must retain the exact wire cap");
+        assert!(non_image_error.is_payload_too_large());
+        assert_eq!(
+            captured.lock().unwrap().len(),
+            1,
+            "oversize non-image requests must fail before HTTP"
+        );
+        server.abort();
+    }
 
     #[test]
     fn prepared_history_keeps_wire_and_artifact_identical_without_a_second_eviction() {
