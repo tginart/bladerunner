@@ -78,6 +78,17 @@ static COLOR_LEVEL: OnceLock<ColorLevel> = OnceLock::new();
 /// Capped at [`ColorLevel::Basic`] while the terminal-native lock is
 /// engaged.
 pub fn detect() -> ColorLevel {
+    let raw = detect_capabilities();
+    if crate::theme::cache::terminal_native_active() {
+        return raw.min(ColorLevel::Basic);
+    }
+    raw
+}
+
+/// Purpose: Report terminal capabilities independently of the active theme's rendering cap.
+/// Input: Cached environment detection or the test override.
+/// Output: The terminal's uncapped color support for theme selection.
+pub fn detect_capabilities() -> ColorLevel {
     // Test-only per-call override, consulted BEFORE the OnceLock-cached
     // environment detection (which cannot be reset between tests).
     #[cfg(any(test, feature = "test-support"))]
@@ -88,11 +99,7 @@ pub fn detect() -> ColorLevel {
         3 => return ColorLevel::TrueColor,
         _ => {}
     }
-    let raw = detect_raw();
-    if crate::theme::cache::terminal_native_active() {
-        return raw.min(ColorLevel::Basic);
-    }
-    raw
+    detect_raw()
 }
 
 /// Test-only per-call [`detect`] override. The environment detection is
