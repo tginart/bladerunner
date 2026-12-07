@@ -1301,3 +1301,54 @@ async fn read_denied_secret_cannot_escape_through_an_existing_read_only_hard_lin
     }
     backend.cancel();
 }
+
+/*
+Purpose: Verify that a task cwd cannot become a new default writable root.
+Input: A parent boundary without temporary-directory grants and a host-allocated worktree.
+Output: The model cwd stays outside the boundary. The registered worktree permits ordinary local writes.
+*/
+#[tokio::test]
+async fn task_execution_cwd_cannot_widen_the_parent_boundary_but_a_registered_worktree_can() {
+    let fixture = Fixture::new().await;
+    let model_cwd = fixture.temp.path().join("model-selected-cwd");
+    let host_worktree = fixture.temp.path().join("host-allocated-worktree");
+    std::fs::create_dir(&model_cwd).unwrap();
+    std::fs::create_dir(&host_worktree).unwrap();
+    assert!(fixture.runtime.tmp_dirs.is_empty());
+    for registered in [None, Some(host_worktree.as_path())] {
+        let runtime = fixture
+            .runtime
+            .open_child_for_registered_worktree(registered)
+            .await
+            .unwrap();
+        let expected_root = registered.unwrap_or_else(|| fixture.runtime.workspace_root());
+        assert_eq!(
+            runtime.workspace_root(),
+            xai_grok_sandbox::command::canonical_path(expected_root)
+        );
+        let answers = Arc::new(Answers {
+            calls: AtomicUsize::new(0),
+            answer: SandboxPermissionDecision::Reject,
+        });
+        runtime.bind_owner("owner".into(), answers.clone());
+        runtime.refresh().await;
+        let backend = LocalTerminalBackend::new_with_sandbox_launch(runtime);
+        let execution_cwd = registered.unwrap_or(&model_cwd);
+        let target = execution_cwd.join("created-by-task");
+        let mut request = fixture.request(
+            "task-cwd-scope",
+            format!("/usr/bin/touch {}", quote(&target)),
+        );
+        request.working_directory = execution_cwd.to_owned();
+        let result = backend.run(request).await.unwrap();
+        if registered.is_some() {
+            assert_eq!(result.exit_code, Some(0), "{}", result.combined_output);
+            assert!(target.exists());
+            assert_eq!(answers.calls.load(Ordering::SeqCst), 0);
+        } else {
+            assert_ne!(result.exit_code, Some(0), "{}", result.combined_output);
+            assert!(!target.exists());
+        }
+        backend.cancel();
+    }
+}

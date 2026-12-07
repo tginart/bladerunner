@@ -249,6 +249,16 @@ impl CommandSandbox {
         .await
     }
 
+    /// Purpose: Give a task the parent's boundary unless the host allocated a validated worktree.
+    /// Input: An optional host worktree. The task's requested execution cwd is not an input.
+    /// Output: A child runtime with the inherited root or the validated host worktree root.
+    pub async fn open_child_for_registered_worktree(
+        &self,
+        worktree: Option<&Path>,
+    ) -> Result<Arc<Self>, CommandSandboxError> {
+        self.open_child(worktree.unwrap_or_else(|| self.workspace_root()).to_owned()).await
+    }
+
     /// Purpose: Construct the same runtime with injected host facts for integration tests.
     /// Input: Explicit paths, policy, backend, clock, and proxy resolver or connector.
     /// Output: A ready runtime with no process-global environment mutation.

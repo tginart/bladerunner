@@ -1068,6 +1068,7 @@ pub(crate) async fn run_shell_child(
     let child_boundary = match crate::session::command_sandbox::open_child(
         &persistence,
         &child_cwd_abs,
+        worktree_path.as_deref(),
         ctx.command_sandbox.as_ref(),
         ctx.permission_handle.as_ref(),
     )
