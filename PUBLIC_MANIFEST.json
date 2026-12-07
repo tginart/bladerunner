@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/workflows/terminal-check.yml",
-      "bytes": 2391,
-      "sha256": "9c8020ac799843d70302f82dac01b3338e126548e93fe41a40f251ca801338e8",
+      "bytes": 2893,
+      "sha256": "368b3923f9b582eefcb084a8acea23475e0262f000ae7838fa9745304ba19450",
       "mode": "0644"
     },
     {
