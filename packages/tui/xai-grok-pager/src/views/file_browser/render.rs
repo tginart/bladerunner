@@ -580,7 +580,7 @@ fn render_review_bar(
         match browser.review.scope {
             Scope::File => buttons.extend([("[Keep file]", 'K'), ("[Reject file]", 'X')]),
             Scope::All => buttons.extend([("[Keep all]", 'K'), ("[Reject all]", 'X')]),
-            Scope::Hunk => {}
+            Scope::Hunk => buttons.extend([("[Keep hunk]", 'K'), ("[Reject hunk]", 'X')]),
         }
         buttons
     };

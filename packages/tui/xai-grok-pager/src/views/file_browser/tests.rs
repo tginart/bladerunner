@@ -421,7 +421,14 @@ fn copilot_keeps_the_open_file_and_reviews_inline_in_wide_and_narrow_panes() {
         for label in ["[Keep]", "[Reject]", "[✓]", "[×]"] {
             assert!(!text.contains(label), "{label}: {text}");
         }
-        for label in ["before", "− old", "+ new", "after"] {
+        for label in [
+            "before",
+            "− old",
+            "+ new",
+            "after",
+            "[Keep hunk]",
+            "[Reject hunk]",
+        ] {
             assert!(text.contains(label), "{label}: {text}");
         }
         click_control(&mut browser, 'S');
@@ -857,13 +864,13 @@ async fn review_buttons_and_hover_clicks_target_one_creation_or_deletion() {
                 frame(&mut browser, 120);
                 click_control(&mut browser, 'y');
             } else {
-                let shortcut = if hunk.new_text.is_empty() {
+                let button = if hunk.new_text.is_empty() {
                     expected = ReviewAction::Keep;
                     'K'
                 } else {
                     'X'
                 };
-                browser.handle_key(&key(KeyCode::Char(shortcut)));
+                click_control(&mut browser, button);
             }
             browser.poll_review(Some(&sid), &tx, true);
             let Some(AcpAgentMessage::ExtMethod(args)) = rx.recv().await else {
