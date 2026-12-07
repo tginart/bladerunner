@@ -34,7 +34,7 @@ flate2 = { workspace = true, optional = true }
 fs2 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 tar = { workspace = true, optional = true }
-zip = { version = "3", default-features = false, features = ["deflate-flate2"], optional = true }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { workspace = true }
@@ -58,6 +58,6 @@ dunce = { workspace = true }
 # Integration tests build release-shaped tar.gz / zip fixtures.
 flate2 = { workspace = true }
 tar = { workspace = true }
-zip = { version = "3", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 sha2 = { workspace = true }
 futures = { workspace = true }
