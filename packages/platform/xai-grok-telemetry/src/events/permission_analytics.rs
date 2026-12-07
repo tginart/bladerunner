@@ -57,7 +57,10 @@ impl TryFrom<&str> for PermissionPromptOutcome {
             | "allow_always_mcp_tool"
             | "allow_always_mcp_server"
             | "allow_edits_for_session" => Ok(Self::Allow),
-            "reject_once" | "reject_always_bash" => Ok(Self::Reject),
+            "reject_once"
+            | "reject_always_bash"
+            | "reject_always_mcp_tool"
+            | "reject_always_domain" => Ok(Self::Reject),
             "cancelled" => Ok(Self::Cancel),
             "followup" => Ok(Self::Followup),
             "error" => Ok(Self::Error),
