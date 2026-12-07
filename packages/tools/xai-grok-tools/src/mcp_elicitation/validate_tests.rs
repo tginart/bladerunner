@@ -370,3 +370,28 @@ fn boolean_field() {
     let content = validate_form(&specs, &[ElicitFieldValue::Bool(true)]).unwrap();
     assert_eq!(content.get("ok"), Some(&json!(true)));
 }
+
+#[test]
+fn optional_empty_multi_select_is_omitted_before_array_bounds() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "choice": {
+                "type": "array",
+                "items": { "type": "string", "enum": ["a", "b", "c"] },
+                "minItems": 2,
+                "maxItems": 2
+            }
+        }
+    });
+    let specs = parse_form_schema(&schema).unwrap();
+    let content = validate_form(&specs, &[ElicitFieldValue::MultiChoice(&[])]).unwrap();
+    assert!(!content.contains_key("choice"));
+    assert!(validate_form(&specs, &[ElicitFieldValue::MultiChoice(&[0])]).is_err());
+    assert!(validate_form(&specs, &[ElicitFieldValue::MultiChoice(&[0, 1, 2])]).is_err());
+    let content = validate_form(&specs, &[ElicitFieldValue::MultiChoice(&[0, 1])]).unwrap();
+    assert_eq!(content.get("choice"), Some(&json!(["a", "b"])));
+    let mut required = specs;
+    required[0].required = true;
+    assert!(validate_form(&required, &[ElicitFieldValue::MultiChoice(&[])]).is_err());
+}

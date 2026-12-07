@@ -561,3 +561,47 @@ fn integer_field_submits_lossless_i64() {
     set_draft(&mut state, 0, "1e20");
     assert!(state.try_accept().is_none(), "1e20 is not an integer");
 }
+
+#[test]
+fn expanded_text_tail_remains_reachable_after_manual_scroll() {
+    let draft = format!("{}END_OF_REVIEWED_DRAFT", "long value ".repeat(120));
+    for from_default in [false, true] {
+        let mut request = form_req();
+        let mut text_field = json!({"type": "string"});
+        if from_default {
+            text_field["default"] = json!(draft);
+        }
+        request.mode = McpElicitModeFields::Form {
+            requested_schema: Some(json!({
+                "type": "object",
+                "properties": {"note": text_field}
+            })),
+        };
+        let mut state = ElicitationViewState::from_request(request, None, None);
+        if !from_default {
+            set_draft(&mut state, 0, &draft);
+        }
+        let height = elicitation_view_height(&state, 24, 75);
+        let first = render_to_text(&mut state, 80, height);
+        assert!(!first.contains("END_OF_REVIEWED_DRAFT"));
+        state.scroll = usize::MAX;
+        for _ in 0..2 {
+            let text = render_to_text(&mut state, 80, height);
+            assert!(text.contains("END_OF_REVIEWED_DRAFT"), "{text}");
+            assert!(
+                text.contains("Accept") && text.contains("Decline"),
+                "{text}"
+            );
+            assert!(text.contains("↑ more"), "{text}");
+            assert!(state.scroll > 0);
+        }
+        state.focus = ElicitationFocus::Actions;
+        render_to_text(&mut state, 80, height);
+        state.focus = ElicitationFocus::Fields;
+        let text = render_to_text(&mut state, 80, height);
+        assert!(
+            text.contains("note"),
+            "the new focus must be visible: {text}"
+        );
+    }
+}
