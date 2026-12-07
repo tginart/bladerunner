@@ -242,3 +242,106 @@ async fn persistent_restore_uses_current_proxy_and_removes_snapshot_secrets() {
     fixture.runtime.exited(&id);
     backend.cancel();
 }
+
+#[tokio::test]
+async fn shared_backend_routes_equal_tool_ids_to_each_registered_worktree() {
+    let parent = Fixture::new().await;
+    let child = Fixture::new().await;
+    let router = CommandSandboxRouter::new(parent.runtime.clone());
+    router
+        .register_owner("owner".into(), parent.runtime.clone())
+        .unwrap();
+    router
+        .register_owner("child".into(), child.runtime.clone())
+        .unwrap();
+    let backend = LocalTerminalBackend::new_with_sandbox_launch(router.clone());
+    let parent_target = parent.runtime.root.real().join("parent-target");
+    let result = backend
+        .run(parent.request("same-model-id", format!("touch {}", quote(&parent_target))))
+        .await
+        .unwrap();
+    assert_eq!(result.exit_code, Some(0), "{}", result.combined_output);
+    let child_target = child.runtime.root.real().join("child-target");
+    let mut request = child.request("same-model-id", format!("touch {}", quote(&child_target)));
+    request.owner_session_id = Some("child".into());
+    let result = backend.run(request).await.unwrap();
+    assert_eq!(result.exit_code, Some(0), "{}", result.combined_output);
+    assert!(parent_target.exists());
+    assert!(child_target.exists());
+    let unknown = xai_grok_tools::sandbox_launch::call_id(Some("unknown"), "same-model-id");
+    router.started(&unknown, Some("unknown"), "true");
+    let mut command = tokio::process::Command::new("/usr/bin/true");
+    command.current_dir(parent.runtime.root.real());
+    let original = xai_grok_tools::sandbox_launch::original_argv(&command);
+    assert!(
+        router.prepare(&mut command, &original, &unknown).is_err(),
+        "no parent fallback authority"
+    );
+    backend.cancel();
+}
+
+#[tokio::test]
+async fn a_duplicate_live_call_is_refused_before_credential_mint() {
+    let fixture = Fixture::new().await;
+    let id = xai_grok_tools::sandbox_launch::call_id(Some("owner"), "duplicate");
+    fixture.runtime.started(&id, Some("owner"), "true");
+    let mut first = tokio::process::Command::new("/usr/bin/true");
+    first.current_dir(fixture.runtime.root.real());
+    let original = xai_grok_tools::sandbox_launch::original_argv(&first);
+    fixture.runtime.prepare(&mut first, &original, &id).unwrap();
+    let mut second = tokio::process::Command::new("/usr/bin/true");
+    second.current_dir(fixture.runtime.root.real());
+    assert!(
+        fixture
+            .runtime
+            .prepare(&mut second, &original, &id)
+            .is_err()
+    );
+    assert_eq!(second.as_std().get_program(), "/usr/bin/true");
+    assert_eq!(
+        proxy_status_for_command(&fixture.runtime, &first).await,
+        403,
+        "the original credential stays live"
+    );
+    fixture.runtime.exited(&id);
+    assert_eq!(
+        proxy_status_for_command(&fixture.runtime, &first).await,
+        407
+    );
+}
+
+async fn proxy_status_for_command(
+    runtime: &CommandSandbox,
+    command: &tokio::process::Command,
+) -> u16 {
+    use base64::Engine as _;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let proxy = command
+        .as_std()
+        .get_envs()
+        .find(|(name, _)| *name == "HTTP_PROXY")
+        .and_then(|(_, value)| value)
+        .unwrap();
+    let proxy = url::Url::parse(proxy.to_str().unwrap()).unwrap();
+    let auth = base64::engine::general_purpose::STANDARD.encode(format!(
+        "{}:{}",
+        proxy.username(),
+        proxy.password().unwrap()
+    ));
+    let mut stream = tokio::net::TcpStream::connect(runtime.proxy().unwrap().address())
+        .await
+        .unwrap();
+    stream.write_all(format!("GET http://denied.example/ HTTP/1.1\r\nHost: denied.example\r\nProxy-Authorization: Basic {auth}\r\n\r\n").as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    String::from_utf8(response)
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap()
+}

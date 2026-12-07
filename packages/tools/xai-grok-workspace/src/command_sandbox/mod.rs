@@ -5,6 +5,7 @@
 
 pub mod permission;
 mod router;
+pub mod settings;
 pub use router::CommandSandboxRouter;
 
 use std::collections::HashMap;
@@ -41,7 +42,10 @@ use xai_grok_tools::sandbox_launch::{
     CommandOutcome, Completion, LaunchReceipt, SandboxLaunch, SandboxLaunchError, child_env,
 };
 
-use permission::{SandboxPermissionDecision, SandboxPermissionPrompter, SandboxPermissionRequest};
+use permission::{
+    SandboxNetworkPreflight, SandboxPermissionDecision, SandboxPermissionPrompter,
+    SandboxPermissionRequest,
+};
 
 const MAX_CALLS: usize = 512;
 const PERMISSION_TIMEOUT: Duration = Duration::from_secs(600);
@@ -335,6 +339,31 @@ impl CommandSandbox {
         }) && self.owners.read().contains_key(owner)
     }
 
+    async fn network_permitted(&self, id: &CallId, origin: &WebsiteOrigin) -> bool {
+        let Some(owner) = self
+            .calls
+            .lock()
+            .get(id)
+            .filter(|call| call.running)
+            .and_then(|call| call.owner.clone())
+        else {
+            return false;
+        };
+        let Some(prompter) = self.owners.read().get(&owner).cloned() else {
+            return false;
+        };
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            prompter.permits_network(SandboxNetworkPreflight {
+                call_id: id.clone(),
+                owner_session_id: owner,
+                origin: origin.clone(),
+            }),
+        )
+        .await
+        .unwrap_or(false)
+    }
+
     /// Purpose: Apply an explicit answer only to the call and policy that raised it.
     /// Input: A bounded violation, owner, and attempt epoch.
     /// Output: True only after a valid grant exists and all current deny rows permit it.
@@ -344,6 +373,7 @@ impl CommandSandbox {
         epoch: u64,
         violation: xai_grok_sandbox::command::Violation,
         must_run: bool,
+        origin: Option<&WebsiteOrigin>,
     ) -> bool {
         let Some((owner, command)) = self.calls.lock().get(id).and_then(|call| {
             call.owner
@@ -355,6 +385,11 @@ impl CommandSandbox {
         let Some(prompter) = self.owners.read().get(&owner).cloned() else {
             return false;
         };
+        if let Some(origin) = origin {
+            if !self.network_permitted(id, origin).await {
+                return false;
+            }
+        }
         let Some(subject) = violation
             .proposed
             .clone()
@@ -462,6 +497,11 @@ impl CommandSandbox {
         self.refresh_rows().await;
         if decision == GrantDecision::Deny || !self.same_attempt(id, epoch, &owner, must_run) {
             return false;
+        }
+        if let Some(origin) = origin {
+            if !self.network_permitted(id, origin).await {
+                return false;
+            }
         }
         let once = self
             .calls
@@ -702,7 +742,7 @@ impl SandboxLaunch for CommandSandbox {
         };
         if !replayed
             && violation.is_grantable()
-            && self.ask(id, epoch, violation.clone(), false).await
+            && self.ask(id, epoch, violation.clone(), false, None).await
         {
             if let Some(call) = self.calls.lock().get_mut(id) {
                 call.replayed = true;
@@ -787,6 +827,9 @@ impl Decider for NetworkDecider {
         else {
             return Decision::Deny;
         };
+        if !runtime.network_permitted(&id, origin).await {
+            return Decision::Deny;
+        }
         let rows = runtime.live_rows(owner.as_deref(), &once);
         let matches = |row: &&Grant| match &row.subject {
             GrantSubject::NetHost { host, port } => {
@@ -856,6 +899,7 @@ impl Decider for NetworkDecider {
             exit_code: None,
             stderr_snippet: String::new(),
         };
+        let origin = origin.clone();
         let weak = Arc::downgrade(&runtime);
         let mut tasks = runtime.tasks.lock();
         while tasks.try_join_next().is_some() {}
@@ -867,7 +911,7 @@ impl Decider for NetworkDecider {
                 biased;
                 () = cancel.cancelled() => false,
                 () = answer.closed() => false,
-                allowed = runtime.ask(&id, epoch, violation, true) => allowed,
+                allowed = runtime.ask(&id, epoch, violation, true, Some(&origin)) => allowed,
             };
             let _ = answer.send(allowed);
         });

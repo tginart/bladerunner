@@ -18,6 +18,14 @@ pub struct SandboxPermissionRequest {
     pub violation: Violation,
 }
 
+/// A deny-only check before a proxy request can use even a remembered sandbox grant.
+#[derive(Clone, Debug)]
+pub struct SandboxNetworkPreflight {
+    pub call_id: CallId,
+    pub owner_session_id: String,
+    pub origin: xai_grok_sandbox::WebsiteOrigin,
+}
+
 /// Only the policy-derived proposed subject can be granted. An allow cannot alter the floor.
 #[derive(Clone, Debug)]
 pub enum SandboxPermissionDecision {
@@ -31,5 +39,10 @@ pub enum SandboxPermissionDecision {
 /// Output: A decision. Cancellation, absent transport, timeout, or hook deny must reject.
 #[async_trait]
 pub trait SandboxPermissionPrompter: Send + Sync {
+    /// Existing managed and remembered domain denies apply before any sandbox grant.
+    async fn permits_network(&self, _request: SandboxNetworkPreflight) -> bool {
+        false
+    }
+
     async fn request(&self, request: SandboxPermissionRequest) -> SandboxPermissionDecision;
 }

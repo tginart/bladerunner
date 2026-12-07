@@ -45,7 +45,10 @@ pub struct EnvrcLoad {
 }
 
 pub fn spawn_envrc_load(cwd: std::path::PathBuf, trusted: bool) -> EnvrcLoad {
-    spawn_envrc_load_with_sandbox(cwd, trusted, None)
+    // A selected boundary must exist before setup runs. The session supplies its hook later.
+    let may_run_unwrapped =
+        crate::command_sandbox::settings::requested().is_ok_and(|enabled| !enabled);
+    spawn_envrc_load_with_sandbox(cwd, trusted && may_run_unwrapped, None)
 }
 
 /// Purpose: Evaluate trusted setup files under the same command boundary as tool subprocesses.
