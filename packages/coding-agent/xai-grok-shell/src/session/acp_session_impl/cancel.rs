@@ -93,20 +93,45 @@ impl SessionActor {
         );
     }
 
-    /// A timeout cancel names its original prompt. A replacement must keep all actor state.
-    pub(super) async fn cancel_targets_front(
+    /// Purpose: Resolve a targeted timeout cancel before the current turn changes.
+    /// Input: Cancel options with an optional prompt identity.
+    /// Output: True for the current front. A queued target is removed and answered; stale targets do nothing.
+    pub(super) async fn prepare_cancel_target(
         &self,
         options: &crate::session::CancelOptions,
     ) -> bool {
         let Some(expected) = options.expected_prompt_id.as_deref() else {
             return true;
         };
-        self.state
-            .lock()
-            .await
-            .pending_inputs
-            .front()
-            .is_some_and(|input| input.prompt_id == expected)
+        let removed = {
+            let mut state = self.state.lock().await;
+            let Some(position) = state
+                .pending_inputs
+                .iter()
+                .position(|input| input.prompt_id == expected)
+            else {
+                return false;
+            };
+            if position == 0 {
+                return true;
+            }
+            let removed = state
+                .pending_inputs
+                .remove(position)
+                .expect("position came from the queue");
+            self.broadcast_queue_changed(&state);
+            removed
+        };
+        let _ = removed.respond_to.send(Ok(PromptTurnOk {
+            stop_reason: acp::StopReason::Cancelled,
+            total_tokens: self.chat_state_handle.get_total_tokens().await,
+            turn_snapshot: None,
+            completion_kind: PromptCompletionKind::Rewound,
+            structured_output: None,
+            usage: None,
+            tool_overrides: self.effective_tool_overrides().await,
+        }));
+        false
     }
 
     pub(super) async fn cancel_running_task(
@@ -114,7 +139,7 @@ impl SessionActor {
         options: crate::session::CancelOptions,
     ) -> WakeBarrier {
         // Keep direct callers safe too; the command loop checks before its own side effects.
-        if !self.cancel_targets_front(&options).await {
+        if !self.prepare_cancel_target(&options).await {
             return if self.state.lock().await.notifications_suppressed {
                 WakeBarrier::Armed
             } else {

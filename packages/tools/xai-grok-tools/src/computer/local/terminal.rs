@@ -132,7 +132,8 @@ impl ChildExitWake {
     #[cfg(not(unix))]
     fn watch(&self, pid: u32) {
         let notify = std::sync::Arc::clone(&self.notify);
-        tokio::task::spawn_blocking(move || {
+        // This wait must not hold Tokio runtime shutdown while a background child remains alive.
+        std::thread::spawn(move || {
             use windows::Win32::Foundation::CloseHandle;
             use windows::Win32::System::Threading::{
                 INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,

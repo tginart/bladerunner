@@ -29,11 +29,34 @@ pub(crate) async fn record(
     let Some(directory) = updates_path.parent() else {
         return Ok(());
     };
-    if !has_open_turn(&directory.join("events.jsonl")).map_err(io_error)? {
+    let events_path = directory.join("events.jsonl");
+    let events_read = events_path.clone();
+    if !recovery_io(move || has_open_turn(&events_read)).await? {
         return Ok(());
     }
+    // This is a cold load before a resident actor exists. Flush its persistence queue before tail repair.
+    let (respond_to, flushed) = tokio::sync::oneshot::channel();
+    persistence
+        .tx
+        .send(crate::session::persistence::PersistenceMsg::FlushAndAck { respond_to })
+        .map_err(|_| {
+            acp::Error::internal_error().data("interrupted-turn persistence actor stopped")
+        })?;
+    flushed
+        .await
+        .map_err(|_| {
+            acp::Error::internal_error().data("interrupted-turn flush acknowledgment lost")
+        })?
+        .map_err(io_error)?;
+    let updates = updates_path.to_path_buf();
+    let expected = prompt_id.to_string();
+    let already_terminal = recovery_io(move || {
+        ensure_record_boundary(&updates)?;
+        has_terminal(&updates, &expected)
+    })
+    .await?;
     // The replay rail is authoritative if the process died between the two durable writes.
-    if !has_terminal(updates_path, prompt_id).map_err(io_error)? {
+    if !already_terminal {
         persistence
             .append_update_durably(terminal(session_id, prompt_id))
             .await
@@ -42,19 +65,53 @@ pub(crate) async fn record(
                     .data(format!("failed to persist interrupted turn: {error}"))
             })?;
     }
-    let mut events = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(directory.join("events.jsonl"))
-        .map_err(io_error)?;
-    let mut line = serde_json::to_vec(&serde_json::json!({
-        "ts": chrono::Utc::now().to_rfc3339(), "type": "turn_ended", "outcome": "interrupted",
-    }))
-    .expect("interrupted turn event is serializable");
-    line.push(b'\n');
-    events.write_all(&line).map_err(io_error)?;
-    events.sync_all().map_err(io_error)?;
+    recovery_io(move || {
+        ensure_record_boundary(&events_path)?;
+        let mut events = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(events_path)?;
+        let mut line = serde_json::to_vec(&serde_json::json!({
+            "ts": chrono::Utc::now().to_rfc3339(), "type": "turn_ended", "outcome": "interrupted",
+        }))
+        .expect("interrupted turn event is serializable");
+        line.push(b'\n');
+        events.write_all(&line)?;
+        events.sync_all()
+    })
+    .await?;
     tracing::warn!(%session_id, prompt_id, "recorded interrupted turn before session replay");
+    Ok(())
+}
+
+/// Complete filesystem work on the blocking pool; session actors must remain responsive during fsync.
+async fn recovery_io<T: Send + 'static>(
+    operation: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> Result<T, acp::Error> {
+    tokio::task::spawn_blocking(operation)
+        .await
+        .map_err(|error| {
+            acp::Error::internal_error().data(format!("interrupted-turn IO worker failed: {error}"))
+        })?
+        .map_err(io_error)
+}
+
+/// Preserve every old byte while separating a torn final JSON row from the next committed record.
+fn ensure_record_boundary(path: &Path) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)?;
+    if file.metadata()?.len() > 0 {
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+        }
+    }
     Ok(())
 }
 
@@ -238,5 +295,50 @@ mod tests {
         let mut file = OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(file, "{{\"type\":\"turn_ended\"}}").unwrap();
         assert!(!has_open_turn(&path).unwrap());
+    }
+    #[tokio::test]
+    async fn torn_transcript_and_event_tails_recover_one_visible_terminal() {
+        let directory = tempfile::tempdir().unwrap();
+        let info = crate::session::info::Info {
+            id: acp::SessionId::new("torn-tail"),
+            cwd: directory.path().to_string_lossy().into_owned(),
+        };
+        let persistence = crate::session::persistence::new_with_explicit_dir(
+            &info,
+            directory.path().to_path_buf(),
+            acp::ModelId::new("test-model"),
+        )
+        .await
+        .unwrap();
+        let mut summary = Summary::new(&info, acp::ModelId::new("test-model")).unwrap();
+        summary.request_id = Some("torn-prompt".into());
+        summary.next_trace_turn = 1;
+        let events = directory.path().join("events.jsonl");
+        let updates = directory.path().join("updates.jsonl");
+        let committed = "{\"committed_tool_result\":\"KEEP\"}\n";
+        std::fs::write(&events, "{\"type\":\"turn_started\"}\n{\"type\":\"tool_sta").unwrap();
+        std::fs::write(
+            &updates,
+            format!("{committed}{{\"params\":{{\"sessionUpdate\":\"turn_comp"),
+        )
+        .unwrap();
+        record(&info.id, &summary, &updates, &persistence)
+            .await
+            .unwrap();
+        // A second process crash during event close must still find the intact terminal.
+        std::fs::write(&events, "{\"type\":\"turn_started\"}\n{\"type\":\"turn_en").unwrap();
+        record(&info.id, &summary, &updates, &persistence)
+            .await
+            .unwrap();
+        record(&info.id, &summary, &updates, &persistence)
+            .await
+            .unwrap();
+        let rows = std::fs::read_to_string(&updates).unwrap();
+        assert!(rows.starts_with(committed));
+        let terminals = rows.lines().filter_map(|line| SessionUpdateEnvelope::from_str(line).ok())
+            .filter(|update| matches!(update, SessionUpdate::Xai(notification)
+                if matches!(&notification.update, crate::extensions::notification::SessionUpdate::TurnCompleted { prompt_id, .. } if prompt_id == "torn-prompt"))).count();
+        assert_eq!(terminals, 1);
+        assert!(!has_open_turn(&events).unwrap());
     }
 }

@@ -163,10 +163,14 @@ impl SessionActor {
             && self.memory.dream_config.enabled
             && let Some(storage) = self.memory.storage()
         {
-            if let Err(error) = xai_grok_memory::dream_pending::defer(
-                storage.workspace_dir(),
-                &format!("{}-{}", self.session_info.id.0, uuid::Uuid::new_v4()),
-            ) {
+            let workspace = storage.workspace_dir().to_path_buf();
+            let request_id = format!("{}-{}", self.session_info.id.0, uuid::Uuid::new_v4());
+            let deferred = tokio::task::spawn_blocking(move || {
+                xai_grok_memory::dream_pending::defer(&workspace, &request_id)
+            })
+            .await
+            .expect("deferred-memory IO worker panicked");
+            if let Err(error) = deferred {
                 tracing::warn!(%error, "failed to persist deferred memory consolidation");
             }
         }
@@ -221,7 +225,13 @@ impl SessionActor {
         };
 
         // Capture requests before session discovery; a later close must remain pending.
-        let pending = match xai_grok_memory::dream_pending::snapshot(storage.workspace_dir()) {
+        let workspace = storage.workspace_dir().to_path_buf();
+        let pending = match tokio::task::spawn_blocking(move || {
+            xai_grok_memory::dream_pending::snapshot(&workspace)
+        })
+        .await
+        .expect("deferred-memory IO worker panicked")
+        {
             Ok(pending) => pending,
             Err(error) => {
                 tracing::warn!(%error, "failed to read deferred dream requests");
@@ -251,7 +261,12 @@ impl SessionActor {
             .run_dream_inner(&storage, &lock, &sessions_dir, &sessions, "MEMORY_DREAM")
             .await
         {
-            if let Err(error) = xai_grok_memory::dream_pending::complete(&pending) {
+            let completed = tokio::task::spawn_blocking(move || {
+                xai_grok_memory::dream_pending::complete(&pending)
+            })
+            .await
+            .expect("deferred-memory IO worker panicked");
+            if let Err(error) = completed {
                 tracing::warn!(%error, "failed to acknowledge deferred dream requests");
             }
         }

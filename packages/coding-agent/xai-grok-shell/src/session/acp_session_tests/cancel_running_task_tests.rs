@@ -2825,3 +2825,57 @@ async fn stale_prompt_timeout_cancel_has_no_side_effects() {
         })
         .await;
 }
+
+/// A missing queued acknowledgment removes just that identity and keeps the active turn and other queued work.
+#[tokio::test(flavor = "current_thread")]
+async fn queued_prompt_timeout_cancel_preserves_the_running_turn() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway_tx, mut gateway_rx) = mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+            let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+            let running = tokio::task::spawn_local(std::future::pending::<()>());
+            let (lost, lost_response) = user_item_with_rx("lost-ack", "owner");
+            {
+                let mut state = actor.state.lock().await;
+                state.pending_inputs.push_back(user_item("active", "owner"));
+                state.pending_inputs.push_back(lost);
+                state.pending_inputs.push_back(user_item("later", "owner"));
+                state.running_task = Some(AgentTask {
+                    prompt_id: "active".into(),
+                    handle: running.abort_handle(),
+                });
+            }
+            *actor.current_prompt_id.lock().unwrap() = Some("active".into());
+            actor
+                .cancel_running_task(crate::session::CancelOptions {
+                    expected_prompt_id: Some("lost-ack".into()),
+                    rewind_if_no_output: true,
+                    ..Default::default()
+                })
+                .await;
+            let response = lost_response.await.unwrap().unwrap();
+            assert!(matches!(
+                response.completion_kind,
+                PromptCompletionKind::Rewound
+            ));
+            let state = actor.state.lock().await;
+            assert_eq!(state.running_prompt_id(), Some("active"));
+            assert_eq!(
+                state
+                    .pending_inputs
+                    .iter()
+                    .map(|input| input.prompt_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["active", "later"]
+            );
+            assert!(!running.is_finished());
+            assert!(!state.notifications_suppressed);
+            assert!(
+                gateway_rx.try_recv().is_ok(),
+                "clients must receive the updated queue"
+            );
+            running.abort();
+        })
+        .await;
+}

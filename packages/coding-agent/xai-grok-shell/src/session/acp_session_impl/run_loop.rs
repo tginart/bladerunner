@@ -207,7 +207,11 @@ pub(super) async fn run_session(
         && session.memory.is_enabled()
         && let Some(storage) = session.memory.storage()
     {
-        match xai_grok_memory::dream_pending::snapshot(storage.workspace_dir()) {
+        let workspace = storage.workspace_dir().to_path_buf();
+        let pending = tokio::task::spawn_blocking(move ||
+            xai_grok_memory::dream_pending::snapshot(&workspace)
+        ).await.expect("deferred-memory IO worker panicked");
+        match pending {
             Ok(pending) if !pending.is_empty() => {
                 let session = session.clone();
                 tokio::task::spawn_local(async move {
@@ -1017,7 +1021,7 @@ pub(super) async fn run_session(
                         }
                         SessionCommand::Cancel(options) => {
                             // Reject a late timeout cancel before replay, interjections or goal state change.
-                            if !session.cancel_targets_front(&options).await {
+                            if !session.prepare_cancel_target(&options).await {
                                 continue;
                             }
                             // Flush the actor-owned replay buffer before tearing
