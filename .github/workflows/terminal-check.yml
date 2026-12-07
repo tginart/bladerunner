@@ -1,0 +1,66 @@
+name: Terminal regression checks
+
+on:
+  pull_request:
+    paths:
+      - 'packages/tui/**'
+      - 'packages/coding-agent/xai-grok-pager-bin/**'
+      - 'packages/coding-agent/xai-grok-shared/src/stderr.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/terminal-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terminal-check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_BUILD_JOBS: '4'
+  CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+
+jobs:
+  terminal:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libasound2-dev
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: dotslash
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: terminal-${{ runner.os }}
+      - name: Build the current community binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GROK_VERSION="$(cat VERSION)"
+          cargo build -p xai-grok-pager-bin --bin bladerunner --features community-build --locked
+          echo "GROK_VERSION=$GROK_VERSION" >> "$GITHUB_ENV"
+          echo "PAGER_BINARY=$GITHUB_WORKSPACE/target/debug/bladerunner" >> "$GITHUB_ENV"
+          git rev-parse HEAD
+          target/debug/bladerunner --version
+      - name: Terminal and minimal-output unit regressions
+        run: |
+          cargo test -p xai-ratatui-inline --lib --locked
+          cargo test -p xai-grok-pager-render --lib render::draw::tests --locked
+          cargo test -p xai-grok-pager-render --lib bounded_write_tests --locked
+          cargo test -p xai-grok-pager --lib startup_typeahead --features community-build --locked
+          cargo test -p xai-grok-pager-minimal --lib --locked
+      - name: Real-binary terminal smoke and minimal mode
+        run: |
+          cargo test -p xai-grok-pager --features community-build --test pty_e2e_smoke --locked -- --ignored --test-threads=1
+          cargo test -p xai-grok-pager --features community-build --test pty_e2e_minimal --locked -- --ignored --test-threads=1
