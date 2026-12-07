@@ -38,15 +38,16 @@ use crate::unified_log as ulog;
 use xai_grok_shell::sampling::error::http_status_from_error;
 use xai_grok_shell::session::{ExtMethodResult, SessionInfoResponse};
 /// Purpose: This function preserves structured model-switch recovery errors.
-/// Input: The ACP error and optional model identity before an optimistic UI change.
+/// Input: The ACP error, prior model identity and requested context choice.
 /// Output: A typed harness mismatch, or a sanitized ordinary error.
 fn decode_switch_model_error(
     error: &acp::Error,
     prev_model_id: Option<acp::ModelId>,
+    context_window: Option<std::num::NonZeroU64>,
 ) -> SwitchModelError {
     use xai_grok_shell::agent::config::ModelSwitchIncompatibleAgentError;
     match ModelSwitchIncompatibleAgentError::from_acp_error(error) {
-        Some(error) => SwitchModelError::IncompatibleAgent { error, prev_model_id },
+        Some(error) => SwitchModelError::IncompatibleAgent { error, prev_model_id, context_window },
         None => SwitchModelError::Other(sanitize_user_error(&error.to_string())),
     }
 }
@@ -2022,7 +2023,7 @@ pub(crate) fn execute(
                     meta.insert(xai_grok_shell::sampling::types::REASONING_EFFORT_META_KEY.to_owned(), xai_grok_shell::sampling::types::reasoning_effort_meta_value(effort));
                 }
                 let result = acp_send(acp::SetSessionModelRequest::new(session_id, model_id.clone()).meta(Some(meta)), &tx)
-                    .await.map(|_| ()).map_err(|error| decode_switch_model_error(&error, None));
+                    .await.map(|_| ()).map_err(|error| decode_switch_model_error(&error, None, Some(window)));
                 TaskResult::SetContextWindowComplete { agent_id, model_id, effort, window, scope, result }
             });
         }
@@ -2059,7 +2060,7 @@ pub(crate) fn execute(
                     let result = acp_send(req, &tx)
                         .await
                         .map(|_| ())
-                        .map_err(|error| decode_switch_model_error(&error, prev_model_id.clone()));
+                        .map_err(|error| decode_switch_model_error(&error, prev_model_id.clone(), None));
                     TaskResult::SwitchModelComplete {
                         agent_id,
                         model_id,
