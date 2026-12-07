@@ -526,7 +526,15 @@ fn extract_interaction_tool_call_id(json: &serde_json::Value) -> Option<String> 
 /// "interaction_resolved"`), return its `tool_call_id` so the leader can evict
 /// the cached interaction request (first-answer-wins). Tolerant of the gateway
 /// wrapper and camel/snake spelling for the inner field.
+/// A typed sandbox withdrawal evicts the same unique card identity.
 fn extract_interaction_resolved_tool_call_id(json: &serde_json::Value) -> Option<String> {
+    if method_of(json)
+        == Some(xai_grok_workspace::sandbox_permission::SANDBOX_PERMISSION_WITHDRAW_METHOD)
+    {
+        let withdrawal: xai_grok_workspace::sandbox_permission::SandboxPermissionWithdrawn =
+            serde_json::from_value(interaction_inner_params(json)?.clone()).ok()?;
+        return Some(withdrawal.tool_call_id);
+    }
     if method_of(json) != Some("x.ai/session_notification") {
         return None;
     }
@@ -3553,6 +3561,20 @@ mod tests {
         );
     }
     #[test]
+    fn sandbox_withdrawal_extracts_a_typed_unique_card_identity() {
+        let params = serde_json::json!({"sessionId":"parent", "ownerSessionId":"child", "toolCallId":"sandbox:call:request", "requestId":"request"});
+        for packet in [
+            serde_json::json!({"method":"x.ai/sandbox/permission_withdrawn", "params":params.clone()}),
+            serde_json::json!({"method":"_x.ai/sandbox/permission_withdrawn", "params":{"method":"x.ai/sandbox/permission_withdrawn", "params":params}}),
+        ] {
+            assert_eq!(
+                extract_interaction_resolved_tool_call_id(&packet).as_deref(),
+                Some("sandbox:call:request")
+            );
+        }
+        assert!(extract_interaction_resolved_tool_call_id(&serde_json::json!({"method":"x.ai/sandbox/permission_withdrawn", "params":{"toolCallId":"incomplete"}})).is_none());
+    }
+    #[test]
     fn session_load_request_id_matches_response_id_for_buffer_flush() {
         let mut req = pv(
             r#"{"jsonrpc":"2.0","id":7,"method":"session/load","params":{"sessionId":"sess-x","cwd":"/tmp"}}"#,
@@ -6315,9 +6337,38 @@ mod tests {
         );
         cancel.cancel();
     }
-    /// Once an interaction resolves (first-answer-wins → `InteractionResolved`),
-    /// the leader evicts it from the replay cache, so a client that attaches
-    /// afterwards does NOT get a stale modal.
+    /*
+    Purpose: This test checks that a cancelled sandbox request cannot replay after a pane attaches.
+    Input: A real leader session, one sandbox card, and its exact withdrawal.
+    Output: The late pane receives no stale permission request.
+    */
+    #[tokio::test]
+    async fn sandbox_withdrawal_prevents_a_cancelled_card_replay_to_a_late_joiner() {
+        let temp = TempDir::new().unwrap();
+        let (sock_path, cancel, response_tx, mut acp_rx) =
+            setup_persistent_server_with_agent(&temp).await;
+        let (mut reader_a, mut writer_a) = connect_and_register(&sock_path, "client-a").await;
+        load_session(&mut writer_a, "sess-sandbox").await;
+        complete_load(&mut acp_rx, &response_tx).await;
+        let _ = next_acp_payload(&mut reader_a).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        response_tx.send(serde_json::json!({"jsonrpc":"2.0","id":702,"method":"session/request_permission","params":{"sessionId":"sess-sandbox","toolCall":{"toolCallId":"sandbox:call:request"},"options":[]}}).to_string()).unwrap();
+        let _ = next_acp_payload_matching(&mut reader_a, "request_permission").await;
+        response_tx.send(serde_json::json!({"method":"x.ai/sandbox/permission_withdrawn","params":{"sessionId":"sess-sandbox","ownerSessionId":"child-owner","toolCallId":"sandbox:call:request","requestId":"request"}}).to_string()).unwrap();
+        let _ = next_acp_payload_matching(&mut reader_a, "permission_withdrawn").await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let (mut reader_b, mut writer_b) = connect_and_register(&sock_path, "client-b").await;
+        load_session(&mut writer_b, "sess-sandbox").await;
+        complete_load(&mut acp_rx, &response_tx).await;
+        assert!(
+            next_acp_payload_matching(&mut reader_b, "request_permission")
+                .await
+                .is_none(),
+            "a cancelled sandbox permission must not replay"
+        );
+        cancel.cancel();
+    }
+    /// Once an interaction resolves, a late pane must not replay its card.
     #[tokio::test]
     async fn resolved_interaction_not_replayed_to_late_joiner() {
         let temp = TempDir::new().unwrap();

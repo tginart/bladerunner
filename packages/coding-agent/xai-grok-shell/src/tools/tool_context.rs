@@ -386,6 +386,7 @@ mod tests {
                 session_id: None,
                 fs: AsyncFsWrapper::new(fs),
                 terminal,
+                command_sandbox: None,
                 cwd,
                 file_state_handle: None,
                 session_env: Arc::new(HashMap::new()),

@@ -46,6 +46,7 @@ mod permissions;
 mod prompt_origin;
 mod queue;
 mod routing;
+mod sandbox_permissions;
 mod session_notification;
 mod settings;
 mod subagent_activity;
@@ -766,6 +767,9 @@ fn handle_ext_notification(notif: &acp::ExtNotification, app: &mut AppView) -> b
         return handle_session_notification(notif, app);
     }
     match method {
+        xai_grok_workspace::sandbox_permission::SANDBOX_PERMISSION_WITHDRAW_METHOD => {
+            sandbox_permissions::handle_withdrawal(notif, app)
+        }
         "x.ai/follow_ups" => handle_follow_ups(notif, app),
         "x.ai/task_backgrounded" => handle_task_backgrounded(notif, app),
         "x.ai/task_completed" => handle_task_completed(notif, app),
