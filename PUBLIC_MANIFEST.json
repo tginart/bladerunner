@@ -8002,20 +8002,20 @@
     },
     {
       "path": "packages/platform/xai-fast-worktree/docs/automatic-cleanup.md",
-      "bytes": 3024,
-      "sha256": "449cb29c1a965473999906a78315ed13bae7e781d221894fc17f9aaa78ffa45b",
+      "bytes": 3693,
+      "sha256": "c51c641aa6d67d0e90c6fc00b2d2a68827e28c87db950d442a8e3e0ce6dd772c",
       "mode": "0644"
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/api.rs",
-      "bytes": 195621,
-      "sha256": "027aee4728418fd5bbc9d4057a4754e7e19878660355086b840ba220b354e9cf",
+      "bytes": 196804,
+      "sha256": "143420897f3121c5f00bb94b0cb1728660714e81ac719c6d76d390e9dc8db433",
       "mode": "0644"
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/auto_gc.rs",
-      "bytes": 85166,
-      "sha256": "a8f3e42eb08c7bb2b20b08aef8822ef2c0b0d2419586030b4f16814353d50b4f",
+      "bytes": 85485,
+      "sha256": "b2dca6bb4d9211248de5c12e5f6c51fb1e9aa7108e6fae9210ce75fd8ac33646",
       "mode": "0644"
     },
     {
@@ -8194,8 +8194,8 @@
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/git/safety.rs",
-      "bytes": 8860,
-      "sha256": "dfffc35b9e130008c9b79aa7df67aaf8d7015adb599fd9025a69282f5fd1b4c9",
+      "bytes": 8731,
+      "sha256": "ded4bac8c216cb4f4ae338b6603f38638e791f3f5408ba6a309137034aa826e2",
       "mode": "0644"
     },
     {
@@ -8212,8 +8212,8 @@
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/git/safety/reachability.rs",
-      "bytes": 10072,
-      "sha256": "e06c2b12c4d7786a8774091c70e623ce35e92ea4075aaee11b2c9e3cb761dbee",
+      "bytes": 11842,
+      "sha256": "28968253d566d49f47b0c4ef28df19049c760cfa5dd94c6163321090c4df0d11",
       "mode": "0644"
     },
     {
@@ -8224,8 +8224,8 @@
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/git/safety/tests.rs",
-      "bytes": 17058,
-      "sha256": "1a4d72f79c8b7a2255b8482d7fbb5381ea582513f752014695cae683f6a5aac0",
+      "bytes": 23382,
+      "sha256": "103325fe3907d81b374140c17869b85faa7f929cf8b0538ae7495d02207deaba",
       "mode": "0644"
     },
     {
