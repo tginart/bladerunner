@@ -996,3 +996,253 @@ fn vim_mode_permission_tab_and_esc_match_default() {
     assert_eq!(agent.active_pane, AgentPane::Prompt);
     assert_eq!(agent.key_owner(), KeyOwner::Card(BlockingCard::Permission));
 }
+
+#[test]
+fn cancel_turn_card_is_visible_when_it_owns_keys_over_elicitation() {
+    use crate::scrollback::render::ScratchBuffer;
+    use crate::views::elicitation_view::ElicitationViewState;
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use xai_grok_tools::mcp_elicitation::{McpElicitExtRequest, McpElicitModeFields};
+
+    let mut agent = make_agent();
+    agent.session.state = crate::app::agent::AgentState::TurnRunning;
+    open_cancel_turn(&mut agent);
+    agent.cancel_turn_view.as_mut().unwrap().active_idx = 2;
+    agent.elicitation_view = Some(ElicitationViewState::from_request(
+        McpElicitExtRequest {
+            session_id: "s".into(),
+            tool_call_id: "waiting-elicit".into(),
+            server_name: "demo".into(),
+            message: "ELICITATION_MUST_WAIT".into(),
+            mode: McpElicitModeFields::Form {
+                requested_schema: Some(serde_json::json!({"type": "object", "properties": {}})),
+            },
+        },
+        None,
+        None,
+    ));
+    let area = Rect::new(0, 0, 100, 40);
+    let mut buffer = Buffer::empty(area);
+    agent.draw(
+        area,
+        &mut buffer,
+        &ActionRegistry::defaults(),
+        &mut ScratchBuffer::new(),
+        None,
+        false,
+        crate::app::agent_view::BannerSlotParams::none(),
+        &crate::app::bundle::BundleState::default(),
+        false,
+        false,
+        &mut Vec::new(),
+        crate::app::agent_view::AppRenderParams::default(),
+    );
+    let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(text.contains("Continue to run"), "{text}");
+    assert!(!text.contains("ELICITATION_MUST_WAIT"), "{text}");
+    assert_eq!(agent.focused_card(), Some(BlockingCard::CancelTurn));
+    let outcome = agent.handle_input(
+        &crossterm::event::Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &ActionRegistry::defaults(),
+    );
+    assert!(
+        matches!(
+            outcome,
+            crate::app::app_view::InputOutcome::Action(
+                crate::app::actions::Action::CancelTurnChoice(CancelTurnChoice::ContinueToRun)
+            )
+        ),
+        "{outcome:?}"
+    );
+    assert!(agent.elicitation_view.is_some());
+}
+
+/*
+Purpose: This test clears an optional server-default choice through the actual keyboard router.
+Input: Space, Enter, and arrow activation keys with the last enum option selected.
+Output: One activation omits the answer; the next activation selects the first option.
+*/
+#[test]
+fn elicitation_optional_choice_can_be_cleared_through_activation_keys() {
+    use crate::views::elicitation_view::ElicitationViewState;
+    use xai_grok_tools::mcp_elicitation::{
+        McpElicitExtRequest, McpElicitExtResponse, McpElicitModeFields,
+    };
+
+    for code in [
+        KeyCode::Char(' '),
+        KeyCode::Enter,
+        KeyCode::Right,
+        KeyCode::Left,
+    ] {
+        let mut agent = make_agent();
+        agent.active_pane = AgentPane::Prompt;
+        agent.elicitation_view = Some(ElicitationViewState::from_request(
+            McpElicitExtRequest {
+                session_id: "s".into(),
+                tool_call_id: "optional-choice".into(),
+                server_name: "fixture".into(),
+                message: "Optional answer".into(),
+                mode: McpElicitModeFields::Form {
+                    requested_schema: Some(serde_json::json!({
+                        "type": "object", "properties": {"choice": {"type": "string", "enum": ["red", "green"], "default": "green"}}
+                    })),
+                },
+            },
+            None,
+            None,
+        ));
+        assert_eq!(
+            agent.key_owner(),
+            KeyOwner::Card(BlockingCard::McpElicitation)
+        );
+        press(&mut agent, code, KeyModifiers::NONE);
+        let answer = agent
+            .elicitation_view
+            .as_mut()
+            .unwrap()
+            .try_accept()
+            .unwrap();
+        assert!(
+            matches!(answer, McpElicitExtResponse::Accept { content: Some(content) } if content.as_object().unwrap().is_empty()),
+            "{code:?} must clear the default choice"
+        );
+        press(&mut agent, code, KeyModifiers::NONE);
+        let answer = agent
+            .elicitation_view
+            .as_mut()
+            .unwrap()
+            .try_accept()
+            .unwrap();
+        assert!(
+            matches!(answer, McpElicitExtResponse::Accept { content: Some(content) } if content["choice"] == "red"),
+            "{code:?} must still permit selecting a value"
+        );
+    }
+}
+
+/// Purpose: Send a real mouse click to an elicitation hit from the current AgentView render.
+/// Input: The agent and a form field or Accept action.
+/// Output: The actual mouse router changes the card or submits its answer.
+fn click_rendered_elicitation_hit(
+    agent: &mut AgentView,
+    target: crate::views::elicitation_view::ElicitHit,
+) {
+    use crate::scrollback::render::ScratchBuffer;
+    use crate::views::elicitation_view::ElicitHit;
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    let area = Rect::new(0, 0, 100, 40);
+    let mut buffer = Buffer::empty(area);
+    agent.draw(
+        area,
+        &mut buffer,
+        &ActionRegistry::defaults(),
+        &mut ScratchBuffer::new(),
+        None,
+        false,
+        crate::app::agent_view::BannerSlotParams::none(),
+        &crate::app::bundle::BundleState::default(),
+        false,
+        false,
+        &mut Vec::new(),
+        crate::app::agent_view::AppRenderParams::default(),
+    );
+    let rect = agent
+        .elicit_hits
+        .iter()
+        .find_map(|(hit, rect)| match (*hit, target) {
+            (ElicitHit::Field(actual), ElicitHit::Field(wanted)) if actual == wanted => Some(*rect),
+            (ElicitHit::Accept, ElicitHit::Accept) => Some(*rect),
+            _ => None,
+        })
+        .expect("the active elicitation must render the clicked control");
+    let mouse = crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column: rect.x + rect.width / 2,
+        row: rect.y + rect.height / 2,
+        modifiers: KeyModifiers::NONE,
+    };
+    let _ = agent.handle_input(
+        &crossterm::event::Event::Mouse(mouse),
+        &ActionRegistry::defaults(),
+    );
+}
+
+/// Purpose: Activate Boolean and choice controls with clicks while text fields retain their editor.
+/// Input: A rendered form with a Boolean, a required single-select and a text default.
+/// Output: Repeated clicks change values, Accept submits them, and the composer draft returns.
+#[test]
+fn elicitation_mouse_clicks_toggle_fields_and_submit_the_selected_answers() {
+    use crate::views::elicitation_view::{
+        ElicitHit, ElicitationFocus, ElicitationViewState, FieldValueUi,
+    };
+    use xai_grok_tools::mcp_elicitation::{
+        McpElicitExtRequest, McpElicitExtResponse, McpElicitModeFields,
+    };
+
+    let _theme = crate::theme::cache::pin_theme();
+    let mut agent = make_agent();
+    agent.active_pane = AgentPane::Prompt;
+    agent.prompt.set_text("composer draft");
+    let stashed = agent.prompt.stash();
+    agent.prompt.set_text("");
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    agent.elicitation_view = Some(ElicitationViewState::from_request(
+        McpElicitExtRequest {
+            session_id: "s".into(),
+            tool_call_id: "mouse-fields".into(),
+            server_name: "fixture".into(),
+            message: "Answer with the mouse".into(),
+            mode: McpElicitModeFields::Form {
+                requested_schema: Some(serde_json::json!({
+                    "type": "object", "properties": {
+                        "a_flag": {"type": "boolean", "default": false},
+                        "b_choice": {"type": "string", "enum": ["red", "green"]},
+                        "c_note": {"type": "string", "default": "original text"}
+                    }, "required": ["a_flag", "b_choice", "c_note"]
+                })),
+            },
+        },
+        Some(stashed),
+        Some(tx),
+    ));
+    assert_eq!(
+        agent.key_owner(),
+        KeyOwner::Card(BlockingCard::McpElicitation)
+    );
+    click_rendered_elicitation_hit(&mut agent, ElicitHit::Field(2));
+    assert_eq!(
+        agent.elicitation_view.as_ref().unwrap().focus,
+        ElicitationFocus::Editing
+    );
+    press(&mut agent, KeyCode::Char('!'), KeyModifiers::NONE);
+    for expected in [true, false, true] {
+        click_rendered_elicitation_hit(&mut agent, ElicitHit::Field(0));
+        let view = agent.elicitation_view.as_ref().unwrap();
+        assert_eq!(view.focus, ElicitationFocus::Fields);
+        assert!(
+            matches!(&view.current_field().unwrap().value, FieldValueUi::Toggle { on } if *on == expected)
+        );
+    }
+    for expected in [0, 1] {
+        click_rendered_elicitation_hit(&mut agent, ElicitHit::Field(1));
+        assert!(
+            matches!(&agent.elicitation_view.as_ref().unwrap().current_field().unwrap().value,
+            FieldValueUi::Choice { index: Some(index) } if *index == expected)
+        );
+    }
+    click_rendered_elicitation_hit(&mut agent, ElicitHit::Accept);
+    let response = rx
+        .try_recv()
+        .expect("the actual Accept click must send the answer")
+        .unwrap();
+    let answer: McpElicitExtResponse = serde_json::from_str(response.0.get()).unwrap();
+    assert!(
+        matches!(answer, McpElicitExtResponse::Accept { content: Some(content) }
+        if content["a_flag"] == true && content["b_choice"] == "green" && content["c_note"] == "original text!")
+    );
+    assert!(agent.elicitation_view.is_none());
+    assert_eq!(agent.prompt.text(), "composer draft");
+}

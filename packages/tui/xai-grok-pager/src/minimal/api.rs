@@ -366,6 +366,31 @@ pub fn extensions_modal_mut(v: &mut AgentView) -> Option<&mut ExtensionsModalSta
     v.extensions_modal.as_mut()
 }
 
+/// The active MCP form or URL card.
+pub fn elicitation_view(
+    v: &AgentView,
+) -> Option<&crate::views::elicitation_view::ElicitationViewState> {
+    v.elicitation_view.as_ref()
+}
+
+/// The card renderer updates the scroll offset after it clips the body.
+pub fn elicitation_view_mut(
+    v: &mut AgentView,
+) -> Option<&mut crate::views::elicitation_view::ElicitationViewState> {
+    v.elicitation_view.as_mut()
+}
+
+/// Replace hit areas only after the card has painted this frame.
+pub fn set_elicitation_hits(
+    v: &mut AgentView,
+    hits: Vec<(
+        crate::views::elicitation_view::ElicitHit,
+        ratatui::layout::Rect,
+    )>,
+) {
+    v.elicit_hits = hits;
+}
+
 /// `AgentView::question_view`.
 pub fn question_view(v: &AgentView) -> Option<&QuestionViewState> {
     v.question_view.as_ref()
@@ -872,6 +897,15 @@ pub fn set_running_wake_turn_for_test(v: &mut AgentView, prompt_id: Option<&str>
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_question_view(v: &mut AgentView, val: Option<QuestionViewState>) {
     v.question_view = val;
+}
+
+/// Test-only setter for the active MCP input card.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_elicitation_view(
+    v: &mut AgentView,
+    value: Option<crate::views::elicitation_view::ElicitationViewState>,
+) {
+    v.elicitation_view = value;
 }
 
 /// Test-only setter for `AgentView::plan_mode_active`.

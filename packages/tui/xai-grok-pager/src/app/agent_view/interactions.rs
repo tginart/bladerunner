@@ -1044,7 +1044,7 @@ impl AgentView {
     /// Restores the original prompt text that was stashed when the question
     /// view opened, so typed "additional context" doesn't leak into the
     /// main prompt. Also clears any stashed (tab-hidden) question view.
-    fn dismiss_question_view(&mut self) -> InputOutcome {
+    pub(crate) fn dismiss_question_view(&mut self) -> InputOutcome {
         let is_doctor_fix = self.question_view.as_ref().is_some_and(|qv| {
             matches!(
                 qv.local_kind,
@@ -1080,6 +1080,30 @@ impl AgentView {
             .is_some_and(|qv| qv.tool_call_id == tool_call_id)
         {
             let _ = self.dismiss_question_view();
+            return true;
+        }
+        if let Some(ev) = self.elicitation_view.as_ref()
+            && ev.tool_call_id == tool_call_id
+        {
+            if ev.is_url_waiting() {
+                return false;
+            }
+            if let Some(mut ev) = self.take_unanswered_elicitation(
+                crate::app::agent_view::UnansweredElicitation::ClosedElsewhere,
+            ) {
+                let _ = ev.take_response_tx();
+                self.restore_elicitation_prompt(ev.stashed_prompt);
+            }
+            return true;
+        }
+        if self
+            .pending_elicitation
+            .as_ref()
+            .is_some_and(|(req, _)| req.tool_call_id == tool_call_id)
+        {
+            if let Some((_, tx)) = self.pending_elicitation.take() {
+                drop(tx);
+            }
             return true;
         }
         if self
@@ -1144,6 +1168,8 @@ impl AgentView {
             self.permission_stashed_prompt = Some(stashed);
         } else if let Some(pav) = self.plan_approval_view.as_mut() {
             pav.stashed_prompt = stashed;
+        } else if let Some(question) = self.question_view.as_mut() {
+            question.stashed_prompt = stashed;
         } else {
             self.prompt.restore(stashed);
         }

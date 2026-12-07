@@ -85,7 +85,8 @@ class Handler(BaseHTTPRequestHandler):
         if MODE == 'stall':
             time.sleep(30)
             return
-        if MODE == 'oauth' and 'oauth-authorization-server' in self.path:
+        # Only the root issuer owns this metadata; a path issuer must not claim it.
+        if MODE == 'oauth' and self.path == '/.well-known/oauth-authorization-server':
             base = 'http://' + self.headers['Host']
             self.send_json(200, {
                 'issuer': base,

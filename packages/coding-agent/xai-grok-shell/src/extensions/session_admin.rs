@@ -539,6 +539,7 @@ async fn handle_update_mcp_servers(agent: &MvpAgent, args: &acp::ExtRequest) -> 
     handle
         .cmd_tx
         .send(SessionCommand::UpdateMcpServers {
+            client_seed: Some(admitted.clone()),
             mcp_servers: merged,
             respond_to: tx,
         })
@@ -717,6 +718,7 @@ async fn handle_reload_project_mcp_servers(agent: &MvpAgent, args: &acp::ExtRequ
         if handle
             .cmd_tx
             .send(SessionCommand::UpdateMcpServers {
+                client_seed: None,
                 mcp_servers: merged,
                 respond_to: tx,
             })

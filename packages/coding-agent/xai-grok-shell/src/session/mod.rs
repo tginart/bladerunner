@@ -315,7 +315,6 @@ pub mod file_system;
 pub mod fork;
 pub(crate) mod fs_watch;
 pub(crate) mod goal_classifier;
-pub mod hub;
 pub(crate) mod goal_evaluator;
 pub(crate) mod goal_next_step;
 pub(crate) mod goal_orchestrator;
@@ -326,15 +325,18 @@ pub(crate) mod goal_strategist;
 pub(crate) mod goal_summarizer;
 pub mod goal_tracker;
 pub mod helpers;
+pub mod hub;
 pub(crate) mod image_describe;
 pub(crate) mod image_normalize;
 pub(crate) mod inference_metrics;
 pub use xai_grok_shared::session::info;
+pub(crate) mod agent_mcp;
 pub mod managed_mcp;
 pub(crate) mod mcp_descriptors;
 pub(crate) mod mcp_dispatcher;
 #[cfg(test)]
 mod mcp_dispatcher_e2e_tests;
+pub(crate) mod mcp_elicitation;
 pub(crate) mod mcp_restart;
 pub mod mcp_servers;
 pub mod memory;
@@ -355,15 +357,15 @@ pub(crate) mod slash_commands;
 pub use slash_commands::{
     PAGER_COMMAND_KEYS, find_n_shot_trigger, n_shot_draft_count, parse_n_shot_args,
 };
+pub(crate) mod p2_scaffolds;
 pub mod storage;
 pub(crate) mod streaming_capture;
-pub(crate) mod ttsr;
-pub(crate) mod p2_scaffolds;
 pub(crate) mod summary;
 pub(crate) mod telemetry;
 #[cfg(feature = "test-support")]
 pub mod testkit;
 pub mod tool_index;
+pub(crate) mod ttsr;
 pub(crate) mod turn_completion;
 pub mod unified_list;
 pub(crate) mod user_message;
