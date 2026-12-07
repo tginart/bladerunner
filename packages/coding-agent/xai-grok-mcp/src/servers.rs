@@ -2032,16 +2032,8 @@ impl McpErasedTool {
             .ensure_initialized()
             .await
             .map_err(|e| xai_tool_runtime::ToolError::custom("process_manager", e.to_string()))?;
-        let service_id = mcp_service.service().service_id;
         call.begin_send();
-        match send_tool_call(
-            &mcp_service,
-            params.clone(),
-            Some(timeout_duration),
-            |request_id| call.bind_send(service_id, request_id),
-        )
-        .await
-        {
+        match send_tool_call(&mcp_service, params.clone(), timeout_duration, call).await {
             Ok(response) => Ok(response),
             Err(ServiceError::Timeout { .. }) => {
                 *is_timeout = true;
@@ -2187,13 +2179,8 @@ impl McpErasedTool {
                 return Err(tool_error_for_service_error(&original_err));
             }
         };
-        let service_id = mcp_service.service().service_id;
         call.begin_send();
-        match send_tool_call(&mcp_service, params, Some(timeout_duration), |request_id| {
-            call.bind_send(service_id, request_id)
-        })
-        .await
-        {
+        match send_tool_call(&mcp_service, params, timeout_duration, call).await {
             Ok(response) => Ok(response),
             Err(ServiceError::Timeout { .. }) => {
                 *is_timeout = true;
@@ -2253,36 +2240,38 @@ async fn call_tool_cancel_aware(
 async fn send_tool_call(
     service: &McpService,
     params: CallToolRequestParams,
-    timeout: Option<std::time::Duration>,
-    on_sent: impl FnOnce(&rmcp::model::RequestId),
+    timeout: std::time::Duration,
+    call: &crate::elicitation::RunningRequest,
 ) -> Result<rmcp::model::CallToolResponse, ServiceError> {
     use rmcp::model::{CallToolRequest, CallToolResponse, ClientRequest, ServerResult};
     use rmcp::service::PeerRequestOptions;
 
-    let handle = service
-        .peer()
-        .send_cancellable_request(
-            ClientRequest::CallToolRequest(CallToolRequest::new(params)),
-            timeout.map_or_else(
-                PeerRequestOptions::no_options,
-                PeerRequestOptions::with_timeout,
-            ),
-        )
-        .await?;
-    on_sent(&handle.id);
-    let mut guard = CancelOnDrop {
-        service: service.clone(),
-        request_id: Some(handle.id.clone()),
-    };
-    let response = handle.await_response().await;
-    // Settled either way; a cancel now would be noise.
-    guard.request_id = None;
-    match response? {
-        ServerResult::CallToolResult(result) => Ok(CallToolResponse::Complete(result)),
-        ServerResult::InputRequiredResult(result) => Ok(CallToolResponse::InputRequired(result)),
-        ServerResult::CreateTaskResult(result) => Ok(CallToolResponse::Task(result)),
-        _ => Err(ServiceError::UnexpectedResponse),
-    }
+    call.with_tool_timeout(timeout, async {
+        let handle = service
+            .peer()
+            .send_cancellable_request(
+                ClientRequest::CallToolRequest(CallToolRequest::new(params)),
+                PeerRequestOptions::no_options(),
+            )
+            .await?;
+        call.bind_send(service.service().service_id, &handle.id);
+        let mut guard = CancelOnDrop {
+            service: service.clone(),
+            request_id: Some(handle.id.clone()),
+        };
+        let response = handle.await_response().await;
+        // Settled either way; a cancel now would be noise.
+        guard.request_id = None;
+        match response? {
+            ServerResult::CallToolResult(result) => Ok(CallToolResponse::Complete(result)),
+            ServerResult::InputRequiredResult(result) => {
+                Ok(CallToolResponse::InputRequired(result))
+            }
+            ServerResult::CreateTaskResult(result) => Ok(CallToolResponse::Task(result)),
+            _ => Err(ServiceError::UnexpectedResponse),
+        }
+    })
+    .await
 }
 
 struct CancelOnDrop {
