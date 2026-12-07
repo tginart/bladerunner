@@ -1841,6 +1841,8 @@ pub(crate) async fn spawn_session_actor(
         prefix_carries_fallback_date: std::cell::Cell::new(initial_prefix_carries_fallback_date),
         last_search_prompt_index: std::sync::atomic::AtomicI64::new(-1),
         last_api_request_at: std::sync::atomic::AtomicI64::new(0),
+        turn_report: Default::default(),
+        turn_end_tx: Default::default(),
         hook_registry: built_hook_registry,
         client_hooks: std::cell::RefCell::new(client_hooks),
         hook_resolved_workspace_root: resolved_workspace_root,

@@ -49,6 +49,20 @@ pub(super) fn build_selection_meta(
     option_id: &acp::PermissionOptionId,
     edited: Option<EditedPattern>,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let mut meta = build_scope_selection_meta(perm, option_id, edited);
+    if let Some(confirmation) = xai_grok_workspace::permission::ForcedConfirmation::from_tool_call(
+        &perm.request.request.tool_call,
+    ) {
+        confirmation.acknowledge(meta.get_or_insert_with(Default::default));
+    }
+    meta
+}
+
+fn build_scope_selection_meta(
+    perm: &PermissionViewState,
+    option_id: &acp::PermissionOptionId,
+    edited: Option<EditedPattern>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
     let obj = |v: serde_json::Value| v.as_object().cloned();
 
     if let Some(scope) = perm

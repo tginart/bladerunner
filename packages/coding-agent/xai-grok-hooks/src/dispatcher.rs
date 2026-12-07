@@ -37,11 +37,18 @@ fn eligible_or_record_skip(
 
 /// Result of a `pre_tool_use` dispatch: the final decision plus per-hook
 /// execution details (for scrollback enrichment).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdditionalContext {
+    pub hook_name: String,
+    pub text: String,
+}
+
 pub struct PreToolUseResult {
     pub decision: HookDecision,
     pub results: Vec<HookRunResult>,
     pub updated_input: Option<serde_json::Value>,
     pub rewriting_hook: Option<String>,
+    pub additional_context: Vec<AdditionalContext>,
 }
 
 fn update_hook_envelope(envelope: &mut HookEventEnvelope, value: serde_json::Value) {
@@ -83,6 +90,7 @@ pub async fn dispatch_pre_tool_use(
             results: Vec::new(),
             updated_input: None,
             rewriting_hook: None,
+            additional_context: Vec::new(),
         };
     }
 
@@ -94,6 +102,9 @@ pub async fn dispatch_pre_tool_use(
     let mut run_results = Vec::new();
     let mut updated_input = None;
     let mut rewriting_hook = None;
+    let mut additional_context = Vec::new();
+    let mut pending_ask = None;
+    let mut deferring_hook = None;
     let mut effective_envelope = envelope.clone();
 
     for spec in hooks {
@@ -111,6 +122,27 @@ pub async fn dispatch_pre_tool_use(
         let (result, elapsed, http_info) =
             runner::run_hook(spec, &effective_envelope, ctx, GateKind::Tool).await;
 
+        let result = match result {
+            HookRunnerResult::PreToolUse {
+                decision,
+                updated_input: rewrite,
+                additional_context: context,
+            } => {
+                if let Some(text) = context {
+                    additional_context.push(AdditionalContext {
+                        hook_name: spec.name.clone(),
+                        text,
+                    });
+                }
+                if let Some(value) = rewrite {
+                    update_hook_envelope(&mut effective_envelope, value.clone());
+                    updated_input = Some(value);
+                    rewriting_hook = Some(spec.name.clone());
+                }
+                HookRunnerResult::Decision(decision)
+            }
+            result => result,
+        };
         match result {
             HookRunnerResult::Decision(HookDecision::Deny { reason, .. }) => {
                 tracing::info!(
@@ -134,12 +166,32 @@ pub async fn dispatch_pre_tool_use(
                     results: run_results,
                     updated_input: None,
                     rewriting_hook: None,
+                    additional_context: Vec::new(),
                 };
             }
             HookRunnerResult::Rewrite(value) => {
                 update_hook_envelope(&mut effective_envelope, value.clone());
                 updated_input = Some(value);
                 rewriting_hook = Some(spec.name.clone());
+                run_results.push(HookRunResult::Success {
+                    hook_name: spec.name.clone(),
+                    elapsed,
+                    http_info,
+                });
+            }
+            HookRunnerResult::Decision(HookDecision::Ask { reason, .. }) => {
+                pending_ask = Some(HookDecision::Ask {
+                    hook_name: spec.name.clone(),
+                    reason,
+                });
+                run_results.push(HookRunResult::Success {
+                    hook_name: spec.name.clone(),
+                    elapsed,
+                    http_info,
+                });
+            }
+            HookRunnerResult::Decision(HookDecision::Defer { .. }) => {
+                deferring_hook = Some(spec.name.clone());
                 run_results.push(HookRunResult::Success {
                     hook_name: spec.name.clone(),
                     elapsed,
@@ -172,7 +224,10 @@ pub async fn dispatch_pre_tool_use(
                     http_info,
                 });
             }
-            HookRunnerResult::Success | HookRunnerResult::Stop(_) => {
+            HookRunnerResult::Success
+            | HookRunnerResult::Stop(_)
+            | HookRunnerResult::PreToolUse { .. }
+            | HookRunnerResult::PostToolUse(_) => {
                 tracing::info!(
                     hook_name = %spec.name,
                     elapsed_ms = elapsed.as_millis() as u64,
@@ -189,10 +244,14 @@ pub async fn dispatch_pre_tool_use(
 
     record_dispatch_counts(&span, &run_results);
     PreToolUseResult {
-        decision: HookDecision::Allow,
+        decision: pending_ask.unwrap_or_else(|| match deferring_hook {
+            Some(hook_name) => HookDecision::Defer { hook_name },
+            None => HookDecision::Allow,
+        }),
         results: run_results,
         updated_input,
         rewriting_hook,
+        additional_context,
     }
 }
 
@@ -376,7 +435,9 @@ pub async fn dispatch_stop(
             }
             HookRunnerResult::Success
             | HookRunnerResult::Decision(_)
-            | HookRunnerResult::Rewrite(_) => {
+            | HookRunnerResult::Rewrite(_)
+            | HookRunnerResult::PreToolUse { .. }
+            | HookRunnerResult::PostToolUse(_) => {
                 out.results.push(HookRunResult::Success {
                     hook_name: spec.name.clone(),
                     elapsed,
@@ -457,7 +518,9 @@ pub async fn dispatch_non_blocking(
             }
             HookRunnerResult::Decision(_)
             | HookRunnerResult::Stop(_)
-            | HookRunnerResult::Rewrite(_) => {
+            | HookRunnerResult::Rewrite(_)
+            | HookRunnerResult::PreToolUse { .. }
+            | HookRunnerResult::PostToolUse(_) => {
                 tracing::info!(
                     hook_name = %spec.name,
                     elapsed_ms = elapsed.as_millis() as u64,
@@ -600,6 +663,123 @@ mod tests {
         let (mut registry, _) = crate::discovery::load_hooks(None, None);
         registry.append_specs(specs);
         registry
+    }
+
+    #[tokio::test]
+    async fn ask_survives_defer_and_allow_but_deny_discards_all_signals() {
+        let ask = || {
+            make_command_spec(
+                "ask",
+                None,
+                true,
+                r#"echo '{"decision":"ask","reason":"confirm","updatedInput":{"command":"pwd"},"additionalContext":"ask context"}'"#,
+            )
+        };
+        let defer = || {
+            make_command_spec(
+                "defer",
+                None,
+                true,
+                r#"echo '{"decision":"defer","updatedInput":{"command":"unsafe"},"additionalContext":"ignored"}'"#,
+            )
+        };
+        let allow = || {
+            make_command_spec(
+                "allow",
+                None,
+                true,
+                r#"echo '{"decision":"allow","additionalContext":"allow context"}'"#,
+            )
+        };
+        let envelope = pre_tool_use_envelope("run_terminal_cmd");
+        let result = dispatch_pre_tool_use(
+            &registry_from_specs(vec![ask(), defer(), allow()]),
+            &envelope,
+            &run_ctx(),
+        )
+        .await;
+        assert!(matches!(result.decision, HookDecision::Ask { .. }));
+        assert_eq!(
+            result.updated_input,
+            Some(serde_json::json!({"command":"pwd"}))
+        );
+        assert_eq!(
+            result
+                .additional_context
+                .iter()
+                .map(|entry| entry.text.as_str())
+                .collect::<Vec<_>>(),
+            ["ask context", "allow context"]
+        );
+        let deny = make_command_spec(
+            "deny",
+            None,
+            true,
+            r#"echo '{"decision":"deny","reason":"blocked"}'"#,
+        );
+        let result = dispatch_pre_tool_use(
+            &registry_from_specs(vec![ask(), defer(), deny]),
+            &envelope,
+            &run_ctx(),
+        )
+        .await;
+        assert!(matches!(result.decision, HookDecision::Deny { .. }));
+        assert!(result.updated_input.is_none());
+        assert!(result.additional_context.is_empty());
+    }
+
+    #[tokio::test]
+    async fn completed_tool_dispatch_collects_feedback_and_ignores_failed_positive_signals() {
+        let mut success = make_command_spec(
+            "post",
+            None,
+            true,
+            r#"echo '{"decision":"block","reason":"correct it","additionalContext":"tool context"}'"#,
+        );
+        success.event = HookEventName::PostToolUse;
+        let mut crash = make_command_spec(
+            "crash",
+            None,
+            true,
+            r#"echo '{"decision":"block","reason":"must not apply"}'; exit 1"#,
+        );
+        crash.event = HookEventName::PostToolUse;
+        let mut envelope = pre_tool_use_envelope("run_terminal_cmd");
+        envelope.hook_event_name = HookEventName::PostToolUse;
+        envelope.payload = HookPayload::PostToolUse {
+            tool_name: "run_terminal_cmd".into(),
+            tool_use_id: "t".into(),
+            tool_input: serde_json::json!({}),
+            tool_input_truncated: false,
+            tool_result: serde_json::json!({"original":true}),
+            tool_result_truncated: false,
+            duration_ms: None,
+            is_backgrounded: false,
+            subagent_type: None,
+        };
+        let result = dispatch_post_tool_use(
+            &registry_from_specs(vec![success, crash]),
+            &envelope,
+            &run_ctx(),
+        )
+        .await;
+        assert_eq!(
+            result
+                .feedback
+                .iter()
+                .map(|entry| entry.text.as_str())
+                .collect::<Vec<_>>(),
+            ["correct it"]
+        );
+        assert_eq!(
+            result
+                .additional_context
+                .iter()
+                .map(|entry| entry.text.as_str())
+                .collect::<Vec<_>>(),
+            ["tool context"]
+        );
+        assert!(matches!(&result.results[1], HookRunResult::Failed { .. }));
     }
 
     #[test]
@@ -1235,6 +1415,7 @@ mod tests {
             (HookEventName::SessionEnd, "hook.session_end"),
             (HookEventName::Stop, "hook.stop"),
             (HookEventName::StopFailure, "hook.stop_failure"),
+            (HookEventName::StopCancelled, "hook.stop_cancelled"),
             (HookEventName::PostToolUse, "hook.post_tool_use"),
             (
                 HookEventName::PostToolUseFailure,
@@ -1258,6 +1439,7 @@ mod tests {
                 | HookEventName::SessionEnd
                 | HookEventName::Stop
                 | HookEventName::StopFailure
+                | HookEventName::StopCancelled
                 | HookEventName::PreToolUse
                 | HookEventName::PostToolUse
                 | HookEventName::PostToolUseFailure
@@ -1268,7 +1450,7 @@ mod tests {
                 | HookEventName::SubagentStop
                 | HookEventName::SubagentEnd
                 | HookEventName::PreCompact
-                | HookEventName::PostCompact => 15,
+                | HookEventName::PostCompact => 16,
             }
         };
         assert_eq!(
@@ -1286,4 +1468,77 @@ mod tests {
             );
         }
     }
+}
+
+/*
+Purpose: This result carries completed-tool feedback separately from execution results.
+Input: Healthy PostToolUse responses in dispatch order.
+Output: Feedback and context attributed to each hook, plus UI execution details.
+*/
+#[derive(Debug, Default)]
+pub struct PostToolUseResult {
+    pub feedback: Vec<AdditionalContext>,
+    pub additional_context: Vec<AdditionalContext>,
+    pub results: Vec<HookRunResult>,
+}
+
+impl PostToolUseResult {
+    pub fn absorb(&mut self, hook_name: &str, outcome: crate::result::PostToolUseHookOutcome) {
+        if let Some(text) = outcome.block_reason {
+            self.feedback.push(AdditionalContext {
+                hook_name: hook_name.to_owned(),
+                text,
+            });
+        }
+        if let Some(text) = outcome.additional_context {
+            self.additional_context.push(AdditionalContext {
+                hook_name: hook_name.to_owned(),
+                text,
+            });
+        }
+    }
+}
+
+/*
+Purpose: This function collects model feedback after a tool has completed.
+Input: The hook registry, completed-tool envelope, and session execution context.
+Output: Bounded feedback and per-hook results. Failures contribute no model instruction.
+*/
+pub async fn dispatch_post_tool_use(
+    registry: &HookRegistry,
+    envelope: &HookEventEnvelope,
+    ctx: &RunContext<'_>,
+) -> PostToolUseResult {
+    let mut out = PostToolUseResult::default();
+    let disabled = ctx.disabled();
+    let match_value = envelope.payload.match_value();
+    for spec in registry.hooks_for_canonical(HookEventName::PostToolUse) {
+        if !eligible_or_record_skip(spec, match_value, &mut out.results, &disabled) {
+            continue;
+        }
+        let (result, elapsed, http_info) =
+            runner::run_hook(spec, envelope, ctx, GateKind::PostTool).await;
+        match result {
+            HookRunnerResult::PostToolUse(outcome) => {
+                out.absorb(&spec.name, outcome);
+                out.results.push(HookRunResult::Success {
+                    hook_name: spec.name.clone(),
+                    elapsed,
+                    http_info,
+                });
+            }
+            HookRunnerResult::Failed(error) => out.results.push(HookRunResult::Failed {
+                hook_name: spec.name.clone(),
+                error,
+                elapsed,
+                http_info,
+            }),
+            _ => out.results.push(HookRunResult::Success {
+                hook_name: spec.name.clone(),
+                elapsed,
+                http_info,
+            }),
+        }
+    }
+    out
 }

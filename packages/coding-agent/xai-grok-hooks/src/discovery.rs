@@ -401,6 +401,7 @@ mod tests {
             .filter(|e| e.traits().gate != GateKind::Observe)
             .collect();
         let expected: std::collections::HashSet<_> = [
+            HookEventName::PostToolUse,
             HookEventName::PreToolUse,
             HookEventName::Stop,
             HookEventName::SubagentStop,

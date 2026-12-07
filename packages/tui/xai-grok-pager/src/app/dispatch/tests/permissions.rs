@@ -781,3 +781,37 @@ fn retyped_same_text_is_still_glob() {
         "dirty editor is a glob even when text matches pre-fill"
     );
 }
+
+#[test]
+fn yolo_transition_preserves_forced_confirmation_until_manual_selection() {
+    let mut app = test_app_with_agent();
+    let mut response_rx = push_synthetic_permission(
+        app.agents.get_mut(&AgentId(0)).unwrap(),
+        71,
+        vec![("allow", "Allow")],
+    );
+    let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+    let permission = agent.permission_queue.front_mut().unwrap();
+    let confirmation = xai_grok_workspace::permission::ForcedConfirmation::new();
+    confirmation.attach(&mut permission.request.request.tool_call);
+    let _ = dispatch(Action::SetYoloMode(true), &mut app);
+    assert_eq!(app.agents[&AgentId(0)].permission_queue.len(), 1);
+    assert!(matches!(
+        response_rx.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    let agent = app.agents.get(&AgentId(0)).unwrap();
+    let permission = agent.permission_queue.front().unwrap();
+    let option_id = permission
+        .options
+        .iter()
+        .find(|option| option.kind == acp::PermissionOptionKind::AllowOnce)
+        .unwrap()
+        .option_id
+        .clone();
+    let meta = super::super::permissions::build_selection_meta(permission, &option_id, None);
+    assert!(
+        confirmation.accepts(meta.as_ref()),
+        "only a manual selection returns the nonce"
+    );
+}

@@ -840,6 +840,9 @@ impl AcpPrompter {
         let outcome = match &self.hub_permission {
             // Route the prompt to chat over the server (see
             // `ToolServerPermissionTransport` for the await/release contract).
+            Some(_) if crate::permission::ForcedConfirmation::is_required(tool_call_update) => {
+                PromptOutcome::Error("the hub client does not support explicit confirmation".into())
+            }
             Some(transport) => {
                 crate::permission::hub_permission::request_permission_via_hub(
                     transport.as_ref(),
@@ -859,12 +862,40 @@ impl AcpPrompter {
                 match self.gateway.request_permission(req).await {
                     Ok(resp) => match resp.outcome {
                         acp::RequestPermissionOutcome::Cancelled => PromptOutcome::Cancelled,
-                        acp::RequestPermissionOutcome::Selected(selected) => map_selected_outcome(
-                            &permission_options,
-                            &selected.option_id,
-                            resp.meta.as_ref(),
-                            access,
-                        ),
+                        acp::RequestPermissionOutcome::Selected(selected) => {
+                            let positive =
+                                permission_options
+                                    .get(&selected.option_id)
+                                    .is_some_and(|option| {
+                                        matches!(
+                                            option.kind,
+                                            acp::PermissionOptionKind::AllowOnce
+                                                | acp::PermissionOptionKind::AllowAlways
+                                        )
+                                    });
+                            let forced = crate::permission::ForcedConfirmation::is_required(
+                                tool_call_update,
+                            );
+                            let acknowledged =
+                                crate::permission::ForcedConfirmation::from_tool_call(
+                                    tool_call_update,
+                                )
+                                .is_some_and(|confirmation| {
+                                    confirmation.accepts(resp.meta.as_ref())
+                                });
+                            if positive && forced && !acknowledged {
+                                PromptOutcome::Error(
+                                    "the client did not acknowledge explicit confirmation".into(),
+                                )
+                            } else {
+                                map_selected_outcome(
+                                    &permission_options,
+                                    &selected.option_id,
+                                    resp.meta.as_ref(),
+                                    access,
+                                )
+                            }
+                        }
                         // TODO(acp-0.10): `RequestPermissionOutcome` is #[non_exhaustive].
                         _ => PromptOutcome::Error("unknown permission outcome".to_owned()),
                     },

@@ -208,9 +208,11 @@ pub(super) async fn run_session(
         && let Some(storage) = session.memory.storage()
     {
         let workspace = storage.workspace_dir().to_path_buf();
-        let pending = tokio::task::spawn_blocking(move ||
+        let pending = tokio::task::spawn_blocking(move || {
             xai_grok_memory::dream_pending::snapshot(&workspace)
-        ).await.expect("deferred-memory IO worker panicked");
+        })
+        .await
+        .expect("deferred-memory IO worker panicked");
         match pending {
             Ok(pending) if !pending.is_empty() => {
                 let session = session.clone();
@@ -358,6 +360,7 @@ pub(super) async fn run_session(
         SessionActor::maybe_start_running_task(session_for_mcp.clone(), completion_tx_for_mcp)
             .await;
     });
+    let mut turn_end_queue = super::turn_end_hooks::TurnEndQueue::spawn(session.clone());
     let mut model_switch_rx = session.models_manager.subscribe_model_switch();
     let _ = *model_switch_rx.borrow_and_update();
     let idle_flush_sleep = match session.idle_flush_timeout {
@@ -512,6 +515,7 @@ pub(super) async fn run_session(
                         // final signal sync + upload drain still run (cancel
                         // alone no longer force-syncs — shutdown owns that).
                         shutdown_workflows(&session).await;
+                        turn_end_queue.drain().await;
                         finish_session_exit_feedback(&session).await;
                         return;
                     };
@@ -595,6 +599,7 @@ pub(super) async fn run_session(
                     let Some(cmd) = maybe_cmd else {
                         // ── session_end (channel-closed path) ────────
                         // Hooks fire BEFORE memory auto-save per plan contract.
+                        turn_end_queue.flush().await;
                         fire_session_end_hooks(&session, "channel_closed").await;
                         session
                             .run_session_end_memory_pipeline(
@@ -620,6 +625,7 @@ pub(super) async fn run_session(
                             }
                         }
                         shutdown_workflows(&session).await;
+                        turn_end_queue.drain().await;
                         finish_session_exit_feedback(&session).await;
                         return;
                     };
@@ -2175,10 +2181,12 @@ pub(super) async fn run_session(
 
                             // ── session_end (shutdown path) ────────────
                             // Hooks fire BEFORE memory auto-save per plan contract.
+                            turn_end_queue.flush().await;
                             fire_session_end_hooks(&session, "shutdown").await;
                             session
                                 .run_session_end_memory_pipeline("session summary saved")
                                 .await;
+                            turn_end_queue.drain().await;
                             finish_session_exit_feedback(&session).await;
                             return;
                         }

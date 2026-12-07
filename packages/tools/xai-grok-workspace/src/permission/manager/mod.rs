@@ -1094,9 +1094,41 @@ impl PermissionHandle {
         subagent_type: Option<String>,
         subagent_description: Option<String>,
     ) -> PermissionResolution {
+        self.request_with_hook_ask_resolved(
+            access,
+            tool_call_update,
+            path_context,
+            session_id,
+            subagent_type,
+            subagent_description,
+            None,
+        )
+        .await
+    }
+
+    /*
+    Purpose: This method preserves permission denies and requires confirmation after a hook asks.
+    Input: The ordinary permission request plus an optional hook identity and reason.
+    Output: The authoritative manager decision and event. An absent manager cannot satisfy an ask.
+    */
+    #[allow(clippy::too_many_arguments)]
+    pub async fn request_with_hook_ask_resolved(
+        &self,
+        access: AccessKind,
+        tool_call_update: acp::ToolCallUpdate,
+        path_context: Option<RequestPathContext>,
+        session_id: Option<String>,
+        subagent_type: Option<String>,
+        subagent_description: Option<String>,
+        hook_ask: Option<crate::permission::HookAsk>,
+    ) -> PermissionResolution {
         match self {
             PermissionHandle::AllowAll => PermissionResolution {
-                decision: Decision::Allow,
+                decision: if hook_ask.is_some() {
+                    Decision::Reject("hook requires an interactive permission manager".into())
+                } else {
+                    Decision::Allow
+                },
                 event: None,
             },
             PermissionHandle::Actor {
@@ -1114,6 +1146,7 @@ impl PermissionHandle {
                     session_id,
                     subagent_type,
                     subagent_description,
+                    hook_ask,
                 };
                 if let Err(e) = cmd_tx.send(msg) {
                     tracing::error!(?e, "failed to send permission request");
@@ -1599,7 +1632,25 @@ fn spawn_permission_manager_with_pin(
                     session_id: request_session_id,
                     subagent_type: request_subagent_type,
                     subagent_description: request_subagent_description,
+                    hook_ask,
                 } => {
+                    let mut tool_call_update = tool_call_update;
+                    if let Some(ask) = &hook_ask {
+                        crate::permission::ForcedConfirmation::new().attach(&mut tool_call_update);
+                        let action = tool_call_update
+                            .fields
+                            .title
+                            .as_deref()
+                            .unwrap_or("Confirm tool");
+                        tool_call_update.fields.title = Some(ask.prompt_header(action));
+                        tool_call_update
+                            .meta
+                            .get_or_insert_with(Default::default)
+                            .insert(
+                                crate::permission::HOOK_ASK_META_KEY.to_owned(),
+                                serde_json::json!(ask),
+                            );
+                    }
                     // wait_ms timer; starts at dequeue so it excludes time queued behind others.
                     let request_received = std::time::Instant::now();
                     // The requesting session's execution cwd. A shared
@@ -1830,7 +1881,8 @@ fn spawn_permission_manager_with_pin(
                     let policy_decision = preflight.policy_decision();
                     let policy_forced_prompt = preflight.policy_forced_prompt();
                     // An `Ask` from either bash gate must block the YOLO/auto fast paths.
-                    let shell_forced_prompt = preflight.shell_forced_prompt();
+                    let hook_forced_prompt = hook_ask.is_some();
+                    let shell_forced_prompt = preflight.shell_forced_prompt() || hook_forced_prompt;
                     // Set when auto mode decides to prompt (needs-user fast path or
                     // classifier block). Prevents the sandbox bash auto-approve and the
                     // allowlist pre-decision below from silently overriding it.
@@ -1938,7 +1990,7 @@ fn spawn_permission_manager_with_pin(
                     // routes through the classifier with typed findings as
                     // evidence; only an actual rule-match Ask (never a fail-closed
                     // one) keeps the classifier out via `admits_auto_classifier`.
-                    if auto_mode && preflight.admits_auto_classifier() {
+                    if auto_mode && !hook_forced_prompt && preflight.admits_auto_classifier() {
                         use crate::permission::auto_mode::{
                             AutoFastPath, access_requires_user_interaction, auto_mode_fast_path,
                         };
@@ -2200,6 +2252,7 @@ fn spawn_permission_manager_with_pin(
                         )
                         && !policy_forced_prompt
                         && !auto_forced_prompt
+                        && !hook_forced_prompt
                     {
                         tracing::debug!("sandbox: auto-approving bash");
                         let decision = Decision::Allow;
@@ -2221,6 +2274,7 @@ fn spawn_permission_manager_with_pin(
                     // Other access kinds keep their legacy fall-through behavior,
                     // subject to Bash request and protected-edit floors.
                     match policy_decision {
+                        Some(Decision::Allow) if hook_forced_prompt => {}
                         Some(Decision::Ask) => {
                             tracing::info!(
                                 tool = ?tool_name,
@@ -2408,6 +2462,9 @@ fn spawn_permission_manager_with_pin(
                         && auto_prompt_blocks_allow(&access)
                         && matches!(pre_decision, Some((Decision::Allow, _)))
                     {
+                        pre_decision = None;
+                    }
+                    if hook_forced_prompt && matches!(pre_decision, Some((Decision::Allow, _))) {
                         pre_decision = None;
                     }
                     // no prompt needed if we have a pre-decision
@@ -4242,6 +4299,109 @@ mod tests {
                     "dropped reply must be event-less"
                 );
                 assert!(matches!(resolution.decision, Decision::Reject(_)));
+            })
+            .await;
+    }
+
+    struct ConfirmationClient {
+        acknowledge: bool,
+        stale: bool,
+    }
+
+    #[async_trait::async_trait(?Send)]
+    impl acp::Client for ConfirmationClient {
+        async fn request_permission(
+            &self,
+            args: acp::RequestPermissionRequest,
+        ) -> acp::Result<acp::RequestPermissionResponse> {
+            let option = args
+                .options
+                .iter()
+                .find(|option| option.option_id.0.as_ref() == "allow-once")
+                .unwrap();
+            let mut response =
+                acp::RequestPermissionResponse::new(acp::RequestPermissionOutcome::Selected(
+                    acp::SelectedPermissionOutcome::new(option.option_id.clone()),
+                ));
+            if self.acknowledge {
+                let confirmation = if self.stale {
+                    crate::permission::ForcedConfirmation::new()
+                } else {
+                    crate::permission::ForcedConfirmation::from_tool_call(&args.tool_call).unwrap()
+                };
+                confirmation.acknowledge(response.meta.get_or_insert_with(Default::default));
+            }
+            Ok(response)
+        }
+        async fn session_notification(&self, _: acp::SessionNotification) -> acp::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn hook_ask_positive_reply_requires_the_current_confirmation_acknowledgement() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                for (acknowledge, stale, allowed) in [
+                    (false, false, false),
+                    (true, true, false),
+                    (true, false, true),
+                ] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let cwd = AbsPathBuf::new(dir.path().to_path_buf()).unwrap();
+                    let (handle, _) = manager_with_recording_client_remember(
+                        &cwd,
+                        None,
+                        ConfirmationClient { acknowledge, stale },
+                        ClientType::GrokPager,
+                        false,
+                    );
+                    handle.set_yolo_mode(true);
+                    let resolution = handle
+                        .request_with_hook_ask_resolved(
+                            AccessKind::Read(Some("a".into())),
+                            tool_call(),
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(crate::permission::HookAsk {
+                                hook_name: "guard".into(),
+                                reason: Some("confirm".into()),
+                            }),
+                        )
+                        .await;
+                    assert_eq!(matches!(resolution.decision, Decision::Allow), allowed);
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn hook_ask_hub_without_confirmation_support_fails_closed() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let cwd = AbsPathBuf::new(dir.path().to_path_buf()).unwrap();
+                let transport = fake_hub(serde_json::json!({ "outcome": "approve" }));
+                let (handle, _) = test_manager_with_hub(&cwd, transport.clone());
+                handle.set_yolo_mode(true);
+                let resolution = handle
+                    .request_with_hook_ask_resolved(
+                        AccessKind::Read(Some("a".into())),
+                        tool_call(),
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(crate::permission::HookAsk {
+                            hook_name: "guard".into(),
+                            reason: None,
+                        }),
+                    )
+                    .await;
+                assert!(matches!(resolution.decision, Decision::Reject(_)));
+                assert!(transport.seen.lock().unwrap().is_empty());
             })
             .await;
     }
@@ -6368,6 +6528,7 @@ mod tests {
                         session_id: None,
                         subagent_type: None,
                         subagent_description: None,
+                        hook_ask: None,
                     })
                     .expect("actor alive");
 
@@ -6466,6 +6627,7 @@ mod tests {
                         session_id: None,
                         subagent_type: None,
                         subagent_description: None,
+                        hook_ask: None,
                     })
                     .expect("actor alive");
                 tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -6532,6 +6694,7 @@ mod tests {
                         session_id: None,
                         subagent_type: None,
                         subagent_description: None,
+                        hook_ask: None,
                     })
                     .expect("actor alive");
                 tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -9659,6 +9822,7 @@ mod tests {
                         session_id: None,
                         subagent_type: None,
                         subagent_description: None,
+                        hook_ask: None,
                     })
                     .expect("actor alive");
                 tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -10527,5 +10691,132 @@ mod tests {
                 }
             })
             .await;
+    }
+    /*
+    Purpose: This test keeps hook confirmation binding across policy, YOLO, and auto allow paths.
+    Input: A safe read with a hook ask and a real recording ACP client.
+    Output: Exactly one prompt, its hook annotation, and the user's rejection.
+    */
+    #[tokio::test]
+    async fn hook_ask_requires_confirmation_despite_positive_shortcuts() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                for mode in ["normal", "yolo", "auto", "policy_allow"] {
+                    let root = tempfile::tempdir().unwrap();
+                    let cwd = AbsPathBuf::new(root.path().to_path_buf()).unwrap();
+                    let config = (mode == "policy_allow").then(|| {
+                        crate::permission::types::PermissionConfig::new(vec![
+                            crate::permission::types::PermissionRule {
+                                action: crate::permission::types::RuleAction::Allow,
+                                tool: crate::permission::types::ToolFilter::Read,
+                                pattern: None,
+                                pattern_mode: Default::default(),
+                            },
+                        ])
+                    });
+                    let client = RecordingClient::default();
+                    let prompts = client.prompts.clone();
+                    let (manager, _events) =
+                        manager_with_recording_client(&cwd, config, client, ClientType::Generic);
+                    if mode == "yolo" {
+                        manager.set_yolo_mode(true);
+                    }
+                    if mode == "auto" {
+                        manager.set_auto_mode(true);
+                    }
+                    let result = manager
+                        .request_with_hook_ask_resolved(
+                            AccessKind::Read(Some("safe.txt".into())),
+                            tool_call(),
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(crate::permission::HookAsk {
+                                hook_name: "guard".into(),
+                                reason: Some("confirm this read".into()),
+                            }),
+                        )
+                        .await;
+                    assert!(matches!(result.decision, Decision::Reject(_)), "{mode}");
+                    let prompts = prompts.borrow();
+                    assert_eq!(prompts.len(), 1, "{mode}");
+                    let request = &prompts[0];
+                    assert_eq!(
+                        request.tool_call.meta.as_ref().unwrap()
+                            [crate::permission::HOOK_ASK_META_KEY]["hookName"],
+                        "guard"
+                    );
+                    assert!(
+                        request
+                            .tool_call
+                            .fields
+                            .title
+                            .as_ref()
+                            .unwrap()
+                            .contains("confirm this read")
+                    );
+                    assert!(result.event.unwrap().user_prompted);
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn hook_ask_cannot_override_a_managed_deny() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let root = tempfile::tempdir().unwrap();
+                let cwd = AbsPathBuf::new(root.path().to_path_buf()).unwrap();
+                let config = crate::permission::types::PermissionConfig::new(vec![
+                    crate::permission::types::PermissionRule {
+                        action: crate::permission::types::RuleAction::Deny,
+                        tool: crate::permission::types::ToolFilter::Read,
+                        pattern: None,
+                        pattern_mode: Default::default(),
+                    },
+                ]);
+                let client = RecordingClient::default();
+                let prompts = client.prompts.clone();
+                let (manager, _events) =
+                    manager_with_recording_client(&cwd, Some(config), client, ClientType::Generic);
+                manager.set_yolo_mode(true);
+                let result = manager
+                    .request_with_hook_ask_resolved(
+                        AccessKind::Read(Some("secret".into())),
+                        tool_call(),
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(crate::permission::HookAsk {
+                            hook_name: "guard".into(),
+                            reason: None,
+                        }),
+                    )
+                    .await;
+                assert!(matches!(result.decision, Decision::PolicyDeny(_)));
+                assert!(prompts.borrow().is_empty());
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn hook_ask_cannot_be_satisfied_by_an_absent_manager() {
+        let result = PermissionHandle::AllowAll
+            .request_with_hook_ask_resolved(
+                AccessKind::Read(None),
+                tool_call(),
+                None,
+                None,
+                None,
+                None,
+                Some(crate::permission::HookAsk {
+                    hook_name: "guard".into(),
+                    reason: None,
+                }),
+            )
+            .await;
+        assert!(matches!(result.decision, Decision::Reject(_)));
     }
 }
