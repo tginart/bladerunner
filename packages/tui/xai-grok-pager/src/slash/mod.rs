@@ -1566,14 +1566,13 @@ pub fn scan_inline_slash_tokens(text: &str, cursor: usize) -> Vec<InlineSlashTok
             continue;
         }
         // `/` must be at start or preceded by whitespace.
-        if idx > 0 {
-            if !text[..idx]
+        if idx > 0
+            && !text[..idx]
                 .chars()
                 .next_back()
                 .is_some_and(char::is_whitespace)
-            {
-                continue;
-            }
+        {
+            continue;
         }
         // Collect non-whitespace chars after `/`.
         let name_start = idx + ch.len_utf8();

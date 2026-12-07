@@ -414,8 +414,8 @@ impl SessionContextFactory for WorkspaceSessionContextFactory {
         session_env: Arc<HashMap<String, String>>,
         backend: Arc<dyn xai_grok_tools::computer::types::TerminalBackend>,
     ) -> xai_grok_tools::registry::types::SessionContext {
-        if let Some(router) = &self.sandbox_router {
-            if let Err(error) = router.register_pending_owner(
+        if let Some(router) = &self.sandbox_router
+            && let Err(error) = router.register_pending_owner(
                 session_id.to_owned(),
                 cwd.clone(),
                 Arc::new(
@@ -423,9 +423,9 @@ impl SessionContextFactory for WorkspaceSessionContextFactory {
                         cwd.clone(),
                     ),
                 ),
-            ) {
-                tracing::debug!(%session_id, %error, "sandbox owner registration retained existing route or refused a new route");
-            }
+            )
+        {
+            tracing::debug!(%session_id, %error, "sandbox owner registration retained existing route or refused a new route");
         }
         use xai_grok_tools::implementations::grok_build::deploy_app::AppBuilderDeployerConfig;
         use xai_grok_tools::implementations::grok_build::image_gen::ImageGenConfig;
