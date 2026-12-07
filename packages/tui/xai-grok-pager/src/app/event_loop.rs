@@ -70,6 +70,7 @@ fn is_startup_submission_enter(event: &Event) -> bool {
         if key.kind == KeyEventKind::Press
             && key.code == KeyCode::Enter
             && key.modifiers.is_empty())
+        || is_paste_lf(event)
 }
 fn filter_startup_typeahead(batch: Vec<TimedInputEvent>) -> Vec<TimedInputEvent> {
     let cutoff = batch
@@ -88,6 +89,20 @@ fn filter_startup_typeahead(batch: Vec<TimedInputEvent>) -> Vec<TimedInputEvent>
 /// Input: The complete captured event sequence.
 /// Output: The input vector without premature bare Enter events.
 pub(super) fn normalize_startup_submissions(events: &mut Vec<TimedInputEvent>) {
+    let mut previous_was_enter = false;
+    for event in events.iter_mut() {
+        let is_line_feed = is_paste_lf(&event.event);
+        let is_enter = matches!(&event.event, Event::Key(key) if key.code == KeyCode::Enter && key.modifiers.is_empty());
+        if is_line_feed && !previous_was_enter {
+            // Cooked-mode ICRNL changes an early Enter to LF. A raw CRLF pair
+            // must keep its LF so the paste coalescer does not submit a paste.
+            if let Event::Key(key) = &mut event.event {
+                key.code = KeyCode::Enter;
+                key.modifiers = KeyModifiers::NONE;
+            }
+        }
+        previous_was_enter = is_enter;
+    }
     let mut draft = String::new();
     let mut activated = false;
     events.retain(|event| {
@@ -157,14 +172,6 @@ fn drain_pending_events_with(
 /// If a login/trust/paywall screen is still up, [`run`] drops the events rather than let that screen swallow (or be answered by) the keys.
 fn normalize_startup_event(event: Event) -> Event {
     match event {
-        Event::Key(mut key)
-            if key.code == KeyCode::Char('j') && key.modifiers == KeyModifiers::CONTROL =>
-        {
-            // Cooked-mode ICRNL translates an early carriage return to LF.
-            key.code = KeyCode::Enter;
-            key.modifiers = KeyModifiers::NONE;
-            Event::Key(key)
-        }
         Event::Key(mut key) if matches!(key.code, KeyCode::Char('\u{0008}' | '\u{007f}')) => {
             key.code = KeyCode::Backspace;
             key.modifiers = KeyModifiers::NONE;
@@ -4597,17 +4604,40 @@ mod tests {
     #[test]
     fn startup_typeahead_normalizes_cooked_mode_line_feed() {
         use super::*;
-        let enter = normalize_startup_event(Event::Key(KeyEvent::new(
-            KeyCode::Char('j'),
-            KeyModifiers::CONTROL,
-        )));
+        let mut captured = vec![
+            TimedInputEvent::now(Event::Paste("prompt".into())),
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Char('j'),
+                KeyModifiers::CONTROL,
+            ))),
+        ];
+        normalize_startup_submissions(&mut captured);
         assert!(matches!(
-            enter,
+            captured[1].event,
             Event::Key(KeyEvent {
                 code: KeyCode::Enter,
-                modifiers: KeyModifiers::NONE,
                 ..
             })
+        ));
+        let mut raw_crlf = vec![
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Char('x'),
+                KeyModifiers::NONE,
+            ))),
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+            ))),
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Char('j'),
+                KeyModifiers::CONTROL,
+            ))),
+        ];
+        normalize_startup_submissions(&mut raw_crlf);
+        assert!(is_paste_lf(&raw_crlf[2].event));
+        assert!(matches!(
+            coalesce_rapid_keys(raw_crlf)[0].event,
+            Event::Paste(_)
         ));
     }
     #[test]
