@@ -5032,8 +5032,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/session/acp_session_impl/cancel.rs",
-      "bytes": 31742,
-      "sha256": "500e6ed192c5e337e89d8a1007e8130cea1614e940c241e95290c889fbeee3a1",
+      "bytes": 31546,
+      "sha256": "b4e6dd2f138a3a57298dfae36a9d721cea6747e4f6c11df1236bbe3f69995e4c",
       "mode": "0644"
     },
     {
@@ -5380,8 +5380,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/session/acp_session_tests/cancel_running_task_tests.rs",
-      "bytes": 145092,
-      "sha256": "e5c0a123e7abdb4de039b5315a1bbdb826cca4143ff42dd7ceb605e6efd04a22",
+      "bytes": 145254,
+      "sha256": "d800b2cd600e0298e02544ac2c735b2fce905c73eab60fd7a72c1aabcc02145c",
       "mode": "0644"
     },
     {
@@ -5668,8 +5668,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/session/acp_session_tests/turn_completion_emit_tests.rs",
-      "bytes": 24444,
-      "sha256": "aade88216458149aacd2495493eac5cecace7363f4b95e67e183a7939623b77b",
+      "bytes": 25075,
+      "sha256": "5b52c1870a75506784b7400d03d29ca0792ae15aa0c21805b2e0b92c249c5e34",
       "mode": "0644"
     },
     {
@@ -5962,8 +5962,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/session/interrupted_turn.rs",
-      "bytes": 17968,
-      "sha256": "cd7c77335983d24c91b8c890aaaca0828f7c679852d97a0b3584746d9493d261",
+      "bytes": 21346,
+      "sha256": "5ff47e93905852c6d72187401303842c58ab7181eae1e574ae457b8d355f0f52",
       "mode": "0644"
     },
     {
@@ -8290,8 +8290,8 @@
     },
     {
       "path": "packages/platform/xai-file-utils/src/events/types.rs",
-      "bytes": 34308,
-      "sha256": "f745eda8904d26eeb0653f17d5c611cc59975d92e703d961ece54e039c26da5d",
+      "bytes": 34501,
+      "sha256": "3fc4256fe3eeac5cf65e0ea6ce4b7a22e5b90edcec591425dc9104b60a295125",
       "mode": "0644"
     },
     {
@@ -10540,8 +10540,8 @@
     },
     {
       "path": "packages/tools/xai-grok-tools/src/implementations/opencode/bash/mod.rs",
-      "bytes": 49954,
-      "sha256": "0a9aad0be687c84bb3f7d51b74b28b0d95e37dc0ef7b61baacda90ac74f5ec27",
+      "bytes": 50582,
+      "sha256": "9af7c16544043daf226d8916c419eebf1811c2c702f07703b3dc421451ed1fca",
       "mode": "0644"
     },
     {
