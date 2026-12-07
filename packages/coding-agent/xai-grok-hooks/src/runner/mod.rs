@@ -20,6 +20,12 @@ pub struct RunContext<'a> {
     pub process_scope: Option<xai_grok_tools::util::ProcessScope>,
 }
 
+impl RunContext<'_> {
+    pub fn disabled(&self) -> crate::trust::DisabledHooks {
+        crate::trust::DisabledHooks::current()
+    }
+}
+
 /// Result of running a single hook (any handler type).
 #[derive(Debug)]
 pub enum HookRunnerResult {

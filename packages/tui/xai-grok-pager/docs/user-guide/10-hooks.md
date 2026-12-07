@@ -478,3 +478,11 @@ echo '{"decision": "allow"}'
 - **Project hooks ignored?** The folder may be untrusted. Run `/hooks-trust` (or relaunch with `--trust`).
 - **Script not found?** Check the path is relative to the `.json` file and executable (`chmod +x`).
 - **See errors?** Capture logs by launching with `RUST_LOG=debug GROK_LOG_FILE=/tmp/bladerunner.log bladerunner`, then check `/tmp/bladerunner.log`.
+
+## Run only managed-policy hooks
+
+Set `allow_managed_hooks_only = true` at the top level of user `config.toml`, `managed_config.toml`, or `requirements.toml`. The vendor managed-settings JSON spelling `allowManagedHooksOnly` is also supported. A true value in any global layer pins the policy; a false value in another layer cannot release it. A malformed non-boolean value also pins it. Project config cannot set this policy.
+
+When selected, file, plugin, user-config and client-registered hooks do not run. Only hooks with the existing OS-protected managed-policy provenance remain active. The hooks view uses the same skip rule, and enable actions cannot bypass it. Managed-policy hooks remain protected against per-hook disabling. Existing hook muting and folder trust retain their separate behavior.
+
+This policy adapts xai-org/grok-build commit `2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8` (Apache-2.0).

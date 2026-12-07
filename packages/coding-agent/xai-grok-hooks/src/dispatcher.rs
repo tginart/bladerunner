@@ -23,8 +23,9 @@ fn eligible_or_record_skip(
     spec: &HookSpec,
     match_value: Option<&str>,
     results: &mut Vec<HookRunResult>,
+    disabled: &crate::trust::DisabledHooks,
 ) -> bool {
-    if crate::trust::is_spec_disabled(spec) {
+    if disabled.blocks(spec) {
         tracing::info!(hook_name = %spec.name, "hook skipped (disabled)");
         results.push(HookRunResult::Skipped {
             hook_name: spec.name.clone(),
@@ -88,6 +89,7 @@ pub async fn dispatch_pre_tool_use(
     let span = dispatch_span(HookEventName::PreToolUse, hooks.len());
     let _enter = span.enter();
 
+    let disabled = ctx.disabled();
     let match_value = envelope.payload.match_value().map(str::to_string);
     let mut run_results = Vec::new();
     let mut updated_input = None;
@@ -95,7 +97,7 @@ pub async fn dispatch_pre_tool_use(
     let mut effective_envelope = envelope.clone();
 
     for spec in hooks {
-        if !eligible_or_record_skip(spec, match_value.as_deref(), &mut run_results) {
+        if !eligible_or_record_skip(spec, match_value.as_deref(), &mut run_results, &disabled) {
             continue;
         }
 
@@ -302,10 +304,11 @@ pub async fn dispatch_stop(
     let _enter = span.enter();
 
     let mut out = StopDispatchResult::default();
+    let disabled = ctx.disabled();
     let match_value = envelope.payload.match_value().map(str::to_string);
 
     for spec in hooks {
-        if !eligible_or_record_skip(spec, match_value.as_deref(), &mut out.results) {
+        if !eligible_or_record_skip(spec, match_value.as_deref(), &mut out.results, &disabled) {
             continue;
         }
 
@@ -406,11 +409,12 @@ pub async fn dispatch_non_blocking(
     let span = dispatch_span(event, hooks.len());
     let _enter = span.enter();
 
+    let disabled = ctx.disabled();
     let match_value = envelope.payload.match_value().map(str::to_string);
     let mut results = Vec::with_capacity(hooks.len());
 
     for spec in hooks {
-        if !eligible_or_record_skip(spec, match_value.as_deref(), &mut results) {
+        if !eligible_or_record_skip(spec, match_value.as_deref(), &mut results, &disabled) {
             continue;
         }
 

@@ -50,9 +50,55 @@ pub fn is_hook_disabled(hook_name: &str) -> bool {
 /// display: a disabled spec is skipped unless it is managed policy, which the
 /// user cannot disable.
 pub fn is_spec_disabled(spec: &crate::config::HookSpec) -> bool {
-    is_spec_disabled_by(spec, is_hook_disabled)
+    DisabledHooks::current().blocks(spec)
 }
 
+/// Purpose: This snapshot applies one disable policy across a complete hook batch.
+/// Input: The disabled-hook names and the managed-only pin.
+/// Output: The same skip decision for dispatch, activation guards, and UI display.
+#[derive(Debug, Default)]
+pub struct DisabledHooks {
+    names: std::collections::HashSet<String>,
+    managed_only: bool,
+}
+
+impl DisabledHooks {
+    pub fn new(names: impl IntoIterator<Item = String>, managed_only: bool) -> Self {
+        Self {
+            names: names.into_iter().collect(),
+            managed_only,
+        }
+    }
+
+    pub fn current() -> Self {
+        Self::load(
+            xai_grok_config::user_grok_home().as_deref(),
+            xai_grok_config::managed_hooks_only(),
+        )
+    }
+
+    pub fn load(grok_home: Option<&Path>, managed_only: bool) -> Self {
+        let names = grok_home
+            .and_then(|home| std::fs::read_to_string(home.join("disabled-hooks")).ok())
+            .map(|contents| {
+                contents
+                    .lines()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty() && !name.starts_with('#'))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Self::new(names, managed_only)
+    }
+
+    pub fn blocks(&self, spec: &crate::config::HookSpec) -> bool {
+        !spec.is_managed_policy()
+            && (self.managed_only || !spec.enabled || self.names.contains(&spec.name))
+    }
+}
+
+#[cfg(test)]
 fn is_spec_disabled_by(spec: &crate::config::HookSpec, is_listed: impl Fn(&str) -> bool) -> bool {
     !spec.is_managed_policy() && (!spec.enabled || is_listed(&spec.name))
 }
@@ -212,6 +258,35 @@ mod tests {
                 is_spec_disabled_by(&spec, is_listed),
                 !root_owned,
                 "disabled-hooks entry wrong for {layer:?}"
+            );
+        }
+    }
+    #[test]
+    fn managed_only_snapshot_blocks_every_non_policy_source() {
+        use crate::config::HookProvenance;
+        let directory = tempfile::tempdir().unwrap();
+        let (specs, errors) = crate::config::parse_hook_file(
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"gate.sh"}]}]}}"#,
+            &directory.path().join("hooks.json"),
+        );
+        assert!(errors.is_empty());
+        let disabled = DisabledHooks::new([specs[0].name.clone()], true);
+        for layer in [
+            HookProvenance::SystemManaged,
+            HookProvenance::Managed,
+            HookProvenance::Requirements,
+            HookProvenance::UserRequirements,
+            HookProvenance::User,
+            HookProvenance::File,
+            HookProvenance::Plugin,
+            HookProvenance::Unknown,
+        ] {
+            let mut spec = specs[0].clone();
+            spec.layer = layer;
+            assert_eq!(
+                disabled.blocks(&spec),
+                !spec.is_managed_policy(),
+                "{layer:?}"
             );
         }
     }

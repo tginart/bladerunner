@@ -154,7 +154,8 @@ impl SessionActor {
     /// uses), while client hooks are checked per event.
     pub(super) fn hook_event_active(&self, event: HookEventName) -> bool {
         self.hook_registry.borrow().is_some()
-            || self.client_hooks.borrow().contains_key(&event.canonical())
+            || (!xai_grok_config::managed_hooks_only()
+                && self.client_hooks.borrow().contains_key(&event.canonical()))
     }
 
     /// Build the envelope for an observe-only event, fire observe client hooks for it, and
@@ -217,10 +218,12 @@ impl SessionActor {
             };
         // Dedupe callback ids registered in multiple groups: one dispatch each.
         let mut seen = std::collections::HashSet::new();
+        let managed_only = xai_grok_config::managed_hooks_only();
         groups
             .iter()
             .filter(move |group| {
-                xai_grok_hooks::matcher::matcher_allows(group.matcher.as_ref(), tool_name)
+                !managed_only
+                    && xai_grok_hooks::matcher::matcher_allows(group.matcher.as_ref(), tool_name)
             })
             .flat_map(move |group| {
                 let timeout = group.timeout.unwrap_or(default_timeout);
@@ -411,6 +414,9 @@ impl SessionActor {
     /// Fire-and-forget (no decision is consumed); independent of file hooks, so it
     /// runs even when no on-disk hook registry exists. No-op when nothing is registered.
     pub(super) fn notify_client_hooks(&self, envelope: &HookEventEnvelope) {
+        if xai_grok_config::managed_hooks_only() {
+            return;
+        }
         let hooks = self.client_hooks.borrow();
         let Some(groups) = hooks.get(&envelope.hook_event_name.canonical()) else {
             return;

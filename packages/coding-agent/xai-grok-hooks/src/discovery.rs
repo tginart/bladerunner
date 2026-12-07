@@ -27,7 +27,8 @@ impl HookRegistry {
     /// Returns true when any enabled hook is registered for `event` or its
     /// alias spelling. Allocation-free guard for hot paths.
     pub fn has_enabled_hooks_for_canonical(&self, event: HookEventName) -> bool {
-        let enabled = |specs: &[HookSpec]| specs.iter().any(|s| !crate::trust::is_spec_disabled(s));
+        let disabled = crate::trust::DisabledHooks::current();
+        let enabled = |specs: &[HookSpec]| specs.iter().any(|spec| !disabled.blocks(spec));
         let canonical = event.canonical();
         enabled(self.hooks_for(canonical))
             || (canonical == HookEventName::SubagentStop
