@@ -38,6 +38,8 @@ After an approved filesystem denial, Blade Runner can rerun the command **once**
 
 Configured Read/Edit deny rules remain below any broader grant. Scoped patterns can conservatively protect their whole literal parent directory. A rule with no safe scoped kernel representation, such as an unscoped `**/.env` permission rule, refuses this mode instead of exposing the denied files.
 
+Before a command starts, read-denied regular files receive metadata-only hard-link verification. Every link must have a verified read-denied name. An unaccounted link, unreadable directory, or incomplete scan refuses the command. The scan inspects at most 65,536 entries and checks a 500 ms cooperative work budget between filesystem operations; this is not a timeout for an individual operating-system call. Large protected browser or transcript trees can therefore require a smaller verified state layout before this opt-in mode can run. Existing process profiles keep their previous behavior.
+
 The host agent remains outside this command boundary: inference, MCP transports, in-process file tools, trusted hook executors, and human editor handoffs keep their existing permission behavior. Trusted hooks are host automation and must be trusted separately. Existing process profiles can restrict those host operations independently.
 
 ### Persisted grants and revocation

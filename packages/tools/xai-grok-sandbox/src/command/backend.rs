@@ -244,6 +244,7 @@ pub fn wrap_for_mode(
             {
                 return Err(hard_link_refusal(linked).into());
             }
+            super::read_deny_links::verify(policy.read.deny())?;
             env::apply_env_policy(cmd, &policy.env);
             backend.wrap(cmd, original, policy, tag).map(Some)
         }
