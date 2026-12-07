@@ -564,6 +564,10 @@ impl SessionActor {
         }
 
         if let Some(input) = rewound_input {
+            self.events
+                .emit(crate::session::events::Event::TurnRewound {
+                    prompt_id: input.prompt_id.clone(),
+                });
             if let Some(mut snapshot) = self.chat_state_handle.snapshot().await {
                 let target_prompt_index = snapshot.prompt_index.saturating_sub(1);
                 snapshot.prompt_index = target_prompt_index;

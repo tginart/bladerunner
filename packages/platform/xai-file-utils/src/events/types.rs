@@ -71,6 +71,11 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         cancellation_context: Option<serde_json::Value>,
     },
+    /// The user withdrew a turn before output. This closes crash recovery
+    /// without a model-visible completion for the unsent prompt.
+    TurnRewound {
+        prompt_id: String,
+    },
     /// A mid-turn user interjection was merged into the running turn. Unlike
     /// `TurnEnded`, an interjection never ends the turn — the user steered
     /// in-flight (Ctrl+Enter) or promoted a queued prompt into the running

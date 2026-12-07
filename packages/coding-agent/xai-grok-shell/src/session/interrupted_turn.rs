@@ -228,7 +228,7 @@ fn find_open_turn(path: &Path) -> io::Result<Option<OpenTurn>> {
                                 .map(str::to_owned),
                         }));
                     }
-                    Some("turn_ended") => return Ok(None),
+                    Some("turn_ended" | "turn_rewound") => return Ok(None),
                     _ => {}
                 }
             }
@@ -272,6 +272,27 @@ mod tests {
         .unwrap();
         assert!(!has_open_turn(&events).unwrap());
         assert!(std::fs::read_to_string(updates).unwrap().starts_with(tool));
+    }
+
+    #[test]
+    fn a_recorded_rewind_closes_recovery_but_does_not_hide_a_later_turn() {
+        let directory = tempfile::tempdir().unwrap();
+        let events = directory.path().join("events.jsonl");
+        std::fs::write(
+            &events,
+            "{\"type\":\"turn_started\",\"prompt_id\":\"unsent\"}\n",
+        )
+        .unwrap();
+        xai_file_utils::events::EventWriter::open(directory.path()).emit(
+            crate::session::events::Event::TurnRewound {
+                prompt_id: "unsent".into(),
+            },
+        );
+        assert!(!has_open_turn(&events).unwrap());
+        let mut log = OpenOptions::new().append(true).open(&events).unwrap();
+        writeln!(log, "{{\"type\":\"turn_started\",\"prompt_id\":\"later\"}}").unwrap();
+        let open = find_open_turn(&events).unwrap().unwrap();
+        assert_eq!(open.prompt_id.as_deref(), Some("later"));
     }
 
     #[test]
