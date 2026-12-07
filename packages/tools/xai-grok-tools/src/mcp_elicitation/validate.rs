@@ -97,6 +97,10 @@ pub fn validate_field(
                 .filter_map(|&i| options.get(i))
                 .map(|o| Value::String(o.value.clone()))
                 .collect();
+            // An omitted optional property has no array whose length needs validation.
+            if values.is_empty() && !spec.required {
+                return Ok(None);
+            }
             if let Some(min) = *min_items
                 && (values.len() as u64) < min
             {
@@ -107,12 +111,7 @@ pub fn validate_field(
             {
                 return Err(format!("select at most {max}"));
             }
-            // JSON Schema semantics (reviewer-confirmed): `required` only demands the property be
-            // present and `minItems` defaults to 0, so an empty required multi-select submits `[]`.
-            // Only an optional field with nothing selected is omitted.
-            if values.is_empty() && !spec.required {
-                return Ok(None);
-            }
+            // Required arrays still obey minItems; without it, an empty array is valid.
             Ok(Some(Value::Array(values)))
         }
         (
