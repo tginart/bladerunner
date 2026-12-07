@@ -144,13 +144,33 @@ fn state_file_path(dir: &std::path::Path, client_identifier: Option<&str>) -> st
     }
 }
 
+/// Purpose: Read the atomic snapshot and migrate legacy grants without a broader fallback.
+/// Input: The state path and the atomic migration writer.
+/// Output: The stored state, or None only when the state file does not exist.
 async fn try_load_state_with_writer<F>(path: &std::path::Path, writer: F) -> Option<PermissionState>
 where
     F: FnOnce(&std::path::Path, &str) -> std::io::Result<()> + Send + 'static,
 {
-    if !tokio::fs::try_exists(path).await.unwrap_or(false) {
-        return None;
+    let contents = match tokio::fs::read_to_string(path).await {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(?error, path = %path.display(), "permission state unreadable; saved grants are unavailable");
+            return Some(PermissionState::default());
+        }
+    };
+    let mut snapshot: PermissionState = match toml::from_str(&contents) {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::warn!(?error, path = %path.display(), "permission state invalid; saved grants are unavailable");
+            return Some(PermissionState::default());
+        }
+    };
+    if snapshot.validated_mcp_server_grants_version >= VALIDATED_MCP_SERVER_GRANTS_VERSION {
+        return Some(snapshot);
     }
+    snapshot.allowed_mcp_servers.clear();
+    snapshot.validated_mcp_server_grants_version = VALIDATED_MCP_SERVER_GRANTS_VERSION;
     let path = path.to_path_buf();
     let result = tokio::task::spawn_blocking(move || {
         with_state_file_lock(&path, || {
@@ -171,8 +191,11 @@ where
     match result {
         Ok(Ok(state)) => Some(state),
         result => {
-            tracing::warn!(?result, "failed reading permission state");
-            None
+            tracing::warn!(
+                ?result,
+                "permission migration unavailable; use the sanitized atomic snapshot"
+            );
+            Some(snapshot)
         }
     }
 }
@@ -932,6 +955,66 @@ allowed_mcp_servers = ["a"]
         let loaded = load_state_from_dir(dir, Some("client_a")).await;
         assert!(loaded.allow_bash_execute);
         assert!(loaded.allowed_bash_commands.contains("cargo test"));
+    }
+
+    #[tokio::test]
+    async fn held_client_lock_preserves_denies_instead_of_shared_grants() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut shared = PermissionState::default();
+        shared.allowed_mcp_tools.insert("server__tool".into());
+        persist_state_to_dir(directory.path(), &shared, None).await;
+        let mut client = PermissionState::default();
+        client.disallowed_mcp_tools.insert("server__tool".into());
+        // Exercise migration as well as the current-format snapshot path.
+        client.validated_mcp_server_grants_version = 0;
+        let path = state_file_path(directory.path(), Some("desktop"));
+        std::fs::write(&path, toml::to_string(&client).unwrap()).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+
+        let loaded = tokio::time::timeout(
+            std::time::Duration::from_secs(7),
+            load_state_from_dir(directory.path(), Some("desktop")),
+        )
+        .await
+        .unwrap();
+        assert!(loaded.disallowed_mcp_tools.contains("server__tool"));
+        assert!(!loaded.allowed_mcp_tools.contains("server__tool"));
+        assert_eq!(
+            loaded.validated_mcp_server_grants_version,
+            VALIDATED_MCP_SERVER_GRANTS_VERSION
+        );
+        client.validated_mcp_server_grants_version = VALIDATED_MCP_SERVER_GRANTS_VERSION;
+        std::fs::write(&path, toml::to_string(&client).unwrap()).unwrap();
+        let current = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            load_state_from_dir(directory.path(), Some("desktop")),
+        )
+        .await
+        .unwrap();
+        assert!(current.disallowed_mcp_tools.contains("server__tool"));
+        assert!(!current.allowed_mcp_tools.contains("server__tool"));
+    }
+
+    #[tokio::test]
+    async fn malformed_client_state_does_not_inherit_shared_grants() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut shared = PermissionState::default();
+        shared.allowed_mcp_tools.insert("server__tool".into());
+        persist_state_to_dir(directory.path(), &shared, None).await;
+        std::fs::write(
+            state_file_path(directory.path(), Some("desktop")),
+            "invalid = [",
+        )
+        .unwrap();
+        let loaded = load_state_from_dir(directory.path(), Some("desktop")).await;
+        assert!(loaded.allowed_mcp_tools.is_empty());
     }
 
     #[tokio::test]
