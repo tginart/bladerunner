@@ -1858,6 +1858,62 @@ impl Drop for LegacyTimeoutFixture {
 }
 
 /*
+Purpose: This test withdraws a legacy input when its owning tool is cancelled.
+Input: A real stdio server that ignores the tool cancellation and never cancels its input request.
+Output: The old input closes promptly and the next tool can obtain and submit fresh input.
+*/
+#[tokio::test(start_paused = true)]
+async fn legacy_stdio_tool_cancel_withdraws_owned_input_and_allows_next_call() {
+    let mut fixture = LegacyTimeoutFixture::new().await;
+    let (task, request) = fixture.start_call().await;
+    let mut job = fixture.ask_user().await;
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(std::time::Duration::from_secs(1), job.response_tx.closed())
+        .await
+        .expect("tool cancellation must promptly withdraw its owned input");
+
+    let mut saw_tool_cancel = false;
+    let mut saw_input_cancel = false;
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while !saw_tool_cancel || !saw_input_cancel {
+            let message = fixture.received.recv().await.unwrap();
+            if message["method"] == "notifications/cancelled" {
+                assert_eq!(message["params"]["requestId"], request["id"]);
+                saw_tool_cancel = true;
+            } else if message["id"] == "manual-input" {
+                assert_eq!(message["result"]["action"], "cancel");
+                saw_input_cancel = true;
+            }
+        }
+    })
+    .await
+    .expect("both cancellation messages must reach the uncooperative server");
+
+    let (next_task, next_request) = fixture.start_call().await;
+    let next_job = fixture.ask_user().await;
+    next_job
+        .response_tx
+        .send(crate::elicitation::accept_result(None))
+        .unwrap();
+    assert_eq!(
+        fixture.receive("manual-input").await["result"]["action"],
+        "accept"
+    );
+    fixture
+        .commands
+        .send(serde_json::json!({
+            "jsonrpc": "2.0", "id": next_request["id"],
+            "result": {"content": [{"type": "text", "text": "next call completed"}]}
+        }))
+        .unwrap();
+    assert!(matches!(
+        next_task.await.unwrap().unwrap(),
+        rmcp::model::CallToolResponse::Complete(_)
+    ));
+}
+
+/*
 Purpose: This test keeps a legacy tool alive throughout the separate user-response window.
 Input: Ten seconds of tool work and a two-minute user wait with a one-minute tool budget.
 Output: The user answer reaches the server and the tool completes without a timeout.
