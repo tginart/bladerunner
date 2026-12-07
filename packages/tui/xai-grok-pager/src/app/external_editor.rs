@@ -36,7 +36,7 @@ pub(crate) enum PendingEditorRequest {
         path: PathBuf,
         refresh_agents_modal: Option<crate::views::agents_modal::AgentsTab>,
     },
-    /// Edit an attachment-free composer draft.
+    /// Edit a composer draft while its attachment markers retain file ownership.
     PromptDraft {
         agent_id: AgentId,
         original_text: String,
@@ -95,8 +95,23 @@ impl PromptEditorFile {
     }
 
     fn read(&self) -> Result<String, &'static str> {
-        let file = std::fs::File::open(&self.path).map_err(|_| PROMPT_EDITOR_FAILURE)?;
-        if file.metadata().map_err(|_| PROMPT_EDITOR_FAILURE)?.len() > PROMPT_EDITOR_MAX_BYTES {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // The editor can replace the path. Refuse links and avoid a blocking
+            // FIFO open before the handle's file type can be checked.
+            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        let file = options
+            .open(&self.path)
+            .map_err(|_| PROMPT_EDITOR_FAILURE)?;
+        let metadata = file.metadata().map_err(|_| PROMPT_EDITOR_FAILURE)?;
+        if !metadata.is_file() {
+            return Err(PROMPT_EDITOR_FAILURE);
+        }
+        if metadata.len() > PROMPT_EDITOR_MAX_BYTES {
             return Err(PROMPT_EDITOR_TOO_LARGE);
         }
         let mut bytes = Vec::new();
@@ -574,6 +589,34 @@ mod tests {
     }
 
     #[test]
+    fn elicitation_keeps_composer_ownership_during_editor_requests() {
+        for mode in [
+            crate::app::ScreenMode::Minimal,
+            crate::app::ScreenMode::Fullscreen,
+        ] {
+            let (mut app, request) = app_with_prompt_request();
+            app.screen_mode = mode;
+            let elicitation = serde_json::from_value(serde_json::json!({
+                "sessionId": "session", "toolCallId": "editor-guard", "serverName": "fixture",
+                "message": "Required input", "mode": "form", "requestedSchema": {
+                    "type": "object", "properties": {}
+                }
+            }))
+            .unwrap();
+            app.agents.get_mut(&AgentId(0)).unwrap().elicitation_view = Some(
+                crate::views::elicitation_view::ElicitationViewState::from_request(
+                    elicitation,
+                    None,
+                    None,
+                ),
+            );
+            assert!(prepare(&mut app, request).unwrap().is_none());
+            assert!(app.agents[&AgentId(0)].elicitation_view.is_some());
+            assert_eq!(app.agents[&AgentId(0)].prompt.text(), "original");
+        }
+    }
+
+    #[test]
     fn finish_success_failure_and_stale_paths_preserve_contracts() {
         let id = AgentId(0);
         let mut app = crate::app::app_view::tests::test_app();
@@ -630,6 +673,49 @@ mod tests {
         apply_prompt_text(&mut app, id, "marker removed".to_owned());
         assert_eq!(app.agents[&id].prompt.text(), "explain @src/main.rs please");
         assert_eq!(app.agents[&id].prompt.textarea.elements().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_special_files_are_refused_without_blocking_or_replacing_the_draft() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+        use std::os::unix::net::UnixListener;
+        for kind in ["fifo", "socket", "symlink"] {
+            let file = PromptEditorFile::create("original").unwrap();
+            std::fs::remove_file(file.path()).unwrap();
+            let target =
+                std::env::temp_dir().join(format!("editor-target-{}", uuid::Uuid::new_v4()));
+            let mut listener = None;
+            match kind {
+                "fifo" => {
+                    let path = std::ffi::CString::new(file.path().as_os_str().as_bytes()).unwrap();
+                    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+                }
+                "socket" => listener = Some(UnixListener::bind(file.path()).unwrap()),
+                "symlink" => {
+                    std::fs::write(&target, "replacement").unwrap();
+                    symlink(&target, file.path()).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let _ = tx.send(file.read());
+            });
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .expect("special file read must remain bounded");
+            worker.join().unwrap();
+            assert!(result.is_err(), "{kind} must not become an editor draft");
+            let (mut app, _) = app_with_prompt_request();
+            apply_prompt_outcome(&mut app, AgentId(0), "original".to_owned(), result);
+            assert_eq!(app.agents[&AgentId(0)].prompt.text(), "original");
+            drop(listener);
+            if target.exists() {
+                std::fs::remove_file(target).unwrap();
+            }
+        }
     }
 
     #[test]

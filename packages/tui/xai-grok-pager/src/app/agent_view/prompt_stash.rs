@@ -57,10 +57,17 @@ impl AgentView {
             .as_deref()
             .map(|s| crate::views::session_title::sanitize_display_text(s).into_owned());
 
-        match (self.prompt_stash.is_some(), title) {
-            (true, Some(title)) => Some(format!("{STASH_CAPTION} · {title}")),
-            (true, None) => Some(STASH_CAPTION.to_owned()),
-            (false, title) => title,
+        let caption = if self.prompt_stash.is_some() {
+            Some(STASH_CAPTION)
+        } else if !self.recovered_drafts.is_empty() {
+            Some("Recovered draft")
+        } else {
+            None
+        };
+        match (caption, title) {
+            (Some(caption), Some(title)) => Some(format!("{caption} · {title}")),
+            (Some(caption), None) => Some(caption.to_owned()),
+            (None, title) => title,
         }
     }
 
@@ -114,12 +121,20 @@ impl AgentView {
         if !self.composer_is_idle_and_empty() {
             return;
         }
-        let Some(entry) = self.prompt_stash.take_if(|e| e.cause == StashCause::Chord) else {
-            return;
-        };
-
-        self.restore_stash_entry(entry);
-        self.note_stash_change_in_minimal("Stashed draft restored.");
+        if let Some(entry) = self.prompt_stash.take_if(|e| e.cause == StashCause::Chord) {
+            self.restore_stash_entry(entry);
+            self.note_stash_change_in_minimal("Stashed draft restored.");
+        } else if let Some(index) = self
+            .recovered_drafts
+            .iter()
+            .position(|draft| self.btw_draft_matches_binding(draft))
+        {
+            let draft = self
+                .recovered_drafts
+                .remove(index)
+                .expect("matching recovery index");
+            self.restore_recovered_draft(draft);
+        }
     }
 
     /// A browse that commits the stashed draft is a pop: two live copies means the next send restores what the user just sent.
@@ -157,6 +172,10 @@ impl AgentView {
         }
 
         let Some(entry) = self.prompt_stash.take() else {
+            if let Some(draft) = self.recovered_drafts.pop_front() {
+                self.restore_recovered_draft(draft);
+                return InputOutcome::Changed;
+            }
             return InputOutcome::Unchanged;
         };
 
@@ -199,6 +218,44 @@ impl AgentView {
             && self.prompt_input_mode == PromptInputMode::Normal
             && self.prompt.text().is_empty()
             && self.prompt.images.is_empty()
+    }
+
+    /// Purpose: Recover an admitted side question without replacing newer input.
+    /// Input: The original text, chips, and attachment file owners.
+    /// Output: The restored composer, or a retained draft for the next empty composer.
+    pub(crate) fn recover_prompt_draft(&mut self, draft: crate::app::actions::BtwDraft) {
+        let matches_binding = self.btw_draft_matches_binding(&draft);
+        let can_restore = matches_binding
+            && self.composer_is_idle_and_empty()
+            && self.external_prompt_editor_access(self.is_minimal_mode())
+                == super::ExternalPromptEditorAccess::Ready;
+        if can_restore {
+            self.restore_recovered_draft(draft);
+        } else {
+            self.recovered_drafts.push_back(draft);
+            let message = if matches_binding {
+                "Side-question draft kept. It returns after your next prompt, or use the stash key on an empty composer."
+            } else {
+                "Previous-session side-question draft kept. Use the stash key on an empty composer to recover it."
+            };
+            self.note_stash_change_in_minimal(message);
+            if !self.is_minimal_mode() {
+                self.show_toast(message);
+            }
+        }
+    }
+
+    pub(crate) fn btw_draft_matches_binding(&self, draft: &crate::app::actions::BtwDraft) -> bool {
+        self.session.session_id.as_ref() == Some(&draft.session_id)
+            && self.session_binding_epoch == draft.session_binding_epoch
+    }
+
+    fn restore_recovered_draft(&mut self, draft: crate::app::actions::BtwDraft) {
+        self.prompt_input_mode = PromptInputMode::Normal;
+        self.prompt.restore(draft.prompt);
+        self.prompt.clear_history();
+        self.prompt.refresh_slash(&self.session.models);
+        self.note_stash_change_in_minimal("Side-question draft restored.");
     }
 
     fn restore_stash_entry(&mut self, entry: PromptStashEntry) {

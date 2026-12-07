@@ -772,13 +772,7 @@ pub(super) fn dispatch_send_prompt_inner(
                 }];
             }
             CommandResult::Action(Action::SendBtw(question)) => {
-                let draft = if consume_input {
-                    let draft = agent.prompt.stash();
-                    Some(draft)
-                } else {
-                    None
-                };
-                return super::notes::dispatch_send_btw_with_draft(app, question, draft);
+                return super::notes::dispatch_send_btw_with_draft(app, question, consume_input);
             }
             CommandResult::Action(Action::ExitSession) => {
                 if consume_input {

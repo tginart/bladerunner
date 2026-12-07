@@ -21,6 +21,128 @@ pub(super) fn mark_theme_resolved() {
     THEME_RESOLVED_FOR_FULL_TUI.store(true, Ordering::Release);
 }
 
+/// Purpose: Pause full-screen input owners without dropping user drafts.
+/// Input: Browser, search, and transcript editor state from one session.
+/// Output: State that the full-screen mode can restore after supported cards close.
+pub(crate) struct SuspendedSurfaces {
+    session_id: Option<agent_client_protocol::SessionId>,
+    pane: crate::app::agent_view::AgentPane,
+    pub(crate) hub: Option<crate::views::hub_browser::HubBrowserState>,
+    search: Option<crate::scrollback::ScrollbackSearchState>,
+    inline_edit: Option<crate::app::inline_edit::InlineEditState>,
+    files: Option<(bool, bool)>,
+    pull_request: Option<(crate::views::pull_request::summary::Display, bool)>,
+    workflows: bool,
+}
+
+/// A manual plan comment borrows the main composer and has no minimal host.
+/// Keep that draft in place until the user leaves its transcript editor.
+pub(crate) fn switch_refusal(app: &AppView) -> Option<&'static str> {
+    app.agents
+        .values()
+        .any(has_borrowed_composer)
+        .then_some("Finish the current plan comment before switching modes. The draft was kept.")
+}
+
+fn has_borrowed_composer(agent: &AgentView) -> bool {
+    agent.casual_commenting_range.is_some()
+        || agent
+            .subagent_views
+            .values()
+            .any(|child| has_borrowed_composer(child))
+}
+
+fn suspend_surfaces(agent: &mut AgentView) {
+    if agent.suspended_for_minimal.is_some() {
+        return;
+    }
+    let files = agent.file_browser.as_mut().map(|browser| {
+        let state = (browser.visible, browser.focused);
+        browser.visible = false;
+        browser.focused = false;
+        browser.clear_pointer();
+        state
+    });
+    let pull_request = agent.pull_request.as_mut().map(|viewer| {
+        let state = (viewer.summary.display, viewer.column_focused);
+        viewer.summary.display = crate::views::pull_request::summary::Display::Closed;
+        viewer.column_focused = false;
+        viewer.summary.clear_hits();
+        state
+    });
+    agent.dismiss_jump_picker();
+    let inline_edit = agent.inline_edit.take();
+    if inline_edit.is_some() {
+        agent.scrollback.set_inline_edit_height(None);
+    }
+    agent.suspended_for_minimal = Some(SuspendedSurfaces {
+        session_id: agent.session.session_id.clone(),
+        pane: agent.active_pane,
+        hub: agent.hub_browser.take(),
+        search: agent.scrollback_search.take(),
+        inline_edit,
+        files,
+        pull_request,
+        workflows: std::mem::take(&mut agent.show_workflows),
+    });
+    agent.active_pane = crate::app::agent_view::AgentPane::Prompt;
+}
+
+/// Restore paused views only after a supported modal releases its input.
+pub(crate) fn restore_suspended_surfaces(app: &mut AppView) {
+    if app.screen_mode.is_minimal() {
+        return;
+    }
+    for agent in app.agents.values_mut() {
+        restore_agent_surfaces(agent);
+    }
+}
+
+fn restore_agent_surfaces(agent: &mut AgentView) {
+    restore_agent_surface(agent);
+    for child in agent.subagent_views.values_mut() {
+        restore_agent_surfaces(child);
+    }
+}
+
+fn restore_agent_surface(agent: &mut AgentView) {
+    if !agent.no_input_overlay_pending()
+        || agent.active_modal.is_some()
+        || agent.extensions_modal.is_some()
+    {
+        return;
+    }
+    let Some(saved) = agent.suspended_for_minimal.take() else {
+        return;
+    };
+    if saved.session_id != agent.session.session_id {
+        return;
+    }
+    agent.active_pane = saved.pane;
+    if agent.hub_browser.is_none() {
+        agent.hub_browser = saved.hub;
+    }
+    if agent.scrollback_search.is_none() {
+        agent.scrollback_search = saved.search;
+    }
+    if agent.inline_edit.is_none() {
+        agent.inline_edit = saved.inline_edit;
+    }
+    if let Some((visible, focused)) = saved.files
+        && let Some(browser) = &mut agent.file_browser
+    {
+        browser.visible = visible;
+        browser.focused = focused;
+    }
+    if let Some((display, focused)) = saved.pull_request
+        && let Some(viewer) = &mut agent.pull_request
+    {
+        viewer.summary.display = display;
+        viewer.column_focused = focused;
+    }
+    agent.show_workflows = saved.workflows;
+}
+
 /// Re-seed every mode-derived piece of app state (pure state, no terminal escapes); keep in lockstep with the startup seeding sites.
 pub(crate) fn reseed_screen_mode(app: &mut AppView, mode: ScreenMode) {
     super::apply_screen_mode_globals(mode);
@@ -46,18 +168,97 @@ pub(crate) fn reseed_screen_mode(app: &mut AppView, mode: ScreenMode) {
 }
 
 fn reseed_agent_screen_mode(agent: &mut AgentView, mode: ScreenMode) {
+    if mode.is_minimal() {
+        suspend_surfaces(agent);
+    }
     agent.prompt.set_screen_mode(mode);
-    let _ = agent.handle_mouse(&crossterm::event::MouseEvent {
-        kind: crossterm::event::MouseEventKind::Moved,
-        column: u16::MAX,
-        row: u16::MAX,
-        modifiers: crossterm::event::KeyModifiers::empty(),
-    });
+    clear_mode_hover(agent);
     if !mode.is_minimal() {
+        restore_agent_surface(agent);
         agent.scrollback.reapply_thinking_fold_policy();
     }
     for child in agent.subagent_views.values_mut() {
         reseed_agent_screen_mode(child, mode);
+    }
+}
+
+/// Purpose: Clear stale pointer state without a platform modifier query.
+/// Input: An agent whose screen coordinates will change.
+/// Output: No hover or drag state from the previous screen mode.
+fn clear_mode_hover(agent: &mut AgentView) {
+    agent.last_mouse_pos = (u16::MAX, u16::MAX);
+    agent.last_mouse_moved_at = None;
+    agent.pending_text_drag = None;
+    agent.drag_selection = None;
+    agent.pending_block_drag = None;
+    agent.block_drag_selection = None;
+    agent.deferred_text_press = None;
+    agent.last_drag_mouse = None;
+    agent.drag_autoscroll = None;
+    agent.left_mouse_down = false;
+    agent.plan_prompt_mouse_drag = false;
+    agent.pending_scrollback_click = None;
+    agent.pending_link_click = None;
+    agent.last_click = None;
+    agent.last_text_click = None;
+    agent.scrollbar_dragging = false;
+    agent.question_scrollbar_dragging = false;
+    agent.hovered_entry = None;
+    agent.hovered_prompt = false;
+    agent.hovered_link_idx = None;
+    agent.timeline_hover = None;
+    agent.timeline_hover_preview = None;
+    agent.hovered_follow_up_chip = None;
+    agent.hovered_question_item = None;
+    agent.hovered_question_button = None;
+    agent.hovered_permission_item = None;
+    agent.modal_hovered_key = None;
+    agent.surface_hint_hover = None;
+    agent.tasks.hovered_kill = None;
+    agent.tasks.hovered_view = None;
+    agent.queue.clear_delete_hover();
+    agent.queue.clear_send_now_hover();
+    agent.queue.clear_edit_hover();
+    agent.queue.clear_row_hover();
+    agent.prompt.history_search.set_hovered(None);
+    agent.prompt.file_search.set_hovered(None);
+    agent.prompt.set_slash_hovered(None);
+    agent.prompt.set_completion_hovered(None);
+    for hit in [
+        &mut agent.hit_badge,
+        &mut agent.hit_context,
+        &mut agent.hit_credits,
+        &mut agent.hit_todo_close,
+        &mut agent.hit_queue_close,
+        &mut agent.hit_queue_badge,
+        &mut agent.hit_plan_button,
+        &mut agent.hit_plan_approval_status,
+        &mut agent.hit_follow_indicator,
+        &mut agent.hit_response_top_indicator,
+        &mut agent.hit_cancel_button,
+        &mut agent.hit_bg_button,
+        &mut agent.hit_watching_cue,
+        &mut agent.hit_announcement_hide,
+        &mut agent.hit_announcement_cta,
+        &mut agent.privacy_banner.hit_opt_in,
+        &mut agent.privacy_banner.hit_opt_out,
+        &mut agent.privacy_banner.hit_terms,
+        &mut agent.privacy_banner.hit_policy,
+        &mut agent.plugin_cta.hit_connect,
+        &mut agent.plugin_cta.hit_dismiss,
+        &mut agent.hit_voice_stop_button,
+        &mut agent.hit_bg_status,
+        &mut agent.hit_goal_status,
+        &mut agent.hit_bg_close,
+        &mut agent.hit_catalog_close,
+        &mut agent.hit_cwd,
+        &mut agent.hit_n_shot_label,
+        &mut agent.hit_hub_label,
+        &mut agent.hit_upgrade_cta,
+        &mut agent.hit_sb_copy,
+        &mut agent.hit_sb_view,
+    ] {
+        hit.hovered = false;
     }
 }
 
@@ -241,7 +442,9 @@ fn dismiss_agent_surfaces(agent: &mut AgentView) {
     }
     agent.image_viewer = None;
     agent.video_viewer = None;
-    agent.line_viewer = None;
+    if agent.plan_approval_view.is_none() {
+        agent.line_viewer = None;
+    }
     agent.block_viewer = None;
     agent.persona_detail = None;
     agent.agents_modal = None;
@@ -283,6 +486,10 @@ mod tests {
         let agent_id = *app.agents.keys().next().unwrap();
         let agent = app.agents.get_mut(&agent_id).unwrap();
         agent.prompt.set_text("kept draft 日本語");
+        let mut image = super::super::agent_view::test_fixtures::test_pasted_image();
+        image.dimensions = Some((8, 8));
+        agent.prompt.insert_image(image).unwrap();
+        let draft = agent.prompt.text().to_owned();
         let mut appearance = crate::appearance::AppearanceConfig::default();
         appearance.scrollback.scroll.respect_manual_folds = true;
         agent.scrollback.set_appearance(appearance);
@@ -302,6 +509,9 @@ mod tests {
             .set_display_mode(DisplayMode::Expanded);
         agent.hovered_entry = Some(0);
         agent.hovered_prompt = true;
+        agent.left_mouse_down = true;
+        agent.deferred_text_press = Some((2, 3));
+        agent.hit_context.hovered = true;
         for mode in [
             ScreenMode::Minimal,
             ScreenMode::Fullscreen,
@@ -323,7 +533,12 @@ mod tests {
         let agent = app.agents.get(&agent_id).unwrap();
         assert_eq!(agent.hovered_entry, None);
         assert!(!agent.hovered_prompt);
-        assert_eq!(agent.prompt.text(), "kept draft 日本語");
+        assert_eq!(agent.prompt.text(), draft);
+        assert_eq!(agent.prompt.images.len(), 1);
+        assert_eq!(agent.prompt.textarea.elements().len(), 1);
+        assert!(!agent.left_mouse_down);
+        assert!(agent.deferred_text_press.is_none());
+        assert!(!agent.hit_context.hovered);
         assert_eq!(
             agent.scrollback.get_by_id(pinned).unwrap().display_mode(),
             DisplayMode::Expanded
@@ -420,5 +635,203 @@ mod tests {
         assert!(!paused.load(Ordering::Acquire));
         assert!(started.elapsed() < Duration::from_secs(2));
         assert_eq!(rx.try_iter().count(), 1);
+    }
+    #[test]
+    fn mode_round_trip_pauses_hidden_input_and_preserves_hub_and_pr_state() {
+        use crate::views::pull_request::summary::Display;
+        let _guard = crate::theme::cache::pin_theme();
+        mark_theme_resolved();
+        let root = tempfile::tempdir().unwrap();
+        let hub = xai_grok_tools::implementations::grok_build::agent_hub::store::Hub::create(
+            root.path(),
+            "mode-test",
+        )
+        .unwrap();
+        let mut app = crate::app::app_view::tests::test_app_with_agent();
+        let id = *app.agents.keys().next().unwrap();
+        let agent = app.agents.get_mut(&id).unwrap();
+        agent.active_pane = crate::app::agent_view::AgentPane::Scrollback;
+        agent.prompt.set_text("kept main draft");
+        agent.hub_browser =
+            Some(crate::views::hub_browser::HubBrowserState::open(hub, "me", None).unwrap());
+        agent
+            .hub_browser
+            .as_mut()
+            .unwrap()
+            .composer
+            .set_text("unsent hub post");
+        let job = agent.hub_browser.as_mut().unwrap().begin_refresh().unwrap();
+        agent.scrollback_search = Some(crate::scrollback::ScrollbackSearchState::open());
+        let mut viewer = crate::views::pull_request::Viewer::loading();
+        viewer.target = "kept PR target".to_owned();
+        agent.pull_request = Some(Box::new(viewer));
+        agent.show_workflows = true;
+        reseed_screen_mode(&mut app, ScreenMode::Minimal);
+        dismiss_fullscreen_only_surfaces(&mut app);
+        let agent = app.agents.get_mut(&id).unwrap();
+        assert!(agent.hub_browser.is_none());
+        assert!(agent.scrollback_search.is_none());
+        assert!(!agent.show_workflows);
+        assert_eq!(agent.active_pane, crate::app::agent_view::AgentPane::Prompt);
+        assert!(!agent.pull_request.as_ref().unwrap().in_column());
+        assert!(agent.finish_hub_browser_refresh(
+            None,
+            job.generation,
+            job.run().map_err(|error| error.to_string())
+        ));
+        reseed_screen_mode(&mut app, ScreenMode::Fullscreen);
+        let agent = &app.agents[&id];
+        assert_eq!(
+            agent.active_pane,
+            crate::app::agent_view::AgentPane::Scrollback
+        );
+        assert_eq!(agent.prompt.text(), "kept main draft");
+        assert_eq!(
+            agent.hub_browser.as_ref().unwrap().composer.text(),
+            "unsent hub post"
+        );
+        assert!(agent.scrollback_search.is_some());
+        assert!(agent.show_workflows);
+        assert!(agent.pull_request.as_ref().unwrap().summary.display == Display::Column);
+        assert_eq!(
+            agent.pull_request.as_ref().unwrap().target,
+            "kept PR target"
+        );
+    }
+
+    #[test]
+    fn supported_cards_keep_input_until_the_paused_views_can_restore() {
+        let _guard = crate::theme::cache::pin_theme();
+        mark_theme_resolved();
+        let mut app = crate::app::app_view::tests::test_app_with_agent();
+        let id = *app.agents.keys().next().unwrap();
+        app.agents.get_mut(&id).unwrap().show_workflows = true;
+        reseed_screen_mode(&mut app, ScreenMode::Minimal);
+        app.agents.get_mut(&id).unwrap().cancel_turn_view =
+            Some(crate::views::modal::CancelTurnViewState {
+                active_idx: 0,
+                running_count: 1,
+            });
+        reseed_screen_mode(&mut app, ScreenMode::Fullscreen);
+        assert!(app.agents[&id].cancel_turn_view.is_some());
+        assert!(app.agents[&id].suspended_for_minimal.is_some());
+        assert!(!app.agents[&id].show_workflows);
+        app.agents.get_mut(&id).unwrap().cancel_turn_view = None;
+        restore_suspended_surfaces(&mut app);
+        assert!(app.agents[&id].show_workflows);
+        assert!(app.agents[&id].suspended_for_minimal.is_none());
+    }
+
+    #[test]
+    fn a_borrowed_plan_comment_refuses_a_mode_change_and_keeps_its_draft() {
+        let mut app = crate::app::app_view::tests::test_app_with_agent();
+        let id = *app.agents.keys().next().unwrap();
+        let agent = app.agents.get_mut(&id).unwrap();
+        agent.casual_commenting_range = Some(0..1);
+        agent.prompt.set_text("unsaved plan comment");
+        crate::app::dispatch::dispatch(
+            crate::app::actions::Action::RelaunchInScreenMode { minimal: true },
+            &mut app,
+        );
+        assert!(app.pending_screen_mode_switch.is_none());
+        assert_eq!(app.agents[&id].prompt.text(), "unsaved plan comment");
+        assert!(app.agents[&id].casual_commenting_range.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn embedded_editor_child_and_unsaved_buffer_survive_a_mode_round_trip() {
+        let _guard = crate::theme::cache::pin_theme();
+        mark_theme_resolved();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("unchanged.txt");
+        std::fs::write(&path, "on disk").unwrap();
+        let mut app = crate::app::app_view::tests::test_app_with_agent();
+        let id = *app.agents.keys().next().unwrap();
+        let mut browser = crate::views::file_browser::FileBrowserState::new(root.path()).unwrap();
+        browser.start_mode_test_editor(&path).unwrap();
+        browser.handle_paste("unsaved-before-switch\n");
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while !browser
+            .mode_test_editor_text()
+            .contains("unsaved-before-switch")
+        {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.agents.get_mut(&id).unwrap().file_browser = Some(browser);
+        reseed_screen_mode(&mut app, ScreenMode::Minimal);
+        assert!(!app.agents[&id].file_browser_is_open());
+        assert!(app.agents[&id].file_browser.as_ref().unwrap().has_editor());
+        reseed_screen_mode(&mut app, ScreenMode::Fullscreen);
+        let browser = app
+            .agents
+            .get_mut(&id)
+            .unwrap()
+            .file_browser
+            .as_mut()
+            .unwrap();
+        assert!(browser.visible && browser.focused);
+        assert!(
+            browser
+                .mode_test_editor_text()
+                .contains("unsaved-before-switch")
+        );
+        browser.handle_paste("still-live-after-switch\n");
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while !browser
+            .mode_test_editor_text()
+            .contains("still-live-after-switch")
+        {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "on disk");
+    }
+    #[test]
+    fn mode_switch_keeps_the_plan_approval_viewer_and_its_input_route() {
+        use crate::views::plan_approval_view::{
+            PlanApprovalFocus, PlanApprovalViewState, PlanReviewSource,
+        };
+        let _guard = crate::theme::cache::pin_theme();
+        mark_theme_resolved();
+        let mut app = crate::app::app_view::tests::test_app_with_agent();
+        let id = *app.agents.keys().next().unwrap();
+        let agent = app.agents.get_mut(&id).unwrap();
+        agent.line_viewer =
+            crate::views::file_search::line_viewer::LineViewerState::open_markdown_content(
+                "plan.md",
+                "# Preserved plan".to_owned(),
+                None,
+            );
+        agent.plan_approval_view = Some(PlanApprovalViewState {
+            tool_call_id: "plan".to_owned(),
+            has_plan: true,
+            plan_content: Some("# Preserved plan".to_owned()),
+            source: PlanReviewSource::Inline,
+            stashed_prompt: Default::default(),
+            response_tx: None,
+            focus: PlanApprovalFocus::Preview,
+            comments: Vec::new(),
+            next_comment_id: 0,
+            editing_comment_id: None,
+            commenting_range: None,
+            stashed_feedback_prompt: None,
+        });
+        reseed_screen_mode(&mut app, ScreenMode::Minimal);
+        dismiss_fullscreen_only_surfaces(&mut app);
+        assert!(app.agents[&id].line_viewer.is_some());
+        assert!(app.agents[&id].plan_approval_view.is_some());
+        reseed_screen_mode(&mut app, ScreenMode::Fullscreen);
+        assert!(app.agents[&id].line_viewer.is_some());
+        assert_eq!(
+            app.agents[&id]
+                .plan_approval_view
+                .as_ref()
+                .unwrap()
+                .plan_content
+                .as_deref(),
+            Some("# Preserved plan")
+        );
     }
 }

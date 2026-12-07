@@ -160,6 +160,8 @@ impl AgentView {
             active_pane: ActivePane::Prompt,
             prompt_stash: None,
             draft_consumed: false,
+            recovered_drafts: Default::default(),
+            suspended_for_minimal: None,
             prompt_mode: PromptMode::Normal,
             prompt_input_mode: PromptInputMode::Normal,
             multiline_mode: false,

@@ -793,8 +793,10 @@ pub struct AgentView {
     pub(crate) session_binding_epoch: u32,
     pub scrollback: ScrollbackState,
     pub prompt: PromptWidget,
+    pub(crate) suspended_for_minimal: Option<crate::app::mode_switch::SuspendedSurfaces>,
     pub(crate) prompt_stash: Option<prompt_stash::PromptStashEntry>,
     pub(crate) draft_consumed: bool,
+    pub(crate) recovered_drafts: std::collections::VecDeque<crate::app::actions::BtwDraft>,
     /// Sticky: once the user types in the prompt, hide the tip for the session.
     pub tip_typing_dismissed: bool,
     pub todo: TodoPane,

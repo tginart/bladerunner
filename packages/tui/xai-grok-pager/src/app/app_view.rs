@@ -2883,11 +2883,13 @@ impl AppView {
                 },
             ),
             ActiveView::Agent(id) => {
-                let overlay_active = self
-                    .dashboard
-                    .as_ref()
-                    .is_some_and(|d| d.attached_agent == Some(id));
-                if !overlay_active
+                let overlay_active = !self.screen_mode.is_minimal()
+                    && self
+                        .dashboard
+                        .as_ref()
+                        .is_some_and(|d| d.attached_agent == Some(id));
+                if !self.screen_mode.is_minimal()
+                    && !overlay_active
                     && let Event::Key(key) = ev
                     && key.kind != KeyEventKind::Release
                 {
@@ -3019,7 +3021,8 @@ impl AppView {
                         }
                     }
                 }
-                if let Some(columns) = self.n_shot_columns.as_mut()
+                if !self.screen_mode.is_minimal()
+                    && let Some(columns) = self.n_shot_columns.as_mut()
                     && matches!(self.active_view, ActiveView::Agent(id) if Some(id) == columns.parent)
                 {
                     if let Event::Key(key) = ev {
@@ -4787,6 +4790,7 @@ impl AppView {
         crate::memory_release::run_deferred_release();
     }
     fn draw_inner(&mut self, terminal: &mut PagerTerminal) {
+        super::mode_switch::restore_suspended_surfaces(self);
         self.tick_status_line();
         self.set_status_line_width(terminal.size().map(|size| size.width).unwrap_or(80));
         self.resync_announcement_slash_gate_on_divergence();

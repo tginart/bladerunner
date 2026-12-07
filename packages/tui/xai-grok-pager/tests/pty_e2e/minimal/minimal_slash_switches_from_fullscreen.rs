@@ -10,14 +10,12 @@ async fn minimal_slash_switches_from_fullscreen() {
     let sentinel = turn_sentinel(1);
     content.set_response(format!("{sentinel} fullscreen payload."));
 
-    // Stable project dir so the resumed session is findable by id after re-exec.
+    // Use one project directory for the complete live-session transition.
     let project = tempfile::tempdir().expect("create project dir");
     std::fs::create_dir_all(project.path().join(".git")).expect("create .git");
 
     let binary = pager_binary().expect("resolve pager binary");
-    // Start fullscreen (default), standalone. Enable query responses *before*
-    // the re-exec so the post-switch minimal probe does not silently downgrade
-    // to full-height inline.
+    // Start fullscreen and answer the normal terminal capability probes.
     let mut harness = PtyHarness::spawn_with_content_in_dir(
         &binary,
         DEFAULT_ROWS,
@@ -33,7 +31,7 @@ async fn minimal_slash_switches_from_fullscreen() {
         .wait_for_text(WELCOME_SCREEN_SENTINEL, WELCOME_TIMEOUT)
         .expect("welcome text");
 
-    // Establish a real session with content so `--resume` has history to load.
+    // Establish a real session with content that the transition must preserve.
     harness
         .inject_keys(format!("{PROMPT}\r").as_bytes())
         .expect("submit turn");
@@ -41,9 +39,7 @@ async fn minimal_slash_switches_from_fullscreen() {
         .wait_for_text(&sentinel, Duration::from_secs(30))
         .expect("mock response in fullscreen");
 
-    // Switch: `/minimal` should re-exec into scrollback-native mode with the
-    // same session. Pace keystrokes so the slash dropdown opens rather than
-    // paste-coalescing, then confirm once the description row is visible.
+    // Pace the command so Enter accepts the slash action in the existing session.
     inject_keys_paced(&mut harness, b"/minimal");
     harness
         .wait_for_text(
@@ -54,16 +50,12 @@ async fn minimal_slash_switches_from_fullscreen() {
     harness.update(Duration::from_millis(150));
     harness.inject_keys(b"\r").expect("submit /minimal");
 
-    // After the relaunch the PTY stays live (Unix: same process via `exec`;
-    // Windows: child on the same console with the parent parked in `wait`);
-    // wait for minimal's idle status. A `/minimal` re-exec shows the
-    // switch-back form (`… /fullscreen to go back · /help`), not the cold-start
-    // `minimal · /help` sentinel alone.
+    // The switch-back status proves that the same application reached minimal mode.
     harness
         .wait_for_text(MINIMAL_SWITCH_BACK_IDLE_SENTINEL, Duration::from_secs(45))
         .unwrap_or_else(|e| {
             panic!(
-                "/minimal did not reopen session in minimal mode: {e}\nscreen:\n{}",
+                "/minimal did not switch the live session: {e}\nscreen:\n{}",
                 harness.screen_contents()
             )
         });
@@ -71,7 +63,7 @@ async fn minimal_slash_switches_from_fullscreen() {
         .wait_for_full_text(&sentinel, Duration::from_secs(30))
         .unwrap_or_else(|e| {
             panic!(
-                "prior turn must be present after /minimal resume: {e}\nfull:\n{}",
+                "prior turn must remain present after /minimal: {e}\nfull:\n{}",
                 harness.full_text()
             )
         });
@@ -88,6 +80,15 @@ async fn minimal_slash_switches_from_fullscreen() {
         "pager panicked after /minimal\nscreen:\n{}",
         harness.screen_contents()
     );
+
+    let continuation = turn_sentinel(2);
+    content.set_response(format!("{continuation} still live after minimal switch."));
+    harness
+        .inject_keys(b"continue after minimal switch\r")
+        .expect("submit second turn");
+    harness
+        .wait_for_full_text(&continuation, Duration::from_secs(30))
+        .expect("same session answers after mode switch");
 
     quit_minimal(&mut harness);
 }

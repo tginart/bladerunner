@@ -247,6 +247,10 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             super::dispatch_initial_prompt(app, prompt)
         }
         Action::RelaunchInScreenMode { minimal } => {
+            if let Some(reason) = crate::app::mode_switch::switch_refusal(app) {
+                app.show_toast(reason);
+                return vec![];
+            }
             app.pending_screen_mode_switch = Some(if minimal {
                 crate::app::ScreenMode::Minimal
             } else {

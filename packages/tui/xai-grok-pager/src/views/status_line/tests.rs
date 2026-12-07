@@ -66,6 +66,7 @@ fn carriage_return_takes_no_column_so_nothing_is_elided() {
 
 #[test]
 fn text_the_script_did_not_colour_is_muted_and_never_blinks() {
+    let _theme = crate::test_util::pin_theme();
     let theme = Theme::tokyonight();
     let (buf, _) = render("\x1b[32mX\x1b[0mY", Rect::new(0, 0, 10, 1), 0);
     assert_eq!(

@@ -56,11 +56,9 @@ impl AgentView {
             || self.file_browser_is_open()
             || self.pr_column_focused()
             || self.btw_focused
-            || !self.permission_queue.is_empty()
-            || self.question_view.is_some()
+            || self.blocking_card().is_some()
             || self.plan_approval_view.is_some()
             || self.casual_commenting_range.is_some()
-            || self.cancel_turn_view.is_some()
             || self.rewind_state.is_some()
             || self.inline_edit.is_some()
             || self.jump_state.is_some()
