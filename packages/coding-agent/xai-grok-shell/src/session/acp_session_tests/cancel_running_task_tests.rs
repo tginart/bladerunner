@@ -2886,6 +2886,9 @@ async fn queued_prompt_timeout_cancel_preserves_the_running_turn() {
 async fn send_now_without_owned_foreground_preserves_another_owner() {
     use xai_grok_tools::computer::local::LocalTerminalBackend;
     use xai_grok_tools::computer::types::{TaskKind, TerminalBackend, TerminalRunRequest};
+    use xai_grok_tools::implementations::grok_build::{
+        bash::BashTool, kill_task::KillTaskTool, task_output::TaskOutputTool,
+    };
     use xai_grok_tools::notification::ToolNotificationHandle;
     use xai_grok_tools::registry::types::{ToolConfig, ToolServerConfig};
     tokio::task::LocalSet::new()
@@ -2897,9 +2900,11 @@ async fn send_now_without_owned_foreground_preserves_another_owner() {
             let backend = Arc::new(LocalTerminalBackend::new());
             let agent = test_agent_from_config(
                 ToolServerConfig {
-                    tools: vec![ToolConfig::for_tool::<
-                        xai_grok_tools::implementations::grok_build::bash::BashTool,
-                    >()],
+                    tools: vec![
+                        ToolConfig::for_tool::<BashTool>(),
+                        ToolConfig::for_tool::<TaskOutputTool>(),
+                        ToolConfig::for_tool::<KillTaskTool>(),
+                    ],
                     behavior_preset: None,
                 },
                 xai_grok_agent::AgentDefinition::default_grok_build(),
@@ -2937,6 +2942,13 @@ async fn send_now_without_owned_foreground_preserves_another_owner() {
             })
             .await
             .unwrap();
+            let bridge = actor.agent.borrow().tool_bridge().clone();
+            assert_eq!(
+                bridge
+                    .background_foreground_commands(Some(actor.session_info.id.0.as_ref()))
+                    .await,
+                Some(Vec::new())
+            );
             let _ = actor
                 .cancel_running_task(crate::session::CancelOptions {
                     trigger: Some(crate::session::CancelTrigger::SendNow),
