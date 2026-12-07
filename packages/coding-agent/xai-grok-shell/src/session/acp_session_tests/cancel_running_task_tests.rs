@@ -2847,7 +2847,7 @@ async fn queued_prompt_timeout_cancel_preserves_the_running_turn() {
                 });
             }
             *actor.current_prompt_id.lock().unwrap() = Some("active".into());
-            actor
+            let _ = actor
                 .cancel_running_task(crate::session::CancelOptions {
                     expected_prompt_id: Some("lost-ack".into()),
                     rewind_if_no_output: true,
