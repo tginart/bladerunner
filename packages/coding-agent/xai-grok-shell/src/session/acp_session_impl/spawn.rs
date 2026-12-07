@@ -216,7 +216,7 @@ pub(crate) async fn spawn_session_actor(
     persistence: PersistenceHandle,
     mut conversation: Vec<ConversationItem>,
     rewind_points_path: Option<std::path::PathBuf>,
-    initial_last_compaction: Option<usize>,
+    compaction_history: crate::session::helpers::replay::CompactionHistory,
     initial_prompt_texts: Vec<String>,
     fs_notify_config: Option<ClientFsConfig>,
     initial_total_tokens: u64,
@@ -543,6 +543,9 @@ pub(crate) async fn spawn_session_actor(
         chat_state_event_tx,
         tokio_util::sync::CancellationToken::new(),
     );
+    let initial_last_compaction = compaction_history
+        .latest_checkpoint
+        .map(|checkpoint| checkpoint.prompt_index_at_compaction);
     if (!initial_prompt_texts.is_empty()
         || initial_total_tokens > 0
         || initial_last_compaction.is_some())
@@ -1236,6 +1239,7 @@ pub(crate) async fn spawn_session_actor(
         feedback_config,
     ));
     let signals_handle = feedback_manager.signals_handle();
+    let saved_compaction_count = persisted_signals.as_ref().map_or(0, |s| s.compaction_count);
     if let Some(persisted) = persisted_signals {
         signals_handle.restore_signals(persisted);
     } else {
@@ -1246,6 +1250,14 @@ pub(crate) async fn spawn_session_actor(
             initial_tools_used,
             initial_models_used,
         );
+    }
+    // Older shells saved signals only after a model turn. A final /compact could be missing.
+    for tokens_before in compaction_history
+        .tokens_before
+        .into_iter()
+        .skip(saved_compaction_count as usize)
+    {
+        signals_handle.record_compaction(tokens_before);
     }
     signals_handle.set_primary_model(&primary_model_id);
     signals_handle.set_tracing_config(inference_idle_timeout_secs);
@@ -2413,26 +2425,25 @@ pub(crate) async fn spawn_session_on_thread(
         .name(thread_name)
         .stack_size(SESSION_THREAD_STACK_SIZE)
         .spawn(move || {
-            let (initial_last_compaction, initial_prompt_texts) = {
+            let (compaction_history, initial_prompt_texts) = {
                 let session_dir = crate::session::persistence::session_dir(&session_info);
                 let updates_path = session_dir.join("updates.jsonl");
-                let initial_last_compaction = {
+                let compaction_history = {
                     let _timer = crate::instrumentation_timer!(
                         "session.spawn_actor.find_compaction_checkpoint"
                     );
-                    crate::session::helpers::replay::find_latest_compaction_checkpoint(
-                        &updates_path,
-                    )
-                    .ok()
-                    .flatten()
-                    .map(|cp| cp.prompt_index_at_compaction)
+                    crate::session::helpers::replay::read_compaction_history(&updates_path)
+                        .inspect_err(
+                            |error| tracing::warn!(%error, "could not read compaction history"),
+                        )
+                        .unwrap_or_default()
                 };
                 let initial_prompt_texts = {
                     let _timer =
                         crate::instrumentation_timer!("session.spawn_actor.load_user_prompts");
                     SessionActor::load_user_prompts_from_updates(&updates_path).unwrap_or_default()
                 };
-                (initial_last_compaction, initial_prompt_texts)
+                (compaction_history, initial_prompt_texts)
             };
             let rt = match build_session_runtime() {
                 Ok(rt) => rt,
@@ -2476,7 +2487,7 @@ pub(crate) async fn spawn_session_on_thread(
                         persistence,
                         conversation,
                         rewind_points_path,
-                        initial_last_compaction,
+                        compaction_history,
                         initial_prompt_texts,
                         fs_notify_config,
                         initial_total_tokens,

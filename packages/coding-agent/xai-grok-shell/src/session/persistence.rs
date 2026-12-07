@@ -2617,8 +2617,25 @@ impl SessionPersistence {
                                 }
                             }
                         }
+                        SessionUpdate::Xai(ref notification)
+                            if matches!(
+                                notification.update,
+                                XaiSessionUpdate::AutoCompactCompleted { .. }
+                            ) =>
+                        {
+                            // A buffered command echo or usage update must precede the
+                            // completion that resets the context size on replay.
+                            if let Err(error) = self.handle_durable_append(update).await {
+                                tracing::warn!(%error, "failed to write compaction completion");
+                                if let crate::session::storage::AppendUpdateError::NotCommitted(
+                                    cause,
+                                ) = error
+                                {
+                                    self.note_write_failure(&cause);
+                                }
+                            }
+                        }
                         SessionUpdate::Xai(_) => {
-                            // xAI notifications are written directly without merging
                             if let Err(error) = self.write_update(&update).await {
                                 tracing::warn!(%error, "failed to write update");
                             }
