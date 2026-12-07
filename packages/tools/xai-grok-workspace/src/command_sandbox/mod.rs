@@ -340,6 +340,11 @@ impl CommandSandbox {
         Ok(runtime)
     }
 
+    /// The canonical workspace root that bounds persisted workspace grants.
+    pub fn workspace_root(&self) -> &Path {
+        self.root.real()
+    }
+
     pub fn bind_owner(&self, session_id: String, prompter: Arc<dyn SandboxPermissionPrompter>) {
         self.owners.write().insert(session_id, prompter);
     }
@@ -1111,3 +1116,19 @@ impl Drop for CommandSandbox {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod unsupported_host_tests {
+    use super::*;
+    #[tokio::test]
+    async fn explicit_enforcement_refuses_a_host_without_a_command_backend() {
+        let directory = tempfile::tempdir().unwrap();
+        let result = CommandSandbox::open_with_permissions(
+            directory.path().to_owned(),
+            directory.path().join("control"),
+            None,
+        )
+        .await;
+        assert!(matches!(result, Err(CommandSandboxError::Unavailable(_))));
+    }
+}

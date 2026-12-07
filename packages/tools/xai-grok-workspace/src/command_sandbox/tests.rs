@@ -592,3 +592,442 @@ async fn granted_roots_never_reopen_configured_denied_descendants() {
         backend.cancel();
     }
 }
+
+fn quote_text(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\"'\"'"))
+}
+
+/// The kernel blocks direct sockets even after a command removes every proxy environment variable.
+#[tokio::test]
+async fn seatbelt_blocks_direct_tcp_ipv6_unix_udp_and_dns_transport_without_proxy_environment() {
+    let fixture = Fixture::new().await;
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ipv6 = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let socket_path = fixture.temp.path().join("direct.sock");
+    let unix = tokio::net::UnixListener::bind(&socket_path).unwrap();
+    let script = r#"
+import errno, os, socket
+assert 'HTTP_PROXY' not in os.environ and 'http_proxy' not in os.environ
+
+def refused(action):
+    try:
+        action()
+    except OSError as error:
+        assert error.errno in (errno.EPERM, errno.EACCES), error
+    else:
+        raise AssertionError('direct socket bypass succeeded')
+
+for family, address in [(socket.AF_INET, ('127.0.0.1', __TCP__)), (socket.AF_INET6, ('::1', __IPV6__))]:
+    stream = socket.socket(family, socket.SOCK_STREAM)
+    stream.settimeout(1)
+    refused(lambda: stream.connect(address))
+    stream.close()
+stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+refused(lambda: stream.connect(__UNIX__))
+stream.close()
+stream = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+refused(lambda: stream.sendto(b'not-a-dns-request', ('127.0.0.1', __UDP__)))
+refused(lambda: stream.sendto(b'not-a-dns-request', ('127.0.0.1', 53)))
+stream.close()
+# Delegation to the host resolver would also permit DNS exfiltration without a direct child socket.
+import ctypes
+library = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+service = ctypes.c_void_p()
+code = library.DNSServiceCreateConnection(ctypes.byref(service))
+if code == 0:
+    library.DNSServiceRefDeallocate(service)
+    raise AssertionError('host DNS service bypass succeeded')
+print('all-direct-sockets-blocked')
+"#;
+    let script = script
+        .replace("__TCP__", &tcp.local_addr().unwrap().port().to_string())
+        .replace("__IPV6__", &ipv6.local_addr().unwrap().port().to_string())
+        .replace("__UDP__", &udp.local_addr().unwrap().port().to_string())
+        .replace(
+            "__UNIX__",
+            &serde_json::to_string(&socket_path.to_string_lossy()).unwrap(),
+        );
+    // Positive control: the host can reach the same DNS service without sending any DNS query.
+    let host_dns = tokio::time::timeout(Duration::from_secs(3), tokio::process::Command::new("/usr/bin/python3")
+        .args(["-c", "import ctypes; lib=ctypes.CDLL('/usr/lib/libSystem.B.dylib'); ref=ctypes.c_void_p(); code=lib.DNSServiceCreateConnection(ctypes.byref(ref)); print(code); code == 0 and lib.DNSServiceRefDeallocate(ref)"])
+        .kill_on_drop(true).output()).await.unwrap().unwrap();
+    assert!(host_dns.status.success());
+    assert_eq!(String::from_utf8_lossy(&host_dns.stdout).trim(), "0");
+    let backend = LocalTerminalBackend::new_with_sandbox_launch(fixture.runtime.clone());
+    let result = backend
+        .run(fixture.request(
+            "socket-bypasses",
+            format!(
+                "/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/python3 -c {}",
+                quote_text(&script)
+            ),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(result.exit_code, Some(0), "{}", result.combined_output);
+    assert!(
+        result
+            .combined_output
+            .contains("all-direct-sockets-blocked")
+    );
+    // Host inference/MCP-style clients retain networking outside the command boundary.
+    let host = tokio::net::TcpStream::connect(tcp.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (accepted, _) = tokio::time::timeout(Duration::from_secs(1), tcp.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    drop((host, accepted, ipv6, udp, unix));
+    backend.cancel();
+}
+
+#[tokio::test]
+async fn seatbelt_runtime_does_not_leak_an_inheritable_host_file_descriptor() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let fixture = Fixture::new().await;
+    let target = fixture.temp.path().join("host-file");
+    std::fs::write(&target, "unchanged").unwrap();
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&target)
+        .unwrap();
+    // The high descriptor avoids the legitimate state pipes at fd3 and fd4.
+    let inherited = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 50) };
+    assert!(inherited >= 50);
+    let inherited = unsafe { OwnedFd::from_raw_fd(inherited) };
+    let script = format!(
+        "import os,errno\ntry:\n os.write({},b'bypass')\nexcept OSError as e:\n assert e.errno == errno.EBADF, e\nelse:\n raise AssertionError('host fd leaked')\nprint('host-fd-blocked')",
+        inherited.as_raw_fd()
+    );
+    let backend = LocalTerminalBackend::new_with_sandbox_launch(fixture.runtime.clone());
+    let result = backend
+        .run(fixture.request(
+            "fd-bypass",
+            format!("/usr/bin/python3 -c {}", quote_text(&script)),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(result.exit_code, Some(0), "{}", result.combined_output);
+    assert!(result.combined_output.contains("host-fd-blocked"));
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "unchanged");
+    backend.cancel();
+}
+
+#[tokio::test]
+async fn denied_target_cannot_be_read_or_written_through_a_workspace_symlink() {
+    use crate::permission::types::{
+        PatternMode, PermissionConfig, PermissionRule, RuleAction, ToolFilter,
+    };
+    let fixture = Fixture::new().await;
+    let target = fixture.temp.path().join("denied-target");
+    std::fs::write(&target, "fixture-secret").unwrap();
+    let link = fixture.runtime.root.real().join("symlink-alias");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let configured = Arc::new(ConfiguredAnswers {
+        answers: Answers {
+            calls: AtomicUsize::new(0),
+            answer: SandboxPermissionDecision::Reject,
+        },
+        config: Mutex::new(PermissionConfig::new(vec![PermissionRule {
+            action: RuleAction::Deny,
+            tool: ToolFilter::Read,
+            pattern: Some(target.to_string_lossy().into_owned()),
+            pattern_mode: PatternMode::Glob,
+        }])),
+    });
+    fixture
+        .runtime
+        .bind_owner("owner".into(), configured.clone());
+    let backend = LocalTerminalBackend::new_with_sandbox_launch(fixture.runtime.clone());
+    let result = backend
+        .run(fixture.request(
+            "symlink-bypass",
+            format!("cat {}; printf bypass > {}", quote(&link), quote(&link)),
+        ))
+        .await
+        .unwrap();
+    assert_ne!(result.exit_code, Some(0));
+    assert!(!result.combined_output.contains("fixture-secret"));
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "fixture-secret");
+    assert_eq!(configured.answers.calls.load(Ordering::SeqCst), 0);
+    backend.cancel();
+}
+
+#[tokio::test]
+async fn workspace_never_decision_survives_a_fresh_runtime_and_proxy() {
+    let fixture = Fixture::new().await;
+    let outside = fixture.temp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let first_answers = Arc::new(Answers {
+        calls: AtomicUsize::new(0),
+        answer: SandboxPermissionDecision::AlwaysReject {
+            scope: GrantScope::Workspace {
+                root: fixture.runtime.root.real().to_owned(),
+            },
+        },
+    });
+    fixture
+        .runtime
+        .bind_owner("owner".into(), first_answers.clone());
+    let first = LocalTerminalBackend::new_with_sandbox_launch(fixture.runtime.clone());
+    let command = format!("touch {}", quote(&outside.join("file")));
+    assert_ne!(
+        first
+            .run(fixture.request("never-first", command.clone()))
+            .await
+            .unwrap()
+            .exit_code,
+        Some(0)
+    );
+    assert_eq!(first_answers.calls.load(Ordering::SeqCst), 1);
+    first.cancel();
+    let reopened = CommandSandbox::open_with(OpenInputs {
+        workspace_root: fixture.runtime.root.spelled().to_owned(),
+        grok_home: fixture.runtime.grok_home.clone(),
+        user_home: fixture.runtime.user_home.clone(),
+        control_socket_dir: fixture.runtime.control_socket_dir.clone(),
+        git_env: fixture.runtime.git_env.clone(),
+        profile: fixture.runtime.profile.clone(),
+        tmp_dirs: &[],
+        backend: Box::new(SeatbeltBackend::new()),
+        clock: fixture.clock.clone(),
+        proxy_options: EgressProxyOptions::default(),
+    })
+    .await
+    .unwrap();
+    let second_answers = Arc::new(Answers {
+        calls: AtomicUsize::new(0),
+        answer: SandboxPermissionDecision::Reject,
+    });
+    reopened.bind_owner("owner".into(), second_answers.clone());
+    let second = LocalTerminalBackend::new_with_sandbox_launch(reopened);
+    assert_ne!(
+        second
+            .run(fixture.request("never-reopened", command))
+            .await
+            .unwrap()
+            .exit_code,
+        Some(0)
+    );
+    assert_eq!(second_answers.calls.load(Ordering::SeqCst), 0);
+    assert!(!outside.join("file").exists());
+    second.cancel();
+}
+
+struct PendingAnswers {
+    started: tokio::sync::mpsc::UnboundedSender<()>,
+    dropped: tokio::sync::mpsc::UnboundedSender<()>,
+}
+
+struct PendingAnswerGuard(tokio::sync::mpsc::UnboundedSender<()>);
+impl Drop for PendingAnswerGuard {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+#[async_trait]
+impl SandboxPermissionPrompter for PendingAnswers {
+    async fn filesystem_permissions(
+        &self,
+    ) -> Result<Option<crate::permission::types::PermissionConfig>, String> {
+        Ok(None)
+    }
+    async fn permits_network(&self, _: permission::SandboxNetworkPreflight) -> bool {
+        true
+    }
+    async fn request(&self, _: SandboxPermissionRequest) -> SandboxPermissionDecision {
+        let _guard = PendingAnswerGuard(self.dropped.clone());
+        let _ = self.started.send(());
+        std::future::pending().await
+    }
+}
+
+struct NeverConnect(AtomicUsize);
+#[async_trait]
+impl xai_grok_egress_proxy::Connector for NeverConnect {
+    async fn connect(
+        &self,
+        _: &[std::net::SocketAddr],
+    ) -> std::io::Result<xai_grok_egress_proxy::BoxProxyIo> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(std::io::Error::other("a held request must not connect"))
+    }
+}
+
+#[tokio::test]
+async fn killing_a_child_with_a_held_network_request_withdraws_its_permission_and_never_connects() {
+    let connector = Arc::new(NeverConnect(AtomicUsize::new(0)));
+    let fixture = Fixture::with_proxy_options(EgressProxyOptions {
+        resolver: Arc::new(PublicFixtureResolver),
+        connector: connector.clone(),
+        ..Default::default()
+    })
+    .await;
+    let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (dropped_tx, mut dropped_rx) = tokio::sync::mpsc::unbounded_channel();
+    fixture.runtime.bind_owner(
+        "owner".into(),
+        Arc::new(PendingAnswers {
+            started: started_tx,
+            dropped: dropped_tx,
+        }),
+    );
+    let backend = LocalTerminalBackend::new_with_sandbox_launch(fixture.runtime.clone());
+    let running_backend = backend.clone();
+    let request = fixture.request(
+        "held-cancel",
+        "/usr/bin/curl -fsS --max-time 20 http://allowed.example/proof".into(),
+    );
+    let running = tokio::spawn(async move { running_backend.run(request).await });
+    tokio::time::timeout(Duration::from_secs(10), started_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(connector.0.load(Ordering::SeqCst), 0);
+    backend.kill_foreground_commands_by_owner("owner").await;
+    tokio::time::timeout(Duration::from_secs(3), dropped_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(connector.0.load(Ordering::SeqCst), 0);
+    assert!(
+        !fixture
+            .runtime
+            .calls
+            .lock()
+            .contains_key(&xai_grok_tools::sandbox_launch::call_id(
+                Some("owner"),
+                "held-cancel"
+            ))
+    );
+    backend.cancel();
+}
+
+#[tokio::test]
+async fn pending_owner_initializes_before_first_dispatch_with_its_registered_root() {
+    let fixture = Fixture::new().await;
+    let child_root = fixture.temp.path().join("registered-child");
+    std::fs::create_dir(&child_root).unwrap();
+    let answers = Arc::new(Answers {
+        calls: AtomicUsize::new(0),
+        answer: SandboxPermissionDecision::Reject,
+    });
+    let router = CommandSandboxRouter::new(fixture.runtime.clone());
+    router
+        .register_pending_owner("owner".into(), child_root.clone(), answers.clone())
+        .unwrap();
+    assert!(
+        router
+            .register_pending_owner("owner".into(), child_root.clone(), answers.clone())
+            .is_err()
+    );
+    let id = xai_grok_tools::sandbox_launch::call_id(Some("owner"), "before-refresh");
+    router.started(&id, Some("owner"), "true");
+    let mut command = tokio::process::Command::new("/usr/bin/true");
+    command.current_dir(&child_root);
+    let original = xai_grok_tools::sandbox_launch::original_argv(&command);
+    assert!(router.prepare(&mut command, &original, &id).is_err());
+    tokio::join!(router.refresh(), router.refresh());
+    let backend = LocalTerminalBackend::new_with_sandbox_launch(router.clone());
+    let child_target = child_root.join("child-file");
+    let mut request = fixture.request("pending-ready", format!("touch {}", quote(&child_target)));
+    request.working_directory = child_root;
+    let result = backend.run(request).await.unwrap();
+    assert_eq!(result.exit_code, Some(0), "{}", result.combined_output);
+    assert!(child_target.exists());
+    let probe = xai_grok_tools::sandbox_launch::call_id(Some("owner"), "inspect-root");
+    router.started(&probe, Some("owner"), "true");
+    assert_eq!(
+        router.route(&probe).unwrap().workspace_root(),
+        xai_grok_sandbox::command::canonical_path(&fixture.temp.path().join("registered-child"))
+    );
+    assert_ne!(
+        router.route(&probe).unwrap().workspace_root(),
+        fixture.runtime.workspace_root()
+    );
+    assert_eq!(answers.calls.load(Ordering::SeqCst), 0);
+    router.unbind_owner("owner").await;
+    assert!(
+        backend
+            .run(fixture.request("after-unbind", "true".into()))
+            .await
+            .is_err()
+    );
+    backend.cancel();
+}
+
+#[tokio::test]
+async fn removed_pending_owner_never_reappears_during_refresh() {
+    let fixture = Fixture::new().await;
+    let router = CommandSandboxRouter::new(fixture.runtime.clone());
+    router
+        .register_pending_owner(
+            "owner".into(),
+            fixture.runtime.workspace_root().to_owned(),
+            Arc::new(Answers {
+                calls: AtomicUsize::new(0),
+                answer: SandboxPermissionDecision::Reject,
+            }),
+        )
+        .unwrap();
+    router.unbind_owner("owner").await;
+    router.refresh().await;
+    let backend = LocalTerminalBackend::new_with_sandbox_launch(router);
+    assert!(
+        backend
+            .run(fixture.request("removed-pending", "true".into()))
+            .await
+            .is_err()
+    );
+    backend.cancel();
+}
+
+#[tokio::test]
+async fn envrc_setup_runs_inside_the_boundary_and_never_prompts_for_more_access() {
+    let fixture = Fixture::new().await;
+    let root = fixture.runtime.workspace_root();
+    let inside = root.join("envrc-inside");
+    let outside = fixture.temp.path().join("envrc-outside");
+    std::fs::write(
+        root.join(".envrc"),
+        format!(
+            "printf before > {}\n/usr/bin/touch {}\nexport SANDBOX_ENVRC_VALUE=should_not_load\n",
+            quote(&inside),
+            quote(&outside)
+        ),
+    )
+    .unwrap();
+    let loaded = crate::envrc::spawn_envrc_load_with_sandbox(
+        root.to_owned(),
+        true,
+        Some(fixture.runtime.clone()),
+    )
+    .join()
+    .await;
+    assert!(!outside.exists());
+    assert_eq!(std::fs::read_to_string(&inside).unwrap(), "before");
+    assert!(!loaded.contains_key("SANDBOX_ENVRC_VALUE"));
+    std::fs::write(root.join(".envrc"), "export SANDBOX_ENVRC_VALUE=allowed\n").unwrap();
+    let loaded = crate::envrc::spawn_envrc_load_with_sandbox(
+        root.to_owned(),
+        true,
+        Some(fixture.runtime.clone()),
+    )
+    .join()
+    .await;
+    assert_eq!(
+        loaded.get("SANDBOX_ENVRC_VALUE").map(String::as_str),
+        Some("allowed")
+    );
+    assert!(
+        fixture.runtime.calls.lock().is_empty(),
+        "setup never receives a grantable command identity"
+    );
+}
