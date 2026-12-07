@@ -803,13 +803,11 @@ pub(crate) async fn run_shell_child(
         // canonical tokens (none..ultra), so parse is total.
         match effort.as_str().parse::<ReasoningEffort>() {
             Ok(eff) => {
-                effective_sampling_config.reasoning_effort = Some(eff);
-                if let Some(model) = ctx
-                    .models_manager
-                    .model_for_effort(effective_model_id.0.as_ref(), eff)
-                {
-                    effective_sampling_config.model = model;
-                }
+                ctx.models_manager.apply_supported_effort(
+                    &mut effective_sampling_config,
+                    effective_model_id.0.as_ref(),
+                    Some(eff),
+                );
             }
             Err(err) => {
                 tracing::warn!(
