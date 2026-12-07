@@ -242,6 +242,10 @@ impl AgentView {
     /// the `InterjectPrompt` arm it was stashed from.
     pub(crate) fn build_deferred_send_action(&mut self, kind: AgentDeferredSend) -> Option<Action> {
         match kind {
+            AgentDeferredSend::Stash => {
+                self.handle_stash_prompt_key();
+                None
+            }
             AgentDeferredSend::SendPrompt => {
                 let text = self.prompt.text().to_string();
                 (!text.trim().is_empty()).then_some(Action::SendPrompt(text))
@@ -256,6 +260,7 @@ impl AgentView {
                 }
                 let images = self.prompt.drain_images();
                 self.prompt.set_text("");
+                self.note_draft_consumed();
                 Some(Action::SendPromptNow { text, images })
             }
         }

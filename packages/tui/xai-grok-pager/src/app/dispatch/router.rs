@@ -1748,6 +1748,19 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::JumpPickerSelect(turn_idx) => dispatch_jump_picker_select(app, turn_idx),
         Action::JumpDismiss => dispatch_jump_dismiss(app),
     };
+    if let ActiveView::Agent(id) = app.active_view
+        && let Some(agent) = app.agents.get_mut(&id)
+    {
+        if let Some(sid) = agent.active_subagent.clone()
+            && let Some(child) = agent.subagent_views.get_mut(&sid)
+            && child.take_draft_consumed()
+        {
+            child.auto_restore_stash_after_send();
+        }
+        if agent.take_draft_consumed() {
+            agent.auto_restore_stash_after_send();
+        }
+    }
     app.reconcile_foreign_resume_launch();
     sync_sleep_inhibitor(app);
     effects

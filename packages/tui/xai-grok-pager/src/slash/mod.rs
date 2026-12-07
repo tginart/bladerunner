@@ -12,6 +12,7 @@ pub mod acp_command;
 pub mod command;
 pub mod commands;
 pub mod matcher;
+pub(crate) mod mid_text_hoist;
 pub mod mode_support;
 pub mod mru;
 pub mod registry;
@@ -1220,7 +1221,7 @@ impl SlashController {
 /// Commands are also filtered by the render mode they declare support for
 /// ([`SlashCommand::mode_support`]): a fullscreen-only command
 /// (`/find`, `/theme`, …) is not offered under `--minimal`, and a minimal-only
-/// command (`/expand`, `/edit-prompt`) is not offered in the full TUI. Note
+/// command (`/expand`) is not offered in the full TUI. Note
 /// this gate is completion-only — [`registry::CommandRegistry::get_for_dispatch`]
 /// still resolves such a command so a fully-typed invocation reaches the
 /// central dispatch gate's [`ModeSupport::refusal`] instead of leaking to the
@@ -1566,8 +1567,11 @@ pub fn scan_inline_slash_tokens(text: &str, cursor: usize) -> Vec<InlineSlashTok
         }
         // `/` must be at start or preceded by whitespace.
         if idx > 0 {
-            let prev_byte = text.as_bytes()[idx - 1];
-            if !prev_byte.is_ascii_whitespace() {
+            if !text[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace)
+            {
                 continue;
             }
         }

@@ -41,6 +41,7 @@ members = [
     "packages/tui/xai-grok-mermaid",
     "packages/ai/xai-grok-models",
     "packages/tui/xai-grok-pager",
+    "packages/tui/xai-grok-status-line",
     "packages/coding-agent/xai-grok-pager-bin",
     "packages/tui/xai-grok-pager-minimal",
     "packages/tui/xai-grok-pager-pty-harness",
@@ -336,6 +337,7 @@ xai-grok-mermaid = { path = "packages/tui/xai-grok-mermaid" }
 xai-grok-models = { path = "packages/ai/xai-grok-models" }
 xai-grok-sampler = { path = "packages/ai/xai-grok-sampler" }
 xai-grok-secrets = { path = "packages/platform/xai-grok-secrets" }
+xai-grok-status-line = { path = "packages/tui/xai-grok-status-line" }
 xai-grok-shared = { path = "packages/coding-agent/xai-grok-shared" }
 xai-grok-shell = { path = "packages/coding-agent/xai-grok-shell" }
 xai-grok-shell-base = { path = "packages/coding-agent/xai-grok-shell-base" }

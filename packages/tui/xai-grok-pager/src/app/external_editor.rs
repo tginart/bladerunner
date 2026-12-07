@@ -11,8 +11,6 @@ use crate::app::app_view::{ActiveView, AppView};
 use crate::scrollback::block::RenderBlock;
 
 const PROMPT_EDITOR_MAX_BYTES: u64 = 4 * 1024 * 1024;
-pub(crate) const ATTACHMENT_MESSAGE: &str =
-    "External prompt editing is not available while the draft has attachments.";
 pub(crate) const VOICE_MESSAGE: &str =
     "External prompt editing is not available while voice input is active.";
 pub(crate) const PASTE_MESSAGE: &str =
@@ -151,17 +149,16 @@ fn revalidate(app: &mut AppView, request: PendingEditorRequest) -> Option<Pendin
     let access = app
         .agents
         .get(&agent_id)
-        .map(|agent| agent.external_prompt_editor_access(true));
-    let message = if app.voice_recording_target()
+        .map(|agent| agent.external_prompt_editor_access(app.screen_mode.is_minimal()));
+    let message = if !matches!(app.active_view, ActiveView::Agent(id) if id == agent_id) {
+        Some(OWNERSHIP_MESSAGE)
+    } else if app.voice_recording_target()
         == Some(crate::app::app_view::VoiceTarget::Agent(agent_id))
     {
         Some(VOICE_MESSAGE)
     } else {
         match access {
             Some(crate::app::agent_view::ExternalPromptEditorAccess::Ready) => None,
-            Some(crate::app::agent_view::ExternalPromptEditorAccess::Attachments) => {
-                Some(ATTACHMENT_MESSAGE)
-            }
             Some(crate::app::agent_view::ExternalPromptEditorAccess::PastePending) => {
                 Some(PASTE_MESSAGE)
             }
@@ -330,7 +327,50 @@ pub(crate) fn apply_prompt_text(app: &mut AppView, agent_id: AgentId, text: Stri
         return;
     };
     agent.prompt.history_search.deactivate();
-    agent.prompt.set_text(&text);
+    // Attachment files remain owned by the widget. The editor may move their
+    // visible markers, but removal must not silently delete an attachment.
+    let mut draft = agent.prompt.stash();
+    let mut ranges = Vec::new();
+    for chip in &draft.chip_elements {
+        let Some(label) = draft.text.get(chip.range.clone()) else {
+            agent.prompt.restore(draft);
+            report_prompt_failure(
+                app,
+                agent_id,
+                "The attachment markers changed; the original draft was kept.",
+            );
+            return;
+        };
+        let Some(start) = text.find(label) else {
+            agent.prompt.restore(draft);
+            report_prompt_failure(
+                app,
+                agent_id,
+                "Keep the attachment markers in the editor; the original draft was kept.",
+            );
+            return;
+        };
+        let range = start..start + label.len();
+        if ranges.iter().any(|other: &std::ops::Range<usize>| {
+            other.start < range.end && range.start < other.end
+        }) {
+            agent.prompt.restore(draft);
+            report_prompt_failure(
+                app,
+                agent_id,
+                "The attachment markers overlap; the original draft was kept.",
+            );
+            return;
+        }
+        ranges.push(range);
+    }
+    for (chip, range) in draft.chip_elements.iter_mut().zip(ranges) {
+        chip.range = range;
+    }
+    draft.chip_elements.sort_by_key(|chip| chip.range.start);
+    draft.text = text.clone();
+    draft.cursor = text.len();
+    agent.prompt.restore(draft);
     agent.prompt.clear_history();
     agent.prompt.set_cursor(text.len());
     agent.prompt.refresh_slash(&agent.session.models);
@@ -569,6 +609,27 @@ mod tests {
                 .any(|(_, entry)| entry.block.searchable_text().as_deref()
                     == Some(PROMPT_EDITOR_NONZERO))
         );
+    }
+
+    #[test]
+    fn editor_moves_attachment_markers_and_keeps_files_when_a_marker_is_removed() {
+        let mut app = crate::app::app_view::tests::test_app();
+        let id = AgentId(0);
+        let mut agent = crate::test_util::make_agent_view(Some("session"), "/work");
+        agent.session.id = id;
+        agent.prompt.textarea.insert_element(
+            "@src/main.rs",
+            crate::views::prompt_widget::KIND_FILE_REF,
+            None,
+        );
+        app.agents.insert(id, agent);
+        app.active_view = ActiveView::Agent(id);
+        apply_prompt_text(&mut app, id, "explain @src/main.rs please".to_owned());
+        assert_eq!(app.agents[&id].prompt.textarea.elements()[0].range, 8..20);
+        assert_eq!(app.agents[&id].prompt.text(), "explain @src/main.rs please");
+        apply_prompt_text(&mut app, id, "marker removed".to_owned());
+        assert_eq!(app.agents[&id].prompt.text(), "explain @src/main.rs please");
+        assert_eq!(app.agents[&id].prompt.textarea.elements().len(), 1);
     }
 
     #[test]

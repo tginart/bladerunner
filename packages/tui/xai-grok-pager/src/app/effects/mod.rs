@@ -3929,23 +3929,37 @@ pub(crate) fn execute(
                     }
                 });
         }
-        Effect::SendBtw { agent_id, session_id, question, minimal_request_id } => {
+        Effect::SendBtw { agent_id, session_id, question, draft, minimal_request_id } => {
             let tx = acp_tx.clone();
             let is_api_key_auth = session_flags.is_api_key_auth;
             tasks
                 .spawn(async move {
+                    let mut images = Vec::new();
+                    if let Some(draft) = &draft {
+                        for image in &draft.images {
+                            if let Some((bytes, mime)) = crate::prompt_images::load_for_send(image) {
+                                use base64::Engine;
+                                images.push(acp::ImageContent::new(base64::engine::general_purpose::STANDARD.encode(bytes), mime));
+                            } else {
+                                return TaskResult::BtwResponse { agent_id, result: Err("Could not read a side-question attachment".to_owned()), minimal_request_id };
+                            }
+                        }
+                    }
                     let request = acp::ExtRequest::new(
                         "x.ai/btw",
                         serde_json::value::to_raw_value(
                                 &serde_json::json!({
                         "sessionId": session_id.0.to_string(),
                         "question": question,
+                        "images": images,
                     }),
                             )
                             .expect("serialize btw params")
                             .into(),
                     );
-                    match acp_send(request, &tx).await {
+                    let response = acp_send(request, &tx).await;
+                    drop(draft);
+                    match response {
                         Ok(resp) => {
                             let parsed: serde_json::Value = serde_json::from_str(
                                     resp.0.get(),

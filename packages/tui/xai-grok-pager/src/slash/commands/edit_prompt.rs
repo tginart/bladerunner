@@ -1,10 +1,9 @@
-//! `/edit-prompt` -- edit the minimal-mode composer in an external editor.
+//! `/edit-prompt` -- edit the composer in an external editor.
 
 use crate::app::actions::Action;
 use crate::slash::command::{CommandExecCtx, CommandResult, SlashCommand};
-use crate::slash::{ModeSupport, Remedy};
 
-/// Minimal-only fallback for terminals that reserve `Ctrl+G`.
+/// Fallback for terminals that reserve `Ctrl+G`.
 pub struct EditPromptCommand;
 
 impl SlashCommand for EditPromptCommand {
@@ -22,12 +21,6 @@ impl SlashCommand for EditPromptCommand {
 
     fn session_scoped(&self) -> bool {
         true
-    }
-
-    fn mode_support(&self) -> ModeSupport {
-        ModeSupport::MinimalOnly(Remedy::SwitchMode {
-            why: "the full TUI has no external-editor path — Ctrl+G is the tasks pane there",
-        })
     }
 
     fn run(&self, ctx: &mut CommandExecCtx, _args: &str) -> CommandResult {

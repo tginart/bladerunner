@@ -218,8 +218,7 @@ pub(super) fn dispatch_clear_prompt(app: &mut AppView) -> Vec<Effect> {
         let text = agent.prompt.text().to_string();
         // Same move-to-front / cap as send / interject.
         interject::record_interject_prompt_history(agent, &text);
-        // Clears chips/images via PromptWidget::set_text empty path.
-        agent.prompt.set_text("");
+        agent.stash_prompt_draft(crate::app::agent_view::StashCause::ClearedDraft);
     });
     vec![]
 }
@@ -525,6 +524,7 @@ pub(super) fn dispatch_send_prompt_inner(
         {
             agent.replica_picker.resize(0);
             agent.prompt.set_text("");
+            agent.note_draft_consumed();
         }
         return effects;
     }
@@ -547,6 +547,42 @@ pub(super) fn dispatch_send_prompt_inner(
     // (ambient tips live out their TTL across the submit).
     agent.ephemeral_tip.clear_on_submit();
 
+    let slash_text = if text == agent.prompt.text() {
+        agent.prompt.text_without_image_chips()
+    } else {
+        text.clone()
+    };
+    if !literal
+        && !text.trim().starts_with('/')
+        && crate::slash::mid_text_hoist::contains_goal_command_token(
+            &slash_text,
+            agent.prompt.slash_controller.registry(),
+        )
+    {
+        if app.screen_mode.is_minimal() {
+            agent.scrollback.push_block(RenderBlock::system(
+                crate::slash::mid_text_hoist::MID_TEXT_GOAL_NOTICE,
+            ));
+        } else {
+            agent.show_toast(crate::slash::mid_text_hoist::MID_TEXT_GOAL_NOTICE);
+        }
+        return vec![];
+    }
+    let hoisted = if !literal && !text.trim().starts_with('/') {
+        crate::slash::mid_text_hoist::hoist_mid_text_command(
+            if consume_input { &slash_text } else { &text },
+            agent.prompt.slash_controller.registry(),
+        )
+    } else {
+        None
+    };
+    let text = hoisted.unwrap_or_else(|| {
+        if consume_input && text.trim().starts_with('/') {
+            slash_text
+        } else {
+            text
+        }
+    });
     let trimmed = text.trim();
 
     let mut effects = Vec::new();
@@ -735,6 +771,15 @@ pub(super) fn dispatch_send_prompt_inner(
                     post_action: false,
                 }];
             }
+            CommandResult::Action(Action::SendBtw(question)) => {
+                let draft = if consume_input {
+                    let draft = agent.prompt.stash();
+                    Some(draft)
+                } else {
+                    None
+                };
+                return super::notes::dispatch_send_btw_with_draft(app, question, draft);
+            }
             CommandResult::Action(Action::ExitSession) => {
                 if consume_input {
                     agent.prompt.set_text("");
@@ -817,10 +862,12 @@ pub(super) fn dispatch_send_prompt_inner(
             // Drain prompt images before clearing prompt state.
             drain_prompt_state_to_last_queued(agent);
             agent.prompt.set_text("");
+            agent.note_draft_consumed();
         }
     } else if !literal && crate::slash::commands::exit::is_exit_alias(trimmed) {
         if consume_input {
             agent.prompt.set_text("");
+            agent.note_draft_consumed();
         }
         return dispatch(Action::Quit, app);
     } else {
@@ -904,6 +951,7 @@ pub(super) fn dispatch_send_prompt_inner(
             let images = agent.prompt.drain_images();
             if consume_input {
                 agent.prompt.set_text("");
+                agent.note_draft_consumed();
             }
             // A new prompt is taking the wheel (same contract as the
             // immediate-send branch below).
@@ -929,6 +977,7 @@ pub(super) fn dispatch_send_prompt_inner(
                 // Plain prompt: no images to drain. Clear textarea + record
                 // up-arrow history (same as the local path's history insert).
                 agent.prompt.set_text("");
+                agent.note_draft_consumed();
                 let trimmed_key = text.trim().to_string();
                 if !trimmed_key.is_empty() {
                     agent
@@ -978,6 +1027,7 @@ pub(super) fn dispatch_send_prompt_inner(
             // Drain prompt images before clearing prompt state.
             drain_prompt_state_to_last_queued(agent);
             agent.prompt.set_text("");
+            agent.note_draft_consumed();
         }
         // Local queue while a turn is running (e.g. images attached): tip after
         // this branch so the agent mut-borrow is released first.
@@ -1088,6 +1138,7 @@ pub(super) fn dispatch_send_bash_command(app: &mut AppView, command: String) -> 
         // deltas ours in the ACP gate once it becomes the running turn.
         agent.note_self_originated_prompt(&prompt_id);
         agent.prompt.set_text("");
+        agent.note_draft_consumed();
 
         let sid_str = session_id.0.to_string();
         push_server_queue_echo(app, agent_id, &sid_str, &prompt_id, &command, "bash");
@@ -1106,6 +1157,7 @@ pub(super) fn dispatch_send_bash_command(app: &mut AppView, command: String) -> 
 
     agent.session.enqueue_bash_command(command.clone());
     agent.prompt.set_text("");
+    agent.note_draft_consumed();
 
     let drain = maybe_drain_queue(agent);
     note_peek_page_flip(app, id, drain.page_flip_entry);

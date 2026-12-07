@@ -158,6 +158,8 @@ impl AgentView {
             running_wake_turn: None,
             finished_wake_prompts: HashSet::new(),
             active_pane: ActivePane::Prompt,
+            prompt_stash: None,
+            draft_consumed: false,
             prompt_mode: PromptMode::Normal,
             prompt_input_mode: PromptInputMode::Normal,
             multiline_mode: false,

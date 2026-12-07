@@ -4,6 +4,8 @@ use xai_grok_config_types::DisplayRefreshSettings;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
+    /// Optional local status row. Script execution requires a trusted local config.
+    pub status_line: xai_grok_status_line::StatusLineConfig,
     pub max_thoughts_width: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
@@ -286,6 +288,7 @@ where
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
+            status_line: Default::default(),
             max_thoughts_width: DEFAULT_MAX_THOUGHTS_WIDTH,
             transparent_background: None,
             theme: None,

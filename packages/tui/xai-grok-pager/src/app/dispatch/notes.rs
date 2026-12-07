@@ -349,6 +349,17 @@ fn extract_session_context(agent: &AgentView) -> String {
 /// Send a /btw side question. Bypasses the prompt queue — works even while
 /// the agent is mid-turn. Fires an ACP ext method and shows a loading overlay.
 pub(super) fn dispatch_send_btw(app: &mut AppView, question: String) -> Vec<Effect> {
+    dispatch_send_btw_with_draft(app, question, None)
+}
+
+/// Purpose: Keep side-question attachments alive until the request ends.
+/// Input: The question and the optional consumed composer draft.
+/// Output: A side request whose owner cleans up attachment files on all exits.
+pub(super) fn dispatch_send_btw_with_draft(
+    app: &mut AppView,
+    question: String,
+    draft: Option<crate::views::prompt_widget::StashedPrompt>,
+) -> Vec<Effect> {
     let ActiveView::Agent(id) = app.active_view else {
         return vec![];
     };
@@ -370,7 +381,6 @@ pub(super) fn dispatch_send_btw(app: &mut AppView, question: String) -> Vec<Effe
             return vec![];
         };
 
-        agent.prompt.set_text("");
         let minimal_request_id = if minimal {
             Some(crate::minimal_api::start_minimal_btw(
                 agent,
@@ -391,6 +401,7 @@ pub(super) fn dispatch_send_btw(app: &mut AppView, question: String) -> Vec<Effe
         agent_id: id,
         session_id,
         question,
+        draft,
         minimal_request_id,
     }]
 }

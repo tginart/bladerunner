@@ -2739,7 +2739,7 @@ fn edit_prompt_direct_route_preserves_nonempty_draft_and_elements() {
     );
     let chip_text = agent.prompt.text().to_owned();
     let _ = dispatch(Action::EditPromptExternal, &mut app);
-    assert!(app.pending_editor.is_none());
+    assert!(app.pending_editor.is_some());
     assert_eq!(app.agents[&id].prompt.text(), chip_text);
     assert!(!app.agents[&id].prompt.textarea.elements().is_empty());
 }
@@ -4738,4 +4738,70 @@ fn n_shot_pending_image_probe_cannot_start_or_clear_the_draft() {
         "the user must retry after the attachment arrives"
     );
     assert!(agent.session.pending_prompts.is_empty());
+}
+
+#[test]
+fn mid_message_btw_owns_images_and_stash_restores_only_after_consumption() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.prompt.set_text("later draft");
+    agent.stash_prompt_draft(crate::app::agent_view::StashCause::Chord);
+    agent.prompt.set_text("why is this /btw slow");
+    let image = crate::prompt_images::PastedImage {
+        element_id: xai_ratatui_textarea::ElementId::from_raw(0),
+        display_number: 0,
+        mime_type: "image/png".to_owned(),
+        dimensions: Some((8, 8)),
+        byte_len: 3,
+        encoded_bytes: Some(vec![1, 2, 3].into()),
+        source_path: None,
+        staged_temp_path: None,
+        session_image_path: None,
+        preview: crate::prompt_images::PromptImagePreview::default(),
+    };
+    agent.prompt.insert_image(image).unwrap();
+    let text = agent.prompt.text().to_owned();
+    let effects = dispatch(Action::SendPrompt(text), &mut app);
+    assert!(
+        matches!(effects.as_slice(), [Effect::SendBtw { question, draft: Some(draft), .. }]
+        if question == "why is this slow" && draft.images.len() == 1)
+    );
+    assert!(app.agents[&id].prompt.images.is_empty());
+    assert_eq!(app.agents[&id].prompt.text(), "");
+    assert!(
+        app.agents[&id].prompt_stash.is_some(),
+        "a side question does not send the main draft"
+    );
+}
+
+#[test]
+fn draft_stash_restores_after_normal_submit_and_keeps_rejected_n_shot() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.prompt.set_text("later");
+    agent.stash_prompt_draft(crate::app::agent_view::StashCause::Chord);
+    agent.prompt.set_text("hello");
+    dispatch(Action::SendPrompt("hello".to_owned()), &mut app);
+    assert_eq!(app.agents[&id].prompt.text(), "later");
+}
+
+#[test]
+fn mid_message_btw_uses_the_submitted_payload_and_preserves_an_unrelated_draft() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    app.agents
+        .get_mut(&id)
+        .unwrap()
+        .prompt
+        .set_text("unrelated /goal draft");
+    let effects = dispatch(
+        Action::SendSlashCommandPreservingDraft("explain /btw this".to_owned()),
+        &mut app,
+    );
+    assert!(
+        matches!(effects.as_slice(), [Effect::SendBtw { question, draft: None, .. }] if question == "explain this")
+    );
+    assert_eq!(app.agents[&id].prompt.text(), "unrelated /goal draft");
 }

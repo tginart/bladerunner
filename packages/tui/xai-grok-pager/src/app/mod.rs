@@ -2578,3 +2578,5 @@ mod tests {
         print_leader_disabled_by_sandbox("strict", &mut writer);
     }
 }
+
+pub(crate) mod status_line;
