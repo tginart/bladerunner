@@ -2374,11 +2374,61 @@ Note: The session thread still awaits normal actor completion after this handoff
 fn deliver_session_initialization<T>(
     response: tokio::sync::oneshot::Sender<Result<T, xai_grok_agent::AgentBuildError>>,
     initialized: T,
-    owner_commands: &mpsc::UnboundedSender<SessionCommand>,
+    owner_commands: mpsc::UnboundedSender<SessionCommand>,
 ) {
     if let Err(Ok(_undelivered)) = response.send(Ok(initialized)) {
         let _ = owner_commands.send(SessionCommand::Shutdown(
             crate::session::ShutdownKind::CancelRunningTurn,
+        ));
+    }
+}
+
+#[cfg(test)]
+mod initialization_delivery_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn abandoned_initialization_stops_only_its_owner_and_reaches_completion() {
+        let (response, caller) = tokio::sync::oneshot::channel();
+        let (owner_commands, mut owner) = mpsc::unbounded_channel();
+        let (_sibling_commands, mut sibling) = mpsc::unbounded_channel::<SessionCommand>();
+        let (completed, completion) = tokio::sync::oneshot::channel();
+        let actor = tokio::spawn(async move {
+            assert!(matches!(
+                owner.recv().await,
+                Some(SessionCommand::Shutdown(
+                    crate::session::ShutdownKind::CancelRunningTurn
+                ))
+            ));
+            completed.send(()).unwrap();
+        });
+        drop(caller);
+        deliver_session_initialization(response, "initialized owner", owner_commands);
+        tokio::time::timeout(std::time::Duration::from_secs(1), completion)
+            .await
+            .unwrap()
+            .unwrap();
+        actor.await.unwrap();
+        assert!(matches!(
+            sibling.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn delivered_initialization_preserves_the_live_owner() {
+        let (response, caller) = tokio::sync::oneshot::channel();
+        let (owner_commands, mut owner) = mpsc::unbounded_channel();
+        deliver_session_initialization(response, "ready", owner_commands.clone());
+        assert_eq!(caller.await.unwrap().unwrap(), "ready");
+        assert!(matches!(
+            owner.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        drop(owner_commands);
+        assert!(matches!(
+            owner.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
         ));
     }
 }
@@ -2689,7 +2739,7 @@ pub(crate) async fn spawn_session_on_thread(
                         permission_events_rx,
                         system_prompt,
                     },
-                    &owner_commands,
+                    owner_commands,
                 );
                 let _ = session_done_rx.await;
             });
