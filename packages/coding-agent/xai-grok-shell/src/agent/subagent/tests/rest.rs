@@ -3599,3 +3599,90 @@ async fn progress_publisher_delivers_ticks_to_parent_cmd_channel() {
         })
         .await;
 }
+
+
+#[tokio::test]
+async fn child_sampling_config_accepts_effort_variant_without_parent_fallback() {
+    use crate::agent::config::ModelVariant;
+    use xai_grok_agent::config::ModelOverride;
+    use xai_grok_sampling_types::ReasoningEffort;
+    let mut ctx = ctx_with_toggle(HashMap::new());
+    ctx.sampling_config.model = "parent-wire".into();
+    ctx.sampling_config.base_url = "https://parent.invalid/v1".into();
+    ctx.sampling_config.api_key = Some("parent-fixture-key".into());
+    ctx.model_id = acp::ModelId::new("parent");
+    let mut child = test_model_entry("child-base");
+    child.info.base_url = "https://child.invalid/v1".into();
+    child.info.reasoning_effort = Some(ReasoningEffort::High);
+    child.info.variants = vec![ModelVariant {
+        effort: ReasoningEffort::High,
+        model_id: "child-high-wire".into(),
+    }];
+    child.api_key = Some("child-fixture-key".into());
+    ctx.available_models.insert("child".into(), child);
+    let request = bootstrap_test_request(false);
+    let (config, model_id) = resolve_child_sampling_config(
+        &request, Some("child"), &ModelOverride::Inherit, &ctx,
+    ).await;
+    assert_eq!(model_id.0.as_ref(), "child");
+    assert_eq!(config.model, "child-high-wire");
+    assert_eq!(config.base_url, "https://child.invalid/v1");
+    assert_eq!(config.api_key.as_deref(), Some("child-fixture-key"));
+}
+
+#[tokio::test]
+async fn child_sampling_config_fork_keeps_live_context_selection() {
+    use xai_grok_agent::config::ModelOverride;
+    let mut models = indexmap::IndexMap::new();
+    models.insert("parent".into(), test_model_entry("parent-wire"));
+    models.insert("global-other".into(), test_model_entry("other-wire"));
+    let mut ctx = ctx_with_parent_chat_state("parent", "parent-wire", "global-other", models);
+    ctx.sampling_config.context_window = 64000;
+    ctx.sampling_config.selected_context_window = std::num::NonZeroU64::new(64000);
+    let chat_state = ctx.parent_chat_state.as_ref().unwrap();
+    let mut live = chat_state.get_sampling_config().await.unwrap();
+    live.context_window = 512000;
+    live.selected_context_window = std::num::NonZeroU64::new(512000);
+    chat_state.update_sampling_config(live);
+    let request = bootstrap_test_request(true);
+    let (config, model_id) = resolve_child_sampling_config(
+        &request, Some("parent"), &ModelOverride::Inherit, &ctx,
+    ).await;
+    assert_eq!(model_id.0.as_ref(), "parent");
+    assert_eq!(config.context_window, 512000);
+    assert_eq!(config.selected_context_window.unwrap().get(), 512000);
+    let request = bootstrap_test_request(false);
+    let (config, _) = resolve_child_sampling_config(
+        &request, Some("parent"), &ModelOverride::Inherit, &ctx,
+    ).await;
+    assert_eq!(config.context_window, 256000);
+    assert_eq!(config.selected_context_window, None);
+}
+
+#[tokio::test]
+async fn child_sampling_config_workflow_fork_keeps_alternate_context_limits() {
+    use xai_grok_agent::config::ModelOverride;
+    let mut models = indexmap::IndexMap::new();
+    models.insert("parent".into(), test_model_entry("parent-wire"));
+    let mut alternate = test_model_entry("alternate-wire");
+    alternate.info.context_window = std::num::NonZeroU64::new(96000).unwrap();
+    models.insert("alternate".into(), alternate);
+    let ctx = ctx_with_parent_chat_state("parent", "parent-wire", "parent", models);
+    let chat_state = ctx.parent_chat_state.as_ref().unwrap();
+    let mut live = chat_state.get_sampling_config().await.unwrap();
+    live.context_window = 512000;
+    live.selected_context_window = std::num::NonZeroU64::new(512000);
+    chat_state.update_sampling_config(live);
+    let mut request = bootstrap_test_request(true);
+    request.owner = SubagentOwner::workflow("wf_shots");
+    request.runtime_overrides.model = Some("alternate".into());
+    request.runtime_overrides.model_override_provenance = ModelOverrideProvenance::Tool;
+    let model_override = fork_model_override(&request, ctx.model_id.0.as_ref());
+    let (config, model_id) = resolve_child_sampling_config(
+        &request, Some(&model_override), &ModelOverride::Inherit, &ctx,
+    ).await;
+    assert_eq!(model_id.0.as_ref(), "alternate");
+    assert_eq!(config.model, "alternate-wire");
+    assert_eq!(config.context_window, 96000);
+    assert_eq!(config.selected_context_window, None);
+}
