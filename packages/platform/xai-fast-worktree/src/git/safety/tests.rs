@@ -55,6 +55,25 @@ impl Fixture {
     }
 }
 
+/// Purpose: Provide a clean linked worktree for automatic cleanup policy tests.
+/// Input: A new target path whose parent already exists.
+/// Output: A source fixture that must stay alive until the test finishes.
+#[cfg(feature = "metadata")]
+pub(crate) fn reclaimable_linked_worktree(path: &Path) -> Fixture {
+    let fixture = Fixture::new("");
+    run_git(
+        &fixture.source,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            path.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    fixture
+}
+
 fn copy_tree(source: &Path, destination: &Path) {
     std::fs::create_dir(destination).unwrap();
     for entry in std::fs::read_dir(source).unwrap() {
@@ -371,11 +390,11 @@ fn standalone_lfs_store_without_surviving_copy_is_kept() {
 }
 
 #[test]
-fn unknown_nonrepository_files_are_kept_but_empty_directories_can_clear() {
+fn unknown_nonrepository_targets_stay_until_backing_storage_is_known() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("orphan");
     std::fs::create_dir(&path).unwrap();
-    assert_eq!(verdict(&path, None), Safety::Delete);
+    assert_eq!(verdict(&path, None), Safety::Keep(KeepReason::NoRepo));
     std::fs::write(path.join("only-copy"), "work").unwrap();
     assert_eq!(verdict(&path, None), Safety::Keep(KeepReason::NoRepo));
 }
@@ -485,4 +504,160 @@ fn a_linked_worktree_cannot_delete_the_shared_store_inside_it() {
     .unwrap();
     assert!(matches!(verdict(&worktree, None), Safety::Keep(_)));
     assert!(common.join("objects").exists());
+}
+
+#[test]
+fn survivor_objects_borrowed_from_the_candidate_do_not_authorize_removal() {
+    for alternate in ["absolute", "relative", "recursive"] {
+        let fixture = Fixture::new("");
+        let candidate = fixture.standalone("borrowed-candidate");
+        let objects = fixture.source.join(".git/objects");
+        std::fs::remove_dir_all(&objects).unwrap();
+        std::fs::create_dir_all(objects.join("info")).unwrap();
+        let borrowed = candidate.join(".git/objects");
+        let path = match alternate {
+            "relative" => PathBuf::from("../../../borrowed-candidate/.git/objects"),
+            "recursive" => {
+                let bridge = fixture.root.path().join("bridge-objects");
+                std::fs::create_dir_all(bridge.join("info")).unwrap();
+                std::fs::write(
+                    bridge.join("info/alternates"),
+                    format!("{}\n", borrowed.display()),
+                )
+                .unwrap();
+                bridge
+            }
+            _ => borrowed,
+        };
+        std::fs::write(
+            objects.join("info/alternates"),
+            format!("{}\n", path.display()),
+        )
+        .unwrap();
+        assert_eq!(
+            run_git(&fixture.source, &["show", "HEAD:tracked.txt"]),
+            "original"
+        );
+        assert_eq!(
+            verdict(&candidate, Some(&fixture.source)),
+            Safety::Keep(KeepReason::OnlyCopy),
+            "{alternate}"
+        );
+        let hidden = fixture.root.path().join("temporarily-hidden-candidate");
+        std::fs::rename(&candidate, &hidden).unwrap();
+        let output = probe_command(&fixture.source)
+            .args(["show", "HEAD:tracked.txt"])
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "the fixture survivor must depend on the candidate: {alternate}"
+        );
+        std::fs::rename(&hidden, &candidate).unwrap();
+    }
+}
+
+#[test]
+fn survivor_alternates_keep_when_path_independence_cannot_be_proved() {
+    let fixture = Fixture::new("");
+    let candidate = fixture.standalone("independent-candidate");
+    assert_eq!(verdict(&candidate, Some(&fixture.source)), Safety::Delete);
+    let external = fixture.root.path().join("independent-objects");
+    std::fs::create_dir_all(external.join("info")).unwrap();
+    std::fs::write(
+        fixture.source.join(".git/objects/info/alternates"),
+        format!("{}\n", external.display()),
+    )
+    .unwrap();
+    assert_eq!(
+        verdict(&candidate, Some(&fixture.source)),
+        Safety::Keep(KeepReason::OnlyCopy)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn survivor_primary_object_symlink_into_candidate_is_not_independent() {
+    let fixture = Fixture::new("");
+    let candidate = fixture.standalone("object-symlink-candidate");
+    let objects = fixture.source.join(".git/objects");
+    std::fs::remove_dir_all(&objects).unwrap();
+    std::os::unix::fs::symlink(candidate.join(".git/objects"), &objects).unwrap();
+    assert_eq!(
+        run_git(&fixture.source, &["show", "HEAD:tracked.txt"]),
+        "original"
+    );
+    assert_eq!(
+        verdict(&candidate, Some(&fixture.source)),
+        Safety::Keep(KeepReason::OnlyCopy)
+    );
+}
+
+#[cfg(feature = "metadata")]
+#[test]
+fn metadata_gc_keeps_an_empty_target_and_its_uninspected_backing_snapshot() {
+    use crate::db::{WorktreeDb, WorktreeKind, WorktreeRecord, WorktreeStatus};
+    use crate::{GcOptions, gc_worktrees};
+
+    for kind in ["btrfs", "overlay"] {
+        let fixture = Fixture::new("");
+        std::fs::write(
+            fixture.source.join("tracked.txt"),
+            "only in backing snapshot",
+        )
+        .unwrap();
+        let target = fixture.root.path().join("detached-mount-target");
+        std::fs::create_dir(&target).unwrap();
+        let metadata = fixture.root.path().join(format!("{kind}-recovery.json"));
+        std::fs::write(
+            &metadata,
+            serde_json::to_vec(&serde_json::json!({
+                "type": kind,
+                "mount_target": target,
+                "snapshot_path": fixture.source,
+                "snapshot_root": fixture.source
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let registry = WorktreeDb::open(&fixture.root.path().join("registry")).unwrap();
+        registry
+            .register(&WorktreeRecord {
+                id: "detached".into(),
+                path: target.clone(),
+                source_repo: fixture.source.clone(),
+                repo_name: "fixture".into(),
+                kind: WorktreeKind::Session,
+                creation_mode: "linked".into(),
+                git_ref: None,
+                head_commit: None,
+                session_id: None,
+                creator_pid: None,
+                created_at: 0,
+                last_accessed_at: None,
+                status: WorktreeStatus::Alive,
+                metadata: None,
+            })
+            .unwrap();
+        for dry_run in [true, false] {
+            let report = gc_worktrees(
+                &registry,
+                &GcOptions {
+                    max_age_secs: Some(0),
+                    force: true,
+                    dry_run,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(report.expired_removed, 0, "{kind}, preview={dry_run}");
+            assert_eq!(report.kept_unsafe, 1, "{kind}, preview={dry_run}");
+            assert!(registry.get_by_id("detached").unwrap().is_some());
+            assert!(target.is_dir() && metadata.is_file());
+            assert_eq!(
+                std::fs::read_to_string(fixture.source.join("tracked.txt")).unwrap(),
+                "only in backing snapshot"
+            );
+        }
+    }
 }

@@ -80,6 +80,9 @@ pub(super) fn find_missing_objects(
     repo: &gix::Repository,
     surviving: &gix::Repository,
 ) -> Option<KeepReason> {
+    if let Some(reason) = find_dependent_object_store(repo, surviving) {
+        return Some(reason);
+    }
     let (Ok(named), Ok(held)) = (find_ref_targets(repo), collect_ref_ids(surviving)) else {
         return Some(KeepReason::CheckFailed);
     };
@@ -139,6 +142,46 @@ pub(super) fn find_missing_objects(
         "--",
     ]);
     probe_reachability(surviving_dir, command, revisions, KeepReason::OnlyCopy)
+}
+
+/// Purpose: Reject borrowed object storage before a survivor can authorize candidate removal.
+/// Input: The candidate repository and its proposed survivor.
+/// Output: A keep reason for alternate storage or an unresolved or dependent primary store.
+/// Note: Bind mount aliases can give the same backing store different canonical path names.
+fn find_dependent_object_store(
+    repo: &gix::Repository,
+    surviving: &gix::Repository,
+) -> Option<KeepReason> {
+    let Some(root) = repo
+        .workdir()
+        .and_then(|path| dunce::canonicalize(path).ok())
+    else {
+        return Some(KeepReason::CheckFailed);
+    };
+    let store = surviving.objects.store_ref();
+    let alternates = match store.alternate_db_paths() {
+        Ok(paths) => paths,
+        Err(error) => {
+            tracing::warn!(git_dir = %surviving.git_dir().display(), %error,
+                "cannot establish surviving object-store independence");
+            return Some(KeepReason::CheckFailed);
+        }
+    };
+    if !alternates.is_empty() {
+        tracing::info!(git_dir = %surviving.git_dir().display(),
+            "cannot establish surviving object independence while alternates exist");
+        return Some(KeepReason::OnlyCopy);
+    }
+    let resolved = match dunce::canonicalize(store.path()) {
+        Ok(path) => path,
+        Err(_) => return Some(KeepReason::CheckFailed),
+    };
+    if resolved.starts_with(&root) {
+        tracing::info!(git_dir = %surviving.git_dir().display(), object_store = %resolved.display(),
+            "surviving repository borrows objects from the cleanup candidate");
+        return Some(KeepReason::OnlyCopy);
+    }
+    None
 }
 
 fn collect_ref_ids(repo: &gix::Repository) -> Result<HashSet<ObjectId>, RefsUnreadable> {

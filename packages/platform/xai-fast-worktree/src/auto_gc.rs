@@ -973,7 +973,7 @@ mod tests {
         let db = WorktreeDb::open(tmp.path()).unwrap();
 
         let doomed = tmp.path().join("doomed-session");
-        std::fs::create_dir(&doomed).unwrap();
+        let _doomed_source = crate::git::safety::tests::reclaimable_linked_worktree(&doomed);
         db.register(&make_rec(
             "doomed",
             doomed.clone(),
@@ -983,7 +983,7 @@ mod tests {
         .unwrap();
 
         let kept = tmp.path().join("kept-session");
-        std::fs::create_dir(&kept).unwrap();
+        let _kept_source = crate::git::safety::tests::reclaimable_linked_worktree(&kept);
         let mut live = make_rec("kept", kept.clone(), WorktreeKind::Session, 1);
         live.creator_pid = Some(std::process::id());
         db.register(&live).unwrap();
@@ -1025,8 +1025,8 @@ mod tests {
 
         let session = tmp.path().join("sess");
         let manual = tmp.path().join("man");
-        std::fs::create_dir(&session).unwrap();
-        std::fs::create_dir(&manual).unwrap();
+        let _session_source = crate::git::safety::tests::reclaimable_linked_worktree(&session);
+        let _manual_source = crate::git::safety::tests::reclaimable_linked_worktree(&manual);
         db.register(&make_rec("s", session.clone(), WorktreeKind::Session, 1))
             .unwrap();
         db.register(&make_rec("m", manual.clone(), WorktreeKind::Manual, 1))
@@ -1057,7 +1057,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = WorktreeDb::open(tmp.path()).unwrap();
         let dir = tmp.path().join("would-expire");
-        std::fs::create_dir(&dir).unwrap();
+        let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
         db.register(&make_rec("exp", dir.clone(), WorktreeKind::Session, 1))
             .unwrap();
         let report = maybe_auto_gc(&db, &opts_enabled_no_orphans(false)).unwrap();
@@ -1146,7 +1146,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = WorktreeDb::open(tmp.path()).unwrap();
         let dir = tmp.path().join("live-wt");
-        std::fs::create_dir(&dir).unwrap();
+        let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
         let mut rec = make_rec("live", dir.clone(), WorktreeKind::Session, 1);
         rec.creator_pid = Some(std::process::id());
         db.register(&rec).unwrap();
@@ -1168,7 +1168,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = WorktreeDb::open(tmp.path()).unwrap();
         let dir = tmp.path().join("cwd-wt");
-        std::fs::create_dir(&dir).unwrap();
+        let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
         db.register(&make_rec("cwd", dir.clone(), WorktreeKind::Session, 1))
             .unwrap();
 
