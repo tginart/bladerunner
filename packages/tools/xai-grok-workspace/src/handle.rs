@@ -2924,15 +2924,26 @@ impl WorkspaceHandle {
         let Some(session) = sessions.remove(session_id) else {
             return Err(WorkspaceError::SessionNotFound(session_id.to_owned()));
         };
+        let sandbox = self
+            .shared
+            .session_factory
+            .command_sandbox_router()
+            .and_then(|router| {
+                router
+                    .withdraw_owner(session_id)
+                    .map(|registration| (router, registration))
+            });
         drop(sessions);
+        let terminal = session.terminal_backend().clone();
         session.abort_system_notify_producers();
         session.shutdown_terminal_backend();
         session.shutdown_browser_service();
         session.cancel_hunk_tracker();
-        if let Some(router) = self.shared.session_factory.command_sandbox_router() {
+        if let Some((router, registration)) = sandbox {
             let owner = session_id.to_owned();
             tokio::spawn(async move {
-                router.unbind_owner(&owner).await;
+                terminal.forget_owner_state(&owner).await;
+                router.unbind_registration(&owner, &registration).await;
             });
         }
         self.shared.tool_defs_last_emit.remove(session_id);
