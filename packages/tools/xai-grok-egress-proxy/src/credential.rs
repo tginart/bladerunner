@@ -90,6 +90,7 @@ fn basic_credentials(token: &str) -> String {
 pub(crate) struct CredentialRegistry {
     session_token: ProxyToken,
     calls: Mutex<Vec<ProxyCredential>>,
+    changed: tokio::sync::watch::Sender<u64>,
 }
 
 impl CredentialRegistry {
@@ -97,6 +98,7 @@ impl CredentialRegistry {
         CredentialRegistry {
             session_token,
             calls: Mutex::new(Vec::new()),
+            changed: tokio::sync::watch::Sender::new(0),
         }
     }
 
@@ -116,6 +118,8 @@ impl CredentialRegistry {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         calls.retain(|existing| existing.tag != *tag);
         calls.push(credential.clone());
+        self.changed
+            .send_modify(|version| *version = version.wrapping_add(1));
         Ok(credential)
     }
 
@@ -126,7 +130,12 @@ impl CredentialRegistry {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let before = calls.len();
         calls.retain(|existing| existing.tag != *tag);
-        calls.len() != before
+        let revoked = calls.len() != before;
+        if revoked {
+            self.changed
+                .send_modify(|version| *version = version.wrapping_add(1));
+        }
+        revoked
     }
 
     /// Revokes `credential` only while it is its tag's live one: a later mint for the tag
@@ -138,7 +147,17 @@ impl CredentialRegistry {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let before = calls.len();
         calls.retain(|existing| existing != credential);
-        calls.len() != before
+        let revoked = calls.len() != before;
+        if revoked {
+            self.changed
+                .send_modify(|version| *version = version.wrapping_add(1));
+        }
+        revoked
+    }
+
+    /// A receiver created before authentication cannot miss a concurrent revocation.
+    pub(crate) fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changed.subscribe()
     }
 
     /// `Ok(None)` is the session token; `Ok(Some(tag))` a live call credential.

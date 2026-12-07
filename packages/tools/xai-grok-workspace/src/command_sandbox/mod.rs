@@ -1,0 +1,897 @@
+//! Purpose: Enforce the opt-in command sandbox without confine the host agent.
+//! Input: The workspace, the immutable backend, and owner-mediated permission answers.
+//! Output: Wrapped commands, bounded replay, and authenticated proxy requests.
+//! Note: Existing process profiles and host inference or MCP connections stay independent.
+
+pub mod permission;
+mod router;
+pub use router::CommandSandboxRouter;
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use parking_lot::{Mutex, RwLock};
+use tokio::sync::oneshot;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+use xai_grok_egress_proxy::{
+    Decider, Decision, EgressProxy, EgressProxyHandle, EgressProxyOptions,
+};
+use xai_grok_sandbox::command::backend::wrap_for_mode;
+use xai_grok_sandbox::command::grants::{
+    Clock, Expiry, Grant, GrantDecision, GrantId, GrantScope, GrantSubject, HostPattern,
+    Provenance, SystemClock,
+};
+use xai_grok_sandbox::command::policy::{EnvPolicy, PolicyInputs, ProxyEndpoint, daemon_tmp_dirs};
+use xai_grok_sandbox::command::protected::{FileOwner, HeldDir};
+use xai_grok_sandbox::command::violation::{
+    CommandExit, DecodeInput, ProposalBounds, bases_from_env,
+};
+use xai_grok_sandbox::command::{
+    CallId, CallKind, CommandTag, GitConfigEnv, GrantStore, HostProbe, OriginalArgv,
+    SandboxBackend, SandboxMode, SandboxPolicy, ServedRoot, allows_not_denied, decode,
+    detect_backend,
+};
+use xai_grok_sandbox::{ProfileName, SandboxProfile, WebsiteAction, WebsiteOrigin, WebsitePolicy};
+use xai_grok_tools::sandbox_launch::{
+    CommandOutcome, Completion, LaunchReceipt, SandboxLaunch, SandboxLaunchError, child_env,
+};
+
+use permission::{SandboxPermissionDecision, SandboxPermissionPrompter, SandboxPermissionRequest};
+
+const MAX_CALLS: usize = 512;
+const PERMISSION_TIMEOUT: Duration = Duration::from_secs(600);
+
+#[derive(Debug, thiserror::Error)]
+pub enum CommandSandboxError {
+    #[error("command sandbox enforcement is unavailable: {0}; no command ran")]
+    Unavailable(String),
+    #[error("command sandbox refused the launch: {0}")]
+    Refused(String),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Policy(#[from] xai_grok_sandbox::command::PolicyError),
+    #[error(transparent)]
+    Wrap(#[from] xai_grok_sandbox::command::SandboxCommandError),
+    #[error(transparent)]
+    Proxy(#[from] xai_grok_egress_proxy::ProxyError),
+}
+
+/// Purpose: Bind one command attempt to its real owner and immutable policy receipt.
+/// Input: The backend request identity and the policy from the launch hook.
+/// Output: The state for a permission answer, a replay, and credential cleanup.
+struct Call {
+    owner: Option<String>,
+    command: String,
+    epoch: u64,
+    running: bool,
+    replayed: bool,
+    once: Vec<Grant>,
+    policy: Option<SandboxPolicy>,
+    original: Option<OriginalArgv>,
+    bases: Vec<PathBuf>,
+    cancel: CancellationToken,
+}
+
+/// Purpose: Own the command boundary, grants, and proxy for a workspace.
+/// Input: Explicit activation and owner-specific permission adapters.
+/// Output: A shared launch hook. No missing backend or proxy permits a bare command.
+pub struct CommandSandbox {
+    root: ServedRoot,
+    profile: SandboxProfile,
+    tmp_dirs: &'static [ServedRoot],
+    grok_home: PathBuf,
+    user_home: Option<PathBuf>,
+    control_socket_dir: PathBuf,
+    git_env: GitConfigEnv,
+    backend: Box<dyn SandboxBackend>,
+    clock: Arc<dyn Clock>,
+    store: tokio::sync::Mutex<GrantStore>,
+    rows: RwLock<Vec<(Option<String>, Grant)>>,
+    owners: RwLock<HashMap<String, Arc<dyn SandboxPermissionPrompter>>>,
+    calls: Mutex<HashMap<CallId, Call>>,
+    proxy: OnceLock<Arc<EgressProxyHandle>>,
+    tasks: Mutex<JoinSet<()>>,
+    session_dir: HeldDir,
+    command_dir: PathBuf,
+}
+
+struct OpenInputs {
+    workspace_root: PathBuf,
+    grok_home: PathBuf,
+    user_home: Option<PathBuf>,
+    control_socket_dir: PathBuf,
+    git_env: GitConfigEnv,
+    profile: SandboxProfile,
+    tmp_dirs: &'static [ServedRoot],
+    backend: Box<dyn SandboxBackend>,
+    clock: Arc<dyn Clock>,
+    proxy_options: EgressProxyOptions,
+}
+
+struct MintedCredential {
+    proxy: Arc<EgressProxyHandle>,
+    credential: xai_grok_egress_proxy::ProxyCredential,
+    kept: bool,
+}
+
+impl Drop for MintedCredential {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.proxy.revoke_credential(&self.credential);
+        }
+    }
+}
+
+impl CommandSandbox {
+    /// Purpose: Create the kernel boundary and proxy before any command can use this mode.
+    /// Input: The served workspace and the actual control socket directory.
+    /// Output: A ready runtime, or an error. Other platforms refuse enforcement explicitly.
+    pub async fn open(
+        workspace_root: PathBuf,
+        control_socket_dir: PathBuf,
+    ) -> Result<Arc<Self>, CommandSandboxError> {
+        let probe = tokio::task::spawn_blocking(HostProbe::run)
+            .await
+            .map_err(|error| CommandSandboxError::Unavailable(error.to_string()))?;
+        let backend = detect_backend(&probe).ok_or_else(|| {
+            CommandSandboxError::Unavailable(format!("{:?}", probe.preferred_backend()))
+        })?;
+        let profile = ProfileName::Workspace
+            .resolve_profile(
+                &workspace_root,
+                &xai_grok_sandbox::load_sandbox_config(&workspace_root),
+            )
+            .map_err(|error| CommandSandboxError::Refused(error.to_string()))?;
+        Self::open_with(OpenInputs {
+            workspace_root,
+            grok_home: xai_grok_config::grok_home(),
+            user_home: std::env::home_dir(),
+            control_socket_dir,
+            git_env: GitConfigEnv::from_host(),
+            profile,
+            tmp_dirs: daemon_tmp_dirs(),
+            backend,
+            clock: Arc::new(SystemClock),
+            proxy_options: EgressProxyOptions::default(),
+        })
+        .await
+    }
+
+    /// Purpose: Construct the same runtime with injected host facts for integration tests.
+    /// Input: Explicit paths, policy, backend, clock, and proxy resolver or connector.
+    /// Output: A ready runtime with no process-global environment mutation.
+    async fn open_with(inputs: OpenInputs) -> Result<Arc<Self>, CommandSandboxError> {
+        let OpenInputs {
+            workspace_root,
+            grok_home,
+            user_home,
+            control_socket_dir,
+            git_env,
+            profile,
+            tmp_dirs,
+            backend,
+            clock,
+            proxy_options,
+        } = inputs;
+        let root = ServedRoot::pin(workspace_root);
+        let grok_home = xai_grok_sandbox::command::canonical_path(&grok_home);
+        let protected_inputs = xai_grok_sandbox::command::protected::ProtectedInputs {
+            workspace_root: &root,
+            grok_home: &grok_home,
+            user_home: user_home.as_deref(),
+            control_socket_dir: &control_socket_dir,
+            git_env: &git_env,
+        };
+        let command_dir =
+            xai_grok_sandbox::command::protected::session_command_dir(&protected_inputs);
+        let anchor = grok_home.clone();
+        let create = command_dir.clone();
+        let session_dir = tokio::task::spawn_blocking(move || {
+            HeldDir::open(&anchor, &create, FileOwner::Daemon, true)
+        })
+        .await
+        .map_err(|error| CommandSandboxError::Refused(error.to_string()))??;
+        let initial = SandboxPolicy::build(PolicyInputs {
+            workspace_root: &root,
+            profile: &profile,
+            grants: &[],
+            proxy: None,
+            tmp_dirs: &tmp_dirs,
+            control_socket_dir: &control_socket_dir,
+            grok_home: &grok_home,
+            user_home: user_home.as_deref(),
+            git_env: &git_env,
+        })?;
+        if !initial.is_protected(&control_socket_dir) {
+            return Err(CommandSandboxError::Refused(
+                "control socket directory is not protected".into(),
+            ));
+        }
+        let store = GrantStore::open_in(
+            &grok_home,
+            root.spelled(),
+            initial.protected.clone(),
+            user_home.as_deref(),
+            clock.clone(),
+        )
+        .await;
+        let runtime = Arc::new(Self {
+            root,
+            profile,
+            tmp_dirs,
+            grok_home,
+            user_home,
+            control_socket_dir,
+            git_env,
+            backend,
+            clock,
+            store: tokio::sync::Mutex::new(store),
+            rows: RwLock::new(Vec::new()),
+            owners: RwLock::new(HashMap::new()),
+            calls: Mutex::new(HashMap::new()),
+            proxy: OnceLock::new(),
+            tasks: Mutex::new(JoinSet::new()),
+            session_dir,
+            command_dir,
+        });
+        runtime.refresh_rows().await;
+        let proxy = EgressProxy::start_with(
+            WebsitePolicy::new(WebsiteAction::Allow, [], []),
+            Arc::new(NetworkDecider(Arc::downgrade(&runtime))),
+            proxy_options,
+        )
+        .await?;
+        runtime
+            .proxy
+            .set(Arc::new(proxy))
+            .map_err(|_| CommandSandboxError::Refused("proxy already started".into()))?;
+        Ok(runtime)
+    }
+
+    pub fn bind_owner(&self, session_id: String, prompter: Arc<dyn SandboxPermissionPrompter>) {
+        self.owners.write().insert(session_id, prompter);
+    }
+
+    /// Purpose: Withdraw an owner's authority and all its live proxy credentials.
+    /// Input: The session that has ended. Other sessions keep their own grants and commands.
+    /// Output: Pending requests reject. The host also stops the owner's command processes.
+    pub async fn unbind_owner(&self, session_id: &str) {
+        self.owners.write().remove(session_id);
+        let ids: Vec<CallId> = self
+            .calls
+            .lock()
+            .iter()
+            .filter(|(_, call)| call.owner.as_deref() == Some(session_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.release(&id);
+        }
+        self.store.lock().await.clear_session(session_id);
+        self.refresh_rows().await;
+    }
+
+    async fn refresh_rows(&self) {
+        let mut store = self.store.lock().await;
+        store.reload_if_changed().await;
+        let mut rows: Vec<_> = store
+            .live_shared()
+            .into_iter()
+            .map(|row| (None, row))
+            .collect();
+        rows.extend(
+            store
+                .live_session_rows()
+                .into_iter()
+                .map(|(owner, row)| (Some(owner), row)),
+        );
+        *self.rows.write() = rows;
+    }
+
+    fn live_rows(&self, owner: Option<&str>, once: &[Grant]) -> Vec<Grant> {
+        let now = self.clock.now_unix();
+        let mut rows: Vec<Grant> = self
+            .rows
+            .read()
+            .iter()
+            .filter(|(session, row)| {
+                row.is_live(now) && (session.is_none() || session.as_deref() == owner)
+            })
+            .map(|(_, row)| row.clone())
+            .collect();
+        rows.extend(once.iter().filter(|row| row.is_live(now)).cloned());
+        rows
+    }
+
+    fn proxy(&self) -> Result<&Arc<EgressProxyHandle>, CommandSandboxError> {
+        self.proxy
+            .get()
+            .filter(|proxy| proxy.is_running())
+            .ok_or_else(|| {
+                CommandSandboxError::Refused("authenticated egress proxy is unavailable".into())
+            })
+    }
+
+    fn release(&self, id: &CallId) {
+        if let Some(call) = self.calls.lock().remove(id) {
+            call.cancel.cancel();
+        }
+        if let Some(proxy) = self.proxy.get() {
+            proxy.revoke_call_credential(&CommandTag::for_call(id));
+        }
+    }
+
+    fn same_attempt(&self, id: &CallId, epoch: u64, owner: &str, must_run: bool) -> bool {
+        self.calls.lock().get(id).is_some_and(|call| {
+            call.epoch == epoch
+                && call.owner.as_deref() == Some(owner)
+                && (!must_run || call.running)
+        }) && self.owners.read().contains_key(owner)
+    }
+
+    /// Purpose: Apply an explicit answer only to the call and policy that raised it.
+    /// Input: A bounded violation, owner, and attempt epoch.
+    /// Output: True only after a valid grant exists and all current deny rows permit it.
+    async fn ask(
+        &self,
+        id: &CallId,
+        epoch: u64,
+        violation: xai_grok_sandbox::command::Violation,
+        must_run: bool,
+    ) -> bool {
+        let Some((owner, command)) = self.calls.lock().get(id).and_then(|call| {
+            call.owner
+                .clone()
+                .map(|owner| (owner, call.command.clone()))
+        }) else {
+            return false;
+        };
+        let Some(prompter) = self.owners.read().get(&owner).cloned() else {
+            return false;
+        };
+        let Some(subject) = violation
+            .proposed
+            .clone()
+            .filter(|_| violation.is_grantable())
+        else {
+            return false;
+        };
+        if !self.same_attempt(id, epoch, &owner, must_run) {
+            return false;
+        }
+        self.refresh_rows().await;
+        let once = self
+            .calls
+            .lock()
+            .get(id)
+            .map(|call| call.once.clone())
+            .unwrap_or_default();
+        let candidate = Grant {
+            id: GrantId::new(uuid::Uuid::now_v7().to_string()),
+            subject: subject.clone(),
+            scope: GrantScope::Call,
+            expires: Expiry::Never,
+            decision: GrantDecision::Allow,
+            granted_at: self.clock.now_unix(),
+            granted_by: String::new(),
+            via: None,
+        };
+        let mut proposed = self.live_rows(Some(&owner), &once);
+        proposed.push(candidate.clone());
+        if !allows_not_denied(&proposed)
+            .iter()
+            .any(|row| row.id == candidate.id)
+        {
+            return false;
+        }
+        let decision = tokio::time::timeout(
+            PERMISSION_TIMEOUT,
+            prompter.request(SandboxPermissionRequest {
+                call_id: id.clone(),
+                owner_session_id: owner.clone(),
+                command: command.clone(),
+                violation,
+            }),
+        )
+        .await
+        .unwrap_or(SandboxPermissionDecision::Reject);
+        if !self.same_attempt(id, epoch, &owner, must_run) {
+            return false;
+        }
+        let (scope, expires, decision) = match decision {
+            SandboxPermissionDecision::Reject => return false,
+            SandboxPermissionDecision::Allow { scope, expires } => {
+                (scope, expires, GrantDecision::Allow)
+            }
+            SandboxPermissionDecision::AlwaysReject { scope } => {
+                (scope, Expiry::Never, GrantDecision::Deny)
+            }
+        };
+        // Workspace identity is fixed here, never accepted from a remote card.
+        let scope = match scope {
+            GrantScope::Workspace { .. } => GrantScope::Workspace {
+                root: self.root.spelled().to_owned(),
+            },
+            other => other,
+        };
+        let grant = Grant {
+            id: GrantId::new(uuid::Uuid::now_v7().to_string()),
+            subject: subject.clone(),
+            scope: scope.clone(),
+            expires,
+            decision,
+            granted_at: self.clock.now_unix(),
+            granted_by: format!("session:{owner}"),
+            via: Some(Provenance {
+                command: command.chars().take(200).collect(),
+                tool_call_id: id.as_str().to_owned(),
+            }),
+        };
+        let mut store = self.store.lock().await;
+        store.reload_if_changed().await;
+        if store.check_subject(&subject).is_err() {
+            return false;
+        }
+        let persisted = match scope {
+            GrantScope::Call => {
+                let mut calls = self.calls.lock();
+                let Some(call) = calls.get_mut(id).filter(|call| {
+                    call.epoch == epoch
+                        && call.owner.as_deref() == Some(&owner)
+                        && (!must_run || call.running)
+                }) else {
+                    return false;
+                };
+                call.once.push(grant.clone());
+                Ok(grant.id.clone())
+            }
+            GrantScope::Session => store.add_session(&owner, grant.clone()),
+            GrantScope::Workspace { .. } | GrantScope::Global => store.add(grant.clone()).await,
+        };
+        drop(store);
+        if let Err(error) = persisted {
+            tracing::warn!(%error, %id, "sandbox grant did not commit");
+            return false;
+        }
+        self.refresh_rows().await;
+        if decision == GrantDecision::Deny || !self.same_attempt(id, epoch, &owner, must_run) {
+            return false;
+        }
+        let once = self
+            .calls
+            .lock()
+            .get(id)
+            .map(|call| call.once.clone())
+            .unwrap_or_default();
+        allows_not_denied(&self.live_rows(Some(&owner), &once))
+            .iter()
+            .any(|row| row.decision == GrantDecision::Allow && row.id == grant.id)
+    }
+
+    /// Purpose: Wrap one fully prepared argv and record its exact policy before spawn.
+    /// Input: The command environment, restored snapshot exports, and typed call identity.
+    /// Output: A Seatbelt launch receipt, or a refusal that leaves no child process.
+    fn prepare_inner(
+        &self,
+        cmd: &mut tokio::process::Command,
+        original: &OriginalArgv,
+        restored: &[(OsString, OsString)],
+        id: &CallId,
+    ) -> Result<Option<LaunchReceipt>, CommandSandboxError> {
+        if !self.session_dir.is(&self.command_dir)? {
+            return Err(CommandSandboxError::Refused(
+                "private command directory changed".into(),
+            ));
+        }
+        if self.calls.lock().get(id).is_some_and(|call| call.running) {
+            return Err(CommandSandboxError::Refused(
+                "the sandbox call already has a live command".into(),
+            ));
+        }
+        let proxy = self.proxy()?;
+        let (owner, once) = self
+            .calls
+            .lock()
+            .get(id)
+            .map(|call| (call.owner.clone(), call.once.clone()))
+            .unwrap_or_default();
+        let grants = allows_not_denied(&self.live_rows(owner.as_deref(), &once));
+        let mut policy = SandboxPolicy::build(PolicyInputs {
+            workspace_root: &self.root,
+            profile: &self.profile,
+            grants: &grants,
+            proxy: (id.kind() == CallKind::Tool).then_some(ProxyEndpoint {
+                port: proxy.address().port(),
+            }),
+            tmp_dirs: &self.tmp_dirs,
+            control_socket_dir: &self.control_socket_dir,
+            grok_home: &self.grok_home,
+            user_home: self.user_home.as_deref(),
+            git_env: &self.git_env,
+        })?;
+        policy.env.set.clear();
+        let mut credential = if id.kind() == CallKind::Tool {
+            let credential = proxy.mint_call_credential(&CommandTag::for_call(id))?;
+            policy.env.set = EnvPolicy::proxy_vars_at(&credential.proxy_url(proxy.address()));
+            Some(MintedCredential {
+                proxy: proxy.clone(),
+                credential,
+                kept: false,
+            })
+        } else {
+            None
+        };
+        let mut guarded = original.clone();
+        for arg in &mut guarded.args {
+            let Some(script) = arg.to_str() else {
+                continue;
+            };
+            if script.contains(RESTORE_GUARD) {
+                *arg = OsString::from(script.replacen(
+                    RESTORE_GUARD,
+                    &restore_guard(&policy.env, restored)?,
+                    1,
+                ));
+                break;
+            }
+        }
+        let prepared = wrap_for_mode(
+            SandboxMode::Enforce,
+            Some(self.backend.as_ref()),
+            cmd,
+            &guarded,
+            &policy,
+            &CommandTag::for_call(id),
+        );
+        if let Err(error) = prepared {
+            return Err(error.into());
+        }
+        if id.kind() == CallKind::Tool {
+            let mut calls = self.calls.lock();
+            // A live child is never evicted to make room. Exited orphan receipts are safe to forget.
+            if !calls.contains_key(id) && calls.len() >= MAX_CALLS {
+                let ended = calls
+                    .iter()
+                    .find(|(_, call)| !call.running)
+                    .map(|(id, _)| id.clone());
+                if let Some(ended) = ended {
+                    calls.remove(&ended);
+                }
+            }
+            if !calls.contains_key(id) && calls.len() >= MAX_CALLS {
+                return Err(CommandSandboxError::Refused(
+                    "too many live sandbox commands".into(),
+                ));
+            }
+            let call = calls.entry(id.clone()).or_insert_with(|| Call {
+                owner: None,
+                command: String::new(),
+                epoch: 0,
+                running: false,
+                replayed: false,
+                once: Vec::new(),
+                policy: None,
+                original: None,
+                bases: Vec::new(),
+                cancel: CancellationToken::new(),
+            });
+            call.epoch = call
+                .epoch
+                .checked_add(1)
+                .ok_or_else(|| CommandSandboxError::Refused("attempt identity exhausted".into()))?;
+            call.running = true;
+            call.cancel = CancellationToken::new();
+            call.policy = Some(policy);
+            call.original = Some(original.clone());
+            call.bases = bases_from_env(child_env(cmd, restored.iter().cloned()));
+        }
+        if let Some(credential) = &mut credential {
+            credential.kept = true;
+        }
+        Ok(Some(LaunchReceipt {
+            sandboxed: true,
+            backend: Some(self.backend.name()),
+        }))
+    }
+}
+
+#[async_trait]
+impl SandboxLaunch for CommandSandbox {
+    async fn refresh(&self) {
+        self.refresh_rows().await;
+    }
+    fn started(&self, id: &CallId, owner_session_id: Option<&str>, command: &str) {
+        let mut calls = self.calls.lock();
+        if calls.contains_key(id) {
+            return;
+        }
+        if calls.len() >= MAX_CALLS {
+            return;
+        }
+        calls.insert(
+            id.clone(),
+            Call {
+                owner: owner_session_id.map(str::to_owned),
+                command: command.to_owned(),
+                epoch: 0,
+                running: false,
+                replayed: false,
+                once: Vec::new(),
+                policy: None,
+                original: None,
+                bases: Vec::new(),
+                cancel: CancellationToken::new(),
+            },
+        );
+    }
+
+    fn prepare(
+        &self,
+        cmd: &mut tokio::process::Command,
+        original: &OriginalArgv,
+        call: &CallId,
+    ) -> Result<Option<LaunchReceipt>, SandboxLaunchError> {
+        self.prepare_inner(cmd, original, &[], call)
+            .map_err(SandboxLaunchError::new)
+    }
+
+    fn prepare_restoring(
+        &self,
+        cmd: &mut tokio::process::Command,
+        original: &OriginalArgv,
+        restored: &[(OsString, OsString)],
+        call: &CallId,
+    ) -> Result<Option<LaunchReceipt>, SandboxLaunchError> {
+        self.prepare_inner(cmd, original, restored, call)
+            .map_err(SandboxLaunchError::new)
+    }
+
+    fn exited(&self, id: &CallId) {
+        if let Some(call) = self.calls.lock().get_mut(id) {
+            call.running = false;
+            call.cancel.cancel();
+        }
+        if let Some(proxy) = self.proxy.get() {
+            proxy.revoke_call_credential(&CommandTag::for_call(id));
+        }
+    }
+
+    async fn completed(&self, id: &CallId, outcome: CommandOutcome<'_>) -> Completion {
+        if outcome.backgrounded {
+            return Completion::default();
+        }
+        self.exited(id);
+        let receipt = self.calls.lock().get(id).and_then(|call| {
+            Some((
+                call.epoch,
+                call.replayed,
+                call.policy.clone()?,
+                call.original.clone()?,
+                call.bases.clone(),
+            ))
+        });
+        let Some((epoch, replayed, policy, original, bases)) = receipt else {
+            return Completion::default();
+        };
+        let violation = decode(DecodeInput {
+            exit: CommandExit {
+                code: outcome.exit_code,
+                signal: None,
+            },
+            output: outcome.output.as_bytes(),
+            partial_output: Some(!outcome.output.is_empty()),
+            cwd: &original.cwd,
+            argv: &original.args,
+            policy: &policy,
+            ran_sandboxed: true,
+            bounds: ProposalBounds {
+                workspace_root: self.root.real(),
+                user_home: self.user_home.as_deref(),
+                extra_bases: &bases,
+            },
+        });
+        let Some(violation) = violation.filter(|violation| violation.produces_card()) else {
+            self.release(id);
+            return Completion::default();
+        };
+        if !replayed
+            && violation.is_grantable()
+            && self.ask(id, epoch, violation.clone(), false).await
+        {
+            if let Some(call) = self.calls.lock().get_mut(id) {
+                call.replayed = true;
+            }
+            return Completion {
+                retry: true,
+                note: None,
+            };
+        }
+        self.release(id);
+        Completion {
+            retry: false,
+            note: Some(violation.kept_blocked_text()),
+        }
+    }
+}
+
+const RESTORE_GUARD: &str = ": __BLADERUNNER_SANDBOX_RESTORE_GUARD__;";
+
+/// Purpose: Reapply sandbox environment controls after a persistent snapshot restores old exports.
+/// Input: The current environment policy and the snapshot's exported names.
+/// Output: Literal shell statements. A read-only conflicting variable refuses the command.
+fn restore_guard(
+    policy: &EnvPolicy,
+    restored: &[(OsString, OsString)],
+) -> Result<String, CommandSandboxError> {
+    let mut script = String::new();
+    for (name, _) in restored {
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if policy.excludes(name) {
+            if !shell_name(name) {
+                return Err(CommandSandboxError::Refused(
+                    "invalid snapshot environment name".into(),
+                ));
+            }
+            script.push_str(&format!(
+                "builtin unset -v {name} 2>/dev/null || builtin exit 125; "
+            ));
+        }
+    }
+    for (name, value) in &policy.set {
+        if !shell_name(name) {
+            return Err(CommandSandboxError::Refused(
+                "invalid proxy environment name".into(),
+            ));
+        }
+        let assignment = format!("{name}={value}").replace('\'', "'\"'\"'");
+        script.push_str(&format!(
+            "builtin export '{assignment}' || builtin exit 125; "
+        ));
+    }
+    Ok(script)
+}
+
+fn shell_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+struct NetworkDecider(Weak<CommandSandbox>);
+
+#[async_trait]
+impl Decider for NetworkDecider {
+    async fn decide(&self, origin: &WebsiteOrigin, tag: Option<&CommandTag>) -> Decision {
+        let Some(runtime) = self.0.upgrade() else {
+            return Decision::Deny;
+        };
+        let Some(id) = tag.and_then(CommandTag::call_id) else {
+            return Decision::Deny;
+        };
+        let Some((owner, once)) = runtime
+            .calls
+            .lock()
+            .get(&id)
+            .filter(|call| call.running)
+            .map(|call| (call.owner.clone(), call.once.clone()))
+        else {
+            return Decision::Deny;
+        };
+        let rows = runtime.live_rows(owner.as_deref(), &once);
+        let matches = |row: &&Grant| match &row.subject {
+            GrantSubject::NetHost { host, port } => {
+                host.matches(origin.hostname()) && port.is_none_or(|port| port == origin.port())
+            }
+            _ => false,
+        };
+        if rows
+            .iter()
+            .filter(|row| row.decision == GrantDecision::Deny)
+            .any(|row| matches(&row))
+        {
+            return Decision::Deny;
+        }
+        if rows
+            .iter()
+            .filter(|row| row.decision == GrantDecision::Allow)
+            .any(|row| matches(&row))
+        {
+            return Decision::Allow;
+        }
+        if owner
+            .as_ref()
+            .is_some_and(|owner| runtime.owners.read().contains_key(owner))
+        {
+            Decision::Ask
+        } else {
+            Decision::Deny
+        }
+    }
+
+    async fn hold(
+        &self,
+        origin: &WebsiteOrigin,
+        tag: Option<&CommandTag>,
+    ) -> oneshot::Receiver<bool> {
+        let (mut answer, receiver) = oneshot::channel();
+        let Some(runtime) = self.0.upgrade() else {
+            return receiver;
+        };
+        let Some(id) = tag.and_then(CommandTag::call_id) else {
+            return receiver;
+        };
+        let Some((epoch, cancel)) = runtime
+            .calls
+            .lock()
+            .get(&id)
+            .filter(|call| call.running)
+            .map(|call| (call.epoch, call.cancel.clone()))
+        else {
+            return receiver;
+        };
+        let violation = xai_grok_sandbox::command::Violation {
+            blocked: xai_grok_sandbox::command::Blocked::Net {
+                host: Some(origin.hostname().to_owned()),
+                port: Some(origin.port()),
+            },
+            proposed: Some(GrantSubject::NetHost {
+                host: HostPattern::new(origin.hostname()),
+                port: Some(origin.port()),
+            }),
+            disposition: xai_grok_sandbox::command::Disposition::Grantable,
+            partial_output: None,
+            replay: xai_grok_sandbox::command::Replay::Resume {
+                hold_id: uuid::Uuid::now_v7().to_string(),
+            },
+            exit_code: None,
+            stderr_snippet: String::new(),
+        };
+        let weak = Arc::downgrade(&runtime);
+        let mut tasks = runtime.tasks.lock();
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(async move {
+            let Some(runtime) = weak.upgrade() else {
+                return;
+            };
+            let allowed = tokio::select! {
+                biased;
+                () = cancel.cancelled() => false,
+                () = answer.closed() => false,
+                allowed = runtime.ask(&id, epoch, violation, true) => allowed,
+            };
+            let _ = answer.send(allowed);
+        });
+        receiver
+    }
+
+    fn stopping(&self) {
+        if let Some(runtime) = self.0.upgrade() {
+            for call in runtime.calls.lock().values() {
+                call.cancel.cancel();
+            }
+            runtime.tasks.lock().abort_all();
+        }
+    }
+}
+
+impl Drop for CommandSandbox {
+    fn drop(&mut self) {
+        for call in self.calls.get_mut().values() {
+            call.cancel.cancel();
+        }
+        self.tasks.get_mut().abort_all();
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests;

@@ -17331,6 +17331,7 @@ dependencies = [
  "xai-grok-auth",
  "xai-grok-config",
  "xai-grok-config-types",
+ "xai-grok-egress-proxy",
  "xai-grok-env",
  "xai-grok-hooks",
  "xai-grok-mcp",

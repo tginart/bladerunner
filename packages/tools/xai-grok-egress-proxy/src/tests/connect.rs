@@ -301,3 +301,44 @@ async fn connect_rejects_ech() {
     assert_tls_denied_without_forwarding(test_client_hello_with_ech(Some("allowed.example"), true))
         .await;
 }
+
+/// Revocation closes a live tunnel, including a daemonized descendant's inherited connection.
+#[tokio::test]
+async fn revoked_credential_closes_an_authenticated_connect_tunnel() {
+    let fixture = Fixture::start(allow(&["https://allowed.example"])).await;
+    fixture
+        .resolver
+        .answer("allowed.example", vec![public_v4(443)]);
+    let mut peer = fixture.connector.push();
+    let tag = xai_grok_sandbox::command::CommandTag::for_call(
+        &xai_grok_sandbox::command::CallId::tool("live-tunnel"),
+    );
+    let credential = fixture.handle.mint_call_credential(&tag).unwrap();
+    let mut stream = TcpStream::connect(fixture.addr()).await.unwrap();
+    stream.write_all(format!("CONNECT allowed.example:443 HTTP/1.1\r\nHost: allowed.example:443\r\nProxy-Authorization: {}\r\n\r\n", credential.proxy_authorization()).as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    read_response_head(&mut stream, &mut response).await;
+    assert_eq!(status(&response), 200);
+    let hello = test_client_hello(Some("allowed.example"));
+    stream.write_all(&hello).await.unwrap();
+    let mut received = vec![0; hello.len()];
+    peer.read_exact(&mut received).await.unwrap();
+    assert_eq!(received, hello);
+    fixture.handle.revoke_call_credential(&tag);
+    let mut byte = [0];
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), stream.read(&mut byte))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), peer.read(&mut byte))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    fixture.handle.shutdown().await.unwrap();
+}

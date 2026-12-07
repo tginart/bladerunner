@@ -77,6 +77,7 @@ pub trait AsyncFileSystem: Send + Sync {
 // Terminal types
 // ============================================================================
 
+#[derive(Clone)]
 pub struct TerminalRunRequest {
     pub command: String,
     pub working_directory: PathBuf,

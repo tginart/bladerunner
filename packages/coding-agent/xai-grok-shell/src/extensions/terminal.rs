@@ -192,13 +192,17 @@ pub async fn handle(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
                 .map(|e| (e.name.clone(), e.value.clone()))
                 .collect();
 
-            let result = terminal::create_terminal(
+            let sandbox = agent.get_session_handle(&acp::SessionId::new(req.session_id.clone()))
+                .and_then(|handle| handle.tool_context.command_sandbox)
+                .map(|runtime| xai_grok_tools::sandbox_launch::SandboxLaunchHook::new(runtime));
+            let result = terminal::create_terminal_with_sandbox(
                 &req.session_id,
                 &req.command,
                 &req.args,
                 env,
                 req.cwd.as_deref(),
                 req.output_byte_limit,
+                sandbox,
             )
             .await
             .map(|terminal_id| CreateTerminalResponse { terminal_id });

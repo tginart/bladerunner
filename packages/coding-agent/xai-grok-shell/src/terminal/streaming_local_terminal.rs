@@ -140,6 +140,7 @@ struct OutputState {
 }
 
 struct TerminalEntry {
+    _sandbox_child: Option<Arc<super::SandboxChild>>,
     child: ChildHandle,
     output_state: Arc<Mutex<OutputState>>,
     exit_notify: Arc<tokio::sync::Notify>,
@@ -266,6 +267,19 @@ pub async fn create_terminal(
     cwd: Option<&str>,
     output_byte_limit: Option<usize>,
 ) -> Result<String, String> {
+    create_terminal_with_sandbox(session_id, command, args, env, cwd, output_byte_limit, None).await
+}
+
+/// The session-aware extension path uses the same wrapper and per-call attribution as tools.
+pub async fn create_terminal_with_sandbox(
+    session_id: &str,
+    command: &str,
+    args: &[String],
+    env: HashMap<String, String>,
+    cwd: Option<&str>,
+    output_byte_limit: Option<usize>,
+    sandbox_launch: Option<xai_grok_tools::sandbox_launch::SandboxLaunchHook>,
+) -> Result<String, String> {
     let terminal_id = uuid::Uuid::now_v7().to_string();
     let output_byte_limit = output_byte_limit.unwrap_or(super::DEFAULT_OUTPUT_BYTE_LIMIT);
 
@@ -277,12 +291,34 @@ pub async fn create_terminal(
             .to_string(),
     };
 
+    let call = xai_grok_tools::sandbox_launch::call_id(Some(session_id), &terminal_id);
+    let hook = sandbox_launch.as_ref().map(|hook| hook.as_launch());
+    if let Some(hook) = hook {
+        hook.refresh().await;
+        hook.started(&call, Some(session_id), command);
+    }
+    let sandbox_child = sandbox_launch.clone().map(|hook| {
+        Arc::new(super::SandboxChild {
+            hook,
+            call: call.clone(),
+            released: std::sync::atomic::AtomicBool::new(false),
+        })
+    });
     // Non-empty args → spawn program directly (argv preserved verbatim).
     // Empty args → treat command as a shell snippet (bash -c / cmd /C).
     let child = if args.is_empty() {
-        spawn_shell_command(command, &working_dir, &env)
+        spawn_shell_command_with_sandbox(command, &working_dir, &env, hook, &call)
     } else {
-        spawn_program_with_args(command, args, &working_dir, &env)
+        spawn_with_argv_and_sandbox(
+            command,
+            &working_dir,
+            &env,
+            |cmd| {
+                cmd.args(args);
+            },
+            hook,
+            &call,
+        )
     }
     .map_err(|e| format!("failed to spawn '{command}': {e}"))?;
 
@@ -296,6 +332,7 @@ pub async fn create_terminal(
     let exit_notify = Arc::new(tokio::sync::Notify::new());
 
     let entry = Arc::new(TerminalEntry {
+        _sandbox_child: sandbox_child.clone(),
         child: child_handle.clone(),
         output_state: output_state.clone(),
         exit_notify: exit_notify.clone(),
@@ -304,12 +341,12 @@ pub async fn create_terminal(
     });
     register_entry(session_id, &terminal_id, entry).await;
 
-    tokio::task::spawn_local(run_output_collector(
-        child_handle,
-        output_state,
-        exit_notify,
-        output_byte_limit,
-    ));
+    tokio::task::spawn_local(async move {
+        run_output_collector(child_handle, output_state, exit_notify, output_byte_limit).await;
+        if let Some(child) = sandbox_child {
+            child.finish();
+        }
+    });
 
     Ok(terminal_id)
 }
@@ -459,8 +496,28 @@ pub struct StreamingLocalTerminalRunner {
 #[async_trait::async_trait]
 impl AsyncTerminalRunner for StreamingLocalTerminalRunner {
     async fn run(&self, request: TerminalRunRequest) -> Result<TerminalRunResult, TerminalError> {
-        let child = spawn_shell_command(&request.command, &request.cwd, &request.env)
-            .map_err(|e| TerminalError::Other(format!("failed to start shell: {e}")))?;
+        self.run_with_sandbox(request, None).await
+    }
+}
+
+impl StreamingLocalTerminalRunner {
+    pub(super) async fn run_with_sandbox(
+        &self,
+        request: TerminalRunRequest,
+        sandbox_launch: Option<xai_grok_tools::sandbox_launch::SandboxLaunchHook>,
+    ) -> Result<TerminalRunResult, TerminalError> {
+        let call = xai_grok_tools::sandbox_launch::call_id(
+            Some(&self.session_id.to_string()),
+            &request.tool_call_id.to_string(),
+        );
+        let child = spawn_shell_command_with_sandbox(
+            &request.command,
+            &request.cwd,
+            &request.env,
+            sandbox_launch.as_ref().map(|hook| hook.as_launch()),
+            &call,
+        )
+        .map_err(|e| TerminalError::Other(format!("failed to start shell: {e}")))?;
 
         let created_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -471,7 +528,15 @@ impl AsyncTerminalRunner for StreamingLocalTerminalRunner {
         let output_state = Arc::new(Mutex::new(OutputState::default()));
         let exit_notify = Arc::new(tokio::sync::Notify::new());
 
+        let sandbox_child = sandbox_launch.clone().map(|hook| {
+            Arc::new(super::SandboxChild {
+                hook,
+                call: call.clone(),
+                released: std::sync::atomic::AtomicBool::new(false),
+            })
+        });
         let entry = Arc::new(TerminalEntry {
+            _sandbox_child: sandbox_child.clone(),
             child: child_handle.clone(),
             output_state: output_state.clone(),
             exit_notify: exit_notify.clone(),
@@ -502,6 +567,9 @@ impl AsyncTerminalRunner for StreamingLocalTerminalRunner {
         };
 
         if !was_backgrounded {
+            if let Some(child) = &sandbox_child {
+                child.finish();
+            }
             deregister_entry(&session_id_str, &tool_call_id_str).await;
         } else {
             // Spawn a task to wait for completion and clean up
@@ -524,6 +592,9 @@ impl AsyncTerminalRunner for StreamingLocalTerminalRunner {
                     cwd,
                 )
                 .await;
+                if let Some(child) = &sandbox_child {
+                    child.finish();
+                }
                 deregister_entry(&session_id, &tool_call_id).await;
             });
         }
@@ -863,19 +934,48 @@ fn spawn_shell_command(
     cwd: &impl AsRef<std::path::Path>,
     env: &HashMap<String, String>,
 ) -> std::io::Result<Box<dyn process_wrap::tokio::ChildWrapper>> {
+    spawn_shell_command_with_sandbox(
+        command,
+        cwd,
+        env,
+        None,
+        &xai_grok_tools::sandbox_launch::CallId::shell_init("legacy-terminal"),
+    )
+}
+
+fn spawn_shell_command_with_sandbox(
+    command: &str,
+    cwd: &impl AsRef<std::path::Path>,
+    env: &HashMap<String, String>,
+    hook: Option<&dyn xai_grok_tools::sandbox_launch::SandboxLaunch>,
+    call: &xai_grok_tools::sandbox_launch::CallId,
+) -> std::io::Result<Box<dyn process_wrap::tokio::ChildWrapper>> {
     #[cfg(unix)]
     {
-        let program = crate::terminal::default_shell_path();
-        spawn_with_argv(program, cwd, env, |cmd| {
-            cmd.arg("-c").arg(command);
-        })
+        spawn_with_argv_and_sandbox(
+            crate::terminal::default_shell_path(),
+            cwd,
+            env,
+            |cmd| {
+                cmd.arg("-c").arg(command);
+            },
+            hook,
+            call,
+        )
     }
     #[cfg(not(unix))]
     {
         let inv = xai_grok_config::shell::shell_command_argv(command);
-        spawn_with_argv(&inv.program, cwd, env, |cmd| {
-            cmd.args(&inv.args).envs(inv.env);
-        })
+        spawn_with_argv_and_sandbox(
+            &inv.program,
+            cwd,
+            env,
+            |cmd| {
+                cmd.args(&inv.args).envs(inv.env);
+            },
+            hook,
+            call,
+        )
     }
 }
 
@@ -900,56 +1000,60 @@ fn spawn_with_argv(
     env: &HashMap<String, String>,
     set_argv: impl FnOnce(&mut tokio::process::Command),
 ) -> std::io::Result<Box<dyn process_wrap::tokio::ChildWrapper>> {
+    spawn_with_argv_and_sandbox(
+        program,
+        cwd,
+        env,
+        set_argv,
+        None,
+        &xai_grok_tools::sandbox_launch::CallId::shell_init("legacy-terminal"),
+    )
+}
+
+/// Prepare first. ProcessSession and JobObject attach after the wrapper replaces the command.
+fn spawn_with_argv_and_sandbox(
+    program: &str,
+    cwd: &impl AsRef<std::path::Path>,
+    env: &HashMap<String, String>,
+    set_argv: impl FnOnce(&mut tokio::process::Command),
+    hook: Option<&dyn xai_grok_tools::sandbox_launch::SandboxLaunch>,
+    call: &xai_grok_tools::sandbox_launch::CallId,
+) -> std::io::Result<Box<dyn process_wrap::tokio::ChildWrapper>> {
+    use process_wrap::tokio::{CommandWrap, KillOnDrop};
+    let mut command = tokio::process::Command::new(program);
+    set_argv(&mut command);
+    command
+        .current_dir(cwd)
+        .envs(env)
+        .envs(crate::terminal::pager_env());
+    xai_grok_tools::sandbox_launch::prepare(hook, &mut command, call)?;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "linux")]
+    if xai_grok_sandbox::should_restrict_child_network() {
+        let filter = xai_grok_sandbox::child_net::prebuilt_child_network_filter();
+        unsafe {
+            command.pre_exec(move || {
+                xai_grok_sandbox::child_net::install_child_network_filter(filter)
+            });
+        }
+    }
+    let mut command = CommandWrap::from(command);
     #[cfg(unix)]
     {
-        use process_wrap::tokio::{CommandWrap, KillOnDrop, ProcessSession};
-
-        let mut cmd = CommandWrap::with_new(program, |cmd| {
-            set_argv(cmd);
-            cmd.current_dir(cwd)
-                .envs(env)
-                .envs(crate::terminal::pager_env())
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-
-            #[cfg(target_os = "linux")]
-            if xai_grok_sandbox::should_restrict_child_network() {
-                let filter = xai_grok_sandbox::child_net::prebuilt_child_network_filter();
-                // SAFETY: only prctl syscalls and stack data; the filter was built before fork.
-                unsafe {
-                    cmd.pre_exec(move || {
-                        xai_grok_sandbox::child_net::install_child_network_filter(filter)
-                    });
-                }
-            }
-        });
-        // setsid: detach from TTY + new process group for tree teardown.
-        cmd.wrap(ProcessSession);
-        cmd.wrap(KillOnDrop);
-        cmd.spawn()
+        command.wrap(process_wrap::tokio::ProcessSession);
     }
     #[cfg(not(unix))]
     {
-        use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
+        use process_wrap::tokio::{CreationFlags, JobObject};
         use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
-
-        let mut cmd = CommandWrap::with_new(program, |cmd| {
-            set_argv(cmd);
-            cmd.current_dir(cwd)
-                .envs(env)
-                .envs(crate::terminal::pager_env())
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-        });
-        // CreationFlags must precede JobObject per process-wrap docs.
-        cmd.wrap(CreationFlags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW));
-        // JobObject + KillOnDrop: dropping terminates every descendant.
-        cmd.wrap(JobObject);
-        cmd.wrap(KillOnDrop);
-        cmd.spawn()
+        command.wrap(CreationFlags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW));
+        command.wrap(JobObject);
     }
+    command.wrap(KillOnDrop);
+    command.spawn()
 }
 
 fn extract_exit_status(status: std::process::ExitStatus) -> ExitStatus {

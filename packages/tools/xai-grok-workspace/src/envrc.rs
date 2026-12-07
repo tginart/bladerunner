@@ -45,6 +45,17 @@ pub struct EnvrcLoad {
 }
 
 pub fn spawn_envrc_load(cwd: std::path::PathBuf, trusted: bool) -> EnvrcLoad {
+    spawn_envrc_load_with_sandbox(cwd, trusted, None)
+}
+
+/// Purpose: Evaluate trusted setup files under the same command boundary as tool subprocesses.
+/// Input: The directory, trust decision, and optional immutable launch hook.
+/// Output: A bounded environment load. A refused evaluator contributes no environment.
+pub fn spawn_envrc_load_with_sandbox(
+    cwd: std::path::PathBuf,
+    trusted: bool,
+    sandbox: Option<Arc<dyn xai_grok_tools::sandbox_launch::SandboxLaunch>>,
+) -> EnvrcLoad {
     let deadline = tokio::time::Instant::now() + loader_budget();
     if !trusted {
         return EnvrcLoad { rx: None, deadline };
@@ -53,7 +64,10 @@ pub fn spawn_envrc_load(cwd: std::path::PathBuf, trusted: bool) -> EnvrcLoad {
     let spawned = std::thread::Builder::new()
         .name("envrc-load".into())
         .spawn(move || {
-            let _ = tx.send(load_envrc_or_empty(&cwd));
+            let _ = tx.send(
+                load_envrc_with_timeout_and_sandbox(&cwd, effective_timeout(), sandbox.as_deref())
+                    .unwrap_or_default(),
+            );
         });
     match spawned {
         Ok(_) => EnvrcLoad {
@@ -142,6 +156,14 @@ pub fn load_envrc_or_empty(dir: &Path) -> HashMap<String, String> {
 }
 
 fn load_envrc_with_timeout(dir: &Path, timeout: Duration) -> Option<HashMap<String, String>> {
+    load_envrc_with_timeout_and_sandbox(dir, timeout, None)
+}
+
+fn load_envrc_with_timeout_and_sandbox(
+    dir: &Path,
+    timeout: Duration,
+    sandbox: Option<&dyn xai_grok_tools::sandbox_launch::SandboxLaunch>,
+) -> Option<HashMap<String, String>> {
     if timeout.is_zero() {
         tracing::info!(".envrc evaluation disabled by zero {ENVRC_TIMEOUT_ENV}");
         return None;
@@ -167,11 +189,11 @@ fn load_envrc_with_timeout(dir: &Path, timeout: Duration) -> Option<HashMap<Stri
         return None;
     }
 
-    match try_direnv_export(dir, deadline) {
+    match try_direnv_export_with_sandbox(dir, deadline, sandbox) {
         DirenvExport::Env(env) => Some(env),
         DirenvExport::TimedOut => None,
         DirenvExport::SideEffectsRan => None,
-        DirenvExport::Unavailable => load_envrc_via_bash(dir, deadline),
+        DirenvExport::Unavailable => load_envrc_via_bash_with_sandbox(dir, deadline, sandbox),
     }
 }
 
@@ -186,9 +208,17 @@ enum DirenvExport {
 }
 
 fn try_direnv_export(dir: &Path, deadline: Instant) -> DirenvExport {
+    try_direnv_export_with_sandbox(dir, deadline, None)
+}
+
+fn try_direnv_export_with_sandbox(
+    dir: &Path,
+    deadline: Instant,
+    sandbox: Option<&dyn xai_grok_tools::sandbox_launch::SandboxLaunch>,
+) -> DirenvExport {
     let mut cmd = Command::new("direnv");
     cmd.args(["export", "json"]).current_dir(dir);
-    let output = match run_with_deadline(cmd, deadline, "direnv") {
+    let output = match run_with_deadline_and_sandbox(cmd, deadline, "direnv", sandbox) {
         RunOutcome::Completed {
             output,
             truncated: false,
@@ -250,6 +280,14 @@ fn try_direnv_export(dir: &Path, deadline: Instant) -> DirenvExport {
 /// Load environment by running .envrc in a bash subshell.
 /// This is the fallback when direnv is not installed.
 fn load_envrc_via_bash(dir: &Path, deadline: Instant) -> Option<HashMap<String, String>> {
+    load_envrc_via_bash_with_sandbox(dir, deadline, None)
+}
+
+fn load_envrc_via_bash_with_sandbox(
+    dir: &Path,
+    deadline: Instant,
+    sandbox: Option<&dyn xai_grok_tools::sandbox_launch::SandboxLaunch>,
+) -> Option<HashMap<String, String>> {
     if Instant::now() >= deadline {
         return None;
     }
@@ -281,7 +319,7 @@ printf '%s' '{sentinel}'
     // Run the script and capture output
     let mut bash_cmd = Command::new("/bin/bash");
     bash_cmd.arg("-c").arg(&script).current_dir(dir);
-    let output = match run_with_deadline(bash_cmd, deadline, "bash") {
+    let output = match run_with_deadline_and_sandbox(bash_cmd, deadline, "bash", sandbox) {
         // `truncated` is ignored here: the sentinel below is strictly
         // stronger evidence of completeness.
         RunOutcome::Completed { output, .. } if !output.status.success() => {
@@ -369,12 +407,44 @@ enum RunOutcome {
 }
 
 /// Run an evaluator until `deadline`, killing its process group on expiry.
-fn run_with_deadline(mut cmd: Command, deadline: Instant, label: &str) -> RunOutcome {
+fn run_with_deadline(cmd: Command, deadline: Instant, label: &str) -> RunOutcome {
+    run_with_deadline_and_sandbox(cmd, deadline, label, None)
+}
+
+fn run_with_deadline_and_sandbox(
+    cmd: Command,
+    deadline: Instant,
+    label: &str,
+    sandbox: Option<&dyn xai_grok_tools::sandbox_launch::SandboxLaunch>,
+) -> RunOutcome {
+    let mut cmd = match sandbox {
+        None => cmd,
+        Some(hook) => {
+            let mut wrapped = tokio::process::Command::from(cmd);
+            let call = xai_grok_tools::sandbox_launch::CallId::shell_init(format!("envrc-{label}"));
+            if let Err(error) =
+                xai_grok_tools::sandbox_launch::prepare(Some(hook), &mut wrapped, &call)
+            {
+                tracing::warn!(%error, "sandbox refused the .envrc evaluator");
+                return RunOutcome::Failed;
+            }
+            wrapped.into_std()
+        }
+    };
     let budget = deadline.saturating_duration_since(Instant::now());
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     xai_grok_tools::util::detach_std_command(&mut cmd);
+    #[cfg(target_os = "linux")]
+    if xai_grok_sandbox::should_restrict_child_network() {
+        use std::os::unix::process::CommandExt;
+        let filter = xai_grok_sandbox::child_net::prebuilt_child_network_filter();
+        unsafe {
+            cmd.pre_exec(move || xai_grok_sandbox::child_net::install_child_network_filter(filter));
+        }
+    }
+
     #[allow(clippy::disallowed_methods)] // best-effort enrolled in the global ProcessScope below
     let mut child = match cmd.spawn() {
         Ok(child) => child,

@@ -52,7 +52,10 @@ impl StaticShellSnapshot {
     /// Source the rc once in a login shell and capture alias and function
     /// definitions between SOH markers. Returns an empty snapshot on any
     /// failure or timeout, degrading to a plain shell.
-    pub async fn init(cwd: &Path) -> Self {
+    pub async fn init(
+        cwd: &Path,
+        sandbox_hook: Option<&dyn crate::sandbox_launch::SandboxLaunch>,
+    ) -> Self {
         let shell = xai_grok_config::shell::detect_unix_shell_kind();
 
         let capture = match shell {
@@ -70,14 +73,15 @@ impl StaticShellSnapshot {
 
         let result = tokio::time::timeout(INIT_TIMEOUT, async {
             let mut cmd = tokio::process::Command::new(shell_binary(shell));
-            cmd.args(["-lc", &script])
-                .current_dir(cwd)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .kill_on_drop(true);
-            crate::util::detach_command(&mut cmd);
+            cmd.args(["-lc", &script]).current_dir(cwd);
             cmd.envs(crate::util::pager_env());
+            let call = crate::sandbox_launch::CallId::shell_init("static-shell");
+            crate::sandbox_launch::prepare(sandbox_hook, &mut cmd, &call)
+                .map_err(|reason| {
+                    tracing::warn!(%reason, "static shell capture refused by the sandbox hook")
+                })
+                .ok()?;
+            crate::sandbox_launch::wire_prepared(&mut cmd, Stdio::null());
             #[allow(clippy::disallowed_methods)] // probe killed on drop
             let mut child = cmd.spawn().ok()?;
 

@@ -10,6 +10,7 @@ pub mod activity;
 pub mod capability;
 pub mod channel;
 pub mod config;
+pub mod command_sandbox;
 pub mod daemonize;
 pub mod diag_server;
 pub mod discovery;

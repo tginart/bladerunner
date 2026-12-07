@@ -189,9 +189,9 @@ pub fn no_color_env() -> std::collections::HashMap<String, String> {
 mod streaming_local_terminal;
 pub use streaming_local_terminal::{
     ExitStatus, GatedNotifier, KillOutcome, OutputSnapshot, SessionNotificationSender,
-    StreamingLocalTerminalRunner, background_terminal, create_terminal, find_terminal_session_id,
-    get_terminal_output, kill_and_release_all_for_session, kill_terminal, release_terminal,
-    wait_for_terminal_exit,
+    StreamingLocalTerminalRunner, background_terminal, create_terminal,
+    create_terminal_with_sandbox, find_terminal_session_id, get_terminal_output,
+    kill_and_release_all_for_session, kill_terminal, release_terminal, wait_for_terminal_exit,
 };
 
 use std::sync::Arc;
@@ -202,6 +202,7 @@ use std::sync::Arc;
 pub(crate) struct TerminalRunner {
     notifier: Arc<dyn SessionNotificationSender>,
     session_id: agent_client_protocol::SessionId,
+    sandbox_launch: Option<xai_grok_tools::sandbox_launch::SandboxLaunchHook>,
 }
 
 impl TerminalRunner {
@@ -212,22 +213,106 @@ impl TerminalRunner {
         Self {
             notifier,
             session_id,
+            sandbox_launch: None,
         }
+    }
+    pub(crate) fn with_sandbox_launch(
+        mut self,
+        hook: xai_grok_tools::sandbox_launch::SandboxLaunchHook,
+    ) -> Self {
+        self.sandbox_launch = Some(hook);
+        self
     }
 }
 
 #[async_trait::async_trait]
 impl AsyncTerminalRunner for TerminalRunner {
     async fn run(&self, request: TerminalRunRequest) -> Result<TerminalRunResult, TerminalError> {
-        if request.stream {
-            StreamingLocalTerminalRunner {
-                notifier: self.notifier.clone(),
-                session_id: self.session_id.clone(),
-            }
-            .run(request)
-            .await
-        } else {
-            LocalTerminalRunner.run(request).await
+        let hook = self.sandbox_launch.as_ref().map(|hook| hook.as_launch());
+        let call = xai_grok_tools::sandbox_launch::call_id(
+            Some(&self.session_id.to_string()),
+            &request.tool_call_id.to_string(),
+        );
+        if let Some(hook) = hook {
+            hook.refresh().await;
+            hook.started(&call, Some(&self.session_id.to_string()), &request.command);
         }
+        for attempt in 0..2 {
+            let result = if request.stream {
+                StreamingLocalTerminalRunner {
+                    notifier: self.notifier.clone(),
+                    session_id: self.session_id.clone(),
+                }
+                .run_with_sandbox(request.clone(), self.sandbox_launch.clone())
+                .await
+            } else {
+                LocalTerminalRunner
+                    .run_with_sandbox(request.clone(), hook, Some(&self.session_id.to_string()))
+                    .await
+            };
+            let mut result = match result {
+                Ok(result) => result,
+                Err(error) => {
+                    xai_grok_tools::sandbox_launch::exited(hook, &call);
+                    return Err(error);
+                }
+            };
+            if let Some(hook) = hook {
+                let completion = hook
+                    .completed(
+                        &call,
+                        xai_grok_tools::sandbox_launch::CommandOutcome {
+                            exit_code: result.exit_code,
+                            output: &result.combined_output,
+                            backgrounded: result.exit_code.is_none() && result.signal.is_none(),
+                        },
+                    )
+                    .await;
+                if completion.retry && attempt == 0 {
+                    continue;
+                }
+                if let Some(note) = completion.note {
+                    result.combined_output.push_str("\n");
+                    result.combined_output.push_str(&note);
+                }
+            }
+            return Ok(result);
+        }
+        unreachable!("the second attempt always returns")
+    }
+}
+
+/// Own the lifetime of a command's credential independently of a streaming caller's future.
+struct SandboxChild {
+    hook: xai_grok_tools::sandbox_launch::SandboxLaunchHook,
+    call: xai_grok_tools::sandbox_launch::CallId,
+    released: std::sync::atomic::AtomicBool,
+}
+
+impl SandboxChild {
+    fn finish(&self) {
+        if !self
+            .released
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            self.hook.as_launch().exited(&self.call);
+        }
+    }
+}
+
+impl Drop for SandboxChild {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+struct BorrowedSandboxChild<'a> {
+    hook: Option<&'a dyn xai_grok_tools::sandbox_launch::SandboxLaunch>,
+    call: xai_grok_tools::sandbox_launch::CallId,
+}
+
+impl Drop for BorrowedSandboxChild<'_> {
+    fn drop(&mut self) {
+        xai_grok_tools::sandbox_launch::exited(self.hook, &self.call);
     }
 }

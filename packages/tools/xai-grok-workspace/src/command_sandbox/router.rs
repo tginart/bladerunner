@@ -1,0 +1,172 @@
+//! Purpose: Route a shared terminal backend to each actual owner's pinned workspace boundary.
+//! Input: Host-registered owner runtimes and backend request identities.
+//! Output: Immutable per-call routes that survive background transfer and reject unknown owners.
+
+use super::*;
+
+struct Route {
+    owner: String,
+    runtime: Arc<CommandSandbox>,
+    running: bool,
+}
+
+/// Purpose: Preserve a shared terminal actor while each owner retains its own served root.
+/// Input: A fallback boundary for shell setup and explicitly registered owner runtimes.
+/// Output: One launch hook. No tool call inherits the fallback owner's permission authority.
+pub struct CommandSandboxRouter {
+    setup: Arc<CommandSandbox>,
+    owners: RwLock<HashMap<String, Arc<CommandSandbox>>>,
+    calls: Mutex<HashMap<CallId, Route>>,
+}
+
+impl CommandSandboxRouter {
+    pub fn new(setup: Arc<CommandSandbox>) -> Arc<Self> {
+        Arc::new(Self {
+            setup,
+            owners: RwLock::new(HashMap::new()),
+            calls: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// A registered session's cwd, never a path from tool arguments, selects its runtime.
+    pub fn register_owner(
+        &self,
+        owner: String,
+        runtime: Arc<CommandSandbox>,
+    ) -> Result<(), CommandSandboxError> {
+        let calls = self.calls.lock();
+        if calls.values().any(|route| {
+            route.owner == owner && route.running && !Arc::ptr_eq(&route.runtime, &runtime)
+        }) {
+            return Err(CommandSandboxError::Refused(
+                "an owner's live sandbox route cannot be replaced".into(),
+            ));
+        }
+        self.owners.write().insert(owner, runtime);
+        Ok(())
+    }
+
+    pub async fn unbind_owner(&self, owner: &str) {
+        let runtime = self.owners.write().remove(owner);
+        self.calls.lock().retain(|_, route| route.owner != owner);
+        if let Some(runtime) = runtime {
+            runtime.unbind_owner(owner).await;
+        }
+    }
+
+    fn route(&self, id: &CallId) -> Result<Arc<CommandSandbox>, SandboxLaunchError> {
+        if id.kind() == CallKind::ShellInit {
+            return Ok(self.setup.clone());
+        }
+        self.calls
+            .lock()
+            .get(id)
+            .map(|route| route.runtime.clone())
+            .ok_or_else(|| {
+                SandboxLaunchError::new(CommandSandboxError::Refused(
+                    "no registered owner for this sandbox call".into(),
+                ))
+            })
+    }
+}
+
+#[async_trait]
+impl SandboxLaunch for CommandSandboxRouter {
+    async fn refresh(&self) {
+        let mut runtimes: Vec<_> = self.owners.read().values().cloned().collect();
+        runtimes.push(self.setup.clone());
+        runtimes.sort_by_key(Arc::as_ptr);
+        runtimes.dedup_by(|left, right| Arc::ptr_eq(left, right));
+        for runtime in runtimes {
+            runtime.refresh().await;
+        }
+    }
+
+    fn started(&self, id: &CallId, owner: Option<&str>, command: &str) {
+        let Some(owner) = owner else {
+            return;
+        };
+        let Some(runtime) = self.owners.read().get(owner).cloned() else {
+            return;
+        };
+        let mut calls = self.calls.lock();
+        if let Some(route) = calls.get(id) {
+            // Internal identities include this owner; an unexpected collision never changes its authority.
+            if route.owner != owner {
+                return;
+            }
+            route.runtime.started(id, Some(owner), command);
+            return;
+        }
+        if calls.len() >= MAX_CALLS {
+            let ended = calls
+                .iter()
+                .find(|(_, route)| !route.running)
+                .map(|(id, _)| id.clone());
+            if let Some(ended) = ended {
+                calls.remove(&ended);
+            }
+        }
+        if calls.len() >= MAX_CALLS {
+            return;
+        }
+        runtime.started(id, Some(owner), command);
+        calls.insert(
+            id.clone(),
+            Route {
+                owner: owner.to_owned(),
+                runtime,
+                running: false,
+            },
+        );
+    }
+
+    fn prepare(
+        &self,
+        cmd: &mut tokio::process::Command,
+        original: &OriginalArgv,
+        id: &CallId,
+    ) -> Result<Option<LaunchReceipt>, SandboxLaunchError> {
+        self.prepare_restoring(cmd, original, &[], id)
+    }
+
+    fn prepare_restoring(
+        &self,
+        cmd: &mut tokio::process::Command,
+        original: &OriginalArgv,
+        restored: &[(OsString, OsString)],
+        id: &CallId,
+    ) -> Result<Option<LaunchReceipt>, SandboxLaunchError> {
+        let runtime = self.route(id)?;
+        let result = runtime.prepare_restoring(cmd, original, restored, id)?;
+        if let Some(route) = self.calls.lock().get_mut(id) {
+            route.running = true;
+        }
+        Ok(result)
+    }
+
+    fn exited(&self, id: &CallId) {
+        let runtime = {
+            let mut calls = self.calls.lock();
+            calls.get_mut(id).map(|route| {
+                route.running = false;
+                route.runtime.clone()
+            })
+        };
+        if let Some(runtime) = runtime {
+            runtime.exited(id);
+        }
+    }
+
+    async fn completed(&self, id: &CallId, outcome: CommandOutcome<'_>) -> Completion {
+        let Ok(runtime) = self.route(id) else {
+            return Completion::default();
+        };
+        let backgrounded = outcome.backgrounded;
+        let result = runtime.completed(id, outcome).await;
+        if !backgrounded && !result.retry {
+            self.calls.lock().remove(id);
+        }
+        result
+    }
+}

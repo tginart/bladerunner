@@ -110,14 +110,42 @@ async fn handle_connection<S: ProxyIo>(
     .map_err(ConnectionError::Precommit)?;
     let request = ParsedRequest::parse(&head, state.options.max_headers)
         .map_err(ConnectionError::Precommit)?;
+    let mut changes = state.credentials.changes();
     let call = authenticate(&request, state).map_err(ConnectionError::Precommit)?;
-    if request.method.eq_ignore_ascii_case("CONNECT") {
-        return crate::connect::handle(client, request, buffered, state, call.as_ref()).await;
+    let authorization = request
+        .single_header("proxy-authorization")
+        .map_err(ConnectionError::Precommit)?
+        .map(str::to_owned);
+    let relay = async {
+        if request.method.eq_ignore_ascii_case("CONNECT") {
+            return crate::connect::handle(client, request, buffered, state, call.as_ref()).await;
+        }
+        if request.method.eq_ignore_ascii_case("TRACE") {
+            return Err(ConnectionError::Precommit(ProxyError::Malformed));
+        }
+        crate::http::handle(client, request, buffered, state, call.as_ref()).await
+    };
+    let revoked = async {
+        if call.is_none() {
+            std::future::pending::<()>().await;
+        }
+        loop {
+            if authorization
+                .as_ref()
+                .is_none_or(|header| state.credentials.authenticate(header).is_err())
+            {
+                break;
+            }
+            if changes.changed().await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        () = revoked => Err(ConnectionError::Committed(ProxyError::Authentication)),
+        result = relay => result,
     }
-    if request.method.eq_ignore_ascii_case("TRACE") {
-        return Err(ConnectionError::Precommit(ProxyError::Malformed));
-    }
-    crate::http::handle(client, request, buffered, state, call.as_ref()).await
 }
 
 fn authenticate(

@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::fs::File;
@@ -300,6 +301,8 @@ impl BackgroundReason {
 struct ProcessState {
     /// The child process
     child: tokio::process::Child,
+    sandbox_exited: bool,
+    sandbox_launch: Option<Arc<dyn crate::sandbox_launch::SandboxLaunch>>,
     /// Process-tree teardown handle, shared (`Arc`) with the process-global
     /// `ProcessScope` so the TUI exit paths can reap it if this actor never runs
     /// its own teardown. On Unix this stores the leader pid for `killpg`; on
@@ -381,6 +384,20 @@ struct ProcessState {
 }
 
 impl ProcessState {
+    /// Release the credential once, before a completed result can start a replay.
+    fn finish_sandbox(&mut self) {
+        if self.lifecycle.has_exited() && !self.sandbox_exited {
+            self.sandbox_exited = true;
+            crate::sandbox_launch::exited(
+                self.sandbox_launch.as_deref(),
+                &crate::sandbox_launch::call_id(
+                    self.owner_session_id.as_deref(),
+                    &self.tool_call_id,
+                ),
+            );
+        }
+    }
+
     fn to_result(&self) -> TerminalRunResult {
         TerminalRunResult {
             combined_output: self.ring_output(),
@@ -615,6 +632,9 @@ struct LocalTerminalActor {
     /// `None` inherits the full environment.
     shell_env_policy: Option<crate::util::ShellEnvironmentPolicy>,
 
+    /// The immutable command wrapper for this backend. Existing constructors leave it absent.
+    sandbox_launch: Option<Arc<dyn crate::sandbox_launch::SandboxLaunch>>,
+
     /// Persistent shell state (env vars, cwd, functions, aliases).
     /// Lazily initialized on first command when `persistent_shell` is true.
     #[cfg(unix)]
@@ -652,6 +672,7 @@ impl LocalTerminalActor {
             scope,
             session_scope,
             shell_env_policy,
+            sandbox_launch: None,
             processes: HashMap::new(),
             completion_waiters: HashMap::new(),
             child_exit: ChildExitWake::new(),
@@ -674,6 +695,10 @@ impl LocalTerminalActor {
         }
     }
 
+    fn sandbox_hook(&self) -> Option<&dyn crate::sandbox_launch::SandboxLaunch> {
+        self.sandbox_launch.as_deref()
+    }
+
     /// Spawn a child process, using persistent shell wrapping when enabled.
     ///
     /// Returns the spawned child and an optional handle for reading the state dump
@@ -683,21 +708,26 @@ impl LocalTerminalActor {
         command: &str,
         cwd: &std::path::Path,
         env: &HashMap<String, String>,
+        tool_call_id: &str,
     ) -> Result<SpawnResult, ComputerError> {
         #[cfg(unix)]
         if self.persistent_shell {
-            return self.spawn_persistent_command(command, cwd, env).await;
+            return self
+                .spawn_persistent_command(command, cwd, env, tool_call_id)
+                .await;
         }
 
         #[cfg(unix)]
         if self.login_shell_capture && login_env_capture_enabled() {
             self.ensure_static_shell_initialized(cwd).await;
-            return self.spawn_static_command(command, cwd, env).await;
+            return self
+                .spawn_static_command(command, cwd, env, tool_call_id)
+                .await;
         }
 
         #[cfg(unix)]
         if self.login_env.is_none() {
-            self.login_env = Some(capture_login_env().await);
+            self.login_env = Some(capture_login_env(self.sandbox_hook()).await);
         }
 
         #[cfg(unix)]
@@ -712,6 +742,10 @@ impl LocalTerminalActor {
             login_env,
             self.search_shadows,
             self.shell_env_policy.as_ref(),
+            SpawnSandbox {
+                hook: self.sandbox_hook(),
+                tool_call_id,
+            },
         )?;
         Ok(SpawnResult {
             child,
@@ -725,17 +759,18 @@ impl LocalTerminalActor {
         if self.static_shell.is_some() && self.login_env.is_some() {
             return;
         }
+        let hook = self.sandbox_hook();
         let (snapshot, login_env) = tokio::join!(
             async {
                 if self.static_shell.is_none() {
-                    Some(super::static_shell::StaticShellSnapshot::init(cwd).await)
+                    Some(super::static_shell::StaticShellSnapshot::init(cwd, hook).await)
                 } else {
                     None
                 }
             },
             async {
                 if self.login_env.is_none() {
-                    Some(capture_login_env().await)
+                    Some(capture_login_env(hook).await)
                 } else {
                     None
                 }
@@ -755,6 +790,7 @@ impl LocalTerminalActor {
         command: &str,
         cwd: &std::path::Path,
         env: &HashMap<String, String>,
+        tool_call_id: &str,
     ) -> Result<SpawnResult, ComputerError> {
         use command_fds::CommandFdExt;
 
@@ -764,12 +800,7 @@ impl LocalTerminalActor {
             .map_err(|e| ComputerError::io(format!("prepare static command: {e}")))?;
 
         let mut cmd = tokio::process::Command::new(&prep.binary);
-        cmd.args(&prep.args)
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        cmd.args(&prep.args).current_dir(cwd);
 
         apply_child_env(
             &mut cmd,
@@ -778,22 +809,14 @@ impl LocalTerminalActor {
             env,
         );
 
+        crate::sandbox_launch::prepare(
+            self.sandbox_hook(),
+            &mut cmd,
+            &crate::sandbox_launch::CallId::tool(tool_call_id),
+        )?;
         cmd.fd_mappings(prep.fd_mappings)
             .map_err(|e| ComputerError::io(format!("fd mapping: {e}")))?;
-
-        unsafe {
-            cmd.pre_exec(xai_tty_utils::detach_pre_exec_hook());
-        }
-
-        #[cfg(target_os = "linux")]
-        if xai_grok_sandbox::should_restrict_child_network() {
-            let filter = xai_grok_sandbox::child_net::prebuilt_child_network_filter();
-            unsafe {
-                cmd.pre_exec(move || {
-                    xai_grok_sandbox::child_net::install_child_network_filter(filter)
-                });
-            }
-        }
+        crate::sandbox_launch::wire_prepared(&mut cmd, Stdio::piped());
 
         #[allow(clippy::disallowed_methods)] // attached to a process group below
         let child = cmd.spawn().map_err(|e| {
@@ -829,7 +852,14 @@ impl LocalTerminalActor {
             return;
         }
         let shell = shell_state::ShellKind::detect();
-        match shell_state::ShellState::init(shell, cwd, self.shell_env_policy.as_ref()).await {
+        match shell_state::ShellState::init(
+            shell,
+            cwd,
+            self.shell_env_policy.as_ref(),
+            self.sandbox_hook(),
+        )
+        .await
+        {
             Ok(state) => self.shell_state = Some(state),
             Err(e) => {
                 tracing::warn!("persistent shell init failed, using empty state: {e}");
@@ -850,6 +880,7 @@ impl LocalTerminalActor {
         command: &str,
         cwd: &std::path::Path,
         env: &HashMap<String, String>,
+        tool_call_id: &str,
     ) -> Result<SpawnResult, ComputerError> {
         use command_fds::CommandFdExt;
 
@@ -891,33 +922,21 @@ impl LocalTerminalActor {
             .map_err(|e| ComputerError::io(format!("prepare persistent command: {e}")))?;
 
         let mut cmd = tokio::process::Command::new(&prep.binary);
-        cmd.args(&prep.args)
-            .current_dir(&prep.cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        cmd.args(&prep.args).current_dir(&prep.cwd);
 
         // The persistent backend restores login state from its snapshot, so no
         // login-env layering here.
         apply_child_env(&mut cmd, self.shell_env_policy.as_ref(), None, env);
 
+        crate::sandbox_launch::prepare_restoring(
+            self.sandbox_hook(),
+            &mut cmd,
+            || shell_state::snapshot_exports(&shell_state.snapshot),
+            &crate::sandbox_launch::CallId::tool(tool_call_id),
+        )?;
         cmd.fd_mappings(prep.fd_mappings)
             .map_err(|e| ComputerError::io(format!("fd mapping: {e}")))?;
-
-        unsafe {
-            cmd.pre_exec(xai_tty_utils::detach_pre_exec_hook());
-        }
-
-        #[cfg(target_os = "linux")]
-        if xai_grok_sandbox::should_restrict_child_network() {
-            let filter = xai_grok_sandbox::child_net::prebuilt_child_network_filter();
-            unsafe {
-                cmd.pre_exec(move || {
-                    xai_grok_sandbox::child_net::install_child_network_filter(filter)
-                });
-            }
-        }
+        crate::sandbox_launch::wire_prepared(&mut cmd, Stdio::piped());
 
         #[allow(clippy::disallowed_methods)] // attached to a process group below
         let child = cmd.spawn().map_err(|e| {
@@ -926,9 +945,8 @@ impl LocalTerminalActor {
                 e.kind(),
             )
         })?;
-        // Drop cmd to release the FdMapping OwnedFds held in its pre_exec closure.
-        // Without this, the parent keeps the write-end of the state-out pipe open,
-        // preventing the dump reader from seeing EOF.
+        // Releases the FdMapping OwnedFds: otherwise the parent keeps the state-out
+        // pipe's write end open and the dump reader never sees EOF.
         drop(cmd);
 
         let mut process_group = crate::util::ProcessGroup::new()
@@ -937,7 +955,6 @@ impl LocalTerminalActor {
             tracing::debug!("Failed to attach persistent-shell child to ProcessGroup: {e}");
         }
 
-        // Write prior snapshot to fd 3 (state input pipe) in a background task.
         let snapshot = shell_state.snapshot.clone();
         tokio::spawn(async move {
             if let Err(e) =
@@ -947,7 +964,6 @@ impl LocalTerminalActor {
             }
         });
 
-        // Read new dump from fd 4 (state output pipe) in a background task.
         let dump_handle =
             tokio::spawn(
                 async move { shell_state::read_dump_from_pipe(prep.state_out_read).await },
@@ -1078,7 +1094,7 @@ impl LocalTerminalActor {
                 } else if self.login_shell_capture && login_env_capture_enabled() {
                     self.ensure_static_shell_initialized(&cwd).await;
                 } else if self.login_env.is_none() {
-                    self.login_env = Some(capture_login_env().await);
+                    self.login_env = Some(capture_login_env(self.sandbox_hook()).await);
                 }
                 #[cfg(not(unix))]
                 let _ = cwd;
@@ -1204,7 +1220,16 @@ impl LocalTerminalActor {
             process_group,
             state_dump_handle,
         } = match self
-            .spawn_command(&request.command, &request.working_directory, &request.env)
+            .spawn_command(
+                &request.command,
+                &request.working_directory,
+                &request.env,
+                crate::sandbox_launch::call_id(
+                    request.owner_session_id.as_deref(),
+                    &request.tool_call_id,
+                )
+                .as_str(),
+            )
             .await
         {
             Ok(r) => r,
@@ -1239,6 +1264,8 @@ impl LocalTerminalActor {
         };
 
         let process_state = ProcessState {
+            sandbox_exited: false,
+            sandbox_launch: self.sandbox_launch.clone(),
             child,
             process_group: Some(self.enroll_spawned(process_group)),
             output_buffer: Vec::new(),
@@ -1335,7 +1362,16 @@ impl LocalTerminalActor {
             process_group,
             state_dump_handle,
         } = match self
-            .spawn_command(&request.command, &request.working_directory, &request.env)
+            .spawn_command(
+                &request.command,
+                &request.working_directory,
+                &request.env,
+                crate::sandbox_launch::call_id(
+                    request.owner_session_id.as_deref(),
+                    &request.tool_call_id,
+                )
+                .as_str(),
+            )
             .await
         {
             Ok(r) => r,
@@ -1373,6 +1409,8 @@ impl LocalTerminalActor {
         let task_id = uuid::Uuid::now_v7().to_string();
 
         let process_state = ProcessState {
+            sandbox_exited: false,
+            sandbox_launch: self.sandbox_launch.clone(),
             child,
             process_group: Some(self.enroll_spawned(process_group)),
             output_buffer: Vec::new(),
@@ -1529,6 +1567,7 @@ impl LocalTerminalActor {
                 process.flush_and_truncate_output_file().await;
                 process.finish_output(Collection::of(&process.child));
                 let result = Ok(process.to_result());
+                process.finish_sandbox();
                 process.notify_waiters(result);
             }
         }
@@ -1590,6 +1629,7 @@ impl LocalTerminalActor {
                 // Notify any waiter immediately (may be a still-foreground
                 // command, unlike the bg-only max-runtime sweep; mirrors OOM).
                 let result = Ok(process.to_result());
+                process.finish_sandbox();
                 process.notify_waiters(result);
             }
         }
@@ -1746,7 +1786,8 @@ impl LocalTerminalActor {
         // bookkeeping all need the snapshot. The auto-wake suppression for
         // awaited tasks lives in the bridge's `TaskCompleted` arm.
         for task_id in newly_completed {
-            if let Some(process) = self.processes.get(&task_id) {
+            if let Some(process) = self.processes.get_mut(&task_id) {
+                process.finish_sandbox();
                 let snapshot = process.to_task_snapshot(&task_id).await;
                 process.notification_handle.send_task_complete(snapshot);
             }
@@ -1802,7 +1843,9 @@ impl LocalTerminalActor {
                 };
                 self.completed_task_snapshots.insert(id.clone(), snapshot);
             }
-            self.processes.remove(id);
+            if let Some(mut process) = self.processes.remove(id) {
+                process.finish_sandbox();
+            }
         }
         // Cap the tombstone map by evicting the oldest entries.
         while self.completed_task_snapshots.len() > MAX_COMPLETED_TASK_SNAPSHOTS {
@@ -1997,6 +2040,7 @@ impl LocalTerminalActor {
             process.end_wall_time = Some(std::time::SystemTime::now());
             process.flush_and_truncate_output_file().await;
             let result = Ok(process.to_result());
+            process.finish_sandbox();
             process.notify_waiters(result);
             return;
         }
@@ -2016,6 +2060,7 @@ impl LocalTerminalActor {
                 process.flush_and_truncate_output_file().await;
                 process.finish_output(Collection::of(&process.child));
                 let result = Ok(process.to_result());
+                process.finish_sandbox();
                 process.notify_waiters(result);
             }
             Ok(None) if process_done => {
@@ -2036,14 +2081,26 @@ impl LocalTerminalActor {
                 // collected; keep polling.
                 process.finish_output(Collection::of(&process.child));
                 let result = Ok(process.to_result());
+                process.finish_sandbox();
                 process.notify_waiters(result);
             }
         }
     }
 
     async fn shutdown_all(&mut self) {
+        let sandbox_hook = self.sandbox_launch.as_deref();
         for (_, process) in self.processes.iter_mut() {
             send_sigkill_to_group(process);
+            if !process.sandbox_exited {
+                process.sandbox_exited = true;
+                crate::sandbox_launch::exited(
+                    sandbox_hook,
+                    &crate::sandbox_launch::call_id(
+                        process.owner_session_id.as_deref(),
+                        &process.tool_call_id,
+                    ),
+                );
+            }
             // Abort the state dump reader so its spawn_blocking thread
             // doesn't outlive the actor.
             if let Some(handle) = process.state_dump_handle.take() {
@@ -2062,6 +2119,7 @@ impl LocalTerminalActor {
         process.bg_status = BackgroundStatus::Backgrounded { reason };
         process.timeout = BACKGROUND_MAX_RUNTIME;
         let result = Ok(process.to_result());
+        process.finish_sandbox();
         process.notify_waiters(result);
         let tool_call_id = process.tool_call_id.clone();
 
@@ -2133,13 +2191,16 @@ impl LocalTerminalActor {
                 process.flush_and_truncate_output_file().await;
 
                 let result = Ok(process.to_result());
+                process.finish_sandbox();
                 process.notify_waiters(result);
             }
         }
 
         // Remove dead foreground entries
         for id in &fg_ids {
-            self.processes.remove(id);
+            if let Some(mut process) = self.processes.remove(id) {
+                process.finish_sandbox();
+            }
         }
     }
 
@@ -2173,12 +2234,15 @@ impl LocalTerminalActor {
                 process.end_wall_time = Some(std::time::SystemTime::now());
                 process.flush_and_truncate_output_file().await;
                 let result = Ok(process.to_result());
+                process.finish_sandbox();
                 process.notify_waiters(result);
             }
         }
 
         for id in &fg_ids {
-            self.processes.remove(id);
+            if let Some(mut process) = self.processes.remove(id) {
+                process.finish_sandbox();
+            }
         }
     }
 
@@ -2327,12 +2391,14 @@ impl LocalTerminalActor {
 pub struct LocalTerminalBackend {
     cmd_tx: mpsc::Sender<TerminalCommand>,
     cancel_token: CancellationToken,
+    sandbox_launch: Option<Arc<dyn crate::sandbox_launch::SandboxLaunch>>,
 }
 
 /// Grouped inputs for [`LocalTerminalBackend::new_inner`], so call sites read as
 /// named fields instead of a telescoping list of positional `bool`s. Constructors
 /// override only the fields they vary via `..Default::default()`.
 struct LocalTerminalConfig {
+    sandbox_launch: Option<Arc<dyn crate::sandbox_launch::SandboxLaunch>>,
     memory_config: Option<CgroupMemoryConfig>,
     use_spawn_local: bool,
     persistent_shell: bool,
@@ -2345,6 +2411,7 @@ struct LocalTerminalConfig {
 impl Default for LocalTerminalConfig {
     fn default() -> Self {
         Self {
+            sandbox_launch: None,
             memory_config: None,
             use_spawn_local: false,
             persistent_shell: false,
@@ -2357,6 +2424,13 @@ impl Default for LocalTerminalConfig {
 }
 
 impl LocalTerminalBackend {
+    pub fn new_with_sandbox_launch(hook: Arc<dyn crate::sandbox_launch::SandboxLaunch>) -> Self {
+        Self::new_inner(LocalTerminalConfig {
+            sandbox_launch: Some(hook),
+            ..Default::default()
+        })
+    }
+
     /// Create a new LocalTerminalBackend and spawn the actor task.
     ///
     /// The actor runs in a spawned task and processes commands from the channel.
@@ -2431,6 +2505,29 @@ impl LocalTerminalBackend {
             search_shadows,
             shell_env_policy,
             process_scope,
+            ..Default::default()
+        })
+    }
+
+    /// Purpose: Preserve the host's shell options while adding the explicit command wrapper.
+    /// Input: The resolved shell state, environment policy, process scope, and immutable hook.
+    /// Output: A local backend whose setup and command subprocesses use the hook.
+    pub fn new_local_with_sandbox(
+        search_shadows: SearchShadowConfig,
+        persistent_shell: bool,
+        login_shell_capture: bool,
+        shell_env_policy: Option<crate::util::ShellEnvironmentPolicy>,
+        process_scope: Option<crate::util::ProcessScope>,
+        hook: Arc<dyn crate::sandbox_launch::SandboxLaunch>,
+    ) -> Self {
+        Self::new_inner(LocalTerminalConfig {
+            use_spawn_local: true,
+            persistent_shell,
+            login_shell_capture,
+            search_shadows,
+            shell_env_policy,
+            process_scope,
+            sandbox_launch: Some(hook),
             ..Default::default()
         })
     }
@@ -2515,6 +2612,7 @@ impl LocalTerminalBackend {
 
     fn new_inner(config: LocalTerminalConfig) -> Self {
         let LocalTerminalConfig {
+            sandbox_launch,
             memory_config,
             use_spawn_local,
             persistent_shell,
@@ -2523,7 +2621,7 @@ impl LocalTerminalBackend {
             shell_env_policy,
             process_scope,
         } = config;
-        Self::new_with_ttl(
+        Self::new_with_sandbox_ttl(
             memory_config,
             use_spawn_local,
             persistent_shell,
@@ -2535,9 +2633,11 @@ impl LocalTerminalBackend {
             crate::util::global_process_scope().clone(),
             process_scope,
             shell_env_policy,
+            sandbox_launch,
         )
     }
 
+    #[cfg(test)]
     fn new_with_ttl(
         memory_config: Option<CgroupMemoryConfig>,
         use_spawn_local: bool,
@@ -2551,10 +2651,41 @@ impl LocalTerminalBackend {
         session_scope: Option<crate::util::ProcessScope>,
         shell_env_policy: Option<crate::util::ShellEnvironmentPolicy>,
     ) -> Self {
+        Self::new_with_sandbox_ttl(
+            memory_config,
+            use_spawn_local,
+            persistent_shell,
+            login_shell_capture,
+            search_shadows,
+            completed_task_ttl,
+            foreground_block_budget,
+            output_file_cap,
+            scope,
+            session_scope,
+            shell_env_policy,
+            None,
+        )
+    }
+
+    fn new_with_sandbox_ttl(
+        memory_config: Option<CgroupMemoryConfig>,
+        use_spawn_local: bool,
+        persistent_shell: bool,
+        login_shell_capture: bool,
+        search_shadows: SearchShadowConfig,
+        completed_task_ttl: Duration,
+        foreground_block_budget: Duration,
+        output_file_cap: u64,
+        scope: crate::util::ProcessScope,
+        session_scope: Option<crate::util::ProcessScope>,
+        shell_env_policy: Option<crate::util::ShellEnvironmentPolicy>,
+        sandbox_launch: Option<Arc<dyn crate::sandbox_launch::SandboxLaunch>>,
+    ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_CHANNEL_SIZE);
         let cancel_token = CancellationToken::new();
 
         let cancel_token_clone = cancel_token.clone();
+        let actor_sandbox_launch = sandbox_launch.clone();
         let actor_fut = async move {
             let (cgroup_guard, memory_monitor) = match memory_config {
                 Some(config) => {
@@ -2564,7 +2695,7 @@ impl LocalTerminalBackend {
                 }
                 None => (CgroupGuard::noop(), MemoryMonitor::noop()),
             };
-            let actor = LocalTerminalActor::new(
+            let mut actor = LocalTerminalActor::new(
                 cmd_rx,
                 cancel_token_clone,
                 cgroup_guard,
@@ -2579,6 +2710,7 @@ impl LocalTerminalBackend {
                 session_scope,
                 shell_env_policy,
             );
+            actor.sandbox_launch = actor_sandbox_launch;
             actor.run().await;
         };
 
@@ -2591,6 +2723,7 @@ impl LocalTerminalBackend {
         Self {
             cmd_tx,
             cancel_token,
+            sandbox_launch,
         }
     }
 
@@ -2608,25 +2741,69 @@ impl Default for LocalTerminalBackend {
 #[async_trait::async_trait]
 impl TerminalBackend for LocalTerminalBackend {
     async fn run(&self, request: TerminalRunRequest) -> Result<TerminalRunResult, ComputerError> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-
-        self.cmd_tx
-            .send(TerminalCommand::Run {
-                request,
-                reply: reply_tx,
-            })
-            .await
-            .map_err(|_| ComputerError::io("terminal actor shut down"))?;
-
-        reply_rx
-            .await
-            .map_err(|_| ComputerError::io("terminal actor dropped reply channel"))?
+        let call = crate::sandbox_launch::call_id(
+            request.owner_session_id.as_deref(),
+            &request.tool_call_id,
+        );
+        if let Some(hook) = &self.sandbox_launch {
+            hook.refresh().await;
+            hook.started(&call, request.owner_session_id.as_deref(), &request.command);
+        }
+        for attempt in 0..2 {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            self.cmd_tx
+                .send(TerminalCommand::Run {
+                    request: request.clone(),
+                    reply: reply_tx,
+                })
+                .await
+                .map_err(|_| ComputerError::io("terminal actor shut down"))?;
+            let result = reply_rx
+                .await
+                .map_err(|_| ComputerError::io("terminal actor dropped reply channel"))?;
+            let mut result = match result {
+                Ok(result) => result,
+                Err(error) => {
+                    crate::sandbox_launch::exited(self.sandbox_launch.as_deref(), &call);
+                    return Err(error);
+                }
+            };
+            if let Some(hook) = &self.sandbox_launch {
+                let settlement = hook
+                    .completed(
+                        &call,
+                        crate::sandbox_launch::CommandOutcome {
+                            exit_code: result.exit_code,
+                            output: &result.combined_output,
+                            backgrounded: result.exit_code.is_none() && result.signal.is_none(),
+                        },
+                    )
+                    .await;
+                if settlement.retry && attempt == 0 {
+                    continue;
+                }
+                if let Some(note) = settlement.note {
+                    result.combined_output.push_str("\n");
+                    result.combined_output.push_str(&note);
+                }
+            }
+            return Ok(result);
+        }
+        unreachable!("the second command attempt always returns its result")
     }
 
     async fn run_background(
         &self,
         request: TerminalRunRequest,
     ) -> Result<BackgroundHandle, ComputerError> {
+        let call = crate::sandbox_launch::call_id(
+            request.owner_session_id.as_deref(),
+            &request.tool_call_id,
+        );
+        if let Some(hook) = &self.sandbox_launch {
+            hook.refresh().await;
+            hook.started(&call, request.owner_session_id.as_deref(), &request.command);
+        }
         let (reply_tx, reply_rx) = oneshot::channel();
 
         self.cmd_tx
@@ -3086,6 +3263,7 @@ async fn finalize_process(process: &mut ProcessState, status: Option<std::proces
     process.finish_output(Collection::of(&process.child));
 
     let result = Ok(process.to_result());
+    process.finish_sandbox();
     process.notify_waiters(result);
 }
 
@@ -3161,7 +3339,9 @@ fn parse_login_env_capture(stdout: &str) -> (Option<String>, HashMap<String, Str
 }
 
 #[cfg(unix)]
-async fn capture_login_env() -> HashMap<String, String> {
+async fn capture_login_env(
+    sandbox_hook: Option<&dyn crate::sandbox_launch::SandboxLaunch>,
+) -> HashMap<String, String> {
     use tokio::io::AsyncReadExt;
 
     let shell = shell_state::ShellKind::detect();
@@ -3175,13 +3355,15 @@ async fn capture_login_env() -> HashMap<String, String> {
 
     let result = tokio::time::timeout(Duration::from_secs(5), async {
         let mut cmd = tokio::process::Command::new(shell.binary_path());
-        cmd.args(["-lc", &script])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        crate::util::detach_command(&mut cmd);
+        cmd.args(["-lc", &script]);
         cmd.envs(crate::util::pager_env());
+        let call = crate::sandbox_launch::CallId::shell_init("login-env");
+        crate::sandbox_launch::prepare(sandbox_hook, &mut cmd, &call)
+            .inspect_err(|reason| {
+                tracing::warn!(%reason, "sandbox refused the login-env capture; using the plain environment")
+            })
+            .ok()?;
+        crate::sandbox_launch::wire_prepared(&mut cmd, Stdio::null());
         #[allow(clippy::disallowed_methods)] // probe killed on drop
         let mut child = cmd.spawn().ok()?;
 
@@ -3319,6 +3501,13 @@ fn apply_child_env(
     crate::util::apply_grok_agent_marker(cmd);
 }
 
+/// The immutable wrapper and the identity of one command spawn.
+#[derive(Clone, Copy)]
+struct SpawnSandbox<'a> {
+    hook: Option<&'a dyn crate::sandbox_launch::SandboxLaunch>,
+    tool_call_id: &'a str,
+}
+
 /// Spawn the shell command and attach the child to a [`ProcessGroup`] for
 /// grandchild teardown (`killpg` on Unix, `TerminateJobObject` on Windows).
 fn spawn_shell_command(
@@ -3328,9 +3517,9 @@ fn spawn_shell_command(
     login_env: Option<&HashMap<String, String>>,
     search_shadows: SearchShadowConfig,
     shell_env_policy: Option<&crate::util::ShellEnvironmentPolicy>,
+    sandbox: SpawnSandbox<'_>,
 ) -> std::io::Result<(tokio::process::Child, crate::util::ProcessGroup)> {
-    // `login_env` and `search_shadows` are only consumed by the `#[cfg(unix)]`
-    // shell wrapper below; keep them live on Windows to avoid unused-arg warnings.
+    // Keep unix-only args live on Windows to avoid unused-arg warnings.
     #[cfg(not(unix))]
     let _ = (&login_env, &search_shadows);
     #[cfg(unix)]
@@ -3349,86 +3538,65 @@ fn spawn_shell_command(
         if matches!(shell, shell_state::ShellKind::Zsh) {
             cmd.arg("-o").arg("nonomatch");
         }
-        cmd.arg("-c")
-            .arg(&wrapped_command)
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // NOTE: do NOT set .process_group(0) here — std runs setpgid()
-            // BEFORE pre_exec hooks, which would make the child a process
-            // group leader and cause setsid() to fail with EPERM.
-            // detach_from_tty() handles both session and process group creation.
-            .kill_on_drop(true);
+        cmd.arg("-c").arg(&wrapped_command).current_dir(cwd);
 
         apply_child_env(&mut cmd, shell_env_policy, login_env, env);
 
-        // Detach from the controlling terminal so subprocesses cannot open
-        // /dev/tty and compete with the TUI for terminal input.
-        crate::util::detach_command(&mut cmd);
-
-        // If the sandbox profile restricts network, install a seccomp BPF
-        // filter on the child that blocks connect/bind/sendto/listen/accept.
-        // The parent (grok) process retains network for the LLM API.
-        // Filesystem restrictions are already inherited from the process-level
-        // Landlock/Seatbelt sandbox — no action needed here for FS.
-        #[cfg(target_os = "linux")]
-        if xai_grok_sandbox::should_restrict_child_network() {
-            let filter = xai_grok_sandbox::child_net::prebuilt_child_network_filter();
-            unsafe {
-                cmd.pre_exec(move || {
-                    xai_grok_sandbox::child_net::install_child_network_filter(filter)
-                });
-            }
-        }
+        crate::sandbox_launch::prepare(
+            sandbox.hook,
+            &mut cmd,
+            &crate::sandbox_launch::CallId::tool(sandbox.tool_call_id),
+        )?;
+        // Detached from the controlling terminal, so subprocesses cannot open /dev/tty and
+        // compete with the TUI for terminal input
+        crate::sandbox_launch::wire_prepared(&mut cmd, Stdio::piped());
         cmd
     };
 
     #[cfg(not(unix))]
-    let build_cmd = |with_breakaway: bool| {
+    let mut build_cmd = |with_breakaway: bool| -> std::io::Result<tokio::process::Command> {
         use windows::Win32::System::Threading::{
             CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
         };
 
         let inv = xai_grok_config::shell::shell_command_argv(command);
         let mut cmd = tokio::process::Command::new(&inv.program);
-        cmd.args(&inv.args)
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        cmd.args(&inv.args).current_dir(cwd);
 
-        // Policy base first (cleared + rebuilt only when a policy is active), then
-        // the shell-invocation env, the filtered request env, pager vars, and the
-        // agent marker last. Mirrors the unix ordering in `apply_child_env`;
-        // `inv.env` is grok's trusted shell setup, so it is not filtered.
+        // Mirrors the unix `apply_child_env` order; `inv.env` is grok's trusted
+        // shell setup, so it is not filtered.
         let active_policy = shell_env_policy.filter(|p| !p.is_noop());
         crate::util::shell_env_policy::install_policy_base_env(&mut cmd, active_policy);
         cmd.envs(inv.env);
         layer_request_env(&mut cmd, env, active_policy);
         cmd.envs(crate::util::pager_env());
         crate::util::apply_grok_agent_marker(&mut cmd);
+        // After the env layers so a policy PATH is prepended, not replaced. A
+        // policy base env replaced the inherited one; grok's own PATH must not
+        // come back through the prepend (`inherit = none`, an excluded PATH).
+        let path_base = if active_policy.is_some() {
+            xai_tty_utils::PathBase::ExplicitOnly
+        } else {
+            xai_tty_utils::PathBase::Process
+        };
+        xai_tty_utils::prepend_bundled_git_path(cmd.as_std_mut(), path_base);
+        crate::sandbox_launch::prepare(
+            sandbox.hook,
+            &mut cmd,
+            &crate::sandbox_launch::CallId::tool(sandbox.tool_call_id),
+        )
+        .map_err(std::io::Error::from)?;
+        crate::sandbox_launch::wire_prepared(&mut cmd, Stdio::piped());
 
-        // Set creation flags inline rather than via crate::util::detach_command
-        // + new_process_group: tokio's creation_flags is a SET, not OR, so
-        // the helpers don't compose.
-        //   - CREATE_NO_WINDOW: no console window pops up.
-        //   - CREATE_NEW_PROCESS_GROUP: child can receive its own Ctrl+Break.
-        //   - CREATE_BREAKAWAY_FROM_JOB: lets the child escape any inherited
-        //     job so we can assign it to our own ProcessGroup. Per Microsoft
-        //     docs this *fails CreateProcess with ERROR_ACCESS_DENIED* (os
-        //     error 5) when the parent process is in a job that does not
-        //     have JOB_OBJECT_LIMIT_BREAKAWAY_OK set — common when grok-agent
-        //     is launched under a Windows service, scheduled task, or some
-        //     ACP host wrappers. The caller below retries without this flag
-        //     on os error 5.
+        // Flags set inline: tokio's creation_flags is a SET, not OR, so the detach
+        // helpers don't compose. CREATE_BREAKAWAY_FROM_JOB fails with os error 5 when
+        // the parent's job lacks JOB_OBJECT_LIMIT_BREAKAWAY_OK; the caller retries without it.
         let mut flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
         if with_breakaway {
             flags |= CREATE_BREAKAWAY_FROM_JOB;
         }
         cmd.creation_flags(flags.0);
-        cmd
+        Ok(cmd)
     };
 
     #[cfg(unix)]
@@ -3443,22 +3611,18 @@ fn spawn_shell_command(
     #[allow(clippy::disallowed_methods)] // attached to the process group built in this block
     let (child, mut group) = {
         let group = crate::util::ProcessGroup::new()?;
-        let mut cmd = build_cmd(true);
+        let mut cmd = build_cmd(true)?;
         match cmd.spawn() {
             Ok(child) => (child, group),
             Err(e) if e.raw_os_error() == Some(5) => {
-                // Parent's containing Job Object does not allow breakaway.
-                // Retry without CREATE_BREAKAWAY_FROM_JOB. We lose the
-                // ability to assign the child to our own job (so the
-                // attach() below will also fail), but the command runs.
-                // kill_on_drop + child.kill() still terminate the immediate
-                // child via TerminateProcess.
+                // Job disallows breakaway: retry without the flag. attach() below
+                // will also fail, but kill_on_drop still reaps the immediate child.
                 tracing::debug!(
                     "spawn with CREATE_BREAKAWAY_FROM_JOB returned ERROR_ACCESS_DENIED; \
                      retrying without breakaway (process-tree teardown disabled for this child)"
                 );
                 drop(cmd);
-                let mut cmd = build_cmd(false);
+                let mut cmd = build_cmd(false)?;
                 let child = cmd.spawn()?;
                 (child, group)
             }
@@ -3520,6 +3684,7 @@ mod tests {
         );
         let actor = tokio::spawn(actor.run_with_tick_interval(Duration::from_secs(30)));
         let backend = LocalTerminalBackend {
+            sandbox_launch: None,
             cmd_tx,
             cancel_token,
         };
@@ -4969,6 +5134,171 @@ mod tests {
     /// process exit. The kill is driven through the scope (not the actor's
     /// `kill_task`), so this fails if the spawn site stops enrolling children.
     /// An injected scope keeps the process-global one un-latched for other tests.
+    /// A hook that leaves every command alone and records the calls reported exited.
+    #[derive(Default)]
+    struct ExitRecordingHook {
+        exited: std::sync::Mutex<Vec<crate::sandbox_launch::CallId>>,
+    }
+
+    impl crate::sandbox_launch::SandboxLaunch for ExitRecordingHook {
+        fn prepare(
+            &self,
+            _cmd: &mut tokio::process::Command,
+            _original: &crate::sandbox_launch::OriginalArgv,
+            _call: &crate::sandbox_launch::CallId,
+        ) -> Result<
+            Option<crate::sandbox_launch::LaunchReceipt>,
+            crate::sandbox_launch::SandboxLaunchError,
+        > {
+            Ok(None)
+        }
+
+        fn exited(&self, call: &crate::sandbox_launch::CallId) {
+            self.exited.lock().unwrap().push(call.clone());
+        }
+    }
+
+    impl ExitRecordingHook {
+        fn exits(&self) -> Vec<String> {
+            let mut exits: Vec<String> = self
+                .exited
+                .lock()
+                .unwrap()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            exits.sort();
+            exits
+        }
+
+        async fn wait_for_exits(&self, count: usize) -> Vec<String> {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while self.exits().len() < count && std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            self.exits()
+        }
+    }
+
+    /// Every backgrounded spawn is reported exited to the sandbox hook exactly once, whether it
+    /// ends on its own, is killed or is torn down with the terminal. Foreground cleanup also fires once.
+    #[tokio::test]
+    async fn backgrounded_spawns_are_reported_exited_to_the_sandbox_hook_once() {
+        let hook = Arc::new(ExitRecordingHook::default());
+        let backend = LocalTerminalBackend::new_with_sandbox_launch(hook.clone());
+        let call = |id: &str| crate::sandbox_launch::call_id(None, id).to_string();
+
+        let mut foreground = make_request("true");
+        foreground.tool_call_id = "fg-exit".to_owned();
+        backend.run(foreground).await.expect("foreground run");
+        let mut done = make_request("sleep 0.2");
+        done.tool_call_id = "bg-done".to_owned();
+        backend
+            .run_background(done)
+            .await
+            .expect("background spawn");
+        let mut killed = make_request("sleep 60");
+        killed.tool_call_id = "bg-killed".to_owned();
+        let killed = backend
+            .run_background(killed)
+            .await
+            .expect("background spawn");
+        backend.kill_task(&killed.task_id).await;
+
+        let expected = vec![call("bg-done"), call("bg-killed"), call("fg-exit")];
+        assert_eq!(expected, hook.wait_for_exits(3).await);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(expected, hook.exits(), "reported once each");
+
+        let mut torn_down = make_request("sleep 60");
+        torn_down.tool_call_id = "bg-torn-down".to_owned();
+        backend
+            .run_background(torn_down)
+            .await
+            .expect("background spawn");
+        backend.cancel();
+        assert_eq!(
+            vec![
+                call("bg-done"),
+                call("bg-killed"),
+                call("bg-torn-down"),
+                call("fg-exit")
+            ],
+            hook.wait_for_exits(4).await
+        );
+    }
+
+    /// A spawn's call id and the variables its shell restored.
+    type RestoredSpawn = (String, Vec<(std::ffi::OsString, std::ffi::OsString)>);
+
+    /// A hook that leaves every command alone and records what a replaying shell restores.
+    #[derive(Default)]
+    struct RestoredRecordingHook {
+        restored: std::sync::Mutex<Vec<RestoredSpawn>>,
+    }
+
+    impl crate::sandbox_launch::SandboxLaunch for RestoredRecordingHook {
+        fn prepare(
+            &self,
+            _cmd: &mut tokio::process::Command,
+            _original: &crate::sandbox_launch::OriginalArgv,
+            _call: &crate::sandbox_launch::CallId,
+        ) -> Result<
+            Option<crate::sandbox_launch::LaunchReceipt>,
+            crate::sandbox_launch::SandboxLaunchError,
+        > {
+            Ok(None)
+        }
+
+        fn prepare_restoring(
+            &self,
+            _cmd: &mut tokio::process::Command,
+            _original: &crate::sandbox_launch::OriginalArgv,
+            restored: &[(std::ffi::OsString, std::ffi::OsString)],
+            call: &crate::sandbox_launch::CallId,
+        ) -> Result<
+            Option<crate::sandbox_launch::LaunchReceipt>,
+            crate::sandbox_launch::SandboxLaunchError,
+        > {
+            self.restored
+                .lock()
+                .unwrap()
+                .push((call.to_string(), restored.to_vec()));
+            Ok(None)
+        }
+    }
+
+    /// The persistent shell hands the sandbox hook what its snapshot exports: part of the
+    /// environment the next command runs under, though that command's `Command` never sets it.
+    #[tokio::test]
+    async fn the_persistent_shell_hands_the_sandbox_hook_what_its_snapshot_exports() {
+        let hook = Arc::new(RestoredRecordingHook::default());
+        let backend = LocalTerminalBackend::new_inner(LocalTerminalConfig {
+            persistent_shell: true,
+            sandbox_launch: Some(hook.clone()),
+            ..Default::default()
+        });
+        let mut export = make_request("export PYTHONUSERBASE=/opt/grok-restored");
+        export.tool_call_id = "export".to_owned();
+        backend.run(export).await.expect("export run");
+        let mut next = make_request("true");
+        next.tool_call_id = "next".to_owned();
+        backend.run(next).await.expect("next run");
+
+        let base = (
+            std::ffi::OsString::from("PYTHONUSERBASE"),
+            std::ffi::OsString::from("/opt/grok-restored"),
+        );
+        let next_call = crate::sandbox_launch::call_id(None, "next").to_string();
+        let restored = hook.restored.lock().unwrap().clone();
+        assert!(
+            restored
+                .iter()
+                .any(|(call, vars)| *call == next_call && vars.contains(&base)),
+            "{restored:?}"
+        );
+    }
+
     #[test]
     fn background_child_is_reaped_via_process_scope() {
         let rt = tokio::runtime::Builder::new_current_thread()
