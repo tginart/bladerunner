@@ -15232,8 +15232,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/event_loop.rs",
-      "bytes": 271737,
-      "sha256": "3bd8da862540493bcdfbe9663aab708e3976ee338e444587789151c0d17c764a",
+      "bytes": 271483,
+      "sha256": "97c7edbdff46a1c4d3239f52fa639a2e94c71cbccf5cf8bc386ec2aa609e5631",
       "mode": "0644"
     },
     {
