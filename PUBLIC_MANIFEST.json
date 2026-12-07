@@ -11902,8 +11902,8 @@
     },
     {
       "path": "packages/tools/xai-grok-workspace/src/permission/manager/mod.rs",
-      "bytes": 470601,
-      "sha256": "0dac0d2925bf5fd3747770ab40172ea1a79c7352eef7253a5e35b9b578849fc1",
+      "bytes": 471952,
+      "sha256": "d2dbc81cc106a4fa8ec27cc67050e3f11759ceae448a068b011dfdd438ba1e43",
       "mode": "0644"
     },
     {
@@ -14890,8 +14890,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/dispatch/modes.rs",
-      "bytes": 45001,
-      "sha256": "5a9d9cd571998dfb627fb7e1d9c23e9ff1cb38cd7901029122d9d2ec97098bdd",
+      "bytes": 45470,
+      "sha256": "70ccca38f4f545ff0a02435a2eca910cb165e81055031af3fa4df041681dd3a9",
       "mode": "0644"
     },
     {
@@ -15112,8 +15112,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/dispatch/tests/session/lifecycle.rs",
-      "bytes": 137757,
-      "sha256": "790a12005cf13f5810ad68dc9e7400f907354ea80e9914eeabc42fce8c0bc7ff",
+      "bytes": 141145,
+      "sha256": "81cc8061b417a9b916a3f6c2275c9d3f54d1162f872437ddbc2362458367e2db",
       "mode": "0644"
     },
     {
