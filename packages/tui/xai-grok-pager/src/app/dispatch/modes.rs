@@ -989,11 +989,11 @@ fn preserve_initial_permission_order(app: &mut AppView, mut effects: Vec<Effect>
         return effects;
     };
     let canonical = match app.current_ui.permission_mode.as_deref() {
-        Some("always-approve") => "always-approve",
-        Some("auto") => "auto",
-        Some("ask") => "ask",
-        Some("default") => "default",
-        _ => return effects,
+        Some("always-approve") => Some("always-approve"),
+        Some("auto") => Some("auto"),
+        Some("ask") => Some("ask"),
+        Some("default") => Some("default"),
+        _ => None,
     };
     let Some(agent) = app.agents.get_mut(&id) else {
         return effects;
@@ -1004,7 +1004,23 @@ fn preserve_initial_permission_order(app: &mut AppView, mut effects: Vec<Effect>
     {
         return effects;
     }
-    agent.deferred_permission_mode = Some(canonical);
+    if let Some(canonical) = canonical {
+        agent.deferred_permission_mode = Some(canonical);
+    }
+    effects.retain(|effect| {
+        if let Effect::SetSessionMode {
+            session_id,
+            mode_id,
+        } = effect
+            && agent.session.session_id.as_ref() == Some(session_id)
+        {
+            agent.deferred_session_mode =
+                Some(xai_grok_tools::types::SessionMode::from_id(&mode_id.0));
+            false
+        } else {
+            true
+        }
+    });
     for effect in &mut effects {
         if let Effect::PersistPermissionMode {
             session_id,

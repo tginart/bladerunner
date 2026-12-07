@@ -259,7 +259,11 @@ pub fn render_elicitation_view(
     let total = rows.len();
     let max_scroll = total.saturating_sub(body_h);
     state.scroll = state.scroll.min(max_scroll);
+    let scroll_target = cursor_row.map(|row| (state.focus, state.field_cursor(), row));
+    let reveal_cursor = scroll_target != state.scroll_target;
+    state.scroll_target = scroll_target;
     if body_h > 0
+        && reveal_cursor
         && let Some(cur) = cursor_row
     {
         // Keep the cursor row (and its error row, when it directly follows) inside the viewport; the cursor itself wins if both cannot fit
