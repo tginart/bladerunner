@@ -335,7 +335,7 @@ impl AgentView {
         if crate::terminal::terminal_context().brand.is_xtermjs_embed()
             && crate::app::MOUSE_CAPTURE_ENABLED.load(std::sync::atomic::Ordering::Acquire)
         {
-            xai_grok_shell::util::with_locked_stderr(|stderr| {
+            crate::render::draw::with_queued_stderr(|stderr| {
                 let _ = crossterm::execute!(
                     stderr,
                     crossterm::event::DisableMouseCapture,

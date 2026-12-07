@@ -80,6 +80,7 @@ mod mouse;
 pub(crate) mod n_shot;
 pub(crate) mod palantir_setup;
 mod queue_edit;
+mod reader_thread;
 pub(crate) mod replica_picker;
 pub(crate) mod screen_mode_relaunch;
 mod session_load_barrier;
@@ -127,14 +128,14 @@ pub(crate) fn push_gboom_keyboard_flags() {
     let flags = event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
         | event::KeyboardEnhancementFlags::REPORT_EVENT_TYPES
         | event::KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES;
-    xai_grok_shell::util::with_locked_stderr(|stderr| {
+    crate::render::draw::with_queued_stderr(|stderr| {
         let _ = execute!(stderr, event::PushKeyboardEnhancementFlags(flags));
     });
 }
 /// Pop the extra keyboard layer pushed by [`push_gboom_keyboard_flags`].
 pub(crate) fn pop_gboom_keyboard_flags() {
     if GBOOM_KEYBOARD_PUSHED.swap(false, Ordering::AcqRel) {
-        xai_grok_shell::util::with_locked_stderr(|stderr| {
+        crate::render::draw::with_queued_stderr(|stderr| {
             let _ = execute!(stderr, event::PopKeyboardEnhancementFlags);
         });
     }
@@ -918,6 +919,7 @@ pub async fn run(
     let (frame_tx, writer_sync, writer_event_rx, writer_thread) =
         crate::render::draw::spawn_writer_thread();
     let cursor_blink = event_loop::load_initial_ui_config().cursor_blink;
+    let mut startup_typeahead = Vec::new();
     let (mut terminal, screen_mode) = init_terminal(
         screen_mode,
         minimal_live_rows,
@@ -925,6 +927,7 @@ pub async fn run(
         frame_tx,
         writer_sync,
         cursor_blink,
+        &mut startup_typeahead,
     )?;
     MINIMAL_SHOW_SWITCH_BACK_TO_FULLSCREEN.store(
         relaunched_into_minimal && screen_mode.is_minimal(),
@@ -1040,6 +1043,7 @@ pub async fn run(
         relaunched_into_minimal,
         relaunched_into_fullscreen,
         initial_theme: crate::theme::cache::current_kind(),
+        startup_typeahead,
     };
     let result = event_loop::run(
         &mut terminal,
@@ -1067,6 +1071,7 @@ pub async fn run(
     }
     crate::unified_log::flush_blocking().await;
     let restore_result = restore_terminal(terminal, writer_thread, screen_mode);
+    let output_drained = restore_result.is_ok();
     drop(agent_guard);
     xai_tty_utils::global_process_scope().kill_all();
     if let Err(cleanup_error) = restore_result {
@@ -1085,6 +1090,12 @@ pub async fn run(
                 )
             }
         }
+    }
+    if !output_drained && forced_exit_code.is_none() {
+        exit_timeout::arm(1);
+        return Err(anyhow::anyhow!(
+            "terminal output did not drain before relaunch"
+        ));
     }
     match result {
         Ok(run_result) => {
@@ -1106,7 +1117,7 @@ pub async fn run(
                 }
                 return Ok(false);
             }
-            if let Some(info) = run_result.exit_info {
+            if let Some(info) = run_result.exit_info.filter(|_| output_drained) {
                 let width = crossterm::terminal::size().map_or(80, |(cols, _)| cols as usize);
                 print_exit_resume_hint(&info, width, &mut io::stderr());
             }
@@ -1171,17 +1182,13 @@ fn disable_mouse_paste_raw() {
         let _ = stderr.flush();
     });
 }
-/// Drain any pending terminal input events.
-///
-/// External processes (SSH/GPG agents, etc.) may write to the TTY (e.g. "Enter
-/// encryption key:") before we take over. This helper drains the crossterm
-/// event queue so those characters don't appear as ghost text in the input
-/// field.
-fn drain_pending_events() {
-    drain_pending_events_with_timeout(std::time::Duration::from_millis(0));
-}
+/// Discard residual terminal responses within one teardown deadline.
 fn drain_pending_events_with_timeout(timeout: std::time::Duration) {
-    while crossterm::event::poll(timeout).unwrap_or(false) {
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline
+        && crossterm::event::poll(deadline.saturating_duration_since(std::time::Instant::now()))
+            .unwrap_or(false)
+    {
         if crossterm::event::read().is_err() {
             break;
         }
@@ -1414,6 +1421,7 @@ fn init_terminal(
     frame_tx: crate::render::draw::WriterSender,
     writer_sync: crate::render::draw::WriterSync,
     cursor_blink: Option<bool>,
+    startup_typeahead: &mut Vec<event_loop::TimedInputEvent>,
 ) -> io::Result<(PagerTerminal, ScreenMode)> {
     xai_crash_handler::enable_terminal_escape_restore();
     terminal::enable_raw_mode()?;
@@ -1421,7 +1429,9 @@ fn init_terminal(
     configure_windows_console();
     let want_minimal = mode.is_minimal();
     (move || -> io::Result<(PagerTerminal, ScreenMode)> {
-        drain_pending_events();
+        startup_typeahead.extend(event_loop::capture_startup_typeahead(
+            std::time::Duration::ZERO,
+        ));
         set_terminal_title("");
         if want_minimal && clear_main_screen {
             xai_grok_shell::util::with_locked_stderr(|stderr| {
@@ -1479,7 +1489,7 @@ fn init_terminal(
         } else {
             std::time::Duration::ZERO
         };
-        drain_pending_events_with_timeout(drain_timeout);
+        startup_typeahead.extend(event_loop::capture_startup_typeahead(drain_timeout));
         crate::theme::apply_cursor_color();
         let ctx = crate::terminal::terminal_context();
         let skip_reason: Option<&str> =
@@ -1594,7 +1604,7 @@ fn init_terminal(
         }
     })()
     .inspect_err(|_| {
-        emit_terminal_teardown_sequences(mode, None);
+        run_bounded_teardown(move || emit_terminal_teardown_sequences(mode, None));
         let _ = terminal::disable_raw_mode();
         signal_handler::mark_restored();
         xai_crash_handler::disable_terminal_escape_restore();
@@ -1634,7 +1644,7 @@ Note: Each sequence sets a mode, so a second send is a no-op when the mode is
 */
 pub(crate) fn reassert_terminal_input_modes() {
     let is_mouse_capture_on = MOUSE_CAPTURE_ENABLED.load(Ordering::Acquire);
-    xai_grok_shell::util::with_locked_stderr(|stderr| {
+    crate::render::draw::with_queued_stderr(|stderr| {
         if is_mouse_capture_on {
             let _ = execute!(stderr, event::EnableMouseCapture);
         }
@@ -1704,7 +1714,7 @@ fn restore_terminal_with(
     writer_thread: crate::render::draw::WriterThread,
     mode: ScreenMode,
     drain: impl FnOnce(PagerTerminal, crate::render::draw::WriterThread) -> io::Result<()>,
-    teardown: impl FnOnce(ScreenMode, Option<u16>),
+    teardown: impl FnOnce(ScreenMode, Option<u16>) + Send + 'static,
 ) -> io::Result<()> {
     if mode.is_fullscreen() && !writer_thread.writer_sync().failed() {
         let _ = terminal.clear();
@@ -1715,8 +1725,10 @@ fn restore_terminal_with(
     }
     let inline_cursor_row = (!mode.is_fullscreen()).then(|| terminal.viewport_area().bottom());
     let drain_result = drain(terminal, writer_thread);
-    teardown(mode, inline_cursor_row);
-    drain_pending_events_with_timeout(std::time::Duration::from_millis(10));
+    run_bounded_teardown(move || teardown(mode, inline_cursor_row));
+    if reader_thread::is_stopped() {
+        drain_pending_events_with_timeout(std::time::Duration::from_millis(10));
+    }
     let _ = terminal::disable_raw_mode();
     signal_handler::mark_restored();
     xai_crash_handler::disable_terminal_escape_restore();
@@ -1738,7 +1750,7 @@ fn restore_terminal(
 }
 pub(crate) fn set_terminal_title(title: &str) {
     let full = terminal_title_string(title);
-    xai_grok_shell::util::with_locked_stderr(|stderr| {
+    crate::render::draw::with_queued_stderr(|stderr| {
         let _ = execute!(stderr, SetTitle(full));
     });
 }
@@ -1758,10 +1770,34 @@ fn terminal_title_string(title: &str) -> String {
         format!("{truncated} - {product}")
     }
 }
+/// Purpose: This function bounds teardown when a writer holds the stderr lock.
+/// Input: A best-effort terminal reset. Output: None.
+/// Note: Raw-mode restoration does not wait for a blocked reset worker.
+fn run_bounded_teardown(reset: impl FnOnce() + Send + 'static) {
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("terminal-restore".into())
+        .spawn(move || {
+            reset();
+            let _ = done_tx.send(());
+        });
+    match spawned {
+        Ok(_) => {
+            if done_rx
+                .recv_timeout(std::time::Duration::from_millis(250))
+                .is_err()
+            {
+                tracing::warn!("terminal reset did not complete within its deadline");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "terminal reset worker could not start"),
+    }
+}
+
 fn set_panic_hook(mode: ScreenMode) {
     let hook = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
-        emit_terminal_teardown_sequences(mode, None);
+        run_bounded_teardown(move || emit_terminal_teardown_sequences(mode, None));
         let _ = terminal::disable_raw_mode();
         signal_handler::mark_restored();
         xai_crash_handler::disable_terminal_escape_restore();
@@ -1773,6 +1809,17 @@ fn set_panic_hook(mode: ScreenMode) {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn terminal_restore_does_not_wait_for_a_stuck_reset() {
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let start = std::time::Instant::now();
+        super::run_bounded_teardown(move || {
+            let _ = release_rx.recv();
+        });
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        release_tx.send(()).unwrap();
+    }
+
     use super::*;
     #[test]
     fn restore_runs_teardown_even_when_writer_failed() {
@@ -1792,7 +1839,8 @@ mod tests {
         let (writer_tx, _writer_sync, _events, writer_thread) =
             crate::render::draw::spawn_writer_thread();
         drop(writer_tx);
-        let teardown_called = std::cell::Cell::new(false);
+        let teardown_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called = teardown_called.clone();
         let result = restore_terminal_with(
             terminal,
             writer_thread,
@@ -1802,10 +1850,10 @@ mod tests {
                 drop(writer_thread);
                 Err(io::Error::other("injected drain failure"))
             },
-            |_, _| teardown_called.set(true),
+            move |_, _| called.store(true, Ordering::Release),
         );
         assert!(result.is_err());
-        assert!(teardown_called.get());
+        assert!(teardown_called.load(Ordering::Acquire));
     }
     /// `[ui].cursor_blink` tri-state → startup cursor policy; the `None`
     /// default must be Inherit (emit nothing).

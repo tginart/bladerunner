@@ -1,3 +1,4 @@
+// Terminal backports adapted from xai-org/grok-build 2bdd1d6 (Apache-2.0).
 //! Frame drawing with cursor blink preservation.
 //!
 //! # Problem
@@ -79,6 +80,7 @@ pub enum WriterDrain {
 #[derive(Clone, Debug)]
 pub struct WriterSync {
     queued: Arc<AtomicU64>,
+    send_order: Arc<std::sync::Mutex<()>>,
     written: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
     writer_active: Arc<AtomicBool>,
@@ -93,6 +95,7 @@ impl WriterSync {
     pub fn new() -> Self {
         Self {
             queued: Arc::new(AtomicU64::new(0)),
+            send_order: Arc::new(std::sync::Mutex::new(())),
             written: Arc::new(AtomicU64::new(0)),
             failed: Arc::new(AtomicBool::new(false)),
             writer_active: Arc::new(AtomicBool::new(false)),
@@ -102,6 +105,7 @@ impl WriterSync {
     fn with_event_sender(event_tx: tokio::sync::mpsc::UnboundedSender<WriterEvent>) -> Self {
         Self {
             queued: Arc::new(AtomicU64::new(0)),
+            send_order: Arc::new(std::sync::Mutex::new(())),
             written: Arc::new(AtomicU64::new(0)),
             failed: Arc::new(AtomicBool::new(false)),
             writer_active: Arc::new(AtomicBool::new(false)),
@@ -212,6 +216,13 @@ impl TermWriter {
     pub fn writer_sync(&self) -> &WriterSync {
         &self.sync
     }
+    /// Return the queue for terminal commands outside a rendered frame.
+    pub fn escape_writer(&self) -> EscapeWriter {
+        EscapeWriter {
+            tx: self.tx.clone(),
+            sync: self.sync.clone(),
+        }
+    }
 }
 impl Write for TermWriter {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
@@ -222,18 +233,7 @@ impl Write for TermWriter {
         if self.buf.is_empty() {
             return Ok(());
         }
-        let sequence = self.sync.reserve_sequence();
-        let data = std::mem::take(&mut self.buf);
-        if self.tx.send(WriterPayload { sequence, data }).is_err() {
-            let error = std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "terminal writer thread exited",
-            );
-            self.sync
-                .mark_failed(std::io::Error::new(error.kind(), error.to_string()));
-            return Err(error);
-        }
-        Ok(())
+        send_payload(&self.tx, &self.sync, std::mem::take(&mut self.buf))
     }
 }
 impl Drop for TermWriter {
@@ -242,6 +242,87 @@ impl Drop for TermWriter {
         self.sync.writer_active.store(false, Ordering::Release);
     }
 }
+/// A non-blocking terminal command queue. It shares frame drain accounting.
+#[derive(Clone)]
+pub struct EscapeWriter {
+    tx: WriterSender,
+    sync: WriterSync,
+}
+impl EscapeWriter {
+    pub fn emit(&self, bytes: Vec<u8>) -> std::io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        send_payload(&self.tx, &self.sync, bytes)
+    }
+}
+
+thread_local! {
+    // The TUI has one output producer. A scoped queue keeps library consumers
+    // independent of AppView and leaves child handoffs and teardown direct.
+    static ESCAPE_QUEUE: std::cell::RefCell<Option<EscapeWriter>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Purpose: This guard routes terminal commands through the frame queue.
+/// Input: The live terminal writer. Output: A guard for the event-loop thread.
+/// Note: Drop the guard before the terminal writer drain.
+pub struct EscapeQueueGuard(std::marker::PhantomData<std::rc::Rc<()>>);
+impl EscapeQueueGuard {
+    pub fn install(writer: EscapeWriter) -> Self {
+        ESCAPE_QUEUE.with(|slot| {
+            assert!(
+                slot.borrow().is_none(),
+                "terminal escape queue already installed"
+            );
+            *slot.borrow_mut() = Some(writer);
+        });
+        Self(std::marker::PhantomData)
+    }
+}
+impl Drop for EscapeQueueGuard {
+    fn drop(&mut self) {
+        ESCAPE_QUEUE.with(|slot| {
+            slot.borrow_mut().take();
+        });
+    }
+}
+
+/// Purpose: This function batches terminal commands without a blocking TTY lock.
+/// Input: A closure that writes complete command bytes. Output: None.
+/// Note: Before the event loop, it writes through the normal serialized output.
+pub fn with_queued_stderr(write: impl FnOnce(&mut Vec<u8>)) {
+    let mut bytes = Vec::new();
+    write(&mut bytes);
+    let writer = ESCAPE_QUEUE.with(|slot| slot.borrow().clone());
+    if let Some(writer) = writer {
+        let _ = writer.emit(bytes);
+    } else {
+        xai_grok_shared::stderr::with_locked_stderr(|out| {
+            let _ = out.write_all(&bytes);
+            let _ = out.flush();
+        });
+    }
+}
+
+fn send_payload(tx: &WriterSender, sync: &WriterSync, data: Vec<u8>) -> std::io::Result<()> {
+    let _order = sync.send_order.lock().expect("terminal send lock poisoned");
+    let sequence = sync.reserve_sequence();
+    tx.send(WriterPayload { sequence, data }).map_err(|_| {
+        let error = std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "terminal writer thread exited",
+        );
+        sync.mark_failed(std::io::Error::new(error.kind(), error.to_string()));
+        error
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriterJoin {
+    Joined,
+    TimedOut,
+}
+
 /// Handle for the background writer thread.
 ///
 /// Joining ensures all queued frames have been written to the terminal
@@ -254,12 +335,31 @@ impl WriterThread {
     /// Block until the writer thread has processed all pending frames and
     /// exited. The [`mpsc::Sender`] must be dropped *before* calling this,
     /// otherwise the thread will never see the channel close.
-    pub fn join(mut self) -> std::io::Result<()> {
+    pub fn join(self) -> std::io::Result<()> {
+        match self.join_within(Duration::from_secs(2))? {
+            WriterJoin::Joined => Ok(()),
+            WriterJoin::TimedOut => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "terminal writer did not drain",
+            )),
+        }
+    }
+    /// Purpose: This method bounds a writer drain before terminal teardown.
+    /// Input: The maximum wait. Output: The join result or an I/O error.
+    /// Note: A timed-out thread detaches. It must not block terminal cleanup.
+    pub fn join_within(mut self, grace: Duration) -> std::io::Result<WriterJoin> {
         let Some(handle) = self.handle.take() else {
-            return Ok(());
+            return Ok(WriterJoin::Joined);
         };
+        let deadline = Instant::now() + grace;
+        while !handle.is_finished() {
+            if Instant::now() >= deadline {
+                return Ok(WriterJoin::TimedOut);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
         match handle.join() {
-            Ok(result) => result,
+            Ok(result) => result.map(|()| WriterJoin::Joined),
             Err(_) => Err(std::io::Error::other("terminal writer thread panicked")),
         }
     }
@@ -270,7 +370,9 @@ impl WriterThread {
 impl Drop for WriterThread {
     fn drop(&mut self) {
         if let Some(h) = self.handle.take() {
-            let _ = h.join();
+            if h.is_finished() {
+                let _ = h.join();
+            }
         }
     }
 }
@@ -491,6 +593,50 @@ pub fn draw_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn queued_escape_bypasses_a_blocked_output_lock_and_preserves_order() {
+        let (tx, rx) = mpsc::channel();
+        let sync = WriterSync::new();
+        let mut frame = TermWriter::new(tx, sync.clone()).unwrap();
+        let guard = EscapeQueueGuard::install(frame.escape_writer());
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let locker = std::thread::spawn(move || {
+            let _lock = xai_grok_shared::stderr::stderr_lock();
+            ready_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(3));
+        });
+        ready_rx.recv().unwrap();
+        frame.write_all(b"frame").unwrap();
+        frame.flush().unwrap();
+        with_queued_stderr(|out| {
+            out.write_all(b"escape").unwrap();
+        });
+        assert_eq!(rx.try_recv().unwrap().data, b"frame");
+        assert_eq!(rx.try_recv().unwrap().data, b"escape");
+        assert_eq!(sync.queued(), 2);
+        release_tx.send(()).unwrap();
+        locker.join().unwrap();
+        drop(guard);
+    }
+    #[test]
+    fn bounded_join_detaches_a_stuck_writer() {
+        let (release_tx, release_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _ = release_rx.recv();
+            Ok(())
+        });
+        let writer = WriterThread {
+            handle: Some(handle),
+            sync: WriterSync::new(),
+        };
+        assert_eq!(
+            writer.join_within(Duration::from_millis(5)).unwrap(),
+            WriterJoin::TimedOut
+        );
+        release_tx.send(()).unwrap();
+    }
+
     fn capturing_terminal() -> (PagerTerminal, mpsc::Receiver<WriterPayload>) {
         use ratatui::layout::Rect;
         use ratatui::{TerminalOptions, Viewport};

@@ -172,7 +172,7 @@ impl NotificationService {
         }
 
         if !buf.is_empty() {
-            xai_grok_shell::util::with_locked_stderr(|stderr| {
+            crate::render::draw::with_queued_stderr(|stderr| {
                 use std::io::Write;
                 let _ = stderr.write_all(buf.as_bytes());
                 let _ = stderr.flush();
@@ -246,7 +246,7 @@ impl NotificationService {
         // Reset the tab title back to "bladerunner" so it doesn't linger on the
         // last activity label after exit.
         let title_esc = self.title_manager.reset();
-        xai_grok_shell::util::with_locked_stderr(|stderr| {
+        crate::render::draw::with_queued_stderr(|stderr| {
             use std::io::Write as _;
             let _ = stderr.write_all(title_esc.as_bytes());
             let _ = stderr.flush();
@@ -255,7 +255,7 @@ impl NotificationService {
         let mut buf = String::new();
         self.clear_progress_into(&mut buf);
         if !buf.is_empty() {
-            xai_grok_shell::util::with_locked_stderr(|stderr| {
+            crate::render::draw::with_queued_stderr(|stderr| {
                 use std::io::Write as _;
                 let _ = stderr.write_all(buf.as_bytes());
                 let _ = stderr.flush();

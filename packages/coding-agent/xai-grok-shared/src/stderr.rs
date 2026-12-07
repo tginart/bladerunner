@@ -48,3 +48,14 @@ pub fn with_locked_stderr<T>(f: impl FnOnce(&mut std::fs::File) -> T) -> T {
     });
     f(&mut file)
 }
+
+/// Purpose: This function bounds access to the shared terminal output lock.
+/// Input: A maximum wait and a writer operation. Output: None on lock timeout.
+pub fn try_with_locked_stderr_for<T>(
+    timeout: std::time::Duration,
+    f: impl FnOnce(&mut std::fs::File) -> T,
+) -> Option<T> {
+    let _guard = stderr_output_lock().try_lock_for(timeout)?;
+    let mut file = xai_tty_utils::dup_tui_stderr().ok()?;
+    Some(f(&mut file))
+}
