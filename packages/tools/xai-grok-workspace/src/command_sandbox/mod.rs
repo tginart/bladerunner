@@ -285,7 +285,7 @@ impl CommandSandbox {
             profile: &profile,
             grants: &[],
             proxy: None,
-            tmp_dirs: &tmp_dirs,
+            tmp_dirs,
             control_socket_dir: &control_socket_dir,
             grok_home: &grok_home,
             user_home: user_home.as_deref(),
@@ -531,10 +531,10 @@ impl CommandSandbox {
         let Some(prompter) = self.owners.read().get(&owner).cloned() else {
             return false;
         };
-        if let Some(origin) = origin {
-            if !self.network_permitted(id, origin).await {
-                return false;
-            }
+        if let Some(origin) = origin
+            && !self.network_permitted(id, origin).await
+        {
+            return false;
         }
         let Some(subject) = violation
             .proposed
@@ -650,10 +650,10 @@ impl CommandSandbox {
         if !self.subject_permitted(&owner, &grant) {
             return false;
         }
-        if let Some(origin) = origin {
-            if !self.network_permitted(id, origin).await {
-                return false;
-            }
+        if let Some(origin) = origin
+            && !self.network_permitted(id, origin).await
+        {
+            return false;
         }
         let once = self
             .calls
@@ -702,7 +702,7 @@ impl CommandSandbox {
             proxy: (id.kind() == CallKind::Tool).then_some(ProxyEndpoint {
                 port: proxy.address().port(),
             }),
-            tmp_dirs: &self.tmp_dirs,
+            tmp_dirs: self.tmp_dirs,
             control_socket_dir: &self.control_socket_dir,
             grok_home: &self.grok_home,
             user_home: self.user_home.as_deref(),
