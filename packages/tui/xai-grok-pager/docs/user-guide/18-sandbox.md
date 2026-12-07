@@ -1,12 +1,67 @@
 # Sandbox Mode
 
-Sandbox mode restricts what the agent process and its spawned commands can access on your filesystem and network using OS-level kernel primitives (Landlock on Linux, Seatbelt on macOS). The kernel enforces these limits for the process lifetime.
+Blade Runner has two independent sandbox controls. Both are off by default.
 
-Sandbox mode is off by default.
+- **Command sandbox**: an opt-in macOS boundary around agent command subprocesses, with scoped approvals and an authenticated HTTP/HTTPS proxy.
+- **Process profiles**: the existing `--sandbox <profile>` control, applied to the whole agent process. Their behavior is unchanged.
+
+## Command Sandbox (macOS)
+
+Enable it in your **user** `~/.bladerunner/config.toml` (or `$BLADERUNNER_HOME/config.toml`):
+
+```toml
+[sandbox]
+commands = true
+```
+
+Or enable it for a launch:
+
+```bash
+BLADERUNNER_COMMAND_SANDBOX=1 bladerunner
+```
+
+The environment override accepts `1`, `true`, or `enforce`; `0`, `false`, or `off` disables it for new sessions. Invalid values are errors. Project and remote settings cannot enable it. A session that records this boundary keeps it on resume and fork even if the local default later changes; start a new session to change that choice.
+
+This mode requires a working macOS Seatbelt backend. Unsupported hosts, failed policy checks, and failed proxy initialization refuse command execution. There is no fallback to an unwrapped command. Linux and Windows can continue to use the existing process profiles, but cannot enable this command mode.
+
+### Boundary and approvals
+
+The boundary covers Bash tool commands, agent terminal runners, their subprocesses, login/persistent shell setup, and trusted `.envrc` evaluation. Each session uses its registered workspace root, including child worktrees. Shell setup and `.envrc` cannot request wider access; a denied evaluator contributes no environment.
+
+Commands can normally write to that workspace and permitted temporary directories. Read access excludes protected secrets, control endpoints, and configured deny paths. Product configuration, trust files, grant files, and the served repository's protected Git metadata stay protected after an approval. The mode also removes secret-like environment names and loader injection variables, including names matching `*KEY*`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*`, `*CREDENTIAL*`, and `DYLD_*`.
+
+Direct command network access is blocked, including loopback services, Unix sockets, and direct DNS transport. HTTP/HTTPS clients use a per-command proxy credential. Only approved public destinations can pass the proxy; an approval cannot expose local, private, or metadata endpoints. Programs that ignore the HTTP proxy or require another network protocol remain blocked.
+
+A grantable denial presents the command, proposed access, and approval scope. Choices include this command, this session, this workspace, or all workspaces. Persistent approvals can last one hour or have no expiry. **Keep blocked** rejects once; **Never allow** persists a workspace or global rejection. Existing permission denies and hook rejections still win. YOLO does not authorize a new sandbox grant. If the client cannot show the required manual confirmation, the request stays blocked.
+
+After an approved filesystem denial, Blade Runner can rerun the command **once**. Effects from its first attempt may already exist. An approved proxy request resumes that held request without rerunning the command. A cancelled command withdraws its pending request; an ended command loses its proxy credential. Background commands retain their own boundary until they exit.
+
+Configured Read/Edit deny rules remain below any broader grant. Scoped patterns can conservatively protect their whole literal parent directory. A rule with no safe scoped kernel representation, such as an unscoped `**/.env` permission rule, refuses this mode instead of exposing the denied files.
+
+The host agent remains outside this command boundary: inference, MCP transports, in-process file tools, trusted hook executors, and human editor handoffs keep their existing permission behavior. Trusted hooks are host automation and must be trusted separately. Existing process profiles can restrict those host operations independently.
+
+### Persisted grants and revocation
+
+Call and session grants stay in memory. Workspace and global decisions, including **Never allow**, use these files under `$BLADERUNNER_HOME` (default `~/.bladerunner`):
+
+| Scope | File |
+| --- | --- |
+| Workspace | `sessions/<encoded-workspace>/sandbox_grants.toml` |
+| Global | `sandbox_grants.toml` |
+
+The workspace directory encodes the canonical served root. Check the row's `scope.root` before editing; a nested command cwd does not create a narrower workspace scope. Each `[[grant]]` row has an `id`, `subject`, `scope`, and `expires`; a persistent rejection has `decision = "deny"`.
+
+To revoke a decision safely:
+
+1. Stop the affected sessions and their background commands. For a global decision, stop every Blade Runner instance that can use that state directory.
+2. Back up the file. Remove the complete matching `[[grant]]` row, keeping valid TOML and the file's existing owner and private permissions. Do not replace the file with a symlink or edit its `.lock` sidecar.
+3. Restart or resume. The removed decision no longer applies; independent permission or policy denies still apply.
+
+Changes and expiry are checked before later command policies and proxy authorization decisions. An already running process retains its installed filesystem policy, and an established connection is not a new authorization decision. Stop those commands to withdraw existing access. There is no separate grant management screen.
 
 ---
 
-## Quick Start
+## Process Profile Quick Start
 
 ```bash
 # Run with workspace sandbox (read everywhere, write to CWD + temp dirs + ~/.bladerunner/)
@@ -162,9 +217,9 @@ If the user and project files define the same custom profile differently, Blader
 
 ---
 
-## How It Works
+## How Process Profiles Work
 
-The sandbox is applied to the **entire bladerunner process** at startup using kernel primitives -- not per-command wrapping. This means all tool operations are covered:
+A process profile is applied to the **entire bladerunner process** at startup using kernel primitives. This means all tool operations are covered:
 
 - `read_file`, `search_replace`, `list_dir` -- restricted by Landlock/Seatbelt in-process
 - `bash` commands, `grep` (rg) -- child processes inherit FS restrictions automatically
@@ -173,7 +228,7 @@ The sandbox is applied to the **entire bladerunner process** at startup using ke
 When a non-`off` sandbox profile is **requested** (CLI, `GROK_SANDBOX`, config, or a managed requirement):
 
 - The agent runs **in-process**, not through the shared leader, so tool calls stay in this process when the profile is enforced. If leader mode would otherwise have been on, a one-line note at startup says so
-- If a built-in profile fails to apply, Bladerunner warns and continues without enforcement (see [Platform Support](#platform-support)), but still refuses the leader so tools are not delegated elsewhere
+- Profiles that require custom policy or global hook write protection refuse startup when those protections cannot be enforced. Other application failures can warn and continue without enforcement (see [Platform Support](#platform-support)); leader delegation remains disabled
 - `bladerunner workspace start`, `restart`, and `resume` are unavailable; `pause`, `stop`, and `status` still work
 
 Disable the profile at the source that selected it to use the refused commands.
@@ -215,7 +270,7 @@ Profile resolution order for a **new** session:
 | Linux    | Landlock  | Kernel 5.13 or later   |
 | macOS    | Seatbelt  | macOS (all versions)   |
 
-If the sandbox cannot be applied (e.g., unsupported kernel, missing entitlements), Bladerunner logs a warning and continues without enforcement. The exception is an explicitly-requested **custom profile**: on **both macOS and Linux**, if it cannot be applied (unknown profile, malformed `sandbox.toml`, or — on Linux — `bubblewrap` unavailable for a non-empty `deny`), Bladerunner refuses to start rather than run with its denied paths exposed.
+For process profiles, enforcement failures log a warning. Custom profiles and profiles that require global hook write protection refuse startup if those protections cannot be applied. On Linux, a required read-deny or hook write-deny also refuses startup when `bubblewrap` or its verified mounts are unavailable. Other profile failures can continue without enforcement. The separate command sandbox always refuses an unenforced launch.
 
 ---
 
@@ -245,7 +300,7 @@ set = { MY_FLAG = "1" }          # force these values
 
 Bladerunner builds the child environment in order: it starts from `inherit` (`all` keeps everything, `core` keeps a small platform set such as `PATH` and `HOME`, `none` starts empty); drops the built-in secret patterns `*KEY*`, `*SECRET*`, and `*TOKEN*` unless `ignore_default_excludes = true`; drops any `exclude` matches; applies `set`; and, when `include_only` is non-empty, keeps only the matching names. Patterns are case-insensitive globs (`*`, `?`).
 
-The default (`inherit = "all"`, `ignore_default_excludes = true`) leaves the environment untouched, so nothing changes until you configure a policy. On the non-persistent backend the policy also filters variables captured from your login shell, so an `.rc` file export cannot slip a secret past `exclude` or `include_only`. The persistent shell is one exception: it applies the policy to its base environment, but variables that an `.rc` file exports during login are replayed from a snapshot and are not re-filtered, so keep secrets out of shell startup files there. Enforcement covers the bash tool and terminals on macOS, Linux, and Windows.
+For process profiles alone, the default (`inherit = "all"`, `ignore_default_excludes = true`) leaves the environment untouched. The opt-in command sandbox additionally applies its mandatory secret and loader-variable exclusions. On the non-persistent backend the policy also filters variables captured from your login shell, so an `.rc` file export cannot slip a secret past `exclude` or `include_only`. With command mode off, the persistent shell applies this configurable policy to its base environment, but `.rc` exports replayed from its snapshot are not re-filtered. With command mode on, mandatory exclusions also cover the restored snapshot. Enforcement covers the bash tool and terminals on macOS, Linux, and Windows.
 
 ---
 
