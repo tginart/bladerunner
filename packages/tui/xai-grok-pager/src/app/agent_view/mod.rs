@@ -1396,6 +1396,9 @@ pub struct AgentView {
     pub(crate) deferred_session_mode: Option<xai_grok_tools::types::SessionMode>,
     /// Replay the permission choice after the new session obtains its identity.
     pub(crate) deferred_permission_mode: Option<&'static str>,
+    /// Keep the first prompt queued until the shell acknowledges both initial modes.
+    pub(crate) mode_replay_in_flight: bool,
+    pub(crate) mode_replay_generation: u32,
     pub(crate) pending_extensions_fetch: bool,
     /// Whether this view was last rendered inside the dashboard's session
     /// overlay. Updated every frame by `draw`; read when building the

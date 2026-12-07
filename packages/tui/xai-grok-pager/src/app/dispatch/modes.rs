@@ -406,11 +406,12 @@ pub(super) fn set_yolo_mode(app: &mut AppView, new: bool) -> Vec<Effect> {
     // Forward write is always "ask" or "always-approve" (bool entry
     // point). Rollback uses `prev_canonical` with LIVE precedence.
     let canonical: &'static str = if new { "always-approve" } else { "ask" };
-    vec![Effect::PersistPermissionMode {
+    let effects = vec![Effect::PersistPermissionMode {
         canonical,
         session_id,
         persist: crate::app::actions::PermissionModePersist::WithRollback(prev_canonical),
-    }]
+    }];
+    preserve_initial_permission_order(app, effects)
 }
 
 /// Set permission mode by typed kind. Entry point from the settings
@@ -482,11 +483,12 @@ pub(super) fn set_permission_mode(
         app.show_toast(&permission_mode_toast(kind));
     }
 
-    vec![Effect::PersistPermissionMode {
+    let effects = vec![Effect::PersistPermissionMode {
         canonical: kind.as_canonical(),
         session_id,
         persist: crate::app::actions::PermissionModePersist::WithRollback(prev_canonical),
-    }]
+    }];
+    preserve_initial_permission_order(app, effects)
 }
 
 /// Build the toast for a `permission_mode` commit. `AlwaysApprove`
@@ -617,7 +619,7 @@ pub(super) fn dispatch_cycle_mode_and_sync(app: &mut AppView) -> Vec<Effect> {
     app.permission_mode_from_soft_default = false;
     let effects = dispatch_cycle_mode_inner(app);
     sync_active_auto_flag(app);
-    effects
+    preserve_initial_permission_order(app, effects)
 }
 
 /// The active agent's `(plan nudge visible, optimistically in plan mode)`, or
@@ -976,4 +978,45 @@ fn dispatch_cycle_mode_inner(app: &mut AppView) -> Vec<Effect> {
             effects
         }
     }
+}
+
+/// Purpose: This function keeps initial choices on the acknowledged mode path.
+/// Input: The current view and the preference effects from one mode change.
+/// Output: Preference-only writes and a mode barrier when the session is ready.
+/// Note: A late disk write cannot overwrite the mode used by the first prompt.
+fn preserve_initial_permission_order(app: &mut AppView, mut effects: Vec<Effect>) -> Vec<Effect> {
+    let ActiveView::Agent(id) = app.active_view else {
+        return effects;
+    };
+    let canonical = match app.current_ui.permission_mode.as_deref() {
+        Some("always-approve") => "always-approve",
+        Some("auto") => "auto",
+        Some("ask") => "ask",
+        Some("default") => "default",
+        _ => return effects,
+    };
+    let Some(agent) = app.agents.get_mut(&id) else {
+        return effects;
+    };
+    if agent.deferred_permission_mode.is_none()
+        && agent.deferred_session_mode.is_none()
+        && !agent.mode_replay_in_flight
+    {
+        return effects;
+    }
+    agent.deferred_permission_mode = Some(canonical);
+    for effect in &mut effects {
+        if let Effect::PersistPermissionMode {
+            session_id,
+            persist,
+            ..
+        } = effect
+        {
+            *session_id = None;
+            // The chosen live mode applies through the barrier even if its launch preference cannot be saved.
+            *persist = crate::app::actions::PermissionModePersist::BestEffort;
+        }
+    }
+    effects.extend(super::queue::maybe_drain_queue(agent).effects);
+    effects
 }

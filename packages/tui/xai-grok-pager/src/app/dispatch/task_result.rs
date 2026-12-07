@@ -1776,6 +1776,35 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
             }
             vec![]
         }
+        TaskResult::InitialModesApplied {
+            agent_id,
+            session_id,
+            replay_generation,
+            mode,
+            permission_mode,
+            result,
+        } => {
+            let Some(agent) = app.agents.get_mut(&agent_id) else {
+                return vec![];
+            };
+            if agent.session.session_id.as_ref() != Some(&session_id)
+                || agent.mode_replay_generation != replay_generation
+            {
+                return vec![];
+            }
+            agent.mode_replay_in_flight = false;
+            if let Err(error) = result {
+                agent.show_toast(&error);
+                return vec![];
+            }
+            if agent.deferred_session_mode == mode {
+                agent.deferred_session_mode = None;
+            }
+            if agent.deferred_permission_mode == permission_mode {
+                agent.deferred_permission_mode = None;
+            }
+            super::queue::maybe_drain_queue_and_note_peek(app, agent_id)
+        }
         TaskResult::SettingPersisted { key, value } => {
             tracing::trace!(target: "settings", ?key, ?value, "setting persisted");
             if key == "session_summary" {

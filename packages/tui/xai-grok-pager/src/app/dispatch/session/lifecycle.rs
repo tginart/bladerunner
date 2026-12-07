@@ -1140,8 +1140,6 @@ pub(in crate::app::dispatch) fn handle_session_created(
             agent.session.models = app.models.clone();
         }
         let deferred = apply_deferred_model_switch(agent, app.cli_effort_token.as_deref());
-        let deferred_mode = agent.deferred_session_mode.take();
-        let deferred_permission = agent.deferred_permission_mode.take();
         let cwd = agent.session.cwd.clone();
         if deferred.is_some() {
             agent.session.model_switch_pending = true;
@@ -1154,9 +1152,7 @@ pub(in crate::app::dispatch) fn handle_session_created(
         } else {
             maybe_drain_queue(agent)
         };
-        let mut effects =
-            deferred_mode_effects(&session_id_clone, deferred_mode, deferred_permission);
-        effects.append(&mut drain.effects);
+        let mut effects = std::mem::take(&mut drain.effects);
         agent.session.prompt_history_loading = true;
         effects.push(Effect::FetchPromptHistory {
             agent_id,
@@ -1249,8 +1245,6 @@ pub(in crate::app::dispatch) fn handle_worktree_session_created(
             worktree_path.display()
         )));
         let deferred = apply_deferred_model_switch(agent, app.cli_effort_token.as_deref());
-        let deferred_mode = agent.deferred_session_mode.take();
-        let deferred_permission = agent.deferred_permission_mode.take();
         let cwd = agent.session.cwd.clone();
         if deferred.is_some() {
             agent.session.model_switch_pending = true;
@@ -1263,9 +1257,7 @@ pub(in crate::app::dispatch) fn handle_worktree_session_created(
         } else {
             maybe_drain_queue(agent)
         };
-        let mut effects =
-            deferred_mode_effects(&session_id_clone, deferred_mode, deferred_permission);
-        effects.append(&mut drain.effects);
+        let mut effects = std::mem::take(&mut drain.effects);
         agent.session.prompt_history_loading = true;
         effects.push(Effect::FetchPromptHistory {
             agent_id,
@@ -1622,29 +1614,4 @@ pub(in crate::app::dispatch) fn dispatch_agent_type_mismatch_answered(
     } else {
         vec![]
     }
-}
-
-/// Purpose: This function replays pre-bind mode choices before the first prompt.
-/// Input: The session identity and the deferred choices.
-/// Output: Ordered mode effects for the bound session.
-fn deferred_mode_effects(
-    session_id: &acp::SessionId,
-    deferred_mode: Option<xai_grok_tools::types::SessionMode>,
-    deferred_permission: Option<&'static str>,
-) -> Vec<Effect> {
-    let mut effects = Vec::new();
-    if let Some(mode) = deferred_mode {
-        effects.push(Effect::SetSessionMode {
-            session_id: session_id.clone(),
-            mode_id: acp::SessionModeId::new(mode.as_id()),
-        });
-    }
-    if let Some(canonical) = deferred_permission {
-        effects.push(Effect::PersistPermissionMode {
-            canonical,
-            session_id: Some(session_id.clone()),
-            persist: crate::app::actions::PermissionModePersist::BestEffort,
-        });
-    }
-    effects
 }
