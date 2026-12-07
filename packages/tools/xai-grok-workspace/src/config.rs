@@ -71,6 +71,10 @@ impl std::fmt::Debug for SessionTerminalBackend {
 /// `WorkspaceHandle::new` time and we call it on every session
 /// resolution.
 pub trait SessionContextFactory: Send + Sync {
+    fn command_sandbox_router(&self) -> Option<Arc<crate::command_sandbox::CommandSandboxRouter>> {
+        None
+    }
+
     /// Build a fresh [`SessionContext`] for the given session, around the
     /// given terminal `backend` (constructing one here would waste an actor
     /// per resolve — the pipeline rebuilds toolsets around the session-owned

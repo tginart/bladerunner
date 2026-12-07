@@ -9,6 +9,7 @@ pub use permission_adapter::AcpSandboxPermissionPrompter;
 mod policy_floor;
 mod router;
 pub mod settings;
+pub(crate) mod workspace_permission;
 pub use router::CommandSandboxRouter;
 
 use std::collections::HashMap;

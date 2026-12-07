@@ -146,6 +146,7 @@ pub(crate) mod hydrate {
             previous_cwd: None,
             pending_cwd_switch_reminder: None,
             cwd_switch_bookkeeping_generation: 0,
+            command_sandbox: false,
             session_summary: remote_title.unwrap_or_default(),
             created_at: parse_rfc3339_or_now(remote.created_at.as_deref()),
             updated_at: parse_rfc3339_or_now(remote.updated_at.as_deref()),
@@ -184,8 +185,9 @@ pub(crate) mod hydrate {
             last_turn_summary_prompt_id: None,
         };
 
-        let json = serde_json::to_string_pretty(&summary)?;
-        write_file(&dir.join(SUMMARY_FILE), json.as_bytes())
+        let path = dir.join(SUMMARY_FILE);
+        crate::session::storage::summary_write::replace_preserving_command_sandbox(&path, summary)
+            .map_err(|error| io_err(&path, error))
     }
 
     /// Convert backend JSON-RPC messages to local updates.jsonl (replayable methods only).

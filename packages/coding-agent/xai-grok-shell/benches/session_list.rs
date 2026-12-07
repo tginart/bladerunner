@@ -484,6 +484,7 @@ fn write_summary(
     let session_dir = cwd_dir.join(session_id);
     fs::create_dir(&session_dir).expect("create session directory");
     let summary = Summary {
+        command_sandbox: false,
         info: Info {
             id: acp::SessionId::new(session_id),
             cwd: cwd.to_owned(),

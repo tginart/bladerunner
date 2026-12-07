@@ -324,6 +324,7 @@ pub(crate) use crate::ENV_TEST_LOCK as TOOL_STATE_ENV_LOCK;
 /// [`build_session_context`]: crate::config::SessionContextFactory::build_session_context
 /// [`LocalTerminalBackend`]: xai_grok_tools::computer::local::LocalTerminalBackend
 pub struct WorkspaceSessionContextFactory {
+    sandbox_router: Option<Arc<crate::command_sandbox::CommandSandboxRouter>>,
     auth: Option<xai_computer_hub_sdk::SharedAuthProvider>,
     api_base_url: Option<String>,
     /// Resolved `$GROK_WORKSPACE_HOME` when tool-state persistence is enabled;
@@ -337,11 +338,19 @@ impl Default for WorkspaceSessionContextFactory {
     }
 }
 impl WorkspaceSessionContextFactory {
+    pub fn with_command_sandbox(
+        mut self,
+        router: Arc<crate::command_sandbox::CommandSandboxRouter>,
+    ) -> Self {
+        self.sandbox_router = Some(router);
+        self
+    }
     pub fn new() -> Self {
         Self {
             auth: None,
             api_base_url: None,
             tool_state_home: None,
+            sandbox_router: None,
         }
     }
     /// Factory with auth — gen tools use the provider's live token.
@@ -350,6 +359,7 @@ impl WorkspaceSessionContextFactory {
             auth: Some(auth),
             api_base_url: Some(api_base_url),
             tool_state_home: None,
+            sandbox_router: None,
         }
     }
     /// Enable session-keyed tool-state persistence rooted at `home`
@@ -404,6 +414,19 @@ impl SessionContextFactory for WorkspaceSessionContextFactory {
         session_env: Arc<HashMap<String, String>>,
         backend: Arc<dyn xai_grok_tools::computer::types::TerminalBackend>,
     ) -> xai_grok_tools::registry::types::SessionContext {
+        if let Some(router) = &self.sandbox_router {
+            if let Err(error) = router.register_pending_owner(
+                session_id.to_owned(),
+                cwd.clone(),
+                Arc::new(
+                    crate::command_sandbox::workspace_permission::WorkspaceSandboxPermissions(
+                        cwd.clone(),
+                    ),
+                ),
+            ) {
+                tracing::debug!(%session_id, %error, "sandbox owner registration retained existing route or refused a new route");
+            }
+        }
         use xai_grok_tools::implementations::grok_build::deploy_app::AppBuilderDeployerConfig;
         use xai_grok_tools::implementations::grok_build::image_gen::ImageGenConfig;
         use xai_grok_tools::implementations::grok_build::video_gen::VideoGenConfig;
@@ -480,7 +503,17 @@ impl SessionContextFactory for WorkspaceSessionContextFactory {
             system_reminder_tag: xai_grok_tools::reminders::DEFAULT_REMINDER_TAG,
         }
     }
+    fn command_sandbox_router(&self) -> Option<Arc<crate::command_sandbox::CommandSandboxRouter>> {
+        self.sandbox_router.clone()
+    }
     fn build_terminal_backend(&self) -> crate::config::SessionTerminalBackend {
+        if let Some(router) = &self.sandbox_router {
+            return crate::config::SessionTerminalBackend::local(
+                xai_grok_tools::computer::local::LocalTerminalBackend::new_with_sandbox_launch(
+                    router.clone(),
+                ),
+            );
+        }
         crate::config::SessionTerminalBackend::local(
             xai_grok_tools::computer::local::LocalTerminalBackend::new(),
         )

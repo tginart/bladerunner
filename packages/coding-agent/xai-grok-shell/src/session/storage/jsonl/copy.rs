@@ -790,8 +790,10 @@ impl JsonlStorageAdapter {
                 inherited_prefix_len,
             },
         );
-        let summary_bytes = serde_json::to_vec_pretty(&target_summary).map_err(invalid_data)?;
-        std::fs::write(self.summary_file(target_info), summary_bytes)?;
+        super::super::summary_write::replace_preserving_command_sandbox(
+            &self.summary_file(target_info),
+            target_summary,
+        )?;
 
         let plan_copied = copy_sidecar_file(
             options.copy_plan_state,
@@ -887,6 +889,7 @@ fn fork_summary(
     Summary {
         info: target_info.clone(),
         cwd_generation: source.cwd_generation,
+        command_sandbox: source.command_sandbox,
         previous_cwd: source.previous_cwd,
         pending_cwd_switch_reminder: None,
         cwd_switch_bookkeeping_generation: counters.cwd_switch_bookkeeping_generation,

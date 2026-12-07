@@ -2929,6 +2929,12 @@ impl WorkspaceHandle {
         session.shutdown_terminal_backend();
         session.shutdown_browser_service();
         session.cancel_hunk_tracker();
+        if let Some(router) = self.shared.session_factory.command_sandbox_router() {
+            let owner = session_id.to_owned();
+            tokio::spawn(async move {
+                router.unbind_owner(&owner).await;
+            });
+        }
         self.shared.tool_defs_last_emit.remove(session_id);
         Ok(())
     }
@@ -3932,6 +3938,19 @@ pub async fn connect_local_workspace(
     let data_collection_disabled =
         std::env::var("GROK_WORKSPACE_DATA_COLLECTION_DISABLED").as_deref() != Ok("false");
     let mut factory = WorkspaceSessionContextFactory::with_auth(auth.clone(), api_base_url.clone());
+    if crate::command_sandbox::settings::requested().map_err(|error| {
+        WorkspaceError::HubError(format!("command sandbox configuration refused: {error}"))
+    })? {
+        let runtime =
+            crate::command_sandbox::CommandSandbox::open(cwd.clone(), workspace_home.clone())
+                .await
+                .map_err(|error| {
+                    WorkspaceError::HubError(format!("command sandbox refused: {error}"))
+                })?;
+        factory = factory
+            .with_command_sandbox(crate::command_sandbox::CommandSandboxRouter::new(runtime));
+    }
+
     if crate::session::tool_config::tool_state_enabled() {
         factory = factory.with_tool_state_home(workspace_home.clone());
     }

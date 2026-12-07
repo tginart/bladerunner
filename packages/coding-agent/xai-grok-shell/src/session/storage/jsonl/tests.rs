@@ -1247,6 +1247,7 @@ fn write_test_summary(
         previous_cwd: None,
         pending_cwd_switch_reminder: None,
         cwd_switch_bookkeeping_generation: 0,
+            command_sandbox: false,
         session_summary: format!("summary for {session_id}"),
         created_at: updated_at,
         updated_at,
@@ -2512,4 +2513,19 @@ async fn explicit_session_dir_does_not_tighten_parent() {
             0o755,
             "caller-owned parent must not be chmod'd in Explicit mode"
         );
+}
+
+#[tokio::test]
+async fn command_sandbox_pin_survives_resume_disable_and_stale_replacement() {
+    let temp = TempDir::new().unwrap();
+    let adapter = JsonlStorageAdapter::with_root(temp.path().to_path_buf());
+    let info = create_test_info();
+    let original = adapter.init_session(&info, default_model_id()).await.unwrap();
+    assert!(!adapter.command_sandbox_mode(&info, false).await.unwrap());
+    assert!(adapter.command_sandbox_mode(&info, true).await.unwrap());
+    adapter.update_session_title(&info, "new title".into()).await.unwrap();
+    adapter.write_summary_sync(&info, &original).unwrap();
+    let resumed = JsonlStorageAdapter::with_root(temp.path().to_path_buf());
+    assert!(resumed.command_sandbox_mode(&info, false).await.unwrap());
+    assert!(resumed.load_summary(&info).await.unwrap().command_sandbox);
 }
