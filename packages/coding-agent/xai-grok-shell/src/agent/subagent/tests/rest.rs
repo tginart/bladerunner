@@ -3641,7 +3641,7 @@ async fn child_sampling_config_fork_keeps_live_context_selection() {
     ctx.sampling_config.selected_context_window = std::num::NonZeroU64::new(64000);
     let chat_state = ctx.parent_chat_state.as_ref().unwrap();
     let mut live = chat_state.get_sampling_config().await.unwrap();
-    live.context_window = 512000;
+    live.context_window = std::num::NonZeroU64::new(512000).unwrap();
     live.selected_context_window = std::num::NonZeroU64::new(512000);
     chat_state.update_sampling_config(live);
     let request = bootstrap_test_request(true);
@@ -3670,7 +3670,7 @@ async fn child_sampling_config_workflow_fork_keeps_alternate_context_limits() {
     let ctx = ctx_with_parent_chat_state("parent", "parent-wire", "parent", models);
     let chat_state = ctx.parent_chat_state.as_ref().unwrap();
     let mut live = chat_state.get_sampling_config().await.unwrap();
-    live.context_window = 512000;
+    live.context_window = std::num::NonZeroU64::new(512000).unwrap();
     live.selected_context_window = std::num::NonZeroU64::new(512000);
     chat_state.update_sampling_config(live);
     let mut request = bootstrap_test_request(true);
