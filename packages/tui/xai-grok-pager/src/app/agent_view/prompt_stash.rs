@@ -208,8 +208,10 @@ impl AgentView {
     /// Minimal mode draws no prompt border and never renders toasts, so a scrollback line is the only surface left.
     fn note_stash_change_in_minimal(&mut self, text: &str) {
         if self.is_minimal_mode() {
-            self.scrollback
-                .push_block(crate::scrollback::block::RenderBlock::system(text));
+            crate::app::mode_switch::push_block_behind_live_stream(
+                &mut self.scrollback,
+                crate::scrollback::block::RenderBlock::system(text),
+            );
         }
     }
 
@@ -287,6 +289,33 @@ mod tests {
             assert_eq!(agent.prompt_input_mode, PromptInputMode::Bash);
             assert!(agent.prompt_stash.is_none());
         }
+    }
+
+    /// Purpose: Verify a stash notice cannot close a live minimal reply.
+    /// Input: An active reply and a composer draft.
+    /// Output: The notice precedes the reply, which remains active.
+    #[test]
+    fn minimal_stash_notice_stays_before_the_live_reply() {
+        let mut agent = test_fixtures::make_agent();
+        agent
+            .prompt
+            .set_screen_mode(crate::app::ScreenMode::Minimal);
+        agent.prompt.set_text("save this draft");
+        let stream =
+            agent
+                .scrollback
+                .push_block(crate::scrollback::block::RenderBlock::agent_message(
+                    "partial reply",
+                ));
+        agent.scrollback.set_last_running(true);
+        agent.handle_stash_prompt_key();
+        assert!(agent.prompt_stash.is_some());
+        assert_eq!(agent.scrollback.entry(1).unwrap().id, stream);
+        assert!(agent.scrollback.entry(1).unwrap().is_running);
+        assert!(matches!(
+            &agent.scrollback.entry(0).unwrap().block,
+            crate::scrollback::block::RenderBlock::System(_)
+        ));
     }
 
     #[test]
