@@ -1256,6 +1256,7 @@ impl WorkspaceHandle {
             .session_event_writer(session_id)
             .emit(Event::TurnStarted {
                 session_id: session_id.to_owned(),
+                prompt_id: payload.prompt_id.clone(),
                 turn_number: payload.turn_number,
                 model_id: payload.model_id.clone(),
                 yolo_mode: payload.yolo_mode,
@@ -6323,6 +6324,7 @@ pub(crate) mod tests {
             .on_before_turn(
                 sid,
                 &BeforeTurnPayload {
+                    prompt_id: None,
                     turn_number: 7,
                     model_id: "grok-4".to_owned(),
                     yolo_mode: false,
@@ -6414,6 +6416,7 @@ pub(crate) mod tests {
             .on_before_turn(
                 "main",
                 &BeforeTurnPayload {
+                    prompt_id: None,
                     turn_number: 1,
                     model_id: "grok-4".to_owned(),
                     yolo_mode: true,
@@ -6426,6 +6429,7 @@ pub(crate) mod tests {
             .compute_turn_injections(
                 "main",
                 &TurnHookRequest::Before(BeforeTurnPayload {
+                    prompt_id: None,
                     turn_number: 2,
                     model_id: "grok-4".to_owned(),
                     yolo_mode: false,
@@ -6446,6 +6450,7 @@ pub(crate) mod tests {
             .compute_turn_injections(
                 "never-bound",
                 &TurnHookRequest::Before(BeforeTurnPayload {
+                    prompt_id: None,
                     turn_number: 1,
                     model_id: "grok-4".to_owned(),
                     yolo_mode: true,
@@ -6468,6 +6473,7 @@ pub(crate) mod tests {
                 .on_before_turn(
                     sid,
                     &BeforeTurnPayload {
+                        prompt_id: None,
                         turn_number: turn,
                         model_id: "grok-4".to_owned(),
                         yolo_mode: yolo,
@@ -6520,6 +6526,7 @@ pub(crate) mod tests {
             .on_before_turn(
                 sid,
                 &BeforeTurnPayload {
+                    prompt_id: None,
                     turn_number: 1,
                     model_id: "grok-4".to_owned(),
                     yolo_mode: false,
@@ -6571,6 +6578,7 @@ pub(crate) mod tests {
             .on_before_turn(
                 sid,
                 &BeforeTurnPayload {
+                    prompt_id: None,
                     turn_number: 1,
                     model_id: "grok-4".to_owned(),
                     yolo_mode: false,
@@ -9208,6 +9216,7 @@ pub(crate) mod tests {
             .on_before_turn(
                 "main",
                 &BeforeTurnPayload {
+                    prompt_id: None,
                     turn_number: 1,
                     model_id: "grok-4".to_owned(),
                     yolo_mode: false,
@@ -9296,6 +9305,7 @@ pub(crate) mod tests {
             .compute_turn_injections(
                 "main",
                 &TurnHookRequest::Before(BeforeTurnPayload {
+                    prompt_id: None,
                     turn_number: 9,
                     ..BeforeTurnPayload::default()
                 }),
@@ -9323,6 +9333,7 @@ pub(crate) mod tests {
             .on_before_turn(
                 sid,
                 &BeforeTurnPayload {
+                    prompt_id: None,
                     turn_number: 2,
                     model_id: "grok-4".to_owned(),
                     yolo_mode: false,

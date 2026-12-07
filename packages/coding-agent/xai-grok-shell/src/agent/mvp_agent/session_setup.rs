@@ -751,6 +751,12 @@ impl MvpAgent {
             goal_mode_state: _persisted_goal_mode,
             workflow_runs: persisted_workflow_runs,
         } = persistence_info;
+        if !self.is_resident(&session_id)
+            && let Some(path) = updates_file_path.as_deref()
+        {
+            crate::session::interrupted_turn::record(&session_id, &summary, path, &persistence)
+                .await?;
+        }
         let restored =
             RestoredSignals::read(persisted_signals.as_ref(), persisted_plan_mode.as_ref());
         self.set_turn_number(&session_id, summary.next_trace_turn);

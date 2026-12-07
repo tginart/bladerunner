@@ -41,6 +41,7 @@ use ext_protocol::{ExtEvent, handle_ext_notification, reply_headless_ext_method}
 
 mod cli;
 mod mcp_init;
+mod prompt_ack;
 pub use cli::{HeadlessPrompt, OutputFormat, parse_json_schema, parse_permission_rules_lenient};
 pub(crate) use cli::{ResolvedAgent, resolve_agent_arg};
 use cli::{apply_agent_flag, parse_cli_agents, parse_comma_list, parse_permission_rules_strict};
@@ -1162,6 +1163,7 @@ pub async fn run_single_turn(
 
     let prompt_blocks = prompt.into_content_blocks();
 
+    let prompt_id = uuid::Uuid::new_v4().to_string();
     let prompt_meta = {
         let mut meta = serde_json::Map::new();
         if verbatim {
@@ -1170,6 +1172,7 @@ pub async fn run_single_turn(
         if let Some(ref schema) = options.json_schema {
             meta.insert("outputSchema".to_string(), schema.clone());
         }
+        meta.insert("promptId".to_string(), serde_json::json!(prompt_id));
         meta.insert(
             "screenMode".to_string(),
             serde_json::Value::String("headless".to_string()),
@@ -1182,6 +1185,10 @@ pub async fn run_single_turn(
     emitter.mark_prompt_started();
     let mut ttf_logged = false;
     let mut prompt_fut = Box::pin(acp_send(request, &acp_tx));
+    let ack_timeout = prompt_ack::ack_timeout();
+    let ack_deadline = tokio::time::Instant::now() + ack_timeout;
+    let mut awaiting_ack = true;
+    let mut prompt_unacknowledged = false;
     let mut prompt_result = None;
     let mut prompt_done_at: Option<Instant> = None;
     // On mid-turn channel close, break (not bail) so the exit path still drains and reaps.
@@ -1189,6 +1196,18 @@ pub async fn run_single_turn(
     let deferred_exit = signals.defer_exit();
 
     loop {
+        // An unrelated ACP flood must not starve the acknowledgment deadline.
+        if awaiting_ack && tokio::time::Instant::now() >= ack_deadline {
+            prompt_unacknowledged = true;
+            prompt_result = Some(Err(prompt_ack::abort(
+                &acp_tx,
+                &session_id,
+                &prompt_id,
+                ack_timeout,
+            )
+            .await));
+            break;
+        }
         if emitter.write_error.is_some() {
             tracing::warn!("headless: stdout write failed; stopping the stream loop");
             break;
@@ -1249,8 +1268,12 @@ pub async fn run_single_turn(
                     connection_closed = true;
                     break;
                 };
+                let msg = msg.boxed();
+                if awaiting_ack && prompt_ack::acknowledges(&msg, &session_id, &prompt_id) {
+                    awaiting_ack = false;
+                }
                 handle_headless_acp_message(
-                    msg.boxed(),
+                    msg,
                     &mut emitter,
                     t_prompt,
                     &mut ttf_logged,
@@ -1260,6 +1283,7 @@ pub async fn run_single_turn(
                 );
             }
             res = &mut prompt_fut, if prompt_result.is_none() => {
+                awaiting_ack = false;
                 prompt_result = Some(res);
                 prompt_done_at = Some(Instant::now());
                 if !options.wait_for_background {
@@ -1286,6 +1310,11 @@ pub async fn run_single_turn(
                     &mut pending_bg,
                     &mut completed_bg,
                 );
+            }
+            _ = tokio::time::sleep_until(ack_deadline), if awaiting_ack => {
+                prompt_unacknowledged = true;
+                prompt_result = Some(Err(prompt_ack::abort(&acp_tx, &session_id, &prompt_id, ack_timeout).await));
+                break;
             }
             _ = tokio::time::sleep(timeout_deadline), if options.wait_for_background
                 && prompt_result.is_some()
@@ -1320,7 +1349,12 @@ pub async fn run_single_turn(
         reap_pending_background_tasks(&pending_bg, &session_id, &acp_tx).await;
     }
 
-    flush_unified_log_at_exit(crate::unified_log::flush_blocking(), terminated_by_signal).await;
+    flush_unified_log_at_exit(
+        crate::unified_log::flush_blocking(),
+        prompt_unacknowledged,
+        terminated_by_signal,
+    )
+    .await;
 
     if track_active {
         // Non-blocking flock so a slow/network ~/.grok can't hang exit.
@@ -1432,8 +1466,12 @@ async fn cancel_prompt_for_signal(acp_tx: &AcpAgentTx, session_id: &acp::Session
     }
 }
 
-async fn flush_unified_log_at_exit(flush: impl Future<Output = ()>, signal_code: Option<i32>) {
-    if signal_code.is_none() {
+async fn flush_unified_log_at_exit(
+    flush: impl Future<Output = ()>,
+    prompt_unacknowledged: bool,
+    signal_code: Option<i32>,
+) {
+    if !prompt_unacknowledged && signal_code.is_none() {
         flush.await;
         return;
     }

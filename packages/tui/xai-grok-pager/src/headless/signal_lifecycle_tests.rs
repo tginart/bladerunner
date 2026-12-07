@@ -62,7 +62,7 @@ fn signal_subprocess_fixture() {
                 .build()
                 .unwrap();
             runtime.block_on(async {
-                if mode == "run" {
+                if mode == "run" || mode == "ack-long" {
                     run_single_turn(
                         HeadlessPrompt::Text("signal regression".into()),
                         false,
@@ -70,6 +70,10 @@ fn signal_subprocess_fixture() {
                     )
                     .await
                     .expect("headless run");
+                    if mode == "ack-long" {
+                        println!("ACK_LONG_FINISHED");
+                        return;
+                    }
                     panic!("the pending inference turn must only end on a signal");
                 }
                 let signals = HeadlessSignals::install()
@@ -94,7 +98,7 @@ fn signal_subprocess_fixture() {
 }
 
 fn spawn_fixture(sandbox: &TestSandbox, mode: &str) -> TestProcess {
-    if mode == "run" {
+    if mode == "run" || mode == "ack-long" {
         // Production defaults allow only Codex/AIP. Permit the isolated loopback model.
         std::fs::write(
             sandbox.grok_home().join("config.toml"),
@@ -121,7 +125,11 @@ enabled = false
             .label("headless signal fixture")
             .stdout(TestOutput::Capture)
             .stderr(TestOutput::Capture)
-            .env(MODE_ENV, mode),
+            .env(MODE_ENV, mode)
+            .env(
+                "GROK_PROMPT_ACK_TIMEOUT_SECS",
+                if mode == "ack-long" { "5" } else { "120" },
+            ),
     )
     .unwrap()
 }
@@ -357,4 +365,26 @@ async fn sampling_signal_reaps_detached_background_process() {
     .expect("background command must not survive signal exit");
     background_guard.release();
     assert!(persisted_cancelled_turn(content.sandbox().grok_home()));
+}
+
+/// Real headless work remains alive beyond the acknowledgment budget after shell acceptance.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn acknowledged_headless_work_outlives_the_ack_deadline() {
+    let content = ContentController::start().await.unwrap();
+    let mut turn = content.expect_agent_turn_blocked("long acknowledged turn", "ACK_LONG_OUTPUT");
+    let mut process = spawn_fixture(content.sandbox(), "ack-long");
+    wait_mock_barrier(turn.wait_blocked(), &mut process).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(
+        process.try_wait().unwrap().is_none(),
+        "accepted work must survive the 5s ack budget: {}",
+        process.diagnostic_summary()
+    );
+    turn.release();
+    assert_exit(&mut process, 0).await;
+    assert!(
+        process.stdout_tail().text.contains("ACK_LONG_FINISHED"),
+        "{}",
+        process.diagnostic_summary()
+    );
 }
