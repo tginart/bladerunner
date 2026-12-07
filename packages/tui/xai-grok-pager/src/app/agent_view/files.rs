@@ -36,6 +36,11 @@ impl AgentView {
                 }
             }
         }
+        if let Some(pr) = &mut self.pull_request
+            && pr.in_column()
+        {
+            pr.set_display(crate::views::pull_request::summary::Display::Closed);
+        }
         if let Some(browser) = &mut self.file_browser {
             browser.clear_pointer();
             browser.visible = true;
@@ -55,8 +60,11 @@ impl AgentView {
     Output: True when browser input and frame content are available.
     */
     pub(crate) fn file_browser_can_draw(&self) -> bool {
-        self.file_browser_is_open()
-            && self.no_input_overlay_pending()
+        self.file_browser_is_open() && self.browser_area_available()
+    }
+
+    pub(super) fn browser_area_available(&self) -> bool {
+        self.no_input_overlay_pending()
             && self.hub_browser.is_none()
             && self.active_modal.is_none()
             && self.extensions_modal.is_none()
@@ -81,19 +89,24 @@ impl AgentView {
     Output: The browser area, or None when the browser does not draw.
     Note: A split layout confines the conversation to the rest of the area.
     */
-    pub(super) fn place_file_browser(&mut self, layout: &mut AgentViewLayout) -> Option<Rect> {
-        if !self.file_browser_can_draw() {
+    pub(super) fn place_workspace_browser(&mut self, layout: &mut AgentViewLayout) -> Option<Rect> {
+        let bounds = layout.scrollback;
+        let gutter = layout.scrollbar_gutter();
+        let (browser_area, conversation) = if self.pr_column_can_draw() {
+            let viewer = self.pull_request.as_mut()?;
+            viewer.place_column(bounds, gutter)
+        } else if self.file_browser_can_draw() {
+            let browser = self.file_browser.as_mut()?;
+            browser.divider.place(browser.layout(), bounds, gutter)
+        } else {
             if let Some(browser) = &mut self.file_browser {
                 browser.divider.clear();
             }
+            if let Some(pr) = &mut self.pull_request {
+                pr.divider.clear();
+            }
             return None;
-        }
-        let browser = self.file_browser.as_mut()?;
-        let (browser_area, conversation) = browser.divider.place(
-            browser.layout(),
-            layout.scrollback,
-            layout.scrollbar_gutter(),
-        );
+        };
         if let Some(conversation) = conversation {
             layout.confine_scrollback(conversation);
         }

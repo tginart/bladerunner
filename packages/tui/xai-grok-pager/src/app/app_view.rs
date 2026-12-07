@@ -3166,7 +3166,11 @@ impl AppView {
                     if let Event::Key(key) = ev
                         && key.kind != KeyEventKind::Release
                     {
-                        let close_via_esc = key.code == KeyCode::Esc;
+                        let close_via_esc = key.code == KeyCode::Esc
+                            && !self
+                                .agents
+                                .get(&agent_id)
+                                .is_some_and(|agent| agent.pr_column_focused());
                         let close_via_action = self
                             .registry
                             .lookup(key, crate::actions::When::Always)

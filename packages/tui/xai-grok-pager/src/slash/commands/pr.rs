@@ -13,10 +13,10 @@ impl SlashCommand for PullRequestCommand {
         &["pr"]
     }
     fn description(&self) -> &str {
-        "View a GitHub pull request and ask AI about its changes"
+        "Review a GitHub pull request beside the main chat"
     }
     fn usage(&self) -> &str {
-        "/pr-view [number | URL | open | minimize | close | refresh]"
+        "/pr-view [number | URL | split | open | minimize | close | refresh]"
     }
     fn takes_args(&self) -> bool {
         true
@@ -32,7 +32,7 @@ impl SlashCommand for PullRequestCommand {
     fn run(&self, _ctx: &mut CommandExecCtx, args: &str) -> CommandResult {
         use crate::views::pull_request::summary::Control;
         let control = match args.trim() {
-            "open" => Some(Control::Expand),
+            "split" | "open" => Some(Control::Open),
             "minimize" => Some(Control::Minimize),
             "close" => Some(Control::Close),
             "refresh" => Some(Control::Refresh),

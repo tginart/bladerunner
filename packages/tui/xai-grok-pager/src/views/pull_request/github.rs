@@ -32,7 +32,8 @@ const REPLIES: &str = "query($id:ID!, $after:String!) {
 #[derive(Debug)]
 pub struct Snapshot {
     pub badge: String,
-    pub subject: String,
+    pub additions: usize,
+    pub deletions: usize,
     pub byline: HeaderLine,
     pub stats: HeaderLine,
     pub thread_status: HeaderLine,
@@ -209,9 +210,10 @@ pub async fn load(cwd: &Path, target: &str) -> Result<Snapshot> {
             pr.number,
             if pr.is_draft { "DRAFT" } else { &pr.state }
         ),
+        additions: pr.additions,
+        deletions: pr.deletions,
         byline: pr.byline(),
         stats: HeaderLine::diff_stats(pr.changed_files, pr.additions, pr.deletions),
-        subject: pr.title,
         thread_status: HeaderLine::open_threads(open_threads),
         checks,
         url: pr.url,

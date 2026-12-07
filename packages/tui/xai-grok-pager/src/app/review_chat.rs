@@ -16,9 +16,8 @@ impl super::agent_view::AgentView {
         id: &str,
     ) -> Option<&crate::views::review_chat::SharedReviewChat> {
         self.review_chat
-            .iter()
-            .chain(self.pr_chats.values())
-            .find(|chat| chat.borrow().current_child_id.as_deref() == Some(id))
+            .as_ref()
+            .filter(|chat| chat.borrow().current_child_id.as_deref() == Some(id))
     }
 }
 

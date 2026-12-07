@@ -25,9 +25,8 @@ use xai_grok_shell::extensions::hunk_tracker::ReviewAction;
 use super::file_search::line_viewer::LineViewerState;
 use super::terminal_pane::TerminalPane;
 use fs::{Entry, Request, Response};
-pub(crate) use layout::BrowserLayout;
-use layout::SideDivider;
-use layout_picker::LayoutPicker;
+pub(crate) use layout::{BrowserLayout, SideDivider};
+pub(crate) use layout_picker::{PaneFooter, PickerAction, button_style};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Focus {
@@ -89,8 +88,7 @@ struct HitAreas {
     edit: Rect,
     refresh: Rect,
     show_all: Rect,
-    layout: Rect,
-    close: Rect,
+
     editor_choices: [Rect; 3],
     controls: Vec<(Rect, char)>,
     hover_action: Option<(Rect, HunkAction)>,
@@ -140,8 +138,8 @@ pub struct FileBrowserState {
     /// The mouse pointer cell from the last move over the browser, for the
     /// hover style of the buttons.
     pointer: Option<(u16, u16)>,
+    footer: PaneFooter,
     pressed_action: Option<(Position, HunkAction)>,
-    layout_picker: Option<LayoutPicker>,
     editor: Option<EditorPane>,
     editor_choice: Option<usize>,
     editor_target: Option<PathBuf>,
@@ -196,8 +194,8 @@ impl FileBrowserState {
             responses,
             hits: HitAreas::default(),
             pointer: None,
+            footer: PaneFooter::default(),
             pressed_action: None,
-            layout_picker: None,
             editor: None,
             editor_choice: None,
             editor_target: None,
@@ -331,7 +329,7 @@ impl FileBrowserState {
     */
     pub(crate) fn handle_key(&mut self, key: &KeyEvent) -> BrowserAction {
         self.cancel_hover_click();
-        self.layout_picker = None;
+        self.footer.dismiss_picker();
         if self.editor_choice.is_some() {
             return self.handle_editor_choice(key);
         }
@@ -521,7 +519,7 @@ impl FileBrowserState {
             if self.review.confirm.is_some() {
                 return BrowserAction::Changed;
             }
-            if self.hits.close.contains(point) {
+            if self.footer.close.contains(point) {
                 return BrowserAction::Close;
             }
             if self.editor_choice.is_some() {
@@ -595,24 +593,14 @@ impl FileBrowserState {
     Output: True when the button or the picker owns the event.
     */
     fn handle_layout_mouse(&mut self, kind: MouseEventKind, point: Position) -> bool {
-        let left_click = kind == MouseEventKind::Down(MouseButton::Left);
-        if let Some(picker) = self.layout_picker
-            && picker.area.contains(point)
-        {
-            if left_click && let Some(layout) = picker.choice_at(point) {
+        match self.footer.mouse(kind, point, self.hits.area) {
+            PickerAction::Pass => false,
+            PickerAction::Handled => true,
+            PickerAction::Select(layout) => {
                 self.set_layout(layout);
+                true
             }
-            return true;
         }
-        if kind == MouseEventKind::Moved || left_click {
-            self.layout_picker = self
-                .hits
-                .layout
-                .contains(point)
-                .then(|| LayoutPicker::above(self.hits.layout, self.hits.area));
-            return self.layout_picker.is_some();
-        }
-        false
     }
 
     fn control(&mut self, key: char) -> bool {
@@ -658,9 +646,7 @@ impl FileBrowserState {
         self.editor.is_none()
             && !self.markdown
             && !self.wrap
-            && !self
-                .layout_picker
-                .is_some_and(|picker| picker.area.contains((col, row).into()))
+            && !self.footer.over_picker((col, row).into())
             && self.hits.preview.contains((col, row).into())
     }
 
@@ -678,8 +664,8 @@ impl FileBrowserState {
         {
             return false;
         }
-        self.layout_picker = None;
         self.cancel_hover_click();
+        self.footer.dismiss_picker();
         self.pointer = Some((mouse.column, mouse.row));
         true
     }
@@ -687,8 +673,8 @@ impl FileBrowserState {
     /// Forget the pointer when it leaves the browser. Returns true when a
     /// button loses its hover style.
     pub(crate) fn clear_pointer(&mut self) -> bool {
-        self.layout_picker = None;
         self.cancel_hover_click();
+        self.footer.dismiss_picker();
         self.pointer.take().is_some()
     }
 
@@ -734,10 +720,7 @@ impl FileBrowserState {
 
     pub(crate) fn handle_scroll(&mut self, lines: i32, column: u16, row: u16) {
         self.cancel_hover_click();
-        if self
-            .layout_picker
-            .is_some_and(|picker| picker.area.contains((column, row).into()))
-        {
+        if self.footer.over_picker((column, row).into()) {
             return;
         }
         if self.hits.tree.contains((column, row).into()) {

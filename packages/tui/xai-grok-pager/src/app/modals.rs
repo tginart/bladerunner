@@ -575,12 +575,6 @@ impl AgentView {
             }
         }
 
-        if matches!(modal, ActiveModal::PullRequest)
-            && let Some(state) = &mut self.pull_request
-        {
-            let out = state.key(key);
-            return self.pull_request_outcome(out);
-        }
         // Changes review: chrome for close/shortcut clicks, then delegate.
         if let ActiveModal::Changes { state } = modal {
             let shortcuts = crate::views::changes_modal::build_shortcuts(state);
@@ -741,24 +735,11 @@ impl AgentView {
             | ActiveModal::DocViewer { .. }
             | ActiveModal::ShortcutsHelp { .. }
             | ActiveModal::MemoryBrowser { .. }
-            | ActiveModal::PullRequest
             | ActiveModal::Changes { .. }
             | ActiveModal::Settings { .. }
             | ActiveModal::UsageInfo { .. }
             | ActiveModal::ResetSettingsConfirm { .. }
             | ActiveModal::RememberNoteReview { .. } => unreachable!(),
-        }
-    }
-
-    fn pull_request_outcome(&mut self, out: crate::views::pull_request::Outcome) -> InputOutcome {
-        use crate::views::pull_request::Outcome;
-        match out {
-            Outcome::Close => {
-                self.active_modal = None;
-                InputOutcome::Changed
-            }
-            Outcome::Changed => InputOutcome::Changed,
-            Outcome::Chat(out) => review_chat_input(out),
         }
     }
 
@@ -769,16 +750,6 @@ impl AgentView {
     ) -> InputOutcome {
         use crate::views::modal::ActiveModal;
 
-        if matches!(self.active_modal, Some(ActiveModal::PullRequest))
-            && let Some(state) = &mut self.pull_request
-        {
-            if let Some(chat) = &state.chat
-                && chat.borrow().focused
-            {
-                chat.borrow_mut().paste(text);
-            }
-            return InputOutcome::Changed;
-        }
         if let Some(ActiveModal::Changes { state }) = self.active_modal.as_mut()
             && state.chat_focused()
             && let Some(chat) = &state.review_chat
@@ -1944,12 +1915,6 @@ impl AgentView {
             }
         }
 
-        if matches!(self.active_modal, Some(ActiveModal::PullRequest))
-            && let Some(state) = &mut self.pull_request
-        {
-            let out = state.mouse(mouse);
-            return self.pull_request_outcome(out);
-        }
         // Changes review (mouse): chrome handles close + footer shortcut clicks.
         if let Some(ActiveModal::Changes { state }) = &mut self.active_modal {
             if let Some(shared) = &state.review_chat {
@@ -2926,13 +2891,6 @@ impl AgentView {
                 );
             } else if let modal::ActiveModal::MemoryBrowser { state: mem_state } = active_modal {
                 crate::views::memory_modal::render_memory_modal(buf, area, mem_state, compact);
-            } else if matches!(active_modal, modal::ActiveModal::PullRequest)
-                && let Some(state) = &mut self.pull_request
-            {
-                if let Some(chat) = &state.chat {
-                    chat.borrow_mut().sync_model_name(&self.session.models);
-                }
-                state.render(buf, area, &theme);
             } else if let modal::ActiveModal::Changes { state } = active_modal {
                 if let Some(chat) = &state.review_chat {
                     chat.borrow_mut().sync_model_name(&self.session.models);

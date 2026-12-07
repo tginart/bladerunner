@@ -199,7 +199,7 @@ fn inline_rows(
         if let Some(old) = &hunk.old_text {
             for (n, text) in old.lines().take(super::fs::MAX_PREVIEW_LINES).enumerate() {
                 push(
-                    SourceLine::removed(
+                    SourceLine::plain_source(
                         hunk.line_info.old_start + n,
                         super::fs::bounded_line(text),
                         digits,
@@ -223,7 +223,7 @@ fn inline_rows(
                 .filter(|l| l.search_text() == text)
                 .cloned()
                 .unwrap_or_else(|| {
-                    SourceLine::removed(line_number, super::fs::bounded_line(text), digits)
+                    SourceLine::plain_source(line_number, super::fs::bounded_line(text), digits)
                 });
             push(
                 line,

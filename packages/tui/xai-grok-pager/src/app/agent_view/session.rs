@@ -49,10 +49,7 @@ impl AgentView {
             effects.extend(self.teardown_review_chat());
             if matches!(
                 self.active_modal,
-                Some(
-                    crate::views::modal::ActiveModal::Changes { .. }
-                        | crate::views::modal::ActiveModal::PullRequest
-                )
+                Some(crate::views::modal::ActiveModal::Changes { .. })
             ) {
                 self.active_modal = None;
             }
@@ -71,10 +68,7 @@ impl AgentView {
             effects.extend(self.teardown_review_chat());
             if matches!(
                 self.active_modal,
-                Some(
-                    crate::views::modal::ActiveModal::Changes { .. }
-                        | crate::views::modal::ActiveModal::PullRequest
-                )
+                Some(crate::views::modal::ActiveModal::Changes { .. })
             ) {
                 self.active_modal = None;
             }
@@ -86,7 +80,6 @@ impl AgentView {
         self.review_chat
             .take()
             .into_iter()
-            .chain(self.pr_chats.drain().map(|(_, chat)| chat))
             .filter_map(|shared| {
                 let chat = shared.borrow();
                 let child_id = chat.current_child_id.as_ref()?;
@@ -377,7 +370,6 @@ impl AgentView {
             subagent_sessions: HashMap::new(),
             review_chat: None,
             pull_request: None,
-            pr_chats: HashMap::new(),
             subagent_views: HashMap::new(),
             active_subagent: None,
             is_subagent_view: false,

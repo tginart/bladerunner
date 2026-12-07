@@ -338,13 +338,7 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             let Some(agent) = app.agents.get(&id) else {
                 return vec![];
             };
-            let chat = match &agent.active_modal {
-                Some(crate::views::modal::ActiveModal::PullRequest) => agent
-                    .pull_request
-                    .as_ref()
-                    .and_then(|state| state.chat.clone()),
-                _ => agent.review_chat.clone(),
-            };
+            let chat = agent.review_chat.clone();
             if app.reconnect_pending || agent.session.session_id.is_none() {
                 if let Some(chat) = chat {
                     chat.borrow_mut().message = Some("Not sent. Retry when connected.".into());

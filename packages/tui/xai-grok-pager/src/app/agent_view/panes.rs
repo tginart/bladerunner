@@ -500,6 +500,13 @@ impl AgentView {
     ///
     /// Positive `lines` = scroll down, negative = scroll up.
     pub fn handle_scroll(&mut self, lines: i32, col: u16, row: u16) {
+        if self.pr_column_can_draw()
+            && let Some(pr) = &mut self.pull_request
+            && pr.contains((col, row))
+        {
+            pr.scroll_at(lines, (col, row));
+            return;
+        }
         if self.file_browser_can_draw()
             && let Some(browser) = self.file_browser.as_mut()
             && browser.contains(col, row)

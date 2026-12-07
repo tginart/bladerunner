@@ -1,10 +1,9 @@
-//! Exercise the reviewer's path from a slash command to a scoped AI reply.
+//! Exercise PR workspace navigation, layout, and main-session questions.
 use super::*;
 use crate::app::app_view::InputOutcome;
-use crate::views::{
-    modal::ActiveModal,
-    pull_request::github::{Item, Snapshot},
-    pull_request::header::{HeaderLine, Tone},
+use crate::views::pull_request::{
+    github::{Item, Snapshot},
+    header::{HeaderLine, Tone},
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -13,7 +12,8 @@ use crossterm::event::{
 fn snapshot() -> Snapshot {
     Snapshot {
         badge: "PR #8 · OPEN".into(),
-        subject: "Fix resume".into(),
+        additions: 2,
+        deletions: 0,
         byline: HeaderLine(vec![(Tone::Success, "OPEN".into())]),
         stats: HeaderLine::diff_stats(1, 2, 0),
         thread_status: HeaderLine::open_threads(Some(0)),
@@ -39,132 +39,6 @@ fn snapshot() -> Snapshot {
 }
 
 #[test]
-fn selected_hunk_reaches_review_chat_and_answer_survives_closing_viewer() {
-    let mut app = test_app_with_agent();
-    let id = AgentId(0);
-    let effects = dispatch_send_prompt(&mut app, "/pr-view #8".into());
-    let [
-        Effect::FetchPullRequest {
-            target, request_id, ..
-        },
-    ] = effects.as_slice()
-    else {
-        panic!("slash command must open a viewer: {effects:?}");
-    };
-    assert_eq!(target, "8");
-    dispatch_task_result(
-        TaskResult::PullRequestLoaded {
-            agent_id: id,
-            request_id: *request_id,
-            result: Ok(snapshot()),
-        },
-        &mut app,
-    );
-    let agent = app.agents.get_mut(&id).unwrap();
-    assert!(agent.active_modal.is_none(), "open in the corner");
-    dispatch_send_prompt(&mut app, "/pr open".into());
-    let agent = app.agents.get_mut(&id).unwrap();
-    assert!(matches!(agent.active_modal, Some(ActiveModal::PullRequest)));
-    let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
-    agent.handle_modal_key(&press(KeyCode::Right));
-    agent.handle_modal_key(&press(KeyCode::Char(']')));
-    agent.handle_modal_key(&press(KeyCode::Char('?')));
-    agent.handle_modal_paste(
-        "Why is this needed?",
-        &crate::actions::ActionRegistry::defaults(),
-    );
-    let InputOutcome::Action(Action::AskReviewChat(request)) =
-        agent.handle_modal_key(&press(KeyCode::Enter))
-    else {
-        panic!("missing review question")
-    };
-    assert_eq!(request.question, "Why is this needed?");
-    assert!(request.anchor.comparison.contains("abc123"));
-    assert!(request.anchor.comparison.contains("/pull/8"));
-    assert!(request.anchor.patch.contains("+second"));
-    assert!(!request.anchor.patch.contains("+first"));
-    assert!(matches!(
-        dispatch(Action::AskReviewChat(request.clone()), &mut app).as_slice(),
-        [Effect::AskReviewChat { .. }]
-    ));
-    let agent = app.agents.get_mut(&id).unwrap();
-    agent.handle_modal_key(&press(KeyCode::Esc));
-    agent.handle_modal_key(&press(KeyCode::Esc));
-    assert!(agent.active_modal.is_none());
-    dispatch_task_result(
-        TaskResult::ReviewChatAnswered {
-            agent_id: id,
-            parent_session_id: request.session_id,
-            child_id: request.child_id.clone(),
-            response: Ok(xai_grok_shell::extensions::review_chat::AskResponse {
-                child_id: request.child_id,
-                success: true,
-                output: "Scoped answer".into(),
-                error: None,
-            }),
-        },
-        &mut app,
-    );
-    let agent = &app.agents[&id];
-    assert!(agent.review_chat.is_none());
-    assert_eq!(
-        agent.pr_chats.values().next().unwrap().borrow().exchanges[0].answer,
-        "Scoped answer"
-    );
-}
-
-#[test]
-fn cancelled_handoff_keeps_the_next_question_on_the_selected_hunk() {
-    use crate::views::pull_request::{Outcome, Viewer};
-    use crate::views::review_chat::{ReviewChatOutcome, ReviewChatState};
-    use std::{cell::RefCell, path::Path, rc::Rc};
-    use xai_grok_shell::extensions::review_chat::AskResponse;
-
-    let chat = Rc::new(RefCell::new(ReviewChatState::new(
-        "parent".into(),
-        Path::new("."),
-    )));
-    let mut viewer = Viewer::loading();
-    viewer.chat = Some(chat.clone());
-    viewer.data = Some(snapshot());
-    viewer.enter_fullscreen();
-    let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
-    viewer.key(&press(KeyCode::Right));
-    viewer.key(&press(KeyCode::Char('?')));
-    chat.borrow_mut().paste("Explain the first hunk");
-    let Outcome::Chat(ReviewChatOutcome::Ask(first)) = viewer.key(&press(KeyCode::Enter)) else {
-        panic!("expected a review question");
-    };
-    assert!(first.anchor.patch.contains("+first"));
-    chat.borrow_mut().finish(Ok(AskResponse {
-        child_id: first.child_id,
-        success: true,
-        output: "First hunk explained".into(),
-        error: None,
-    }));
-    viewer.key(&KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
-    viewer.key(&press(KeyCode::Tab));
-    viewer.key(&press(KeyCode::Char(']')));
-    viewer.key(&press(KeyCode::Char('?')));
-    chat.borrow_mut().paste("Share this answer");
-    let Outcome::Chat(ReviewChatOutcome::Forward(handoff)) =
-        viewer.key(&KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
-    else {
-        panic!("expected the draft to retain its source");
-    };
-    assert!(handoff.contains("+first"));
-    assert!(!handoff.contains("+second"));
-    viewer.key(&press(KeyCode::Esc));
-    viewer.key(&press(KeyCode::Char('?')));
-    chat.borrow_mut().paste("Explain this hunk too");
-    let Outcome::Chat(ReviewChatOutcome::Ask(next)) = viewer.key(&press(KeyCode::Enter)) else {
-        panic!("expected a follow-up question");
-    };
-    assert!(next.anchor.patch.contains("+second"));
-    assert!(!next.anchor.patch.contains("+first"));
-}
-
-#[test]
 fn old_fetch_cannot_replace_newer_or_dismissed_viewer() {
     let mut app = test_app_with_agent();
     let id = AgentId(0);
@@ -187,9 +61,12 @@ fn old_fetch_cannot_replace_newer_or_dismissed_viewer() {
             .data
             .is_none()
     );
-    app.agents.get_mut(&id).unwrap().active_modal = None;
+    dispatch(
+        Action::PullRequestControl(crate::views::pull_request::summary::Control::Close),
+        &mut app,
+    );
     dispatch_task_result(complete(), &mut app);
-    assert!(app.agents[&id].active_modal.is_none());
+    assert!(!app.agents[&id].pr_column_is_open());
 }
 
 #[test]
@@ -205,9 +82,9 @@ fn file_view_renders_selected_hunk_at_wide_and_narrow_widths() {
         viewer.render(&mut buf, area, &crate::theme::Theme::current());
         let text: String = buf.content().iter().map(|c| c.symbol()).collect();
         assert!(text.contains("session.rs"));
-        assert!(text.contains("+second"));
-        assert!(!text.contains("+first"));
-        assert!(text.contains("? Ask AI"));
+        assert!(text.contains("9 + second"), "{text}");
+        assert!(!text.contains("first"));
+        assert!(text.contains("[Layout: Right]"));
     }
 }
 
@@ -238,7 +115,11 @@ fn agent_frame(app: &mut AppView) -> ratatui::buffer::Buffer {
 }
 
 fn label_position(buf: &ratatui::buffer::Buffer, label: &str) -> (u16, u16) {
-    for y in buf.area.y..buf.area.bottom() {
+    label_position_from(buf, label, buf.area.y)
+}
+
+fn label_position_from(buf: &ratatui::buffer::Buffer, label: &str, first_y: u16) -> (u16, u16) {
+    for y in first_y..buf.area.bottom() {
         let row: String = (buf.area.x..buf.area.right())
             .map(|x| buf[(x, y)].symbol())
             .collect();
@@ -250,10 +131,12 @@ fn label_position(buf: &ratatui::buffer::Buffer, label: &str) -> (u16, u16) {
 }
 
 #[test]
-fn overview_colors_diff_counts_and_statuses_at_wide_and_narrow_widths() {
+fn conversation_colors_diff_counts_and_statuses_at_wide_and_narrow_widths() {
     use ratatui::{buffer::Buffer, layout::Rect};
     let mut pr = snapshot();
-    pr.stats = HeaderLine::diff_stats(52, 50442, 945);
+    pr.additions = 50442;
+    pr.deletions = 945;
+    pr.stats = HeaderLine::diff_stats(52, pr.additions, pr.deletions);
     pr.thread_status = HeaderLine::open_threads(Some(11));
     pr.overview.parts[0] = "## Summary\n\nBody +123".into();
     assert!(pr.overview_context().contains("52 files · +50442 −945"));
@@ -264,6 +147,7 @@ fn overview_colors_diff_counts_and_statuses_at_wide_and_narrow_widths() {
         let area = Rect::new(0, 0, width, 26);
         let mut frame = Buffer::empty(area);
         viewer.render(&mut frame, area, &theme);
+        let header_y = label_position(&frame, "OPEN").1;
         for (label, color) in [
             ("+50442", theme.accent_success),
             ("−945", theme.accent_error),
@@ -271,7 +155,7 @@ fn overview_colors_diff_counts_and_statuses_at_wide_and_narrow_widths() {
             ("threads", theme.warning),
             ("Body +123", theme.md_text),
         ] {
-            let (x, y) = label_position(&frame, label);
+            let (x, y) = label_position_from(&frame, label, header_y);
             for offset in 0..label.chars().count() as u16 {
                 assert_eq!(frame[(x + offset, y)].fg, color, "{label}");
             }
@@ -298,273 +182,6 @@ fn click_label(app: &mut AppView, label: &str) -> Action {
 }
 
 #[test]
-fn overlay_colors_both_counts_and_highlights_only_the_control_under_the_pointer() {
-    use crate::views::pull_request::Viewer;
-    use ratatui::style::Modifier;
-    let mut app = test_app_with_agent();
-    let mut viewer = Viewer::loading();
-    viewer.data = Some(snapshot());
-    app.agents.get_mut(&AgentId(0)).unwrap().pull_request = Some(Box::new(viewer));
-    let theme = crate::theme::Theme::current();
-    let mut frame = agent_frame(&mut app);
-    for (label, color) in [("+2", theme.accent_success), ("−0", theme.accent_error)] {
-        let (x, y) = label_position(&frame, label);
-        assert_eq!(frame[(x, y)].fg, color);
-        assert_eq!(frame[(x + 1, y)].fg, color);
-        assert_eq!(frame[(x - 1, y)].fg, theme.text_primary);
-    }
-    let mut previous = None;
-    for label in ["[-]", "[x]", "[Fullscreen]", "[Refresh]"] {
-        let pos = label_position(&frame, label);
-        assert!(matches!(
-            app.handle_input(&pointer_event(MouseEventKind::Moved, pos)),
-            InputOutcome::Changed
-        ));
-        frame = agent_frame(&mut app);
-        assert!(frame[pos].modifier.contains(Modifier::UNDERLINED));
-        assert_eq!(frame[pos].bg, theme.bg_highlight);
-        if let Some(old) = previous {
-            assert_eq!(frame[old].bg, theme.bg_dark);
-        }
-        previous = Some(pos);
-    }
-    let exit = pointer_event(MouseEventKind::Moved, (0, 0));
-    assert!(matches!(app.handle_input(&exit), InputOutcome::Changed));
-    assert_eq!(agent_frame(&mut app)[previous.unwrap()].bg, theme.bg_dark);
-
-    let minimize = click_label(&mut app, "[-]");
-    dispatch(minimize, &mut app);
-    let pos = label_position(&agent_frame(&mut app), "[+]");
-    assert!(matches!(
-        app.handle_input(&pointer_event(MouseEventKind::Moved, pos)),
-        InputOutcome::Changed
-    ));
-    assert_eq!(agent_frame(&mut app)[pos].bg, theme.bg_highlight);
-}
-
-#[test]
-fn corner_controls_leave_the_main_draft_intact_and_restore_the_same_pr() {
-    use crate::views::pull_request::summary::Display;
-    let mut app = test_app_with_agent();
-    let id = AgentId(0);
-    let effects = dispatch_send_prompt(&mut app, "/pr-view 8".into());
-    let [Effect::FetchPullRequest { request_id, .. }] = effects.as_slice() else {
-        panic!()
-    };
-    dispatch_task_result(
-        TaskResult::PullRequestLoaded {
-            agent_id: id,
-            request_id: *request_id,
-            result: Ok(snapshot()),
-        },
-        &mut app,
-    );
-    let agent = app.agents.get_mut(&id).unwrap();
-    agent.prompt.set_text("draft for main");
-    assert!(agent.active_modal.is_none());
-    for label in ["[-]", "[+]", "[x]"] {
-        let action = click_label(&mut app, label);
-        assert!(dispatch(action, &mut app).is_empty());
-    }
-    assert!(
-        app.agents[&id]
-            .pull_request
-            .as_ref()
-            .unwrap()
-            .summary
-            .display
-            == Display::Closed
-    );
-    assert_eq!(app.agents[&id].prompt.text(), "draft for main");
-    assert!(dispatch(Action::OpenPullRequest(String::new()), &mut app).is_empty());
-    let action = click_label(&mut app, "[Fullscreen]");
-    dispatch(action, &mut app);
-    assert!(matches!(
-        app.agents[&id].active_modal,
-        Some(ActiveModal::PullRequest)
-    ));
-    let action = click_label(&mut app, "AI digest");
-    let Action::AskReviewChat(ask) = action else {
-        panic!("digest must use the review companion")
-    };
-    assert!(ask.question.contains("digest"));
-    assert!(ask.anchor.patch.contains("+first") && ask.anchor.patch.contains("+second"));
-    assert_eq!(app.agents[&id].prompt.text(), "draft for main");
-}
-
-/// Purpose: Verify PR card controls in the dashboard session popup.
-/// Input: Mouse clicks on a loaded PR card and a session draft.
-/// Output: Each control changes the attached session and preserves its draft.
-#[test]
-fn dashboard_popup_routes_pr_controls_to_the_attached_session() {
-    use crate::views::pull_request::{Viewer, summary::Display};
-    use ratatui::layout::Rect;
-
-    let mut app = test_app_with_agent();
-    let id = AgentId(0);
-    let mut viewer = Viewer::loading();
-    viewer.target = "8".into();
-    viewer.data = Some(snapshot());
-    let agent = app.agents.get_mut(&id).unwrap();
-    agent.pull_request = Some(Box::new(viewer));
-    agent.prompt.set_text("draft for main");
-    app.active_view = ActiveView::AgentDashboard;
-    ensure_dashboard_state(&mut app);
-    let dashboard = app.dashboard.as_mut().unwrap();
-    dashboard.attached_agent = Some(id);
-    dashboard.popup_outer_rect = Some(Rect::new(0, 0, 132, 38));
-
-    for (label, expected) in [
-        ("[-]", Display::Chip),
-        ("[+]", Display::Card),
-        ("[x]", Display::Closed),
-    ] {
-        let action = click_label(&mut app, label);
-        assert!(dispatch(action, &mut app).is_empty());
-        assert!(
-            app.agents[&id]
-                .pull_request
-                .as_ref()
-                .unwrap()
-                .summary
-                .display
-                == expected
-        );
-    }
-    assert!(dispatch(Action::OpenPullRequest(String::new()), &mut app).is_empty());
-    let action = click_label(&mut app, "[Refresh]");
-    let effects = dispatch(action, &mut app);
-    let [
-        Effect::FetchPullRequest {
-            agent_id,
-            request_id,
-            target,
-            ..
-        },
-    ] = effects.as_slice()
-    else {
-        panic!("refresh must fetch the attached session's PR: {effects:?}");
-    };
-    assert_eq!(*agent_id, id);
-    assert_eq!(target, "8");
-    dispatch_task_result(
-        TaskResult::PullRequestLoaded {
-            agent_id: id,
-            request_id: *request_id,
-            result: Ok(snapshot()),
-        },
-        &mut app,
-    );
-    let action = click_label(&mut app, "[Fullscreen]");
-    dispatch(action, &mut app);
-    assert!(matches!(
-        app.agents[&id].active_modal,
-        Some(ActiveModal::PullRequest)
-    ));
-    assert!(matches!(app.active_view, ActiveView::AgentDashboard));
-    assert_eq!(app.agents[&id].prompt.text(), "draft for main");
-}
-
-/// Purpose: Route dashboard review actions through the attached session.
-/// Input: A digest or typed question, a cancel action, an answer, and a handoff draft.
-/// Output: Each action reaches the session and preserves its main draft.
-#[test]
-fn dashboard_review_actions_reach_the_attached_session() {
-    use crate::views::pull_request::summary::Control;
-    use xai_grok_shell::extensions::review_chat::AskResponse;
-
-    for is_digest in [false, true] {
-        let mut app = test_app_with_agent();
-        let id = AgentId(0);
-        let effects = dispatch(Action::OpenPullRequest("8".into()), &mut app);
-        let [Effect::FetchPullRequest { request_id, .. }] = effects.as_slice() else {
-            panic!("open must fetch the PR");
-        };
-        dispatch_task_result(
-            TaskResult::PullRequestLoaded {
-                agent_id: id,
-                request_id: *request_id,
-                result: Ok(snapshot()),
-            },
-            &mut app,
-        );
-        app.agents
-            .get_mut(&id)
-            .unwrap()
-            .prompt
-            .set_text("main draft");
-        app.active_view = ActiveView::AgentDashboard;
-        ensure_dashboard_state(&mut app);
-        app.dashboard.as_mut().unwrap().attached_agent = Some(id);
-        dispatch(Action::PullRequestControl(Control::Expand), &mut app);
-        let key = |code, modifiers| Event::Key(KeyEvent::new(code, modifiers));
-        let outcome = if is_digest {
-            app.handle_input(&key(KeyCode::Char('d'), KeyModifiers::NONE))
-        } else {
-            app.handle_input(&key(KeyCode::Char('?'), KeyModifiers::NONE));
-            app.handle_input(&Event::Paste("Explain this PR".into()));
-            app.handle_input(&key(KeyCode::Enter, KeyModifiers::NONE))
-        };
-        let InputOutcome::Action(Action::AskReviewChat(request)) = outcome else {
-            panic!("review input must prepare a question");
-        };
-        let effects = dispatch(Action::AskReviewChat(request.clone()), &mut app);
-        assert!(
-            matches!(effects.as_slice(), [Effect::AskReviewChat { agent_id, request: sent }]
-            if *agent_id == id && sent.child_id == request.child_id)
-        );
-        let chat = app.agents[&id]
-            .pull_request
-            .as_ref()
-            .unwrap()
-            .chat
-            .clone()
-            .unwrap();
-        assert!(chat.borrow().busy);
-        let InputOutcome::Action(cancel @ Action::KillSubagent(_)) =
-            app.handle_input(&key(KeyCode::Char('c'), KeyModifiers::CONTROL))
-        else {
-            panic!("Ctrl+C must prepare review cancellation");
-        };
-        let effects = dispatch(cancel, &mut app);
-        assert!(
-            matches!(effects.as_slice(), [Effect::KillSubagent { session_id, subagent_id }]
-            if session_id.0.as_ref() == request.session_id && subagent_id == &request.child_id)
-        );
-        dispatch_task_result(
-            TaskResult::ReviewChatAnswered {
-                agent_id: id,
-                parent_session_id: request.session_id,
-                child_id: request.child_id.clone(),
-                response: Ok(AskResponse {
-                    child_id: request.child_id,
-                    success: true,
-                    output: "Review answer".into(),
-                    error: None,
-                }),
-            },
-            &mut app,
-        );
-        assert!(!chat.borrow().busy);
-        app.handle_input(&key(KeyCode::Char('e'), KeyModifiers::CONTROL));
-        app.handle_input(&Event::Paste("Apply the reviewed fix".into()));
-        let InputOutcome::Action(Action::ForwardReviewRequest(text)) =
-            app.handle_input(&key(KeyCode::Char('s'), KeyModifiers::CONTROL))
-        else {
-            panic!("handoff must prepare a forward request");
-        };
-        let effects = dispatch(Action::ForwardReviewRequest(text), &mut app);
-        assert!(effects.iter().any(
-            |effect| matches!(effect, Effect::SendPrompt { agent_id, text, .. }
-            if *agent_id == id && text.contains("Apply the reviewed fix"))
-        ));
-        assert!(chat.borrow().draft.is_none());
-        assert_eq!(app.agents[&id].prompt.text(), "main draft");
-        assert!(matches!(app.active_view, ActiveView::AgentDashboard));
-    }
-}
-
-#[test]
 fn close_during_fetch_caches_the_result_without_reopening_the_overlay() {
     use crate::views::pull_request::summary::{Control, Display};
     let mut app = test_app_with_agent();
@@ -585,4 +202,213 @@ fn close_during_fetch_caches_the_result_without_reopening_the_overlay() {
     let viewer = app.agents[&id].pull_request.as_ref().unwrap();
     assert!(viewer.summary.display == Display::Closed);
     assert!(viewer.data.is_some());
+}
+
+/// Purpose: Exercise the docked viewer through the card, keyboard, and composer.
+/// Input: A PR snapshot with a discussion and two hunks. Output: A normal main-chat prompt.
+#[test]
+fn split_view_shares_the_main_chat_and_keeps_github_patches_read_only() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let mut pr = snapshot();
+    pr.discussions.push(Item {
+        label: "Approved · Looks good".into(),
+        location: "@reviewer".into(),
+        parts: vec!["Looks good to me".into()],
+    });
+    pr.discussions.push(Item {
+        label: "Resolved · session.rs:9".into(),
+        location: "src/session.rs:9".into(),
+        parts: vec![format!(
+            "{}Final inline reply",
+            "Earlier reply\n\n".repeat(48)
+        )],
+    });
+    let effects = dispatch_send_prompt(&mut app, "/pr 8".into());
+    let [Effect::FetchPullRequest { request_id, .. }] = effects.as_slice() else {
+        panic!("expected PR fetch")
+    };
+    dispatch_task_result(
+        TaskResult::PullRequestLoaded {
+            agent_id: id,
+            request_id: *request_id,
+            result: Ok(pr),
+        },
+        &mut app,
+    );
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.prompt.append_text("Draft question");
+    agent
+        .scrollback
+        .push_block(crate::scrollback::block::RenderBlock::system(
+            "Main transcript",
+        ));
+    let frame = agent_frame(&mut app);
+    let (chat_x, _) = label_position(&frame, "Main transcript");
+    let (pr_x, description_y) = label_position(&frame, "Resume safely");
+    assert!(chat_x < frame.area.width / 2 && pr_x >= frame.area.width / 2);
+    assert!(label_position(&frame, "Looks good to me").1 > description_y);
+    label_position(&frame, "Approved · @reviewer");
+    app.agents
+        .get_mut(&id)
+        .unwrap()
+        .handle_scroll(300, pr_x, description_y);
+    let frame = agent_frame(&mut app);
+    label_position(&frame, "Final inline reply");
+    label_position(&frame, "Main transcript");
+    let press = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    app.handle_input(&press(KeyCode::Tab));
+    app.handle_input(&Event::Paste(" about this change".into()));
+    assert_eq!(
+        app.agents[&id].prompt.text(),
+        "Draft question about this change"
+    );
+    app.handle_input(&press(KeyCode::Tab));
+    app.handle_input(&press(KeyCode::Right));
+    app.handle_input(&press(KeyCode::Char(']')));
+    let frame = agent_frame(&mut app);
+    label_position(&frame, "9 + second");
+    for key in ['a', 'X', 'K'] {
+        assert!(matches!(
+            app.handle_input(&press(KeyCode::Char(key))),
+            InputOutcome::Changed
+        ));
+    }
+    app.handle_input(&press(KeyCode::Tab));
+    app.handle_input(&Event::Paste("ignored in preview".into()));
+    assert_eq!(
+        app.agents[&id].prompt.text(),
+        "Draft question about this change"
+    );
+    app.handle_input(&press(KeyCode::BackTab));
+    app.handle_input(&press(KeyCode::Char('?')));
+    let InputOutcome::Action(Action::SendPrompt(text)) = app.handle_input(&press(KeyCode::Enter))
+    else {
+        panic!("expected a prompt for the main session");
+    };
+    assert!(text.contains("Draft question about this change") && text.contains("+second"));
+    assert!(text.contains("abc123") && !text.contains("+first"));
+    let agent = &app.agents[&id];
+    assert!(agent.active_modal.is_none());
+    assert!(agent.file_browser.is_none() && agent.pr_column_is_open());
+    app.handle_input(&press(KeyCode::Tab));
+    let InputOutcome::Action(close) = app.handle_input(&press(KeyCode::Esc)) else {
+        panic!("expected close")
+    };
+    dispatch(close, &mut app);
+    assert!(!app.agents[&id].pr_column_is_open());
+}
+
+#[test]
+fn split_command_keeps_the_main_prompt_available_during_fetch_and_refresh() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let effects = dispatch_send_prompt(&mut app, "/pr split".into());
+    let [Effect::FetchPullRequest { request_id, .. }] = effects.as_slice() else {
+        panic!("expected a fetch for the current branch");
+    };
+    label_position(&agent_frame(&mut app), "Loading pull request");
+    let press = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    app.handle_input(&press(KeyCode::Tab));
+    dispatch_task_result(
+        TaskResult::PullRequestLoaded {
+            agent_id: id,
+            request_id: *request_id,
+            result: Err("GitHub unavailable".into()),
+        },
+        &mut app,
+    );
+    label_position(&agent_frame(&mut app), "GitHub unavailable");
+    let effects = dispatch_send_prompt(&mut app, "/pr refresh".into());
+    let [Effect::FetchPullRequest { request_id, .. }] = effects.as_slice() else {
+        panic!("expected refresh")
+    };
+    app.handle_input(&Event::Paste("Draft during refresh".into()));
+    dispatch_task_result(
+        TaskResult::PullRequestLoaded {
+            agent_id: id,
+            request_id: *request_id,
+            result: Ok(snapshot()),
+        },
+        &mut app,
+    );
+    label_position(&agent_frame(&mut app), "Resume safely");
+    assert_eq!(app.agents[&id].prompt.text(), "Draft during refresh");
+    assert!(app.agents[&id].active_modal.is_none());
+}
+
+/// Purpose: Exercise the shared Layout control and divider from a dashboard session.
+/// Input: Pointer events, layout shortcuts, and a draft. Output: One resizable PR pane.
+#[test]
+fn dashboard_pr_layout_picker_drag_and_restore_keep_the_main_draft() {
+    use crate::views::pull_request::{Viewer, summary::Display};
+    use ratatui::layout::Rect;
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let mut viewer = Viewer::loading();
+    viewer.data = Some(snapshot());
+    viewer.target = "8".into();
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.pull_request = Some(Box::new(viewer));
+    agent.prompt.set_text("My draft");
+    app.active_view = ActiveView::AgentDashboard;
+    ensure_dashboard_state(&mut app);
+    let dashboard = app.dashboard.as_mut().unwrap();
+    dashboard.attached_agent = Some(id);
+    dashboard.popup_outer_rect = Some(Rect::new(0, 0, 132, 38));
+    for (choice, current, next) in [
+        ("← Left", "Right", "Left"),
+        ("Full", "Left", "Full"),
+        ("↓ Bottom", "Full", "Bottom"),
+        ("↑ Top", "Bottom", "Top"),
+        ("Right →", "Top", "Right"),
+    ] {
+        let button = label_position(&agent_frame(&mut app), &format!("[Layout: {current}]"));
+        app.handle_input(&pointer_event(MouseEventKind::Moved, button));
+        let pos = label_position(&agent_frame(&mut app), choice);
+        app.handle_input(&pointer_event(MouseEventKind::Down(MouseButton::Left), pos));
+        label_position(&agent_frame(&mut app), &format!("[Layout: {next}]"));
+        assert!(app.agents[&id].active_modal.is_none());
+    }
+    let frame = agent_frame(&mut app);
+    let divider = label_position(&frame, "┋");
+    let before = label_position(&frame, "Resume safely").0;
+    app.handle_input(&pointer_event(
+        MouseEventKind::Down(MouseButton::Left),
+        divider,
+    ));
+    let end = (divider.0 - 10, divider.1);
+    app.handle_input(&pointer_event(MouseEventKind::Drag(MouseButton::Left), end));
+    app.handle_input(&pointer_event(MouseEventKind::Up(MouseButton::Left), end));
+    assert!(label_position(&agent_frame(&mut app), "Resume safely").0 < before);
+    app.handle_input(&Event::Key(KeyEvent::new(
+        KeyCode::Char('L'),
+        KeyModifiers::SHIFT,
+    )));
+    label_position(&agent_frame(&mut app), "[Layout: Bottom]");
+    for (label, display) in [
+        ("[-]", Display::Chip),
+        ("[+]", Display::Column),
+        ("[Close]", Display::Closed),
+    ] {
+        let action = click_label(&mut app, label);
+        assert!(dispatch(action, &mut app).is_empty());
+        assert!(
+            app.agents[&id]
+                .pull_request
+                .as_ref()
+                .unwrap()
+                .summary
+                .display
+                == display
+        );
+    }
+    assert!(dispatch(Action::OpenPullRequest(String::new()), &mut app).is_empty());
+    label_position(&agent_frame(&mut app), "[Layout: Bottom]");
+    let refresh = click_label(&mut app, "[Refresh]");
+    let effects = dispatch(refresh, &mut app);
+    assert!(
+        matches!(effects.as_slice(), [Effect::FetchPullRequest {agent_id,target,..}] if *agent_id == id && target == "8")
+    );
+    assert_eq!(app.agents[&id].prompt.text(), "My draft");
 }

@@ -160,7 +160,18 @@ impl SourceLine {
         }
     }
 
-    pub(crate) fn removed(number: usize, text: &str, digits: usize) -> Self {
+    /// A patch header or notice has no source line number.
+    pub(crate) fn patch_note(index: usize, text: &str) -> Self {
+        let mut line = Self::plain_source(0, text, 0);
+        line.browser_row(index, None);
+        line.prefix = Line::default();
+        line.prefix_cursor = Line::default();
+        line.prefix_in_selection = Line::default();
+        line.content.style = Style::default().fg(Theme::current().text_secondary);
+        line
+    }
+
+    pub(crate) fn plain_source(number: usize, text: &str, digits: usize) -> Self {
         let text: String = text
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
@@ -1086,6 +1097,21 @@ impl LineViewerState {
         let vi = self.list_state.layout().item_at_y(vy)?;
         let pi = self.list_state.to_physical(vi);
         self.lines.get(pi)?.line_number()
+    }
+
+    /// Draw the prepared read-only rows for a workspace file or a captured PR patch.
+    pub(crate) fn render_preview(
+        &mut self,
+        buf: &mut Buffer,
+        area: Rect,
+        focused: bool,
+        offset: u16,
+    ) {
+        let pane = ListPane::new(&self.lines)
+            .horizontal_offset(offset)
+            .focused(focused)
+            .style(Self::list_pane_style());
+        StatefulWidget::render(pane, area, buf, &mut self.list_state);
     }
 
     /// Prepare the layout for rendering (must be called each frame).
