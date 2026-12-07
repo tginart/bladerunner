@@ -46,14 +46,14 @@
     },
     {
       "path": "Cargo.lock",
-      "bytes": 419453,
-      "sha256": "f5501cb93cfe29a3651457ac36cff7cf8304826877f3309ec74efdb03330e782",
+      "bytes": 419472,
+      "sha256": "ec186fd3bb7f1e6faeff82b4790f60460950bf558f0a01682dac39ddaeb76c8c",
       "mode": "0644"
     },
     {
       "path": "Cargo.toml",
-      "bytes": 18272,
-      "sha256": "ee25adb3d4a820e8b1dce7e3aa44a3949b716653731c95d09ef571aa4130fa22",
+      "bytes": 18278,
+      "sha256": "46cb09dee0ef2d34810c983377d01e3e38a4fec3895f2fc5ef9a10f682438b12",
       "mode": "0644"
     },
     {
@@ -2784,6 +2784,12 @@
       "path": "packages/coding-agent/xai-acp-lib/src/stdin_reader.rs",
       "bytes": 9983,
       "sha256": "3d489c70896f22d05d20b224aa60a261337a3f68add377fcee77420dafa036fb",
+      "mode": "0644"
+    },
+    {
+      "path": "packages/coding-agent/xai-acp-lib/tests/json_security.rs",
+      "bytes": 2236,
+      "sha256": "41be00e9a8dc2766930bdb9f8c8e40630255f7b73452baa3c373564cd2c5abfa",
       "mode": "0644"
     },
     {
