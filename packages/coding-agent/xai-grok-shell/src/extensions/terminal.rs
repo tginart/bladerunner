@@ -313,7 +313,7 @@ pub async fn handle(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
             // This explicit human terminal is host control. Agent commands use the scoped runner.
             if let Some(session_id) = &req.session_id
                 && agent
-                    .get_session_handle(&acp::SessionId::new(session_id.clone()))
+                    .get_session_handle(session_id)
                     .is_none()
             {
                 return Err(acp::Error::invalid_params()
