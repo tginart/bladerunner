@@ -440,7 +440,11 @@ async fn no_output_rewind_cancel_emits_no_turn_completed() {
             let (gateway_tx, _gateway_rx) =
                 mpsc::unbounded_channel::<xai_acp_lib::AcpClientMessage>();
             let (persistence_tx, mut persistence_rx) = mpsc::unbounded_channel::<PersistenceMsg>();
-            let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+            let mut actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+            let event_directory = tempfile::tempdir().unwrap();
+            actor.events = crate::session::events::EventTracker::new(event_directory.path());
+            let event_path = event_directory.path().join("events.jsonl");
+            std::fs::write(&event_path, "{\"type\":\"turn_started\",\"prompt_id\":\"rw\"}\n").unwrap();
 
             // An in-flight turn with no output yet at the front of the queue.
             *actor
@@ -472,6 +476,10 @@ async fn no_output_rewind_cancel_emits_no_turn_completed() {
                 turn_completed_fields(&msgs).is_none(),
                 "a rewind cancel before any output treats the turn as unsent and must persist no TurnCompleted"
             );
+            let events = std::fs::read_to_string(event_path).unwrap();
+            let boundary: serde_json::Value = serde_json::from_str(events.lines().last().unwrap()).unwrap();
+            assert_eq!(boundary["type"], "turn_rewound");
+            assert_eq!(boundary["prompt_id"], "rw");
         })
         .await;
 }
