@@ -1837,6 +1837,7 @@ pub mod gc {
     }
 
     const AGE_PASS_BUDGET: Duration = Duration::from_secs(60);
+    const AGE_SCAN_CURSOR_KEY: &str = "gc_age_next_worktree";
 
     /// Purpose: Apply the same safety policy to real and preview garbage collection.
     /// Input: A candidate record, preview mode, and the current report.
@@ -1889,6 +1890,19 @@ pub mod gc {
         db: &WorktreeDb,
         opts: &GcOptions,
         delegate: Option<Arc<dyn BtrfsDelegate>>,
+    ) -> Result<GcReport> {
+        gc_worktrees_with_gate(db, opts, delegate, AGE_PASS_BUDGET, safety_allows_removal)
+    }
+
+    /// Purpose: Apply the production cleanup path with an explicit pass budget and safety gate.
+    /// Input: The registry, cleanup options, deletion delegate, budget, and conservative safety gate.
+    /// Output: Cleanup counts and an error when registry state cannot be preserved.
+    fn gc_worktrees_with_gate(
+        db: &WorktreeDb,
+        opts: &GcOptions,
+        delegate: Option<Arc<dyn BtrfsDelegate>>,
+        pass_budget: Duration,
+        mut safety_gate: impl FnMut(&crate::db::WorktreeRecord, bool, &mut GcReport) -> bool,
     ) -> Result<GcReport> {
         let mut report = GcReport::default();
         let now = crate::db::now_epoch_secs();
@@ -1943,10 +1957,18 @@ pub mod gc {
                 LiveCwdScan::Unsupported => &[],
                 LiveCwdScan::Failed => unreachable!("gated by age_path_cwd_usable"),
             };
-            let alive = db.list(&ListFilter::default())?;
+            let mut alive = db.list(&ListFilter::default())?;
+            if let Some(next) = db.get_meta(AGE_SCAN_CURSOR_KEY)?
+                && let Some(start) = alive.iter().position(|record| record.id == next)
+            {
+                alive.rotate_left(start);
+            }
             let pass_started = Instant::now();
             for (index, rec) in alive.iter().enumerate() {
-                if pass_started.elapsed() >= AGE_PASS_BUDGET {
+                if pass_started.elapsed() >= pass_budget {
+                    if !opts.dry_run {
+                        db.set_meta(AGE_SCAN_CURSOR_KEY, &rec.id)?;
+                    }
                     report.not_judged += (alive.len() - index) as u64;
                     break;
                 }
@@ -1977,7 +1999,12 @@ pub mod gc {
                     report.skipped_alive += 1;
                     continue;
                 }
-                if !safety_allows_removal(rec, opts.dry_run, &mut report) {
+                if !opts.dry_run {
+                    // A slow or interrupted gate must not restart the next pass at this candidate.
+                    let next = &alive[(index + 1) % alive.len()];
+                    db.set_meta(AGE_SCAN_CURSOR_KEY, &next.id)?;
+                }
+                if !safety_gate(rec, opts.dry_run, &mut report) {
                     continue;
                 }
                 if opts.dry_run {
@@ -2050,6 +2077,90 @@ pub mod gc {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn age_scan_resumes_after_a_timeout_across_registry_reopen() {
+            use crate::db::WorktreeRecord;
+            use crate::git::safety::tests::Fixture;
+
+            let fixture = Fixture::new("");
+            let registry = fixture.root.path().join("registry");
+            let db = WorktreeDb::open(&registry).unwrap();
+            let slow = fixture.linked("slow");
+            let older = fixture.linked("older");
+            for (id, path, created_at) in [("slow", &slow, 2), ("older", &older, 1)] {
+                db.register(&WorktreeRecord {
+                    id: id.into(),
+                    path: path.clone(),
+                    source_repo: fixture.source.clone(),
+                    repo_name: "fixture".into(),
+                    kind: WorktreeKind::Session,
+                    creation_mode: "linked".into(),
+                    git_ref: None,
+                    head_commit: None,
+                    session_id: None,
+                    creator_pid: None,
+                    created_at,
+                    last_accessed_at: None,
+                    status: WorktreeStatus::Alive,
+                    metadata: None,
+                })
+                .unwrap();
+            }
+            let opts = GcOptions {
+                max_age_secs: Some(0),
+                force: true,
+                ..Default::default()
+            };
+            let gate = |rec: &WorktreeRecord, dry_run, report: &mut GcReport| {
+                if rec.id == "slow" {
+                    let persisted = WorktreeDb::open(&registry).unwrap();
+                    assert_eq!(
+                        persisted.get_meta(AGE_SCAN_CURSOR_KEY).unwrap().as_deref(),
+                        Some("older"),
+                        "the continuation must be durable before the slow gate starts"
+                    );
+                    std::thread::sleep(Duration::from_millis(150));
+                    report.kept_unsafe += 1;
+                    false
+                } else {
+                    safety_allows_removal(rec, dry_run, report)
+                }
+            };
+            let first =
+                gc_worktrees_with_gate(&db, &opts, None, Duration::from_millis(100), gate).unwrap();
+            assert_eq!(first.not_judged, 1);
+            assert_eq!(first.expired_removed, 0);
+            assert!(slow.exists() && older.exists());
+            drop(db);
+
+            let reopened = WorktreeDb::open(&registry).unwrap();
+            let cursor = reopened.get_meta(AGE_SCAN_CURSOR_KEY).unwrap();
+            let preview = gc_worktrees_with_gate(
+                &reopened,
+                &GcOptions {
+                    dry_run: true,
+                    ..opts.clone()
+                },
+                None,
+                Duration::from_secs(1),
+                safety_allows_removal,
+            )
+            .unwrap();
+            assert_eq!(preview.expired_removed, 2);
+            assert_eq!(reopened.get_meta(AGE_SCAN_CURSOR_KEY).unwrap(), cursor);
+            assert!(slow.exists() && older.exists());
+            let second =
+                gc_worktrees_with_gate(&reopened, &opts, None, Duration::from_millis(100), gate)
+                    .unwrap();
+            assert_eq!(
+                second.expired_removed, 1,
+                "the older candidate must receive the next pass"
+            );
+            assert!(slow.exists());
+            assert!(!older.exists());
+            assert!(reopened.get_by_id("older").unwrap().is_none());
+        }
 
         #[cfg(unix)]
         #[test]

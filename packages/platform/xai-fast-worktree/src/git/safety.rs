@@ -18,8 +18,8 @@ mod working_tree;
 pub(super) use reachability::collect_reflog_tips;
 
 use git_dir::{
-    find_child_registration_state, find_dying_stores, find_operation_in_progress,
-    find_own_registration_state, find_repo_local_state,
+    find_dying_stores, find_operation_in_progress, find_own_registration_state,
+    find_registered_child, find_repo_local_files, find_repo_local_state,
 };
 use reachability::{find_missing_objects, find_unpushed_commits};
 use working_tree::{find_gitlink_content, find_working_tree_content};
@@ -128,11 +128,13 @@ fn decide_safety(worktree: &Path, surviving: Option<&Path>) -> Safety {
         Ownership::Standalone => match open_surviving_repo(worktree, &repo, surviving) {
             Ok(Some(survivor)) => find_missing_objects(&repo, &survivor)
                 .or_else(|| find_dying_stores(&repo, Some(&survivor)))
-                .or_else(|| find_child_registration_state(&repo))
+                .or_else(|| find_registered_child(&repo))
+                .or_else(|| find_repo_local_files(&repo, Some(&survivor)))
                 .or_else(|| find_operation_in_progress(repo.git_dir())),
             Ok(None) => find_unpushed_commits(worktree, ownership)
                 .or_else(|| find_dying_stores(&repo, None))
-                .or_else(|| find_repo_local_state(&repo)),
+                .or_else(|| find_repo_local_state(&repo))
+                .or_else(|| find_repo_local_files(&repo, None)),
             Err(reason) => Some(reason),
         },
     };

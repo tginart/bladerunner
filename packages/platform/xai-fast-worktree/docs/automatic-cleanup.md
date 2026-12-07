@@ -14,8 +14,11 @@ or a valid cache tag identifies it. A global ignore rule cannot authorize remova
 of a user's files.
 
 An unreadable path, corrupt index or reflog, failed Git probe, or timeout keeps
-the worktree. A cleanup pass has a wall-clock budget and leaves remaining
-candidates for a later pass. These decisions are reported as `kept_unsafe`,
+the worktree. An age pass stops between candidates after its time budget expires.
+Before each content check, it saves the next candidate in the supplied registry.
+A slow or interrupted check therefore cannot make every pass start at the same
+worktree. Dry runs read this continuation without changing it. These decisions
+are reported as `kept_unsafe`,
 `kept_reasons`, and `not_judged` in the metadata GC report. Metadata is removed
 only after successful on-disk removal, from the registry supplied to the call.
 
@@ -31,7 +34,14 @@ git branch recovered-work <recovered-reference>
 ```
 
 Standalone worktrees remain when their source repository cannot be inspected or
-does not retain their objects and references. Recursive session cleanup and
+does not retain their objects and references. A standalone parent with registered
+child worktrees remains because the children depend on its indexes and object
+store. Git-local files, including hooks, configuration, and local excludes, need
+matching regular-file contents and permissions in the survivor. Symlinks, special
+files, read errors, or a comparison beyond 100,000 entries, 8 MiB per file, or
+64 MiB of candidate file contents keep the worktree.
+
+Recursive session cleanup and
 Linux orphan snapshot cleanup apply the same conservative gate. An orphan
 snapshot with content that cannot be proved recoverable remains on disk with
 its metadata. Explicit `remove_worktree` calls retain their existing destructive

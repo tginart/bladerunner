@@ -170,6 +170,104 @@ fn standalone_last_copy_requires_surviving_object_and_reachability() {
 }
 
 #[test]
+fn standalone_parent_keeps_registered_child_indexes_and_repository_dependencies() {
+    let fixture = Fixture::new("");
+    let parent = fixture.standalone("standalone-parent");
+    let child = fixture.root.path().join("external-child");
+    run_git(
+        &parent,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            child.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    std::fs::write(child.join("tracked.txt"), "only in the child index\n").unwrap();
+    run_git(&child, &["add", "tracked.txt"]);
+    std::fs::write(child.join("tracked.txt"), "original\n").unwrap();
+    assert_eq!(
+        run_git(&child, &["show", ":tracked.txt"]),
+        "only in the child index"
+    );
+    assert!(matches!(
+        verdict(&parent, Some(&fixture.source)),
+        Safety::Keep(KeepReason::WorktreeLocalState(_))
+    ));
+
+    run_git(&child, &["reset", "--hard", "HEAD"]);
+    assert!(matches!(
+        verdict(&parent, Some(&fixture.source)),
+        Safety::Keep(KeepReason::WorktreeLocalState(_))
+    ));
+    assert_eq!(run_git(&child, &["show", "HEAD:tracked.txt"]), "original");
+}
+
+#[test]
+fn standalone_git_local_files_require_a_matching_surviving_copy() {
+    for relative in [
+        "hooks/pre-commit",
+        "hooks/pre-commit.sample",
+        "info/exclude",
+        "description",
+        "config",
+        "custom-metadata",
+    ] {
+        let fixture = Fixture::new("");
+        let worktree = fixture.standalone("standalone-local-files");
+        let path = worktree.join(".git").join(relative);
+        if relative == "config" {
+            run_git(
+                &worktree,
+                &["config", "user.fixture", "only in this repository"],
+            );
+        } else {
+            std::fs::write(&path, "only in this repository\n").unwrap();
+        }
+        assert!(
+            matches!(
+                verdict(&worktree, Some(&fixture.source)),
+                Safety::Keep(KeepReason::WorktreeLocalState(_))
+            ),
+            "{relative}"
+        );
+        assert!(path.exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn standalone_hook_permissions_are_part_of_the_surviving_copy() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new("");
+    let worktree = fixture.standalone("standalone-hook-mode");
+    let path = worktree.join(".git/hooks/pre-commit.sample");
+    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+    permissions.set_mode(permissions.mode() ^ 0o100);
+    std::fs::set_permissions(&path, permissions).unwrap();
+    assert!(matches!(
+        verdict(&worktree, Some(&fixture.source)),
+        Safety::Keep(KeepReason::WorktreeLocalState(_))
+    ));
+}
+
+#[test]
+fn oversized_git_local_files_keep_when_the_comparison_is_bounded() {
+    let fixture = Fixture::new("");
+    std::fs::File::create(fixture.source.join(".git/local-large-file"))
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    let worktree = fixture.standalone("standalone-large-local-file");
+    assert_eq!(
+        verdict(&worktree, Some(&fixture.source)),
+        Safety::Keep(KeepReason::CheckFailed)
+    );
+}
+
+#[test]
 fn missing_or_nested_surviving_repository_does_not_authorize_deletion() {
     let fixture = Fixture::new("");
     let worktree = fixture.standalone("standalone");

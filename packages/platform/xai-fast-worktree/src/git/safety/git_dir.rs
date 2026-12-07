@@ -3,6 +3,7 @@
 //! Output: A keep reason when state has no surviving copy or cannot be inspected.
 //! Note: Adapted from xai-org/grok-build 2bdd1d6, under Apache-2.0.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::super::dirs::{find_missing_file, has_any_file, has_entry_outside, read_dir_if_present};
@@ -45,6 +46,22 @@ const OPERATION_IN_PROGRESS: &[&str] = &[
     "BISECT_LOG",
     "BISECT_START",
 ];
+
+const RECONSTRUCTIBLE_GIT_ENTRIES: &[&str] = &[
+    "HEAD",
+    "index",
+    "objects",
+    "refs",
+    "logs",
+    "packed-refs",
+    "FETCH_HEAD",
+    "COMMIT_EDITMSG",
+    "fsmonitor--daemon",
+    "fsmonitor--daemon.ipc",
+];
+const MAX_LOCAL_ENTRIES: usize = 100_000;
+const MAX_LOCAL_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_LOCAL_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 pub(super) fn find_own_registration_state(git_dir: &Path) -> Option<KeepReason> {
     match read_state_entry(git_dir) {
@@ -184,49 +201,114 @@ pub(super) fn find_registered_child(repo: &gix::Repository) -> Option<KeepReason
     }
 }
 
-/// Purpose: Preserve local state in child registrations when their parent repository disappears.
-/// Input: A standalone repository.
-/// Output: A keep reason for local state or uncertain directory reads.
-pub(super) fn find_child_registration_state(repo: &gix::Repository) -> Option<KeepReason> {
-    let registrations = repo.git_dir().join("worktrees");
-    let entries = match read_dir_if_present(&registrations) {
-        Ok(None) => return None,
-        Ok(Some(entries)) => entries,
-        Err(error) => {
-            tracing::warn!(path = %registrations.display(), %error, "failed to read worktrees directory");
-            return Some(KeepReason::CheckFailed);
-        }
-    };
-    for entry in entries {
-        let name = match entry {
-            Ok(entry) => entry.file_name(),
-            Err(error) => {
-                tracing::warn!(path = %registrations.display(), %error, "failed to read a worktree registration entry");
-                return Some(KeepReason::CheckFailed);
-            }
+/// Purpose: Preserve Git-local files unless an identical surviving copy exists.
+/// Input: A standalone repository and its optional surviving repository.
+/// Output: A keep reason for unique files, special files, or an incomplete comparison.
+pub(super) fn find_repo_local_files(
+    repo: &gix::Repository,
+    survivor: Option<&gix::Repository>,
+) -> Option<KeepReason> {
+    match first_local_difference(repo.git_dir(), survivor.map(gix::Repository::git_dir)) {
+        Ok(None) => None,
+        Ok(Some(path)) => Some(KeepReason::WorktreeLocalState(path.display().to_string())),
+        Err(error) => keep_on_unreadable(repo.git_dir(), &error),
+    }
+}
+
+/// Purpose: Compare bounded local metadata without traversing a symlink or special file.
+/// Input: Candidate and survivor Git directories.
+/// Output: The first unmatched local entry, no difference, or an inspection error.
+fn first_local_difference(ours: &Path, theirs: Option<&Path>) -> std::io::Result<Option<PathBuf>> {
+    let mut pending = vec![PathBuf::new()];
+    let mut entries_scanned = 0;
+    let mut remaining_bytes = MAX_LOCAL_BYTES;
+    while let Some(prefix) = pending.pop() {
+        let Some(entries) = read_dir_if_present(&ours.join(&prefix))? else {
+            continue;
         };
-        let name = name.to_string_lossy().into_owned();
-        let registration = registrations.join(&name);
-        match read_state_entry(&registration) {
-            Ok(None) => {}
-            Ok(Some(held)) => {
-                tracing::info!(
-                    git_dir = %repo.git_dir().display(),
-                    registration = %name,
-                    entry = %held,
-                    "keeping worktree: child registration holds worktree-local state"
-                );
-                return Some(KeepReason::WorktreeLocalState(format!(
-                    "worktrees/{name}/{held}"
-                )));
+        for entry in entries {
+            let entry = entry?;
+            entries_scanned += 1;
+            if entries_scanned > MAX_LOCAL_ENTRIES {
+                return Err(std::io::Error::other(
+                    "Git-local comparison exceeded its entry budget",
+                ));
             }
-            Err(error) => {
-                tracing::warn!(path = %registrations.display(), %error, "failed to read a worktree registration's state");
-                return Some(KeepReason::CheckFailed);
+            let name = entry.file_name();
+            if prefix.as_os_str().is_empty()
+                && (RECONSTRUCTIBLE_GIT_ENTRIES.contains(&name.to_string_lossy().as_ref())
+                    || name
+                        .to_string_lossy()
+                        .starts_with(REMOVABLE_REGISTRATION_PREFIX))
+            {
+                continue;
+            }
+            let relative = prefix.join(name);
+            if entry.file_type()?.is_dir() {
+                pending.push(relative);
+                continue;
+            }
+            let counterpart = theirs.map(|root| root.join(&relative));
+            if !same_local_file(&entry.path(), counterpart.as_deref(), &mut remaining_bytes)? {
+                return Ok(Some(relative));
             }
         }
     }
-    None
+    Ok(None)
+}
+
+/// Purpose: Compare file bytes and permissions within a shared byte budget.
+/// Input: A candidate file, its possible surviving file, and the remaining byte allowance.
+/// Output: True for identical regular files. Unknown file types do not pass.
+fn same_local_file(
+    ours: &Path,
+    theirs: Option<&Path>,
+    remaining_bytes: &mut u64,
+) -> std::io::Result<bool> {
+    let Some(theirs) = theirs else {
+        return Ok(false);
+    };
+    let ours_meta = std::fs::symlink_metadata(ours)?;
+    let theirs_meta = match std::fs::symlink_metadata(theirs) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !ours_meta.is_file()
+        || !theirs_meta.is_file()
+        || ours_meta.len() != theirs_meta.len()
+        || !same_file_permissions(&ours_meta, &theirs_meta)
+    {
+        return Ok(false);
+    }
+    let size = ours_meta.len();
+    if size > MAX_LOCAL_FILE_BYTES || size > *remaining_bytes {
+        return Err(std::io::Error::other(
+            "Git-local comparison exceeded its byte budget",
+        ));
+    }
+    *remaining_bytes -= size;
+    let mut ours_bytes = Vec::new();
+    let mut theirs_bytes = Vec::new();
+    std::fs::File::open(ours)?
+        .take(size + 1)
+        .read_to_end(&mut ours_bytes)?;
+    std::fs::File::open(theirs)?
+        .take(size + 1)
+        .read_to_end(&mut theirs_bytes)?;
+    Ok(ours_bytes.len() as u64 == size && ours_bytes == theirs_bytes)
+}
+
+fn same_file_permissions(ours: &std::fs::Metadata, theirs: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ours.permissions().mode() == theirs.permissions().mode()
+    }
+    #[cfg(not(unix))]
+    {
+        ours.permissions().readonly() == theirs.permissions().readonly()
+    }
 }
 
 pub(super) fn find_operation_in_progress(git_dir: &Path) -> Option<KeepReason> {
