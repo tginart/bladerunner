@@ -88,13 +88,8 @@ fn decide_safety(worktree: &Path, surviving: Option<&Path>) -> Safety {
             } else {
                 KeepReason::CheckFailed
             };
-            if reason == KeepReason::NoRepo {
-                return match super::dirs::has_any_file(worktree) {
-                    Ok(false) => Safety::Delete,
-                    Ok(true) => Safety::Keep(reason),
-                    Err(_) => Safety::Keep(KeepReason::CheckFailed),
-                };
-            }
+            // An empty or missing mount target can still name a populated backing snapshot.
+            // The removal path can recover that snapshot from metadata outside this directory.
             tracing::warn!(path = %worktree.display(), %error, ?reason, "could not open the expired repository");
             return Safety::Keep(reason);
         }

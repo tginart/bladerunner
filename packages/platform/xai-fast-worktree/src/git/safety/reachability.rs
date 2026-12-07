@@ -80,6 +80,9 @@ pub(super) fn find_missing_objects(
     repo: &gix::Repository,
     surviving: &gix::Repository,
 ) -> Option<KeepReason> {
+    if let Some(reason) = find_dependent_object_store(repo, surviving) {
+        return Some(reason);
+    }
     let (Ok(named), Ok(held)) = (find_ref_targets(repo), collect_ref_ids(surviving)) else {
         return Some(KeepReason::CheckFailed);
     };
@@ -139,6 +142,43 @@ pub(super) fn find_missing_objects(
         "--",
     ]);
     probe_reachability(surviving_dir, command, revisions, KeepReason::OnlyCopy)
+}
+
+/// Purpose: Verify that a survivor does not borrow object storage from the candidate.
+/// Input: The candidate repository and its proposed survivor.
+/// Output: A keep reason for dependent storage or an unresolved object-store path.
+/// Note: The object database resolves relative and recursive alternate paths before this check.
+fn find_dependent_object_store(
+    repo: &gix::Repository,
+    surviving: &gix::Repository,
+) -> Option<KeepReason> {
+    let Some(root) = repo
+        .workdir()
+        .and_then(|path| dunce::canonicalize(path).ok())
+    else {
+        return Some(KeepReason::CheckFailed);
+    };
+    let store = surviving.objects.store_ref();
+    let alternates = match store.alternate_db_paths() {
+        Ok(paths) => paths,
+        Err(error) => {
+            tracing::warn!(git_dir = %surviving.git_dir().display(), %error,
+                "cannot establish surviving object-store independence");
+            return Some(KeepReason::CheckFailed);
+        }
+    };
+    for path in std::iter::once(store.path().to_path_buf()).chain(alternates) {
+        let resolved = match dunce::canonicalize(&path) {
+            Ok(path) => path,
+            Err(_) => return Some(KeepReason::CheckFailed),
+        };
+        if resolved.starts_with(&root) {
+            tracing::info!(git_dir = %surviving.git_dir().display(), object_store = %resolved.display(),
+                "surviving repository borrows objects from the cleanup candidate");
+            return Some(KeepReason::OnlyCopy);
+        }
+    }
+    None
 }
 
 fn collect_ref_ids(repo: &gix::Repository) -> Result<HashSet<ObjectId>, RefsUnreadable> {
