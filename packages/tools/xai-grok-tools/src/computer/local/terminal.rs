@@ -639,6 +639,10 @@ struct LocalTerminalActor {
     /// Lazily initialized on first command when `persistent_shell` is true.
     #[cfg(unix)]
     shell_state: Option<shell_state::ShellState>,
+    #[cfg(unix)]
+    persistent_owner: Option<String>,
+    #[cfg(unix)]
+    parked_shell_states: HashMap<Option<String>, shell_state::ShellState>,
 
     /// Static alias/function snapshot for the non-persistent path.
     #[cfg(unix)]
@@ -689,6 +693,10 @@ impl LocalTerminalActor {
             #[cfg(unix)]
             shell_state: None,
             #[cfg(unix)]
+            persistent_owner: None,
+            #[cfg(unix)]
+            parked_shell_states: HashMap::new(),
+            #[cfg(unix)]
             static_shell: None,
             #[cfg(unix)]
             login_env: None,
@@ -697,6 +705,25 @@ impl LocalTerminalActor {
 
     fn sandbox_hook(&self) -> Option<&dyn crate::sandbox_launch::SandboxLaunch> {
         self.sandbox_launch.as_deref()
+    }
+
+    /// Purpose: Isolate persistent shell state when a shared actor serves different sandbox owners.
+    /// Input: The actual backend owner. The request cannot select another owner's snapshot.
+    /// Output: The owner's state becomes current. Legacy backends keep their single snapshot.
+    #[cfg(unix)]
+    fn select_persistent_owner(&mut self, owner: Option<&str>) {
+        if self.sandbox_launch.is_none()
+            || !self.persistent_shell
+            || self.persistent_owner.as_deref() == owner
+        {
+            return;
+        }
+        if let Some(state) = self.shell_state.take() {
+            self.parked_shell_states
+                .insert(self.persistent_owner.take(), state);
+        }
+        self.persistent_owner = owner.map(str::to_owned);
+        self.shell_state = self.parked_shell_states.remove(&self.persistent_owner);
     }
 
     /// Spawn a child process, using persistent shell wrapping when enabled.
@@ -1215,6 +1242,8 @@ impl LocalTerminalActor {
         // goes back on the oneshot channel.
         let internal_id = uuid::Uuid::now_v7().to_string();
 
+        #[cfg(unix)]
+        self.select_persistent_owner(request.owner_session_id.as_deref());
         let SpawnResult {
             child,
             process_group,
@@ -1357,6 +1386,8 @@ impl LocalTerminalActor {
         reply: oneshot::Sender<Result<BackgroundHandle, ComputerError>>,
     ) {
         // Background commands fork the current shell state but don't update it on exit.
+        #[cfg(unix)]
+        self.select_persistent_owner(request.owner_session_id.as_deref());
         let SpawnResult {
             child,
             process_group,
@@ -1664,7 +1695,7 @@ impl LocalTerminalActor {
         #[cfg(unix)]
         if self.persistent_shell {
             for task_id in &task_ids {
-                let handle = {
+                let (handle, owner) = {
                     let Some(process) = self.processes.get_mut(task_id) else {
                         continue;
                     };
@@ -1672,13 +1703,23 @@ impl LocalTerminalActor {
                     if !process.lifecycle.has_exited() || process.bg_status.is_backgrounded() {
                         continue;
                     }
-                    process.state_dump_handle.take()
+                    (
+                        process.state_dump_handle.take(),
+                        process.owner_session_id.clone(),
+                    )
                 };
                 // Borrow on self.processes is released — safe to access self.shell_state.
                 if let Some(handle) = handle {
                     match handle.await {
                         Ok(Ok(dump)) => {
-                            if let Some(ref mut state) = self.shell_state {
+                            let state = if self.sandbox_launch.is_some()
+                                && self.persistent_owner != owner
+                            {
+                                self.parked_shell_states.get_mut(&owner)
+                            } else {
+                                self.shell_state.as_mut()
+                            };
+                            if let Some(state) = state {
                                 state.update_from_dump(&dump);
                             }
                         }
@@ -5288,6 +5329,55 @@ mod tests {
                 .any(|(call, vars)| *call == next_call && vars.contains(&base)),
             "{restored:?}"
         );
+    }
+
+    /// Owners can share the actor and process map without sharing cwd or exported shell state.
+    #[tokio::test]
+    async fn sandbox_owners_keep_independent_persistent_shell_state() {
+        let parent = tempfile::tempdir().unwrap();
+        let child = tempfile::tempdir().unwrap();
+        let backend = LocalTerminalBackend::new_inner(LocalTerminalConfig {
+            persistent_shell: true,
+            sandbox_launch: Some(Arc::new(ExitRecordingHook::default())),
+            ..Default::default()
+        });
+        let mut parent_write =
+            make_request("export BLADERUNNER_ISSUE150_OWNER_STATE=parent; sleep 0.3");
+        parent_write.owner_session_id = Some("parent-owner".into());
+        parent_write.working_directory = parent.path().to_owned();
+        let mut child_read =
+            make_request(r#"printf '%s|%s' "$PWD" "${BLADERUNNER_ISSUE150_OWNER_STATE-unset}""#);
+        child_read.owner_session_id = Some("child-owner".into());
+        child_read.working_directory = child.path().to_owned();
+        let (parent_result, child_result) =
+            tokio::join!(backend.run(parent_write), backend.run(child_read));
+        assert_eq!(parent_result.unwrap().exit_code, Some(0));
+        let child_result = child_result.unwrap();
+        assert!(
+            child_result.combined_output.ends_with("|unset"),
+            "{}",
+            child_result.combined_output
+        );
+        assert!(
+            child_result
+                .combined_output
+                .contains(&child.path().to_string_lossy().to_string())
+                || child_result.combined_output.contains(
+                    &std::fs::canonicalize(child.path())
+                        .unwrap()
+                        .to_string_lossy()
+                        .to_string()
+                )
+        );
+        let mut parent_read =
+            make_request(r#"printf '%s' "${BLADERUNNER_ISSUE150_OWNER_STATE-unset}""#);
+        parent_read.owner_session_id = Some("parent-owner".into());
+        parent_read.working_directory = parent.path().to_owned();
+        assert_eq!(
+            backend.run(parent_read).await.unwrap().combined_output,
+            "parent"
+        );
+        backend.cancel();
     }
 
     #[test]

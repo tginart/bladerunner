@@ -6,6 +6,7 @@
 pub mod permission;
 mod permission_adapter;
 pub use permission_adapter::AcpSandboxPermissionPrompter;
+mod policy_floor;
 mod router;
 pub mod settings;
 pub use router::CommandSandboxRouter;
@@ -100,6 +101,7 @@ pub struct CommandSandbox {
     store: tokio::sync::Mutex<GrantStore>,
     rows: RwLock<Vec<(Option<String>, Grant)>>,
     owners: RwLock<HashMap<String, Arc<dyn SandboxPermissionPrompter>>>,
+    owner_profiles: RwLock<HashMap<String, Result<SandboxProfile, String>>>,
     calls: Mutex<HashMap<CallId, Call>>,
     proxy: OnceLock<Arc<EgressProxyHandle>>,
     tasks: Mutex<JoinSet<()>>,
@@ -134,6 +136,20 @@ impl Drop for MintedCredential {
     }
 }
 
+static HOST_PROBE: tokio::sync::OnceCell<HostProbe> = tokio::sync::OnceCell::const_new();
+
+async fn host_backend() -> Result<Box<dyn SandboxBackend>, CommandSandboxError> {
+    let probe = HOST_PROBE
+        .get_or_try_init(|| async {
+            tokio::task::spawn_blocking(HostProbe::run)
+                .await
+                .map_err(|error| CommandSandboxError::Unavailable(error.to_string()))
+        })
+        .await?;
+    detect_backend(probe)
+        .ok_or_else(|| CommandSandboxError::Unavailable(format!("{:?}", probe.preferred_backend())))
+}
+
 impl CommandSandbox {
     /// Purpose: Create the kernel boundary and proxy before any command can use this mode.
     /// Input: The served workspace and the actual control socket directory.
@@ -142,18 +158,27 @@ impl CommandSandbox {
         workspace_root: PathBuf,
         control_socket_dir: PathBuf,
     ) -> Result<Arc<Self>, CommandSandboxError> {
-        let probe = tokio::task::spawn_blocking(HostProbe::run)
-            .await
-            .map_err(|error| CommandSandboxError::Unavailable(error.to_string()))?;
-        let backend = detect_backend(&probe).ok_or_else(|| {
-            CommandSandboxError::Unavailable(format!("{:?}", probe.preferred_backend()))
-        })?;
-        let profile = ProfileName::Workspace
+        let permissions = crate::permission::resolution::resolve_permission_config_with_fallback(
+            &workspace_root,
+            true,
+        )
+        .await;
+        Self::open_with_permissions(workspace_root, control_socket_dir, permissions).await
+    }
+
+    pub async fn open_with_permissions(
+        workspace_root: PathBuf,
+        control_socket_dir: PathBuf,
+        permissions: Option<crate::permission::types::PermissionConfig>,
+    ) -> Result<Arc<Self>, CommandSandboxError> {
+        let backend = host_backend().await?;
+        let mut profile = ProfileName::Workspace
             .resolve_profile(
                 &workspace_root,
                 &xai_grok_sandbox::load_sandbox_config(&workspace_root),
             )
             .map_err(|error| CommandSandboxError::Refused(error.to_string()))?;
+        policy_floor::apply(&mut profile, &workspace_root, permissions.as_ref())?;
         Self::open_with(OpenInputs {
             workspace_root,
             grok_home: xai_grok_config::grok_home(),
@@ -164,6 +189,60 @@ impl CommandSandbox {
             tmp_dirs: daemon_tmp_dirs(),
             backend,
             clock: Arc::new(SystemClock),
+            proxy_options: EgressProxyOptions::default(),
+        })
+        .await
+    }
+
+    /// Purpose: Bind a registered child worktree without weaken the parent's denied paths.
+    /// Input: The actual child cwd from session registration, never a tool argument.
+    /// Output: An independent runtime with the common protected floor and inherited denials.
+    pub async fn open_child(
+        &self,
+        workspace_root: PathBuf,
+    ) -> Result<Arc<Self>, CommandSandboxError> {
+        let mut profile = ProfileName::Workspace
+            .resolve_profile(
+                &workspace_root,
+                &xai_grok_sandbox::load_sandbox_config(&workspace_root),
+            )
+            .map_err(|error| CommandSandboxError::Refused(error.to_string()))?;
+        let child_root = xai_grok_sandbox::command::canonical_path(&workspace_root);
+        inherit_paths(
+            &mut profile.deny,
+            &self.profile.deny,
+            self.root.real(),
+            &child_root,
+        );
+        for source in &self.profile.write_deny {
+            if !profile.write_deny.contains(source) {
+                profile.write_deny.push(source.clone());
+            }
+            if let Ok(relative) = source.path.strip_prefix(self.root.real()) {
+                let mut rebased = source.clone();
+                rebased.path = child_root.join(relative);
+                if !profile.write_deny.contains(&rebased) {
+                    profile.write_deny.push(rebased);
+                }
+            }
+        }
+        let permissions = crate::permission::resolution::resolve_permission_config_with_fallback(
+            &workspace_root,
+            true,
+        )
+        .await;
+        policy_floor::apply(&mut profile, &workspace_root, permissions.as_ref())?;
+        profile.default_read &= self.profile.default_read;
+        Self::open_with(OpenInputs {
+            workspace_root,
+            grok_home: self.grok_home.clone(),
+            user_home: self.user_home.clone(),
+            control_socket_dir: self.control_socket_dir.clone(),
+            git_env: self.git_env.clone(),
+            profile,
+            tmp_dirs: self.tmp_dirs,
+            backend: host_backend().await?,
+            clock: self.clock.clone(),
             proxy_options: EgressProxyOptions::default(),
         })
         .await
@@ -240,6 +319,7 @@ impl CommandSandbox {
             store: tokio::sync::Mutex::new(store),
             rows: RwLock::new(Vec::new()),
             owners: RwLock::new(HashMap::new()),
+            owner_profiles: RwLock::new(HashMap::new()),
             calls: Mutex::new(HashMap::new()),
             proxy: OnceLock::new(),
             tasks: Mutex::new(JoinSet::new()),
@@ -269,6 +349,7 @@ impl CommandSandbox {
     /// Output: Pending requests reject. The host also stops the owner's command processes.
     pub async fn unbind_owner(&self, session_id: &str) {
         self.owners.write().remove(session_id);
+        self.owner_profiles.write().remove(session_id);
         let ids: Vec<CallId> = self
             .calls
             .lock()
@@ -298,6 +379,38 @@ impl CommandSandbox {
                 .map(|(owner, row)| (Some(owner), row)),
         );
         *self.rows.write() = rows;
+        drop(store);
+        let owners: Vec<_> = self
+            .owners
+            .read()
+            .iter()
+            .map(|(owner, prompter)| (owner.clone(), prompter.clone()))
+            .collect();
+        for (owner, prompter) in owners {
+            let profile = match tokio::time::timeout(
+                Duration::from_secs(5),
+                prompter.filesystem_permissions(),
+            )
+            .await
+            {
+                Ok(Ok(config)) => {
+                    let mut profile = self.profile.clone();
+                    policy_floor::apply(&mut profile, self.root.real(), config.as_ref())
+                        .map(|()| profile)
+                        .map_err(|error| error.to_string())
+                }
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err("filesystem permission policy query timed out".into()),
+            };
+            if self
+                .owners
+                .read()
+                .get(&owner)
+                .is_some_and(|current| Arc::ptr_eq(current, &prompter))
+            {
+                self.owner_profiles.write().insert(owner, profile);
+            }
+        }
     }
 
     fn live_rows(&self, owner: Option<&str>, once: &[Grant]) -> Vec<Grant> {
@@ -313,6 +426,39 @@ impl CommandSandbox {
             .collect();
         rows.extend(once.iter().filter(|row| row.is_live(now)).cloned());
         rows
+    }
+
+    fn profile_for_owner(
+        &self,
+        owner: Option<&str>,
+    ) -> Result<SandboxProfile, CommandSandboxError> {
+        let Some(owner) = owner else {
+            return Ok(self.profile.clone());
+        };
+        self.owner_profiles
+            .read()
+            .get(owner)
+            .cloned()
+            .unwrap_or_else(|| Err("no filesystem policy for this sandbox owner".into()))
+            .map_err(CommandSandboxError::Refused)
+    }
+
+    fn subject_permitted(&self, owner: &str, grant: &Grant) -> bool {
+        let Ok(profile) = self.profile_for_owner(Some(owner)) else {
+            return false;
+        };
+        let policy = SandboxPolicy::build(PolicyInputs {
+            workspace_root: &self.root,
+            profile: &profile,
+            grants: &[],
+            proxy: None,
+            tmp_dirs: self.tmp_dirs,
+            control_socket_dir: &self.control_socket_dir,
+            grok_home: &self.grok_home,
+            user_home: self.user_home.as_deref(),
+            git_env: &self.git_env,
+        });
+        policy.is_ok_and(|mut policy| policy.apply_grant(grant).is_ok())
     }
 
     fn proxy(&self) -> Result<&Arc<EgressProxyHandle>, CommandSandboxError> {
@@ -419,6 +565,9 @@ impl CommandSandbox {
             granted_by: String::new(),
             via: None,
         };
+        if !self.subject_permitted(&owner, &candidate) {
+            return false;
+        }
         let mut proposed = self.live_rows(Some(&owner), &once);
         proposed.push(candidate.clone());
         if !allows_not_denied(&proposed)
@@ -500,6 +649,9 @@ impl CommandSandbox {
         if decision == GrantDecision::Deny || !self.same_attempt(id, epoch, &owner, must_run) {
             return false;
         }
+        if !self.subject_permitted(&owner, &grant) {
+            return false;
+        }
         if let Some(origin) = origin {
             if !self.network_permitted(id, origin).await {
                 return false;
@@ -543,10 +695,11 @@ impl CommandSandbox {
             .get(id)
             .map(|call| (call.owner.clone(), call.once.clone()))
             .unwrap_or_default();
+        let profile = self.profile_for_owner(owner.as_deref())?;
         let grants = allows_not_denied(&self.live_rows(owner.as_deref(), &once));
         let mut policy = SandboxPolicy::build(PolicyInputs {
             workspace_root: &self.root,
-            profile: &self.profile,
+            profile: &profile,
             grants: &grants,
             proxy: (id.kind() == CallKind::Tool).then_some(ProxyEndpoint {
                 port: proxy.address().port(),
@@ -760,6 +913,23 @@ impl SandboxLaunch for CommandSandbox {
             note: Some(violation.kept_blocked_text()),
         }
     }
+}
+
+/// Keep each parent deny and its corresponding path below the registered child root.
+fn inherit_paths(
+    child: &mut Vec<PathBuf>,
+    parent: &[PathBuf],
+    parent_root: &Path,
+    child_root: &Path,
+) {
+    for path in parent {
+        child.push(path.clone());
+        if let Ok(relative) = path.strip_prefix(parent_root) {
+            child.push(child_root.join(relative));
+        }
+    }
+    child.sort();
+    child.dedup();
 }
 
 const RESTORE_GUARD: &str = ": __BLADERUNNER_SANDBOX_RESTORE_GUARD__;";
