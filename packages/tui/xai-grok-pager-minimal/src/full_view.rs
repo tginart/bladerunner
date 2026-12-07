@@ -180,9 +180,10 @@ fn render_entry_to_ansi(
     out.push('\n');
 }
 
-/// Last glyph column. Trailing spaces — including painted diff/code pads — are not
-/// visible for ANSI serialization, so `/transcript` and commit emit stay short in a
-/// narrower pager. [`trim_trailing_pads`] still keeps those painted cells in the buffer.
+/// Purpose: This function locates the last text glyph for transcript output.
+/// Input: The rendered buffer and row coordinate.
+/// Output: The last glyph column, or none for a row with only spaces.
+/// Note: Committed rows use `last_painted_column` to preserve semantic backgrounds.
 pub(crate) fn last_visible_column(buf: &Buffer, y: u16) -> Option<u16> {
     let area = buf.area;
     for x in (area.x..area.x.saturating_add(area.width)).rev() {
@@ -197,6 +198,22 @@ pub(crate) fn last_visible_column(buf: &Buffer, y: u16) -> Option<u16> {
         }
     }
     None
+}
+
+/// Purpose: This function keeps painted backgrounds in committed terminal rows.
+/// Input: The rendered buffer and row coordinate.
+/// Output: The last glyph or background cell, or none for an unpainted row.
+fn last_painted_column(buf: &Buffer, y: u16) -> Option<u16> {
+    let area = buf.area;
+    (area.x..area.x.saturating_add(area.width))
+        .rev()
+        .find(|&x| {
+            buf.cell((x, y)).is_some_and(|cell| {
+                !cell.skip
+                    && (cell.bg != Color::Reset
+                        || (!cell.symbol().is_empty() && cell.symbol() != " "))
+            })
+        })
 }
 
 fn row_fills_width(buf: &Buffer, y: u16, last_x: u16) -> bool {
@@ -315,22 +332,22 @@ fn row_wraps(wraps: &[bool], area_y: u16, y: u16) -> bool {
         .unwrap_or(false)
 }
 
-/// Trim pads. Soft-wrap only when `wraps` says the next row is a continuation.
+/// Keep semantic backgrounds. Soft-wrap only when `wraps` marks a continuation.
 /// Purpose: This function serializes painted rows with wrap metadata.
 /// Input: The cell buffer and renderer continuation flags.
-/// Output: Trimmed ANSI rows and their full-width and wrap flags.
+/// Output: Painted ANSI rows and their full-width and wrap flags.
 pub(crate) fn buffer_to_semantic_rows(buf: &Buffer, wraps: &[bool]) -> Vec<SemanticRow> {
     let area = buf.area;
     let mut rows = Vec::with_capacity(area.height as usize);
     for y in area.y..area.y.saturating_add(area.height) {
-        match last_visible_column(buf, y) {
+        match last_painted_column(buf, y) {
             Some(last_x) => {
                 let mut ansi = String::new();
                 write_row_ansi(buf, y, last_x, &mut ansi);
                 let fills = row_fills_width(buf, y, last_x);
                 let next_y = y.saturating_add(1);
                 let next_has = next_y < area.y.saturating_add(area.height)
-                    && last_visible_column(buf, next_y).is_some();
+                    && last_painted_column(buf, next_y).is_some();
                 let wraps_row = row_wraps(wraps, area.y, y);
                 // Omit the trailing reset only when xenl will consume: CSI would clear wrap-pending.
                 // A short joiner (wraps, not full-width) still hard-breaks.
@@ -629,6 +646,24 @@ mod semantic_row_tests {
         assert!(rows[0].0.contains("汉字abcd"));
         assert_eq!(rows[2], (String::new(), false, false));
         assert!(!rows[1].1 && !rows[1].2);
+    }
+
+    #[test]
+    fn semantic_rows_keep_shaded_tails_and_blank_rows() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 8, 3));
+        buffer.set_style(Rect::new(0, 0, 8, 2), Style::default().bg(Color::Blue));
+        buffer.set_string(0, 0, "code", Style::default().bg(Color::Blue));
+        trim_trailing_pads(&mut buffer);
+        let rows = buffer_to_semantic_rows(&buffer, &[false; 3]);
+        assert!(rows[0].0.contains("code    "), "{:?}", rows[0]);
+        assert!(rows[1].0.contains("        "), "{:?}", rows[1]);
+        assert!(rows[0].0.contains(";44m"));
+        assert!(rows[1].0.contains(";44m"));
+        assert!(rows[0].1 && rows[1].1);
+        assert_eq!(rows[2], (String::new(), false, false));
+        let mut transcript = String::new();
+        buffer_to_ansi(&buffer, &mut transcript);
+        assert!(!transcript.contains("code    "));
     }
 
     #[test]
