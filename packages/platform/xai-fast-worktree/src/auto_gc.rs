@@ -498,6 +498,9 @@ pub fn maybe_auto_gc(db: &WorktreeDb, auto_opts: &AutoGcOptions) -> Result<AutoG
         dead_removed = gc_report.dead_removed,
         expired_removed = gc_report.expired_removed,
         skipped_alive = gc_report.skipped_alive,
+        kept_unsafe = gc_report.kept_unsafe,
+        commits_preserved = gc_report.commits_preserved,
+        not_judged = gc_report.not_judged,
         remove_failed = gc_report.remove_failed,
         overlay_errors,
         btrfs_errors,
@@ -1271,8 +1274,8 @@ mod tests {
     }
 
     #[test]
-    fn throttle_stamps_even_when_remove_failed() {
-        // remove_failed > 0 still stamps (partial progress).
+    fn throttle_stamps_when_unsafe_content_is_kept() {
+        // Kept content still stamps so repeated launches do not rescan it.
         let _g = env_guard();
         clear_auto_gc_env();
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1293,7 +1296,7 @@ mod tests {
         assert_eq!(report.outcome, AutoGcOutcome::Ran);
         assert!(
             db.get_meta(META_LAST_AUTO_GC_AT).unwrap().is_some(),
-            "Ran must stamp even with remove_failed / dead-only"
+            "Ran must stamp even with retained content / dead-only"
         );
         assert_eq!(
             report.age_expiry_enabled,
@@ -1303,8 +1306,8 @@ mod tests {
         if process_cwd_scan_available() {
             let gc = report.gc.as_ref().unwrap();
             assert!(
-                gc.remove_failed >= 1,
-                "age path must record remove_failed on non-dir"
+                gc.kept_unsafe >= 1,
+                "age path must retain non-repository content"
             );
         }
     }

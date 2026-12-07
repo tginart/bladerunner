@@ -4,8 +4,13 @@
 //! from filesystem copy logic and orchestration.
 
 pub(crate) mod checkout;
+pub(crate) mod dirs;
 pub(crate) mod discovery;
 pub(crate) mod index;
+pub(crate) mod probe;
+mod reason;
+pub(crate) mod reclaimed;
+pub(crate) mod safety;
 pub(crate) mod status;
 pub(crate) mod worktree;
 
