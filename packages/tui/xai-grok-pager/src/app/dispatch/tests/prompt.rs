@@ -4947,3 +4947,66 @@ fn stale_btw_failure_keeps_its_draft_without_inserting_it_into_a_rebound_session
         assert!(app.agents[&id].recovered_drafts.is_empty());
     }
 }
+
+/// Purpose: Verify an unknown slash prompt retains its image after cancel and resend.
+/// Input: A slash-prefixed composer with an image chip.
+/// Output: The saved text and chip ranges remain valid through both submissions.
+#[test]
+fn unknown_slash_image_prompt_rewind_preserves_attachment_ranges_and_resend() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let original = {
+        let agent = app.agents.get_mut(&id).unwrap();
+        agent.prompt.set_text("/unknown inspect ");
+        agent
+            .prompt
+            .insert_image(crate::prompt_images::from_clipboard_data(
+                &crate::clipboard::ImageData {
+                    data: vec![1, 2, 3],
+                    mime_type: "image/png".into(),
+                },
+            ))
+            .unwrap();
+        agent.prompt.text().to_owned()
+    };
+    let effects = dispatch(Action::SendPrompt(original.clone()), &mut app);
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::SendPromptBlocks { .. }))
+    );
+    let inflight = app.agents[&id].session.in_flight_prompt.as_ref().unwrap();
+    assert_eq!(inflight.text, original);
+    assert_eq!(inflight.chip_elements.len(), 1);
+    assert!(inflight.chip_elements[0].range.end <= inflight.text.len());
+    dispatch(Action::CancelTurn, &mut app);
+    let agent = &app.agents[&id];
+    assert_eq!(agent.prompt.text(), original);
+    assert_eq!(agent.prompt.images.len(), 1);
+    assert_eq!(
+        agent
+            .prompt
+            .textarea()
+            .elements()
+            .iter()
+            .filter(|chip| { chip.kind == crate::views::prompt_widget::KIND_IMAGE })
+            .count(),
+        1
+    );
+    let effects = dispatch(Action::SendPrompt(original), &mut app);
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::SendPromptBlocks { .. }))
+    );
+    assert_eq!(
+        app.agents[&id]
+            .session
+            .in_flight_prompt
+            .as_ref()
+            .unwrap()
+            .images
+            .len(),
+        1
+    );
+}

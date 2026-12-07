@@ -6166,9 +6166,6 @@ impl AppView {
     /// the ~12fps welcome logo shimmer and the macOS Cmd link-hover poll —
     /// so an app that *looks* idle doesn't spin a 30fps loop for them.
     pub fn tick_demand(&self) -> TickDemand {
-        if self.status_line.needs_ticks() {
-            return TickDemand::Slow;
-        }
         if self.pending_action.is_some() {
             return TickDemand::Fast;
         }
@@ -6212,10 +6209,15 @@ impl AppView {
         }) {
             return TickDemand::Fast;
         }
-        match self.active_view {
+        let status_demand = if self.status_line.needs_ticks() {
+            TickDemand::Slow
+        } else {
+            TickDemand::None
+        };
+        let view_demand = match self.active_view {
             ActiveView::Agent(id) => {
                 let Some(agent) = self.agents.get(&id) else {
-                    return TickDemand::None;
+                    return status_demand;
                 };
                 let fast = agent.scrollback.needs_animation()
                     || agent.todo.list_state.needs_tick()
@@ -6328,7 +6330,8 @@ impl AppView {
                 }
             }
             ActiveView::Welcome => TickDemand::Slow,
-        }
+        };
+        view_demand.max(status_demand)
     }
     /// Update the terminal tab title and OSC 9;4 progress bar.
     ///

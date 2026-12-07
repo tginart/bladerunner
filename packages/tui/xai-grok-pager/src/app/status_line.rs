@@ -331,6 +331,29 @@ mod tests {
         state
     }
 
+    /// Purpose: Verify status updates supply a minimum tick cadence.
+    /// Input: An active status row, a loading picker and a live reply.
+    /// Output: Fast surfaces retain fast ticks while the status row requires slow ticks.
+    #[test]
+    fn status_line_tick_demand_never_reduces_fast_surface_cadence() {
+        use crate::app::app_view::TickDemand;
+        let mut app = crate::app::app_view::tests::test_app_with_agent();
+        let id = AgentId(0);
+        app.status_line = configured("printf unused-fixture");
+        app.status_line.source = Some(id);
+        app.status_line.dirty = true;
+        assert!(app.status_line.needs_ticks());
+        assert_eq!(app.tick_demand(), TickDemand::Slow);
+        app.session_picker_content_loading = true;
+        assert_eq!(app.tick_demand(), TickDemand::Fast);
+        app.session_picker_content_loading = false;
+        app.agents
+            .get_mut(&id)
+            .unwrap()
+            .note_streaming_wake_turn("wake-fixture");
+        assert_eq!(app.tick_demand(), TickDemand::Fast);
+    }
+
     #[tokio::test]
     async fn source_change_cancels_old_output_and_keeps_a_reserved_row() {
         let mut state = configured("sleep 5; printf old-session");
