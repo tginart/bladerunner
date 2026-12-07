@@ -1142,12 +1142,12 @@ fn click_rendered_elicitation_hit(
         &mut ScratchBuffer::new(),
         None,
         false,
-        super::BannerSlotParams::none(),
+        crate::app::agent_view::BannerSlotParams::none(),
         &crate::app::bundle::BundleState::default(),
         false,
         false,
         &mut Vec::new(),
-        super::AppRenderParams::default(),
+        crate::app::agent_view::AppRenderParams::default(),
     );
     let rect = agent
         .elicit_hits
