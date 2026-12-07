@@ -179,7 +179,7 @@ pub struct UiConfig {
     pub combine_queued_prompts: Option<bool>,
     /// Hide hook results (`[hooks: N]` badges, stop-hook summaries, hook
     /// messages) in the transcript. Hooks still run. Set by `/hooks mute`.
-    /// `None` = off.
+    /// `None` = muted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks_muted: Option<bool>,
     /// Show the latest model response's tokens/sec and time to first token
@@ -361,6 +361,13 @@ impl UiConfig {
     pub fn page_flip_on_send_enabled(&self) -> bool {
         self.page_flip_on_send
             .unwrap_or(Self::PAGE_FLIP_ON_SEND_DEFAULT)
+    }
+
+    /// Hide hook results in the transcript unless the user opts in to seeing them.
+    pub const HOOKS_MUTED_DEFAULT: bool = true;
+
+    pub fn hooks_muted(&self) -> bool {
+        self.hooks_muted.unwrap_or(Self::HOOKS_MUTED_DEFAULT)
     }
 
     /// Default for [`Self::confirm_before_rewind`] when unset.

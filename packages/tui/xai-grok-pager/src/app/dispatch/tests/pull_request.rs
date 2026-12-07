@@ -1,7 +1,10 @@
 //! Exercise PR workspace navigation, layout, and main-session questions.
 use super::*;
 use crate::app::app_view::InputOutcome;
-use crate::views::pull_request::github::{Item, Snapshot};
+use crate::views::pull_request::{
+    github::{Item, Snapshot},
+    header::{HeaderLine, Tone},
+};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -11,6 +14,13 @@ fn snapshot() -> Snapshot {
         badge: "PR #8 · OPEN".into(),
         additions: 2,
         deletions: 0,
+        byline: HeaderLine(vec![(Tone::Success, "OPEN".into())]),
+        stats: HeaderLine::diff_stats(1, 2, 0),
+        thread_status: HeaderLine::open_threads(Some(0)),
+        checks: HeaderLine(vec![
+            (Tone::Muted, "Checks · ".into()),
+            (Tone::Success, "3 passed".into()),
+        ]),
         url: "https://github.example/test/repo/pull/8".into(),
         title: "Fix resume".into(),
         head: "abc123".into(),
@@ -105,7 +115,11 @@ fn agent_frame(app: &mut AppView) -> ratatui::buffer::Buffer {
 }
 
 fn label_position(buf: &ratatui::buffer::Buffer, label: &str) -> (u16, u16) {
-    for y in buf.area.y..buf.area.bottom() {
+    label_position_from(buf, label, buf.area.y)
+}
+
+fn label_position_from(buf: &ratatui::buffer::Buffer, label: &str, first_y: u16) -> (u16, u16) {
+    for y in first_y..buf.area.bottom() {
         let row: String = (buf.area.x..buf.area.right())
             .map(|x| buf[(x, y)].symbol())
             .collect();
@@ -114,6 +128,39 @@ fn label_position(buf: &ratatui::buffer::Buffer, label: &str) -> (u16, u16) {
         }
     }
     panic!("Missing {label} from frame");
+}
+
+#[test]
+fn conversation_colors_diff_counts_and_statuses_at_wide_and_narrow_widths() {
+    use ratatui::{buffer::Buffer, layout::Rect};
+    let mut pr = snapshot();
+    pr.additions = 50442;
+    pr.deletions = 945;
+    pr.stats = HeaderLine::diff_stats(52, pr.additions, pr.deletions);
+    pr.thread_status = HeaderLine::open_threads(Some(11));
+    pr.overview.parts[0] = "## Summary\n\nBody +123".into();
+    assert!(pr.overview_context().contains("52 files · +50442 −945"));
+    let mut viewer = crate::views::pull_request::Viewer::loading();
+    viewer.data = Some(pr);
+    let theme = crate::theme::Theme::current();
+    for width in [130, 36] {
+        let area = Rect::new(0, 0, width, 26);
+        let mut frame = Buffer::empty(area);
+        viewer.render(&mut frame, area, &theme);
+        let header_y = label_position(&frame, "OPEN").1;
+        for (label, color) in [
+            ("+50442", theme.accent_success),
+            ("−945", theme.accent_error),
+            ("3 passed", theme.accent_success),
+            ("threads", theme.warning),
+            ("Body +123", theme.md_text),
+        ] {
+            let (x, y) = label_position_from(&frame, label, header_y);
+            for offset in 0..label.chars().count() as u16 {
+                assert_eq!(frame[(x + offset, y)].fg, color, "{label}");
+            }
+        }
+    }
 }
 
 fn pointer_event(kind: MouseEventKind, (column, row): (u16, u16)) -> Event {

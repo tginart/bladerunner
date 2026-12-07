@@ -382,6 +382,7 @@ impl AgentView {
             esc_pressed_at: None,
             rewind_suppress_deadline: None,
             pending_first_prompt: None,
+            replica_picker: Default::default(),
             n_shot: None,
             n_shot_start: None,
             pending_fork_banner: None,

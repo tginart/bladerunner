@@ -2,6 +2,7 @@
 //! Input: A GitHub snapshot and terminal events. Output: A read-only review pane.
 
 pub mod github;
+pub(crate) mod header;
 mod patch;
 pub mod summary;
 
@@ -398,10 +399,14 @@ impl Viewer {
             .as_ref()
             .is_none_or(|(width, _)| *width != body.width)
         {
-            let mut lines = markdown_lines(&item.parts[self.part], body.width);
-            if let Some(pr) = &self.data {
-                append_discussion(&mut lines, &pr.discussions, body.width, theme);
-            }
+            let pr = self
+                .data
+                .as_ref()
+                .expect("conversation requires a snapshot");
+            let mut lines = overview_header_lines(pr, usize::from(body.width), theme);
+            lines.push(Line::default());
+            lines.extend(markdown_lines(&item.parts[self.part], body.width));
+            append_discussion(&mut lines, &pr.discussions, body.width, theme);
             self.cached_lines = Some((body.width, lines));
         }
         let lines = &self
@@ -553,6 +558,19 @@ impl Viewer {
             pr.title, pr.url, pr.head
         ))
     }
+}
+
+/// Purpose: Keep the header colors on every display row.
+/// Input: A PR snapshot, the pane width, and the active theme.
+/// Output: The header rows used for display and scroll limits.
+fn overview_header_lines(pr: &Snapshot, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let mut checks = pr.checks.styled(theme);
+    checks.push_span(" · ");
+    checks.spans.extend(pr.thread_status.styled(theme).spans);
+    crate::render::wrapping::word_wrap_lines(
+        [pr.byline.styled(theme), pr.stats.styled(theme), checks],
+        width,
+    )
 }
 
 /// Render each Markdown entry separately so a comment's formatting ends at its boundary.

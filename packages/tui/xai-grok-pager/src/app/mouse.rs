@@ -37,6 +37,11 @@ impl AgentView {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.left_mouse_down = true;
+                if !self.pos_occluded(mouse.column, mouse.row)
+                    && self.replica_picker.click(mouse.column, mouse.row)
+                {
+                    return InputOutcome::Changed;
+                }
                 if self.hit_todo_close.contains(mouse.column, mouse.row) {
                     self.todo.overlay.escape();
                     self.todo.on_state_change();

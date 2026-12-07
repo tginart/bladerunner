@@ -1987,7 +1987,7 @@ fn defaults_round_trip_through_registry() {
     xai_grok_pager::appearance::cache::set_group_tool_verbs(true);
     xai_grok_pager::appearance::cache::set_page_flip_on_send(true);
     xai_grok_pager::appearance::cache::set_combine_queued_prompts(false);
-    xai_grok_pager::appearance::cache::set_hooks_muted(false);
+    xai_grok_pager::appearance::cache::set_hooks_muted(ui.hooks_muted());
     xai_grok_pager::appearance::cache::set_show_inference_speed(false);
     xai_grok_pager::appearance::cache::set_scroll_mode(
         xai_grok_pager::appearance::ScrollMode::Auto,
@@ -2039,7 +2039,7 @@ fn defaults_round_trip_through_registry() {
             "prompt_suggestions" => SettingValue::Bool(true),
             "group_tool_verbs" => SettingValue::Bool(true),
             "collapsed_edit_blocks" => SettingValue::Bool(false),
-            "hooks_muted" => SettingValue::Bool(false),
+            "hooks_muted" => SettingValue::Bool(true),
             "show_inference_speed" => SettingValue::Bool(false),
             "respect_manual_folds" => SettingValue::Bool(false),
             // Per-tip contextual-hint children default ON (inherit → true).
@@ -7999,7 +7999,7 @@ fn collapsed_edit_blocks_renders_under_appearance_category_shell_owned() {
 }
 
 // ---------------------------------------------------------------------------
-// hooks_muted — SHARED Bool (Appearance, default false; same value as /hooks mute)
+// hooks_muted — SHARED Bool (Appearance, default true; same value as /hooks mute)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -8039,7 +8039,6 @@ fn hooks_muted_cache_on_dispatches_off() {
     navigate_to(&mut s, "hooks_muted");
     let outcome = handle_settings_key(&mut s, &press(KeyCode::Char(' ')));
     assert_set_bool_action(outcome, "hooks_muted", false);
-    xai_grok_pager::appearance::cache::set_hooks_muted(false);
 }
 
 #[test]
@@ -8051,7 +8050,7 @@ fn hooks_muted_renders_under_appearance_below_collapsed_edit_blocks() {
     assert_eq!(meta.category, SettingCategory::Appearance);
     assert_eq!(meta.owner, SettingOwner::Shared);
     match &meta.kind {
-        SettingKind::Bool { default } => assert!(!*default, "default must be false"),
+        SettingKind::Bool { default } => assert!(*default, "hooks must be muted by default"),
         other => panic!("expected Bool kind for hooks_muted, got {other:?}"),
     }
     let keys: Vec<&str> = reg

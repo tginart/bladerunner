@@ -11,9 +11,9 @@ use crate::app::agent_view::AgentView;
 use crate::app::app_view::ActiveView;
 use crate::app::app_view::AppView;
 use crate::app::n_shot::{
-    NShotColumnsState, NShotGroup, NShotMember, PendingShotStart, ShotSpec, ShotStatus,
-    ShotSummary, StoredGroup, StoredShot, build_record, build_report, classify_shot, join_prompt,
-    next_group_label, parse_record, shot_label,
+    ModelTimeout, NShotColumnsState, NShotGroup, NShotMember, PendingShotStart, ShotSpec,
+    ShotStatus, ShotSummary, StoredGroup, StoredShot, build_record, build_report, classify_shot,
+    join_prompt, next_group_label, parse_record, shot_label,
 };
 use crate::scrollback::block::RenderBlock;
 
@@ -24,6 +24,7 @@ pub(in crate::app::dispatch) fn dispatch_n_shot(
     app: &mut AppView,
     parent_id: AgentId,
     args: &str,
+    use_draft_allocation: bool,
 ) -> Vec<Effect> {
     let (n, prompt) = match xai_grok_shell::session::parse_n_shot_args(args) {
         Ok(parsed) => parsed,
@@ -44,7 +45,7 @@ pub(in crate::app::dispatch) fn dispatch_n_shot(
         .session
         .available_commands
         .iter()
-        .any(|command| command.name == "n-shot" && command.meta.is_none())
+        .any(crate::app::n_shot::advertises_n_shot)
     {
         app.show_toast(
             "Cannot start /n-shot: background workflows are unavailable for this session",
@@ -58,15 +59,20 @@ pub(in crate::app::dispatch) fn dispatch_n_shot(
         return vec![];
     }
     let label = next_group_label(&app.n_shot_groups, &app.n_shot_requests, parent_id);
-    let shots = vec![
-        ShotSpec {
+    let models = if use_draft_allocation {
+        parent.replica_picker.overrides(n as usize)
+    } else {
+        vec![None; n as usize]
+    };
+    let shots = models
+        .into_iter()
+        .map(|model| ShotSpec {
             label: None,
-            prompt,
-            model: None
-        };
-        n as usize
-    ];
-    start_group(app, parent_id, label, shots)
+            prompt: prompt.clone(),
+            model,
+        })
+        .collect();
+    start_group(app, parent_id, label, shots, ModelTimeout::FailShot)
 }
 
 /// Purpose: Fork the parent into one worktree session per shot and record the group.
@@ -81,6 +87,7 @@ fn start_group(
     parent_id: AgentId,
     label: String,
     shots: Vec<ShotSpec>,
+    model_timeout: ModelTimeout,
 ) -> Vec<Effect> {
     let total = shots.len();
     let objective = shots.first().map(|s| s.prompt.clone()).unwrap_or_default();
@@ -107,6 +114,7 @@ fn start_group(
             shot.n_shot_start = spec.model.map(|model| PendingShotStart {
                 prompt: spec.prompt,
                 model: agent_client_protocol::ModelId::new(model),
+                timeout: model_timeout,
                 requested_at: None,
             });
         }
@@ -156,6 +164,7 @@ fn start_ready_requests(app: &mut AppView) -> Vec<Effect> {
                 request.parent,
                 request.label,
                 request.shots,
+                ModelTimeout::UseInherited,
             ));
         } else {
             waiting.push(request);
@@ -168,8 +177,7 @@ fn start_ready_requests(app: &mut AppView) -> Vec<Effect> {
 /// Purpose: Send the first prompt of shots that wait for their own model.
 /// Input: The app.
 /// Output: Model switch effects, then prompt effects once each model is set.
-/// Note: If the model switch does not land in time, the prompt goes anyway,
-///     so a wrong model id cannot hold a shot forever.
+/// Note: A typed allocation requires its chosen model. Tool requests allow fallback.
 fn start_pending_shots(app: &mut AppView) -> Vec<Effect> {
     const MODEL_SWITCH_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
     let shot_ids: Vec<AgentId> = app
@@ -209,6 +217,11 @@ fn start_pending_shots(app: &mut AppView) -> Vec<Effect> {
                 if !model_set && at.elapsed() < MODEL_SWITCH_WAIT {
                     continue;
                 }
+                if !model_set && start.timeout == ModelTimeout::FailShot {
+                    let error = format!("Model switch to {} timed out", start.model);
+                    fail_shot_start(shot, error);
+                    continue;
+                }
                 let prompt = start.prompt.clone();
                 shot.n_shot_start = None;
                 shot.session.enqueue_prompt(prompt);
@@ -219,6 +232,15 @@ fn start_pending_shots(app: &mut AppView) -> Vec<Effect> {
         }
     }
     effects
+}
+
+pub(super) fn fail_shot_start(shot: &mut AgentView, error: String) {
+    shot.n_shot
+        .as_mut()
+        .expect("pending shot is a group member")
+        .creation_error = Some(error.clone());
+    shot.scrollback.push_block(RenderBlock::system(error));
+    shot.n_shot_start = None;
 }
 
 fn push_parent_note(app: &mut AppView, parent_id: AgentId, text: String) {
@@ -897,7 +919,14 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            start_group(&mut app, AgentId(0), "n-shot-1".into(), specs).len(),
+            start_group(
+                &mut app,
+                AgentId(0),
+                "n-shot-1".into(),
+                specs,
+                ModelTimeout::UseInherited
+            )
+            .len(),
             2
         );
         for shot_id in app.n_shot_groups[0].shots.clone() {
@@ -980,6 +1009,108 @@ mod tests {
         )));
         assert_eq!(app.n_shot_groups.len(), 1);
         assert_eq!(app.agents.len(), 3);
+    }
+
+    /// Exercise the prompt header, mouse routing, and the four forked sessions.
+    #[test]
+    fn n_shot_chip_assigns_two_replicas_to_another_model() {
+        use agent_client_protocol::{AvailableCommand, ModelId, ModelInfo};
+        use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        use ratatui::{buffer::Buffer, layout::Rect};
+        let mut app = test_app_with_agent();
+        let parent = app.agents.get_mut(&AgentId(0)).unwrap();
+        parent.current_branch = Some("main".into());
+        let aliases = agent_client_protocol::Meta::from_iter([(
+            "aliases".into(),
+            serde_json::json!(["nshot"]),
+        )]);
+        parent.session.available_commands =
+            vec![AvailableCommand::new("n-shot", "Parallel").meta(aliases)];
+        parent.session.models.available.clear();
+        for name in ["Original", "Alternate"] {
+            let id = ModelId::new(name);
+            parent
+                .session
+                .models
+                .available
+                .insert(id.clone(), ModelInfo::new(id, name));
+        }
+        parent.session.models.current = Some(ModelId::new("Original"));
+        parent.prompt.set_text("/nshot 4");
+        let registry = crate::actions::ActionRegistry::defaults();
+        let area = Rect::new(0, 0, 80, 30);
+        let draw = |parent: &mut AgentView| {
+            let mut buf = Buffer::empty(area);
+            parent.draw(
+                area,
+                &mut buf,
+                &registry,
+                &mut crate::scrollback::ScratchBuffer::new(),
+                None,
+                false,
+                crate::app::agent_view::BannerSlotParams::none(),
+                &Default::default(),
+                false,
+                false,
+                &mut Vec::new(),
+                Default::default(),
+            );
+            buf
+        };
+        let click = |parent: &mut AgentView, buf: &Buffer, symbol: &str| {
+            let pos = buf
+                .content
+                .iter()
+                .position(|cell| cell.symbol() == symbol)
+                .unwrap();
+            let (column, row) = buf.pos_of(pos);
+            parent.handle_input(
+                &Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column,
+                    row,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                &registry,
+            );
+        };
+        let buf = draw(parent);
+        click(parent, &buf, "▸");
+        let buf = draw(parent);
+        click(parent, &buf, "+");
+        click(parent, &buf, "+");
+        parent.prompt.set_text("/nshot 4 fix it");
+        draw(parent);
+        let effects = crate::app::dispatch::dispatch(
+            crate::app::actions::Action::SendPrompt("/nshot 4 fix it".into()),
+            &mut app,
+        );
+        assert_eq!(effects.len(), 4);
+        let shots = &app.n_shot_groups[0].shots;
+        let mut inherited = 0;
+        let mut assigned = 0;
+        for id in shots {
+            let shot = &app.agents[id];
+            if let Some(start) = &shot.n_shot_start {
+                assert_eq!(start.model, ModelId::new("Alternate"));
+                assert_eq!(start.prompt, "fix it");
+                assert_eq!(start.timeout, ModelTimeout::FailShot);
+                assigned += 1;
+            } else {
+                assert_eq!(shot.pending_first_prompt.as_deref(), Some("fix it"));
+                inherited += 1;
+            }
+        }
+        assert_eq!((inherited, assigned), (2, 2));
+        let id = shots[0];
+        let shot = app.agents.get_mut(&id).unwrap();
+        shot.session.session_id = Some(agent_client_protocol::SessionId::new("shot"));
+        shot.session.loading_replay = false;
+        shot.n_shot_start.as_mut().unwrap().requested_at =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(16));
+        start_pending_shots(&mut app);
+        assert_eq!(classify_shot(app.agents.get(&id)), ShotStatus::Failed);
+        assert!(app.agents[&id].session.pending_prompts.is_empty());
     }
 
     /// Purpose: Keep the group open until subagents and workflows finish.
@@ -1124,6 +1255,7 @@ mod tests {
         app.agents.get_mut(&shot_id).unwrap().n_shot_start = Some(PendingShotStart {
             prompt: "fix with this model".into(),
             model: model_id.clone(),
+            timeout: ModelTimeout::UseInherited,
             requested_at: None,
         });
         let effects = start_pending_shots(&mut app);

@@ -10,6 +10,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 use tokio::process::Command;
 use url::Url;
 
+use super::header::{HeaderLine, Tone};
+
 const FIELDS: &str = "id,url,number,title,body,state,isDraft,author,baseRefName,baseRefOid,headRefName,headRefOid,reviewDecision,additions,deletions,changedFiles";
 const DISCUSSION_MEDIA_TYPE: &str = "Accept: application/vnd.github.full+json";
 const THREADS: &str = "query($id:ID!, $endCursor:String) {
@@ -32,6 +34,10 @@ pub struct Snapshot {
     pub badge: String,
     pub additions: usize,
     pub deletions: usize,
+    pub byline: HeaderLine,
+    pub stats: HeaderLine,
+    pub thread_status: HeaderLine,
+    pub checks: HeaderLine,
     pub url: String,
     pub title: String,
     pub head: String,
@@ -51,7 +57,10 @@ impl Snapshot {
     /// Purpose: Give a PR-wide question a sample of both the diff and discussion.
     /// Input: The loaded snapshot. Output: Labeled excerpts with explicit omission markers.
     pub fn overview_context(&self) -> String {
-        let mut context = self.overview.parts[0].clone();
+        let mut context = format!(
+            "{}\n{}\n{} · {}\n\n{}",
+            self.byline, self.stats, self.checks, self.thread_status, self.overview.parts[0]
+        );
         context.push_str("\n\nChanged files and diffs\n");
         append_excerpts(&mut context, &self.files, 48 * 1024);
         context.push_str("\n\nDiscussion\n");
@@ -170,33 +179,26 @@ pub async fn load(cwd: &Path, target: &str) -> Result<Snapshot> {
         "The pull request changed while it was loading. Run /pr-view again for the latest revision."
     );
     let title = format!("{repo} #{} · {}", pr.number, pr.title);
-    let mut overview = pr.overview();
+    let mut overview = String::new();
     let files = section(files, "Files", &mut overview);
     if files.len() != pr.changed_files {
         overview.push_str(&format!(
-            "\nShowing {} of {} changed files.",
+            "Showing {} of {} changed files.\n",
             files.len(),
             pr.changed_files
         ));
     }
     let comments = section(comments, "Comments", &mut overview);
     let reviews = section(reviews, "Reviews", &mut overview);
-    let thread_status = threads.as_ref().map_or_else(
-        |_| "Threads unavailable".to_owned(),
-        |items| {
-            let count = items.iter().filter(|thread| !thread.is_resolved).count();
-            format!("{count} open thread{}", if count == 1 { "" } else { "s" })
-        },
-    );
+    let open_threads = threads
+        .as_ref()
+        .ok()
+        .map(|items| items.iter().filter(|thread| !thread.is_resolved).count());
     let threads = section(threads, "Inline threads", &mut overview);
-    let mut checks = check_summary(latest.status_check_rollup.as_deref());
-    if !pr.review_decision.is_empty() {
-        checks = format!(
-            "{} · {checks}",
-            pr.review_decision.replace('_', " ").to_lowercase()
-        );
+    let checks = check_summary(latest.status_check_rollup.as_deref(), &pr.review_decision);
+    if !overview.is_empty() {
+        overview.push('\n');
     }
-    overview.push_str(&format!("\n{checks} · {thread_status}\n\n"));
     overview.push_str(if pr.body.trim().is_empty() {
         "No description supplied."
     } else {
@@ -210,6 +212,10 @@ pub async fn load(cwd: &Path, target: &str) -> Result<Snapshot> {
         ),
         additions: pr.additions,
         deletions: pr.deletions,
+        byline: pr.byline(),
+        stats: HeaderLine::diff_stats(pr.changed_files, pr.additions, pr.deletions),
+        thread_status: HeaderLine::open_threads(open_threads),
+        checks,
         url: pr.url,
         title,
         head: pr.head_ref_oid,
@@ -454,12 +460,28 @@ struct StatusCheck {
     conclusion: Option<String>,
 }
 
-fn check_summary(checks: Option<&[StatusCheck]>) -> String {
+/// Purpose: Summarize the review decision and check results for display.
+/// Input: The GitHub status rollup and review decision.
+/// Output: A header line with one color role per status.
+fn check_summary(checks: Option<&[StatusCheck]>, review_decision: &str) -> HeaderLine {
+    let mut parts = Vec::new();
+    if !review_decision.is_empty() {
+        let tone = match review_decision {
+            "APPROVED" => Tone::Success,
+            "CHANGES_REQUESTED" => Tone::Error,
+            "REVIEW_REQUIRED" => Tone::Warning,
+            _ => Tone::Muted,
+        };
+        parts.push((tone, review_decision.replace('_', " ").to_lowercase()));
+        parts.push((Tone::Plain, " · ".into()));
+    }
     let Some(checks) = checks else {
-        return "Checks unavailable".into();
+        parts.push((Tone::Muted, "Checks unavailable".into()));
+        return HeaderLine(parts);
     };
     if checks.is_empty() {
-        return "No checks reported".into();
+        parts.push((Tone::Muted, "No checks reported".into()));
+        return HeaderLine(parts);
     }
     let (mut passed, mut pending, mut failed, mut skipped) = (0, 0, 0, 0);
     for check in checks {
@@ -478,23 +500,24 @@ fn check_summary(checks: Option<&[StatusCheck]>) -> String {
             _ => pending += 1,
         }
     }
-    let counts = [
-        (failed, "failed"),
-        (pending, "pending"),
-        (passed, "passed"),
-        (skipped, "skipped"),
-    ];
-    let labels: Vec<_> = counts
-        .into_iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, label)| format!("{n} {label}"))
-        .collect();
-    format!("Checks · {}", labels.join(" · "))
+    parts.push((Tone::Muted, "Checks".into()));
+    for (count, label, tone) in [
+        (failed, "failed", Tone::Error),
+        (pending, "pending", Tone::Warning),
+        (passed, "passed", Tone::Success),
+        (skipped, "skipped", Tone::Muted),
+    ] {
+        if count > 0 {
+            parts.push((Tone::Plain, " · ".into()));
+            parts.push((tone, format!("{count} {label}")));
+        }
+    }
+    HeaderLine(parts)
 }
 
 fn section<T>(result: Result<Vec<T>>, name: &str, overview: &mut String) -> Vec<T> {
     result.unwrap_or_else(|e| {
-        overview.push_str(&format!("\n{name} unavailable: {e:#}"));
+        overview.push_str(&format!("{name} unavailable: {e:#}\n"));
         vec![]
     })
 }
@@ -521,17 +544,23 @@ struct Metadata {
 }
 
 impl Metadata {
-    fn overview(&self) -> String {
-        format!(
-            "{} · @{}\n{} → {}\n{} files · +{} −{}",
-            if self.is_draft { "DRAFT" } else { &self.state },
-            login(&self.author),
-            self.head_ref_name,
-            self.base_ref_name,
-            self.changed_files,
-            self.additions,
-            self.deletions
-        )
+    fn byline(&self) -> HeaderLine {
+        let state = if self.is_draft { "DRAFT" } else { &self.state };
+        let tone = match state {
+            "OPEN" => Tone::Success,
+            "CLOSED" => Tone::Error,
+            "MERGED" => Tone::Merged,
+            _ => Tone::Muted,
+        };
+        HeaderLine(vec![
+            (tone, state.into()),
+            (Tone::Plain, " · ".into()),
+            (Tone::Author, format!("@{}", login(&self.author))),
+            (Tone::Plain, " · ".into()),
+            (Tone::Branch, self.head_ref_name.clone()),
+            (Tone::Plain, " → ".into()),
+            (Tone::Branch, self.base_ref_name.clone()),
+        ])
     }
 }
 
@@ -693,6 +722,28 @@ impl Thread {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_summary_assigns_a_color_to_each_reported_outcome() {
+        let checks: Vec<StatusCheck> = serde_json::from_value(serde_json::json!([
+            {"conclusion": "FAILURE"}, {"status": "IN_PROGRESS"},
+            {"state": "SUCCESS"}, {"conclusion": "SKIPPED"}
+        ]))
+        .unwrap();
+        let theme = crate::theme::Theme::current();
+        let summary = check_summary(Some(&checks), "APPROVED");
+        let line = summary.styled(&theme);
+        for (label, color) in [
+            ("approved", theme.accent_success),
+            ("1 failed", theme.accent_error),
+            ("1 pending", theme.warning),
+            ("1 passed", theme.accent_success),
+            ("1 skipped", theme.text_secondary),
+        ] {
+            let span = line.spans.iter().find(|s| s.content == label).unwrap();
+            assert_eq!(span.style.fg, Some(color), "{label}");
+        }
+    }
 
     #[test]
     fn resolves_current_number_and_enterprise_url_and_rejects_flags() {

@@ -1544,6 +1544,8 @@ pub struct AgentView {
     /// directive runs ahead of any prompts the user typed during the
     /// placeholder window.
     pub(crate) pending_first_prompt: Option<String>,
+    /// Model allocation for the current N-shot draft.
+    pub(crate) replica_picker: super::replica_picker::ReplicaPicker,
     /// Set when this agent is a shot of an `/n-shot` group.
     pub(crate) n_shot: Option<crate::app::n_shot::NShotMember>,
     /// First prompt of a shot that waits for its own model to be set.
