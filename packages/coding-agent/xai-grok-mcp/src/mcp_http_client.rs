@@ -1,10 +1,7 @@
-//! MCP HTTP client wrapper that throttles SSE reconnects with exponential
-//! backoff, working around rmcp's zero-backoff reconnect loop: when an
-//! established SSE stream errors, rmcp re-issues the `GET` immediately with
-//! its retry counter reset to 0, never consulting its `SseRetryPolicy`
-//! (only connect failures and graceful EOF consult it). We ship rmcp 2.1;
-//! still unfixed upstream as of rmcp 2.1.0:
-//! <https://github.com/modelcontextprotocol/rust-sdk/blob/rmcp-v2.1.0/crates/rmcp/src/transport/common/client_side_sse.rs#L250-L261>
+//! Purpose: This module preserves HTTP response limits and bounds rapid SSE retries.
+//! Input: An SDK HTTP client, optional credentials, and transport response limits.
+//! Output: The wrapped client with bounded responses and reconnect backoff.
+//! Note: The reconnect regressions retain the rapid-stream-death guard across SDK upgrades.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,6 +13,7 @@ use http::{HeaderName, HeaderValue};
 use rmcp::model::ClientJsonRpcMessage;
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
+    StreamableHttpResponseLimits,
 };
 use sse_stream::{Error as SseError, Sse};
 
@@ -140,16 +138,18 @@ impl ThrottleState {
 pub struct McpHttpClient<C> {
     inner: C,
     bearer_token_file: Option<BearerTokenFile>,
+    oauth_manager: Option<Arc<tokio::sync::Mutex<rmcp::transport::auth::AuthorizationManager>>>,
     server_name: Arc<str>,
     state: Arc<parking_lot::Mutex<ThrottleState>>,
 }
-// No `Debug` derive: rmcp's `AuthClient` (an inner type) is not `Debug`.
+// No `Debug` derive: the shared OAuth manager can contain credential state.
 
 impl<C> McpHttpClient<C> {
     pub fn new(inner: C, server_name: impl Into<Arc<str>>, warn_budget: WarnBudget) -> Self {
         Self {
             inner,
             bearer_token_file: None,
+            oauth_manager: None,
             server_name: server_name.into(),
             state: Arc::new(parking_lot::Mutex::new(ThrottleState::with_budget(
                 warn_budget,
@@ -161,6 +161,65 @@ impl<C> McpHttpClient<C> {
         self
     }
 
+    pub(crate) fn with_oauth_manager(
+        mut self,
+        manager: Arc<tokio::sync::Mutex<rmcp::transport::auth::AuthorizationManager>>,
+    ) -> Self {
+        self.oauth_manager = Some(manager);
+        self
+    }
+
+    /*
+    Purpose: This function hydrates a deferred OAuth client after an auth error.
+    Input: A repeatable transport operation and the optional shared auth manager.
+    Output: The first result, or one retry after bounded credential hydration.
+    Note: Healthy disk tokens do not cause metadata requests.
+    */
+    async fn call_with_auth_hydration<T, F, Fut>(
+        &self,
+        send: F,
+    ) -> Result<T, StreamableHttpError<C::Error>>
+    where
+        C: StreamableHttpClient + Sync,
+        T: Send,
+        F: Fn() -> Fut + Send,
+        Fut: std::future::Future<Output = Result<T, StreamableHttpError<C::Error>>> + Send,
+    {
+        let was_deferred = match &self.oauth_manager {
+            Some(manager) => manager.lock().await.get_credentials().await.is_err(),
+            None => false,
+        };
+        let result = send().await;
+        if !was_deferred
+            || !matches!(
+                &result,
+                Err(StreamableHttpError::Auth(_) | StreamableHttpError::AuthRequired(_))
+            )
+        {
+            return result;
+        }
+        let Some(manager) = &self.oauth_manager else {
+            return result;
+        };
+        let mut manager = manager.lock().await;
+        if manager.get_credentials().await.is_ok() {
+            // Another operation hydrated the same manager after this operation began.
+            drop(manager);
+            return send().await;
+        }
+        let hydrated = tokio::time::timeout(
+            Duration::from_secs(5),
+            crate::oauth::hydrate_stored_credentials(&mut manager),
+        )
+        .await;
+        drop(manager);
+        match hydrated {
+            Ok(Ok(true)) => send().await,
+            Ok(Ok(false)) => Err(rmcp::transport::auth::AuthError::AuthorizationRequired.into()),
+            _ => result,
+        }
+    }
+
     async fn resolve_auth<E: std::error::Error + Send + Sync + 'static>(
         &self,
         auth_token: Option<String>,
@@ -168,7 +227,7 @@ impl<C> McpHttpClient<C> {
     ) -> Result<(Option<String>, HashMap<HeaderName, HeaderValue>), StreamableHttpError<E>> {
         match &self.bearer_token_file {
             Some(file) => {
-                // rmcp 2.1 applies custom headers after bearer_auth.
+                // rmcp applies custom headers after bearer_auth.
                 headers.remove(&http::header::AUTHORIZATION);
                 Ok((Some(file.read().await?), headers))
             }
@@ -191,10 +250,30 @@ impl<C: StreamableHttpClient + Sync> StreamableHttpClient for McpHttpClient<C> {
     async fn get_stream(
         &self,
         uri: Arc<str>,
-        session_id: Arc<str>,
+        session_id: Option<Arc<str>>,
         last_event_id: Option<String>,
         auth_token: Option<String>,
         custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<BoxStream<'static, Result<Sse, SseError>>, StreamableHttpError<Self::Error>> {
+        self.get_stream_with_max_sse_event_size(
+            uri,
+            session_id,
+            last_event_id,
+            auth_token,
+            custom_headers,
+            StreamableHttpResponseLimits::default().max_sse_event_size,
+        )
+        .await
+    }
+
+    async fn get_stream_with_max_sse_event_size(
+        &self,
+        uri: Arc<str>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
+        auth_token: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        max_sse_event_size: usize,
     ) -> Result<BoxStream<'static, Result<Sse, SseError>>, StreamableHttpError<Self::Error>> {
         let plan = {
             let mut st = self.state.lock();
@@ -231,8 +310,16 @@ impl<C: StreamableHttpClient + Sync> StreamableHttpClient for McpHttpClient<C> {
 
         let (auth_token, custom_headers) = self.resolve_auth(auth_token, custom_headers).await?;
         let result = self
-            .inner
-            .get_stream(uri, session_id, last_event_id, auth_token, custom_headers)
+            .call_with_auth_hydration(|| {
+                self.inner.get_stream_with_max_sse_event_size(
+                    uri.clone(),
+                    session_id.clone(),
+                    last_event_id.clone(),
+                    auth_token.clone(),
+                    custom_headers.clone(),
+                    max_sse_event_size,
+                )
+            })
             .await;
         if result.is_ok() {
             self.state.lock().mark_established(now());
@@ -248,10 +335,60 @@ impl<C: StreamableHttpClient + Sync> StreamableHttpClient for McpHttpClient<C> {
         auth_token: Option<String>,
         custom_headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        self.post_message_with_response_limits(
+            uri,
+            message,
+            session_id,
+            auth_token,
+            custom_headers,
+            StreamableHttpResponseLimits::default(),
+        )
+        .await
+    }
+
+    async fn post_message_with_max_sse_event_size(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_token: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        max_sse_event_size: usize,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        let mut limits = StreamableHttpResponseLimits::default();
+        limits.max_sse_event_size = max_sse_event_size;
+        self.post_message_with_response_limits(
+            uri,
+            message,
+            session_id,
+            auth_token,
+            custom_headers,
+            limits,
+        )
+        .await
+    }
+
+    async fn post_message_with_response_limits(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_token: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        limits: StreamableHttpResponseLimits,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
         let (auth_token, custom_headers) = self.resolve_auth(auth_token, custom_headers).await?;
-        self.inner
-            .post_message(uri, message, session_id, auth_token, custom_headers)
-            .await
+        self.call_with_auth_hydration(|| {
+            self.inner.post_message_with_response_limits(
+                uri.clone(),
+                message.clone(),
+                session_id.clone(),
+                auth_token.clone(),
+                custom_headers.clone(),
+                limits,
+            )
+        })
+        .await
     }
 
     async fn delete_session(
@@ -262,9 +399,15 @@ impl<C: StreamableHttpClient + Sync> StreamableHttpClient for McpHttpClient<C> {
         custom_headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<(), StreamableHttpError<Self::Error>> {
         let (auth_token, custom_headers) = self.resolve_auth(auth_token, custom_headers).await?;
-        self.inner
-            .delete_session(uri, session_id, auth_token, custom_headers)
-            .await
+        self.call_with_auth_hydration(|| {
+            self.inner.delete_session(
+                uri.clone(),
+                session_id.clone(),
+                auth_token.clone(),
+                custom_headers.clone(),
+            )
+        })
+        .await
     }
 }
 
@@ -392,7 +535,7 @@ mod tests {
         async fn get_stream(
             &self,
             _uri: Arc<str>,
-            _session_id: Arc<str>,
+            _session_id: Option<Arc<str>>,
             _last_event_id: Option<String>,
             _auth_token: Option<String>,
             _custom_headers: HashMap<HeaderName, HeaderValue>,
@@ -471,7 +614,7 @@ mod tests {
         let stream = client
             .get_stream(
                 "http://mock".into(),
-                "session".into(),
+                Some("session".into()),
                 None,
                 None,
                 HashMap::new(),
@@ -479,6 +622,70 @@ mod tests {
             .await
             .expect("mock stream");
         drop(stream);
+    }
+
+    /*
+    Purpose: This test reproduces concurrent hydration after an operation used stale auth.
+    Input: One failed auth operation and another task that configures the shared manager.
+    Output: One retry succeeds without another metadata request.
+    */
+    #[tokio::test]
+    async fn concurrent_auth_hydration_retries_the_failed_operation() {
+        use rmcp::transport::auth::{AuthError, AuthorizationManager};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let manager = Arc::new(tokio::sync::Mutex::new(
+            AuthorizationManager::new("https://fixture.invalid/mcp")
+                .await
+                .unwrap(),
+        ));
+        let entered = Arc::new(tokio::sync::Barrier::new(2));
+        let hydrated = Arc::new(tokio::sync::Notify::new());
+        let concurrent = {
+            let manager = manager.clone();
+            let entered = entered.clone();
+            let hydrated = hydrated.clone();
+            tokio::spawn(async move {
+                entered.wait().await;
+                let mut manager = manager.lock().await;
+                manager.set_metadata(
+                    serde_json::from_value(serde_json::json!({
+                        "authorization_endpoint": "https://fixture.invalid/authorize",
+                        "token_endpoint": "https://fixture.invalid/token"
+                    }))
+                    .unwrap(),
+                );
+                manager.configure_client_id("fixture-client").unwrap();
+                hydrated.notify_one();
+            })
+        };
+        let client = McpHttpClient::new(MockInner, "concurrent", WarnBudget::default())
+            .with_oauth_manager(manager);
+        let calls = AtomicUsize::new(0);
+        let result = client
+            .call_with_auth_hydration(|| async {
+                if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                    entered.wait().await;
+                    hydrated.notified().await;
+                    Err(AuthError::AuthorizationRequired.into())
+                } else {
+                    Ok(())
+                }
+            })
+            .await;
+        concurrent.await.unwrap();
+        assert!(result.is_ok());
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+
+        let calls = AtomicUsize::new(0);
+        let result = client
+            .call_with_auth_hydration(|| async {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Err::<(), _>(AuthError::AuthorizationRequired.into())
+            })
+            .await;
+        assert!(result.is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "no extra SDK retry");
     }
 
     // Paused tokio time drives both the backoff sleeps and the throttle
