@@ -634,7 +634,7 @@ fn parse_post_tool_use_result(
     };
     if exit_code == GATE_EXIT_CODE {
         outcome.block_reason = Some(
-            super::bounded_context(Some(stderr.to_owned()))
+            super::bounded_context(Some(stderr.trim().to_owned()))
                 .unwrap_or_else(|| format!("Feedback from hook '{hook_name}'")),
         );
     }
@@ -1807,8 +1807,8 @@ mod outcome_tests {
         };
         let reason = outcome.block_reason.unwrap();
         assert!(reason.starts_with("first failure\n"));
-        assert!(reason.ends_with(" [truncated]"));
-        assert!(reason.chars().count() <= crate::event::MAX_HOOK_FEEDBACK_CHARS + 12);
+        assert!(reason.ends_with(" chars]"));
+        assert!(reason.chars().count() <= crate::event::MAX_HOOK_FEEDBACK_CHARS + 32);
 
         let (result, _) = parse_post_tool_use_result("", " \n\t ", 2, "guard", Duration::ZERO);
         let HookRunnerResult::PostToolUse(outcome) = result else {
