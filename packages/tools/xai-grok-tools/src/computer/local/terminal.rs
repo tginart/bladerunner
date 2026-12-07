@@ -3571,15 +3571,6 @@ fn spawn_shell_command(
         layer_request_env(&mut cmd, env, active_policy);
         cmd.envs(crate::util::pager_env());
         crate::util::apply_grok_agent_marker(&mut cmd);
-        // After the env layers so a policy PATH is prepended, not replaced. A
-        // policy base env replaced the inherited one; grok's own PATH must not
-        // come back through the prepend (`inherit = none`, an excluded PATH).
-        let path_base = if active_policy.is_some() {
-            xai_tty_utils::PathBase::ExplicitOnly
-        } else {
-            xai_tty_utils::PathBase::Process
-        };
-        xai_tty_utils::prepend_bundled_git_path(cmd.as_std_mut(), path_base);
         crate::sandbox_launch::prepare(
             sandbox.hook,
             &mut cmd,
