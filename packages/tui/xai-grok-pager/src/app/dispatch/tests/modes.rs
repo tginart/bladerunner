@@ -2329,16 +2329,16 @@ fn pre_bind_permission_choice_tracks_later_toggle_and_typed_pick() {
     app.agents.get_mut(&id).unwrap().session.session_id = None;
     dispatch(Action::ToggleYolo, &mut app);
     assert_eq!(
-        test_agent(&app, id).deferred_permission_mode,
+        app.agents[&id].deferred_permission_mode,
         Some("always-approve")
     );
     dispatch(Action::ToggleYolo, &mut app);
-    assert_eq!(test_agent(&app, id).deferred_permission_mode, Some("ask"));
+    assert_eq!(app.agents[&id].deferred_permission_mode, Some("ask"));
     dispatch(
         Action::SetPermissionMode(PermissionModeKind::Auto),
         &mut app,
     );
-    assert_eq!(test_agent(&app, id).deferred_permission_mode, Some("auto"));
+    assert_eq!(app.agents[&id].deferred_permission_mode, Some("auto"));
     dispatch(Action::SetPermissionMode(PermissionModeKind::Ask), &mut app);
-    assert_eq!(test_agent(&app, id).deferred_permission_mode, Some("ask"));
+    assert_eq!(app.agents[&id].deferred_permission_mode, Some("ask"));
 }
