@@ -28,6 +28,8 @@ This mode requires a working macOS Seatbelt backend. Unsupported hosts, failed p
 
 The boundary covers Bash tool commands, agent terminal runners, their subprocesses, login/persistent shell setup, and trusted `.envrc` evaluation. Each session uses its registered workspace root, including child worktrees. Shell setup and `.envrc` cannot request wider access; a denied evaluator contributes no environment.
 
+A child task must start inside its parent's workspace, unless Blade Runner allocates a separate worktree. The child's canonical start directory becomes its saved boundary. A model-supplied `cwd` outside that authority refuses startup.
+
 Commands can normally write to that workspace and permitted temporary directories. Read access excludes protected secrets, control endpoints, and configured deny paths. Product configuration, trust files, grant files, and the served repository's protected Git metadata stay protected after an approval. The mode also removes secret-like environment names and loader injection variables, including names matching `*KEY*`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*`, `*CREDENTIAL*`, and `DYLD_*`.
 
 Direct command network access is blocked, including loopback services, Unix sockets, and direct DNS transport. HTTP/HTTPS clients use a per-command proxy credential. Only approved public destinations can pass the proxy; an approval cannot expose local, private, or metadata endpoints. Programs that ignore the HTTP proxy or require another network protocol remain blocked.

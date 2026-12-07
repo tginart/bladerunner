@@ -79,12 +79,13 @@ async fn read_effective_mode(
 
 /*
 Purpose: This function opens a child's own pinned boundary even when its parent is unconfined.
-Input: The copied child persistence, actual child workspace, and optional confined parent.
-Output: An inherited boundary or an independent boundary. No saved pin can fall back to a bare parent.
+Input: The copied child persistence, saved or authorized cwd, optional host worktree, and confined parent.
+Output: A boundary at the saved cwd. A model cwd cannot expand a confined parent's root.
 */
 pub(crate) async fn open_child(
     persistence: &PersistenceHandle,
     cwd: &AbsPathBuf,
+    registered_worktree: Option<&std::path::Path>,
     parent: Option<&Boundary>,
     inherited_permissions: Option<&xai_grok_workspace::permission::PermissionHandle>,
 ) -> Result<Option<Boundary>, acp::Error> {
@@ -94,7 +95,7 @@ pub(crate) async fn open_child(
     }
     if let Some((runtime, router)) = parent {
         let child = runtime
-            .open_child(cwd.as_path().to_path_buf())
+            .open_child_for_registered_worktree(cwd.as_path(), registered_worktree)
             .await
             .map_err(error)?;
         return Ok(Some((child, router.clone())));

@@ -135,7 +135,7 @@ async fn saved_child_pin_opens_an_independent_boundary_and_startup_rollback_is_e
             let _ = respond_to.send(Ok(true));
         }
     });
-    let (runtime, router) = open_child(&persistence, &cwd, None, None)
+    let (runtime, router) = open_child(&persistence, &cwd, None, None, None)
         .await
         .unwrap()
         .unwrap();

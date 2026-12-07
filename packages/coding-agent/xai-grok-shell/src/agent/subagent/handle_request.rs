@@ -186,6 +186,33 @@ pub(super) async fn reparent_surviving_child_tasks(
     )
     .await;
 }
+/*
+Purpose: Refuse a pinned resume when its saved workspace is unavailable.
+Input: The existing source storage and resolved resume metadata.
+Output: Pinned sources keep their saved root. Unpinned sources retain the legacy cwd fallback.
+*/
+async fn require_pinned_resume_workspace(
+    storage: &crate::session::storage::jsonl::JsonlStorageAdapter,
+    source: &ResumeSourceData,
+) -> Result<(), String> {
+    if source.worktree_path.is_some() || Path::new(&source.child_cwd).is_dir() {
+        return Ok(());
+    }
+    use crate::session::storage::StorageAdapter as _;
+    let info = SessionInfo {
+        id: acp::SessionId::new(source.child_session_id.clone()),
+        cwd: source.child_cwd.clone(),
+    };
+    let summary = storage
+        .load_summary(&info)
+        .await
+        .map_err(|error| format!("Cannot read resumed child sandbox mode: {error}"))?;
+    if summary.command_sandbox {
+        return Err("Cannot resume this sandboxed child: its saved workspace is unavailable; no parent workspace fallback is permitted".into());
+    }
+    Ok(())
+}
+
 pub(super) fn task_model_override_error(
     requested: Option<&str>,
     provenance: ModelOverrideProvenance,
@@ -844,10 +871,32 @@ pub(crate) async fn run_shell_child(
     }
     let subagent_id = request.id.clone();
     let child_session_id = acp::SessionId::new(subagent_id.clone());
+    if let Some(source) = &resume_source {
+        let storage = crate::session::storage::jsonl::JsonlStorageAdapter::with_root(
+            crate::util::grok_home::grok_home(),
+        );
+        if let Err(error) = require_pinned_resume_workspace(&storage, source).await {
+            return child_run_output(failure_result(&request, &error), completion_data, None);
+        }
+    }
     let override_cwd = select_override_cwd(resume_source.as_ref(), request.cwd.as_deref());
-    let effective_cwd = resolve_child_cwd(worktree_path.as_deref(), override_cwd, &ctx.parent_cwd)
-        .to_string_lossy()
-        .into_owned();
+    let resolved_cwd = resolve_child_cwd(worktree_path.as_deref(), override_cwd, &ctx.parent_cwd);
+    // Persist the exact served root so a later pinned resume cannot inherit a wider model cwd.
+    let authorized_cwd = if let Some((runtime, _)) = &ctx.command_sandbox {
+        match runtime.authorize_child_workspace(&resolved_cwd, worktree_path.as_deref()) {
+            Ok(root) => root,
+            Err(error) => {
+                return child_run_output(
+                    failure_result(&request, &format!("Command sandbox refused: {error}")),
+                    completion_data,
+                    None,
+                );
+            }
+        }
+    } else {
+        resolved_cwd
+    };
+    let effective_cwd = authorized_cwd.to_string_lossy().into_owned();
     let child_session_info = SessionInfo {
         id: child_session_id.clone(),
         cwd: effective_cwd,
@@ -1055,7 +1104,7 @@ pub(crate) async fn run_shell_child(
             return child_run_output(result, completion_data, None);
         }
     };
-    let child_cwd = resolve_child_cwd(worktree_path.as_deref(), override_cwd, &ctx.parent_cwd);
+    let child_cwd = authorized_cwd;
     let covered_by_parent = xai_fsnotify::watch_root_covers(&ctx.parent_cwd, &child_cwd);
     let subagent_fs_watch = FsWatchCapabilities {
         hunk_tracking: ctx.hunk_tracking_enabled && !covered_by_parent,
@@ -1068,6 +1117,7 @@ pub(crate) async fn run_shell_child(
     let child_boundary = match crate::session::command_sandbox::open_child(
         &persistence,
         &child_cwd_abs,
+        worktree_path.as_deref(),
         ctx.command_sandbox.as_ref(),
         ctx.permission_handle.as_ref(),
     )
@@ -2262,4 +2312,54 @@ pub(crate) async fn run_shell_child(
         })),
     );
     child_run_output(result, completion_data, disposed_snapshot_ref)
+}
+
+#[cfg(test)]
+mod pinned_resume_workspace_tests {
+    use super::*;
+    use crate::session::storage::StorageAdapter as _;
+
+    #[tokio::test]
+    async fn pinned_missing_root_refuses_while_unpinned_fallback_and_saved_root_remain_valid() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("saved-workspace");
+        let source = ResumeSourceData {
+            subagent_id: "saved-child".into(),
+            child_session_id: "saved-session".into(),
+            child_cwd: root.to_str().unwrap().into(),
+            worktree_path: None,
+            snapshot_ref: None,
+            subagent_type: "general-purpose".into(),
+            persona: None,
+            model_id: None,
+        };
+        let storage = crate::session::storage::jsonl::JsonlStorageAdapter::with_root(
+            temp.path().join("state"),
+        );
+        let info = SessionInfo {
+            id: acp::SessionId::new(source.child_session_id.clone()),
+            cwd: source.child_cwd.clone(),
+        };
+        storage
+            .init_session(&info, acp::ModelId::new("fixture"))
+            .await
+            .unwrap();
+        assert!(
+            require_pinned_resume_workspace(&storage, &source)
+                .await
+                .is_ok()
+        );
+        storage.command_sandbox_mode(&info, true).await.unwrap();
+        assert!(
+            require_pinned_resume_workspace(&storage, &source)
+                .await
+                .is_err()
+        );
+        std::fs::create_dir(&root).unwrap();
+        assert!(
+            require_pinned_resume_workspace(&storage, &source)
+                .await
+                .is_ok()
+        );
+    }
 }
