@@ -80,6 +80,7 @@ mod mouse;
 pub(crate) mod n_shot;
 pub(crate) mod palantir_setup;
 mod queue_edit;
+pub(crate) mod replica_picker;
 pub(crate) mod screen_mode_relaunch;
 mod session_load_barrier;
 pub mod signal_handler;

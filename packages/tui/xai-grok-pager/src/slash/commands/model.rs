@@ -171,7 +171,7 @@ fn supports_reasoning_effort(info: &acp::ModelInfo) -> bool {
 /// Why this exists: bundled Foundry and other config-file models use
 /// `[model_providers]`, not the managed provider registry used by OpenAI Codex
 /// and other catalog models.
-fn provider_label(id: &acp::ModelId, info: &acp::ModelInfo) -> Option<String> {
+pub(crate) fn provider_label(id: &acp::ModelId, info: &acp::ModelInfo) -> Option<String> {
     if let Some(lock) = platform_lock(info) {
         let name = if lock.platform_name.is_empty() {
             lock.platform

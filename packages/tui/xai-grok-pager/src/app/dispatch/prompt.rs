@@ -517,12 +517,13 @@ pub(super) fn dispatch_send_prompt_inner(
             );
             return vec![];
         }
-        let effects = super::session::n_shot::dispatch_n_shot(app, id, &args);
+        let effects = super::session::n_shot::dispatch_n_shot(app, id, &args, consume_input);
         // Keep the text when n-shot refused, so the user can fix and resend.
         if consume_input
             && !effects.is_empty()
             && let Some(agent) = app.agents.get_mut(&id)
         {
+            agent.replica_picker.resize(0);
             agent.prompt.set_text("");
         }
         return effects;

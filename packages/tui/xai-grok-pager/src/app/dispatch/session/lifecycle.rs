@@ -1511,6 +1511,25 @@ pub(in crate::app::dispatch) fn handle_switch_model_complete(
 ) -> Vec<Effect> {
     if let Some(agent) = app.agents.get_mut(&agent_id) {
         agent.session.model_switch_pending = false;
+        if let Err(error) = &result
+            && scope == crate::app::actions::ModelSwitchScope::SessionOnly
+            && agent.n_shot_start.as_ref().is_some_and(|start| {
+                start.model == model_id
+                    && start.timeout == crate::app::n_shot::ModelTimeout::FailShot
+            })
+        {
+            let reason = match error {
+                SwitchModelError::IncompatibleAgent { error, .. } => {
+                    format!("requires agent {}", error.required_agent_type)
+                }
+                SwitchModelError::Other(message) => message.clone(),
+            };
+            super::n_shot::fail_shot_start(
+                agent,
+                format!("Couldn't switch to {model_id}: {reason}"),
+            );
+            return vec![];
+        }
         let mut effects = match result {
             Ok(()) => {
                 agent.session.user_model_preference = Some(model_id.clone());
