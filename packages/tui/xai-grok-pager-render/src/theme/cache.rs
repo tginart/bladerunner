@@ -72,6 +72,7 @@ fn theme_kind_from_u8(byte: u8) -> ThemeKind {
         x if x == ThemeKind::Paper as u8 => ThemeKind::Paper,
         x if x == ThemeKind::Base16DefaultDark as u8 => ThemeKind::Base16DefaultDark,
         x if x == ThemeKind::Omp as u8 => ThemeKind::Omp,
+        x if x == ThemeKind::Terminal as u8 => ThemeKind::Terminal,
         _ => ThemeKind::GrokNight,
     }
 }
@@ -115,6 +116,7 @@ pub fn current_kind() -> ThemeKind {
                 CURRENT.store(Theme::clamp_to_terminal(kind) as u8, Ordering::Relaxed);
             }
             LOADED.store(true, Ordering::Release);
+            sync_markdown_polarity();
         }
     }
     theme_kind_from_u8(CURRENT.load(Ordering::Relaxed))
@@ -130,6 +132,7 @@ pub fn set(kind: ThemeKind) {
     let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     CURRENT.store(kind as u8, Ordering::Relaxed);
     LOADED.store(true, Ordering::Release);
+    sync_markdown_polarity();
 }
 
 // -- Terminal-native lock (minimal mode) --------------------------------------
@@ -140,19 +143,29 @@ pub fn terminal_native_locked() -> bool {
     TERMINAL_NATIVE_LOCK.load(Ordering::Relaxed)
 }
 
-/// Engage or clear the terminal-native theme lock.
+/// Purpose: Use native syntax colors for the minimal lock or explicit terminal theme.
+/// Input: The current in-memory selection and minimal-mode lock.
+/// Output: True when source tokens must use polarity-safe colors.
+#[must_use]
+pub fn terminal_native_active() -> bool {
+    terminal_native_locked()
+        || theme_kind_from_u8(CURRENT.load(Ordering::Relaxed)) == ThemeKind::Terminal
+}
+
+/// Engage or clear the minimal-mode lock without changing the selected full-screen theme.
 pub fn set_terminal_native_lock(locked: bool) {
     TERMINAL_NATIVE_LOCK.store(locked, Ordering::Relaxed);
-    // Cap quantization at ANSI-16 and switch syntax tokens to the dual-
-    // polarity accent map (default-fg grays + base ANSI hues). Without the
-    // polarity-safe remap, night-theme pastels collapse to White and vanish
-    // on light terminal profiles in minimal mode.
-    xai_grok_markdown::set_color_level_cap(if locked {
+    sync_markdown_polarity();
+}
+
+fn sync_markdown_polarity() {
+    let native = terminal_native_active();
+    xai_grok_markdown::set_color_level_cap(if native {
         xai_grok_markdown::ColorLevel::Basic
     } else {
         xai_grok_markdown::ColorLevel::TrueColor
     });
-    xai_grok_markdown::set_polarity_safe_syntax(locked);
+    xai_grok_markdown::set_polarity_safe_syntax(native);
 }
 
 // -- Auto-mode ---------------------------------------------------------------
@@ -454,6 +467,24 @@ pub fn pin_theme() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_theme_survives_minimal_lock_and_restores_rgb_syntax_on_exit() {
+        with_test_env(|| {
+            set(ThemeKind::Terminal);
+            assert_eq!(current_kind(), ThemeKind::Terminal);
+            assert!(terminal_native_active());
+            assert!(xai_grok_markdown::polarity_safe_syntax());
+            set_terminal_native_lock(true);
+            assert_eq!(current_kind(), ThemeKind::GrokNight);
+            set_terminal_native_lock(false);
+            assert_eq!(current_kind(), ThemeKind::Terminal);
+            assert!(xai_grok_markdown::polarity_safe_syntax());
+            set(ThemeKind::GrokDay);
+            assert!(!terminal_native_active());
+            assert!(!xai_grok_markdown::polarity_safe_syntax());
+        });
+    }
 
     #[test]
     fn cache_decodes_base16_default_dark_stable_id() {

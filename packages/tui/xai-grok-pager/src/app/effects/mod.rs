@@ -3929,44 +3929,54 @@ pub(crate) fn execute(
                     }
                 });
         }
-        Effect::SendBtw { agent_id, session_id, question, minimal_request_id } => {
+        Effect::SendBtw { agent_id, session_id, question, draft, minimal_request_id } => {
             let tx = acp_tx.clone();
             let is_api_key_auth = session_flags.is_api_key_auth;
             tasks
                 .spawn(async move {
+                    let mut images = Vec::new();
+                    let mut attachment_failed = false;
+                    if let Some(submission) = &draft {
+                        for image in &submission.prompt.images {
+                            if let Some((bytes, mime)) = crate::prompt_images::load_for_send(image) {
+                                use base64::Engine;
+                                images.push(acp::ImageContent::new(base64::engine::general_purpose::STANDARD.encode(bytes), mime));
+                            } else {
+                                attachment_failed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if attachment_failed {
+                        return TaskResult::BtwResponse { agent_id, result: Err("Could not read a side-question attachment".to_owned()), minimal_request_id, draft };
+                    }
                     let request = acp::ExtRequest::new(
                         "x.ai/btw",
                         serde_json::value::to_raw_value(
                                 &serde_json::json!({
                         "sessionId": session_id.0.to_string(),
                         "question": question,
+                        "images": images,
                     }),
                             )
                             .expect("serialize btw params")
                             .into(),
                     );
-                    match acp_send(request, &tx).await {
+                    let response = acp_send(request, &tx).await;
+                    match response {
                         Ok(resp) => {
-                            let parsed: serde_json::Value = serde_json::from_str(
-                                    resp.0.get(),
-                                )
-                                .unwrap_or_default();
-                            let answer = parsed
-                                .get("result")
-                                .and_then(|r| r.get("answer"))
-                                .and_then(|a| a.as_str())
-                                .unwrap_or("No response")
-                                .to_string();
-                            TaskResult::BtwResponse {
-                                agent_id,
-                                result: Ok(answer),
-                                minimal_request_id,
+                            let parsed = serde_json::from_str::<serde_json::Value>(resp.0.get()).ok();
+                            let answer = parsed.as_ref().and_then(|body| body.get("result").unwrap_or(body).get("answer")).and_then(|answer| answer.as_str()).filter(|answer| !answer.trim().is_empty()).map(str::to_owned);
+                            match answer {
+                                Some(answer) => TaskResult::BtwResponse { agent_id, result: Ok(answer), minimal_request_id, draft: None },
+                                None => TaskResult::BtwResponse { agent_id, result: Err("Side question returned no answer".to_owned()), minimal_request_id, draft },
                             }
                         }
                         Err(e) => {
                             TaskResult::BtwResponse {
                                 agent_id,
                                 result: Err(format_acp_error(&e, is_api_key_auth)),
+                                draft,
                                 minimal_request_id,
                             }
                         }

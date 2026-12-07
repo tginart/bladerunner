@@ -89,7 +89,7 @@ pub fn detect() -> ColorLevel {
         _ => {}
     }
     let raw = detect_raw();
-    if crate::theme::cache::terminal_native_locked() {
+    if crate::theme::cache::terminal_native_active() {
         return raw.min(ColorLevel::Basic);
     }
     raw

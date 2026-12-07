@@ -63,3 +63,5 @@ pub mod tutorial;
 pub mod usage_modal;
 pub mod welcome;
 pub mod workflows;
+
+pub mod status_line;

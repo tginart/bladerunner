@@ -226,6 +226,7 @@ fn minimal_btw_response_after_esc_is_ignored() {
 
     dispatch(
         Action::TaskComplete(TaskResult::BtwResponse {
+            draft: None,
             agent_id: id,
             result: Ok("late".into()),
             minimal_request_id: Some(request_id),
@@ -245,6 +246,7 @@ fn minimal_done_dismisses_to_exactly_one_btw_block() {
     let request_id = send_minimal_btw(&mut app, "original question");
     dispatch(
         Action::TaskComplete(TaskResult::BtwResponse {
+            draft: None,
             agent_id: id,
             result: Ok("original answer".into()),
             minimal_request_id: Some(request_id),
@@ -284,6 +286,7 @@ fn minimal_btw_requests_stay_independent_across_two_agents() {
     // Deliver the background first-agent responses while the second agent is active.
     dispatch(
         Action::TaskComplete(TaskResult::BtwResponse {
+            draft: None,
             agent_id: first,
             result: Ok("stale first answer".into()),
             minimal_request_id: Some(first_old),
@@ -297,6 +300,7 @@ fn minimal_btw_requests_stay_independent_across_two_agents() {
     ));
     dispatch(
         Action::TaskComplete(TaskResult::BtwResponse {
+            draft: None,
             agent_id: first,
             result: Ok("current first answer".into()),
             minimal_request_id: Some(first_current),
@@ -319,6 +323,7 @@ fn minimal_btw_requests_stay_independent_across_two_agents() {
     let _ = app.handle_input(&esc());
     dispatch(
         Action::TaskComplete(TaskResult::BtwResponse {
+            draft: None,
             agent_id: second,
             result: Ok("late second answer".into()),
             minimal_request_id: Some(second_request),
@@ -341,6 +346,7 @@ fn minimal_btw_requests_stay_independent_across_two_agents() {
     let second_request = send_minimal_btw(&mut app, "second reverse");
     dispatch(
         Action::TaskComplete(TaskResult::BtwResponse {
+            draft: None,
             agent_id: second,
             result: Ok("second reverse answer".into()),
             minimal_request_id: Some(second_request),
@@ -349,6 +355,7 @@ fn minimal_btw_requests_stay_independent_across_two_agents() {
     );
     dispatch(
         Action::TaskComplete(TaskResult::BtwResponse {
+            draft: None,
             agent_id: first,
             result: Ok("first reverse answer".into()),
             minimal_request_id: Some(first_request),
@@ -383,6 +390,7 @@ fn fullscreen_btw_response_after_dismiss_keeps_existing_behavior() {
 
     dispatch(
         Action::TaskComplete(TaskResult::BtwResponse {
+            draft: None,
             agent_id: id,
             result: Ok("late".into()),
             minimal_request_id: None,

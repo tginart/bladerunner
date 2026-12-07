@@ -11,8 +11,6 @@ use crate::app::app_view::{ActiveView, AppView};
 use crate::scrollback::block::RenderBlock;
 
 const PROMPT_EDITOR_MAX_BYTES: u64 = 4 * 1024 * 1024;
-pub(crate) const ATTACHMENT_MESSAGE: &str =
-    "External prompt editing is not available while the draft has attachments.";
 pub(crate) const VOICE_MESSAGE: &str =
     "External prompt editing is not available while voice input is active.";
 pub(crate) const PASTE_MESSAGE: &str =
@@ -38,7 +36,7 @@ pub(crate) enum PendingEditorRequest {
         path: PathBuf,
         refresh_agents_modal: Option<crate::views::agents_modal::AgentsTab>,
     },
-    /// Edit an attachment-free composer draft.
+    /// Edit a composer draft while its attachment markers retain file ownership.
     PromptDraft {
         agent_id: AgentId,
         original_text: String,
@@ -97,8 +95,23 @@ impl PromptEditorFile {
     }
 
     fn read(&self) -> Result<String, &'static str> {
-        let file = std::fs::File::open(&self.path).map_err(|_| PROMPT_EDITOR_FAILURE)?;
-        if file.metadata().map_err(|_| PROMPT_EDITOR_FAILURE)?.len() > PROMPT_EDITOR_MAX_BYTES {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // The editor can replace the path. Refuse links and avoid a blocking
+            // FIFO open before the handle's file type can be checked.
+            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        let file = options
+            .open(&self.path)
+            .map_err(|_| PROMPT_EDITOR_FAILURE)?;
+        let metadata = file.metadata().map_err(|_| PROMPT_EDITOR_FAILURE)?;
+        if !metadata.is_file() {
+            return Err(PROMPT_EDITOR_FAILURE);
+        }
+        if metadata.len() > PROMPT_EDITOR_MAX_BYTES {
             return Err(PROMPT_EDITOR_TOO_LARGE);
         }
         let mut bytes = Vec::new();
@@ -151,17 +164,16 @@ fn revalidate(app: &mut AppView, request: PendingEditorRequest) -> Option<Pendin
     let access = app
         .agents
         .get(&agent_id)
-        .map(|agent| agent.external_prompt_editor_access(true));
-    let message = if app.voice_recording_target()
+        .map(|agent| agent.external_prompt_editor_access(app.screen_mode.is_minimal()));
+    let message = if !matches!(app.active_view, ActiveView::Agent(id) if id == agent_id) {
+        Some(OWNERSHIP_MESSAGE)
+    } else if app.voice_recording_target()
         == Some(crate::app::app_view::VoiceTarget::Agent(agent_id))
     {
         Some(VOICE_MESSAGE)
     } else {
         match access {
             Some(crate::app::agent_view::ExternalPromptEditorAccess::Ready) => None,
-            Some(crate::app::agent_view::ExternalPromptEditorAccess::Attachments) => {
-                Some(ATTACHMENT_MESSAGE)
-            }
             Some(crate::app::agent_view::ExternalPromptEditorAccess::PastePending) => {
                 Some(PASTE_MESSAGE)
             }
@@ -330,7 +342,50 @@ pub(crate) fn apply_prompt_text(app: &mut AppView, agent_id: AgentId, text: Stri
         return;
     };
     agent.prompt.history_search.deactivate();
-    agent.prompt.set_text(&text);
+    // Attachment files remain owned by the widget. The editor may move their
+    // visible markers, but removal must not silently delete an attachment.
+    let mut draft = agent.prompt.stash();
+    let mut ranges = Vec::new();
+    for chip in &draft.chip_elements {
+        let Some(label) = draft.text.get(chip.range.clone()) else {
+            agent.prompt.restore(draft);
+            report_prompt_failure(
+                app,
+                agent_id,
+                "The attachment markers changed; the original draft was kept.",
+            );
+            return;
+        };
+        let Some(start) = text.find(label) else {
+            agent.prompt.restore(draft);
+            report_prompt_failure(
+                app,
+                agent_id,
+                "Keep the attachment markers in the editor; the original draft was kept.",
+            );
+            return;
+        };
+        let range = start..start + label.len();
+        if ranges.iter().any(|other: &std::ops::Range<usize>| {
+            other.start < range.end && range.start < other.end
+        }) {
+            agent.prompt.restore(draft);
+            report_prompt_failure(
+                app,
+                agent_id,
+                "The attachment markers overlap; the original draft was kept.",
+            );
+            return;
+        }
+        ranges.push(range);
+    }
+    for (chip, range) in draft.chip_elements.iter_mut().zip(ranges) {
+        chip.range = range;
+    }
+    draft.chip_elements.sort_by_key(|chip| chip.range.start);
+    draft.text = text.clone();
+    draft.cursor = text.len();
+    agent.prompt.restore(draft);
     agent.prompt.clear_history();
     agent.prompt.set_cursor(text.len());
     agent.prompt.refresh_slash(&agent.session.models);
@@ -534,6 +589,34 @@ mod tests {
     }
 
     #[test]
+    fn elicitation_keeps_composer_ownership_during_editor_requests() {
+        for mode in [
+            crate::app::ScreenMode::Minimal,
+            crate::app::ScreenMode::Fullscreen,
+        ] {
+            let (mut app, request) = app_with_prompt_request();
+            app.screen_mode = mode;
+            let elicitation = serde_json::from_value(serde_json::json!({
+                "sessionId": "session", "toolCallId": "editor-guard", "serverName": "fixture",
+                "message": "Required input", "mode": "form", "requestedSchema": {
+                    "type": "object", "properties": {}
+                }
+            }))
+            .unwrap();
+            app.agents.get_mut(&AgentId(0)).unwrap().elicitation_view = Some(
+                crate::views::elicitation_view::ElicitationViewState::from_request(
+                    elicitation,
+                    None,
+                    None,
+                ),
+            );
+            assert!(prepare(&mut app, request).unwrap().is_none());
+            assert!(app.agents[&AgentId(0)].elicitation_view.is_some());
+            assert_eq!(app.agents[&AgentId(0)].prompt.text(), "original");
+        }
+    }
+
+    #[test]
     fn finish_success_failure_and_stale_paths_preserve_contracts() {
         let id = AgentId(0);
         let mut app = crate::app::app_view::tests::test_app();
@@ -569,6 +652,70 @@ mod tests {
                 .any(|(_, entry)| entry.block.searchable_text().as_deref()
                     == Some(PROMPT_EDITOR_NONZERO))
         );
+    }
+
+    #[test]
+    fn editor_moves_attachment_markers_and_keeps_files_when_a_marker_is_removed() {
+        let mut app = crate::app::app_view::tests::test_app();
+        let id = AgentId(0);
+        let mut agent = crate::test_util::make_agent_view(Some("session"), "/work");
+        agent.session.id = id;
+        agent.prompt.textarea.insert_element(
+            "@src/main.rs",
+            crate::views::prompt_widget::KIND_FILE_REF,
+            None,
+        );
+        app.agents.insert(id, agent);
+        app.active_view = ActiveView::Agent(id);
+        apply_prompt_text(&mut app, id, "explain @src/main.rs please".to_owned());
+        assert_eq!(app.agents[&id].prompt.textarea.elements()[0].range, 8..20);
+        assert_eq!(app.agents[&id].prompt.text(), "explain @src/main.rs please");
+        apply_prompt_text(&mut app, id, "marker removed".to_owned());
+        assert_eq!(app.agents[&id].prompt.text(), "explain @src/main.rs please");
+        assert_eq!(app.agents[&id].prompt.textarea.elements().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_special_files_are_refused_without_blocking_or_replacing_the_draft() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+        use std::os::unix::net::UnixListener;
+        for kind in ["fifo", "socket", "symlink"] {
+            let file = PromptEditorFile::create("original").unwrap();
+            std::fs::remove_file(file.path()).unwrap();
+            let target =
+                std::env::temp_dir().join(format!("editor-target-{}", uuid::Uuid::new_v4()));
+            let mut listener = None;
+            match kind {
+                "fifo" => {
+                    let path = std::ffi::CString::new(file.path().as_os_str().as_bytes()).unwrap();
+                    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+                }
+                "socket" => listener = Some(UnixListener::bind(file.path()).unwrap()),
+                "symlink" => {
+                    std::fs::write(&target, "replacement").unwrap();
+                    symlink(&target, file.path()).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let _ = tx.send(file.read());
+            });
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .expect("special file read must remain bounded");
+            worker.join().unwrap();
+            assert!(result.is_err(), "{kind} must not become an editor draft");
+            let (mut app, _) = app_with_prompt_request();
+            apply_prompt_outcome(&mut app, AgentId(0), "original".to_owned(), result);
+            assert_eq!(app.agents[&AgentId(0)].prompt.text(), "original");
+            drop(listener);
+            if target.exists() {
+                std::fs::remove_file(target).unwrap();
+            }
+        }
     }
 
     #[test]

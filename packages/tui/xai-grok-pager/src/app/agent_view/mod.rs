@@ -176,6 +176,8 @@ mod panes;
 mod paste;
 mod plan;
 mod prompt;
+mod prompt_stash;
+pub(crate) use prompt_stash::StashCause;
 mod queue;
 mod render;
 pub use render::AppRenderParams;
@@ -784,12 +786,17 @@ pub(crate) enum AgentDeferredSend {
     SendPrompt,
     /// Ctrl+Enter — a mid-turn interjection.
     Interject,
+    Stash,
 }
 pub struct AgentView {
     pub session: AgentSession,
     pub(crate) session_binding_epoch: u32,
     pub scrollback: ScrollbackState,
     pub prompt: PromptWidget,
+    pub(crate) suspended_for_minimal: Option<crate::app::mode_switch::SuspendedSurfaces>,
+    pub(crate) prompt_stash: Option<prompt_stash::PromptStashEntry>,
+    pub(crate) draft_consumed: bool,
+    pub(crate) recovered_drafts: std::collections::VecDeque<crate::app::actions::BtwDraft>,
     /// Sticky: once the user types in the prompt, hide the tip for the session.
     pub tip_typing_dismissed: bool,
     pub todo: TodoPane,
@@ -2205,6 +2212,7 @@ fn resolve_action(action_id: Option<ActionId>) -> Option<InputOutcome> {
         ActionId::OpenSettings => return None,
         ActionId::ToggleTodos
         | ActionId::ToggleTasks
+        | ActionId::StashPrompt
         | ActionId::EditPromptExternal
         | ActionId::ToggleQueue
         | ActionId::OpenSessions

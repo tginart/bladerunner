@@ -97,6 +97,7 @@ pub(super) fn prompt_style(
 }
 /// Draw the pinned live region (tail + status + prompt) into the inline viewport.
 pub fn draw_live(app: &mut AppView, terminal: &mut PagerTerminal) {
+    let status_line_frame = app.status_line_frame();
     let force_todos = minimal_api::minimal_show_todos(app);
     let auth_hint = crate::auth::minimal_auth_hint(
         &app.auth_state,
@@ -140,7 +141,34 @@ pub fn draw_live(app: &mut AppView, terminal: &mut PagerTerminal) {
     }
     let ctx = xai_grok_pager::terminal::terminal_context();
     xai_grok_pager::render::draw::draw_frame(terminal, cursor, ctx, |frame, _link_spans| {
-        let area = frame.area();
+        let mut area = frame.area();
+        if !matches!(
+            status_line_frame,
+            xai_grok_pager::views::status_line::StatusLineFrame::Off
+        ) && area.height > 1
+        {
+            let row = Rect {
+                y: area.bottom() - 1,
+                height: 1,
+                ..area
+            };
+            area.height -= 1;
+            Clear.render(row, frame.buffer_mut());
+            frame
+                .buffer_mut()
+                .set_style(row, Style::default().bg(theme.bg_base));
+            if let xai_grok_pager::views::status_line::StatusLineFrame::On { display, padding } =
+                &status_line_frame
+            {
+                let _ = xai_grok_pager::views::status_line::render_status_line(
+                    frame.buffer_mut(),
+                    row,
+                    display,
+                    *padding,
+                    &theme,
+                );
+            }
+        }
         if area.height == 0 || area.width < 4 {
             return (None, None);
         }

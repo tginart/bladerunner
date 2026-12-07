@@ -99,6 +99,7 @@ pub enum ActionId {
 
     // Prompt
     EditPromptExternal,
+    StashPrompt,
     CycleMode,
     BashMode,
 
@@ -782,10 +783,7 @@ mod tests {
                 registry.find(ActionId::ToggleTasks).is_some(),
                 !mode.is_minimal()
             );
-            assert_eq!(
-                registry.find(ActionId::EditPromptExternal).is_some(),
-                mode.is_minimal()
-            );
+            assert_eq!(registry.find(ActionId::EditPromptExternal).is_some(), true);
         }
     }
 

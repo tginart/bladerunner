@@ -67,6 +67,8 @@ pub struct ViewportSnapshot {
     pub(crate) scroll_offset: usize,
     pub(crate) follow_mode: bool,
     pub(crate) follow_preserve_scroll: bool,
+    pub(crate) pin_reserve_prompt_id: Option<super::EntryId>,
+    pub(crate) pin_reserve_after_turn: bool,
     pub(crate) viewport_height: u16,
     pub(crate) last_width: u16,
     pub(crate) selected: Option<usize>,

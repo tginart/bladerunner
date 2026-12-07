@@ -1,10 +1,14 @@
-//! Syntax highlighting support using syntect.
+//! Purpose: Highlight source code with one immutable syntax set and per-theme colors.
+//! Input: A theme, source text, language token, or file path.
+//! Output: Styled source segments with their original bytes intact.
+//! Adapted Swift support from xai-org/grok-build 2bdd1d6 (Apache-2.0).
 //!
 //! This module provides the `Syntect` struct which holds the syntax definitions
 //! and theme for code block highlighting.
 
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use syntect::{
     easy::HighlightLines,
@@ -20,7 +24,7 @@ pub struct Syntect {
     /// The color theme for syntax highlighting.
     pub theme: SyntectTheme,
     /// The syntax definitions (supports 250+ languages via two-face).
-    pub syntax_set: SyntaxSet,
+    pub syntax_set: &'static SyntaxSet,
 }
 
 impl Syntect {
@@ -38,18 +42,24 @@ impl Syntect {
         let mut cursor = Cursor::new(theme_bytes);
         let theme = ThemeSet::load_from_reader(&mut cursor).expect("Failed to load theme");
         // Use two-face's extended syntax set which includes 250+ languages from bat
-        let syntax_set = two_face::syntax::extra_newlines();
+        let syntax_set = shared_syntax_set();
         Self { theme, syntax_set }
     }
 
     /// Find a syntax definition by file path extension.
     pub fn find_syntax_by_file_path(&self, file_path: &Path) -> Option<&SyntaxReference> {
         let ext = file_path.extension()?.to_str()?;
+        if ext.eq_ignore_ascii_case("swift") {
+            return patched_swift(self.syntax_set);
+        }
         self.syntax_set.find_syntax_by_extension(ext)
     }
 
     /// Find a syntax definition by language token (e.g., "rust", "python").
     pub fn find_syntax_by_token(&self, token: &str) -> Option<&SyntaxReference> {
+        if token.eq_ignore_ascii_case("swift") {
+            return patched_swift(self.syntax_set);
+        }
         self.syntax_set.find_syntax_by_token(token)
     }
 
@@ -105,6 +115,29 @@ impl Syntect {
     }
 }
 
+/// Purpose: Load one syntax set shared by all themes and render paths.
+/// Input: The syntax dump from the crate build.
+/// Output: An immutable process-lifetime syntax set.
+pub fn shared_syntax_set() -> &'static SyntaxSet {
+    static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
+    SYNTAX_SET.get_or_init(|| {
+        syntect::dumps::from_uncompressed_data(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/syntaxes.bin"
+        )))
+        .expect("bundled syntax dump must match the configured backend")
+    })
+}
+
+fn patched_swift(set: &SyntaxSet) -> Option<&SyntaxReference> {
+    set.syntaxes().iter().rev().find(|syntax| {
+        syntax
+            .file_extensions
+            .iter()
+            .any(|extension| extension.eq_ignore_ascii_case("swift"))
+    })
+}
+
 /// ```text
 /// lineStart:lineEnd:path/to/file.ext
 /// ```
@@ -148,7 +181,7 @@ pub(crate) fn syntax_highlight_raw(
     let mut hl = syn.highlight_lines_for_fence_info(fence_info)?;
     let mut lines = Vec::new();
     for line in LinesWithEndings::from(text) {
-        let highlighted = hl.highlight_line(line, &syn.syntax_set).ok()?;
+        let highlighted = hl.highlight_line(line, syn.syntax_set).ok()?;
         lines.push(
             highlighted
                 .into_iter()
@@ -166,7 +199,6 @@ pub(crate) fn syntax_highlight_raw(
 #[cfg(any(test, fuzzing))]
 #[allow(dead_code)]
 pub fn test_syntect() -> &'static Syntect {
-    use std::sync::OnceLock;
     static TEST_SYNTECT: OnceLock<Syntect> = OnceLock::new();
     TEST_SYNTECT.get_or_init(|| Syntect::new(include_bytes!("../assets/tokyo-night.tmTheme")))
 }
@@ -207,5 +239,271 @@ mod tests {
     fn highlight_lines_for_fence_info_still_accepts_rust_token() {
         let s = super::test_syntect();
         assert!(s.highlight_lines_for_fence_info("rust").is_some());
+    }
+    fn swift_scope_tokens(source: &str) -> Vec<(String, String)> {
+        let syn = super::test_syntect();
+        let syntax = syn.find_syntax_by_token("swift").expect("swift syntax");
+        let mut parse_state = syntect::parsing::ParseState::new(syntax);
+        let mut stack = syntect::parsing::ScopeStack::new();
+        let mut tokens = Vec::new();
+        for line in syntect::util::LinesWithEndings::from(source) {
+            let ops = parse_state
+                .parse_line(line, syn.syntax_set)
+                .expect("parse swift");
+            let mut last = 0usize;
+            for (i, op) in ops {
+                if i > last {
+                    tokens.push((
+                        line.get(last..i).unwrap_or("").to_owned(),
+                        stack.to_string(),
+                    ));
+                }
+                stack.apply(&op).expect("scope op");
+                last = i;
+            }
+            if last < line.len() {
+                tokens.push((line.get(last..).unwrap_or("").to_owned(), stack.to_string()));
+            }
+        }
+        tokens
+    }
+
+    fn token_scopes<'a>(tokens: &'a [(String, String)], needle: &str) -> &'a str {
+        tokens
+            .iter()
+            .find(|(text, _)| text.contains(needle))
+            .map(|(_, scopes)| scopes.as_str())
+            .unwrap_or_else(|| panic!("missing {needle:?} in {tokens:?}"))
+    }
+
+    fn is_string_text_scope(scope: &str) -> bool {
+        scope == "string.quoted.double.swift" || scope == "string.quoted.triple.swift"
+    }
+
+    fn assert_in_interpolation(scopes: &str, token: &str) {
+        assert!(
+            scopes
+                .split_whitespace()
+                .any(|s| s == "meta.expression.swift"),
+            "{token} should stay inside interpolation, got {scopes}"
+        );
+        assert!(
+            !scopes.split_whitespace().any(is_string_text_scope),
+            "{token} should not paint as string text, got {scopes}"
+        );
+    }
+
+    #[test]
+    fn swift_nested_paren_interpolation_keeps_locale_quoted_in_expression() {
+        const REPORTED: &str =
+            "Text(verbatim: \"Delete \\((pendingDeletion?.name ?? \"\").localeQuoted)\")\n";
+        let tokens = swift_scope_tokens(REPORTED);
+        assert_in_interpolation(token_scopes(&tokens, "localeQuoted"), "localeQuoted");
+        assert_in_interpolation(token_scopes(&tokens, "pendingDeletion"), "pendingDeletion");
+        let locale = tokens
+            .iter()
+            .position(|(text, _)| text.contains("localeQuoted"))
+            .expect("localeQuoted token");
+        let close = tokens
+            .get(locale + 1)
+            .expect("interpolation close after localeQuoted");
+        assert_eq!(close.0, ")");
+        assert!(
+            close
+                .1
+                .split_whitespace()
+                .any(|s| s == "support.punctuation.expression.end.swift"),
+            "interpolation should close after localeQuoted, got {}",
+            close.1
+        );
+    }
+
+    #[test]
+    fn swift_nested_paren_interpolation_does_not_need_inner_string() {
+        const LINE: &str = "let s = \"\\((a ?? b).localeQuoted)\"\n";
+        let tokens = swift_scope_tokens(LINE);
+        assert_in_interpolation(token_scopes(&tokens, "localeQuoted"), "localeQuoted");
+    }
+
+    #[test]
+    fn swift_flat_interpolation_still_scopes_locale_quoted() {
+        const LINE: &str = "let s = \"\\(x.localeQuoted)\"\n";
+        let tokens = swift_scope_tokens(LINE);
+        assert_in_interpolation(token_scopes(&tokens, "localeQuoted"), "localeQuoted");
+    }
+
+    fn assert_interpolation_closed_before(tokens: &[(String, String)], after: &str) {
+        let scopes = token_scopes(tokens, after);
+        assert!(
+            !scopes
+                .split_whitespace()
+                .any(|s| is_string_text_scope(s) || s == "meta.expression.swift"),
+            "{after} should not inherit spilled interpolation/string scopes, got {scopes}"
+        );
+    }
+
+    fn assert_interpolation_closer(tokens: &[(String, String)]) {
+        assert!(
+            tokens.iter().any(|(text, scopes)| {
+                text == ")"
+                    && scopes
+                        .split_whitespace()
+                        .any(|s| s == "support.punctuation.expression.end.swift")
+            }),
+            "expected interpolation closer, got {tokens:?}"
+        );
+    }
+
+    #[test]
+    fn swift_nested_block_comment_parens_do_not_keep_interpolation_open() {
+        const LINE: &str =
+            "let s = \"\\(1 /* outer /* inner */ ( still outer */)\"; let trailing = 1\n";
+        let tokens = swift_scope_tokens(LINE);
+        assert_interpolation_closer(&tokens);
+        assert_interpolation_closed_before(&tokens, "trailing");
+    }
+
+    #[test]
+    fn swift_nested_parens_ignore_parens_inside_nested_block_comments() {
+        const LINE: &str =
+            "let s = \"\\((1 /* outer /* inner */ ( still outer */))\"; let trailing = 1\n";
+        let tokens = swift_scope_tokens(LINE);
+        assert_interpolation_closer(&tokens);
+        assert_interpolation_closed_before(&tokens, "trailing");
+    }
+
+    #[test]
+    fn swift_nested_doc_comment_parens_do_not_keep_interpolation_open() {
+        const LINE: &str =
+            "let s = \"\\(1 /** outer /* inner */ ( still outer */)\"; let trailing = 1\n";
+        let tokens = swift_scope_tokens(LINE);
+        assert_interpolation_closer(&tokens);
+        assert_interpolation_closed_before(&tokens, "trailing");
+    }
+
+    #[test]
+    fn swift_simple_block_comment_parens_do_not_keep_interpolation_open() {
+        const LINE: &str = "let s = \"\\(1 /* ( comment */ 2)\"; let trailing = 1\n";
+        let tokens = swift_scope_tokens(LINE);
+        assert_in_interpolation(token_scopes(&tokens, "2"), "2");
+        assert_interpolation_closer(&tokens);
+        assert_interpolation_closed_before(&tokens, "trailing");
+    }
+
+    #[test]
+    fn swift_triple_quoted_string_closes_before_following_code() {
+        const SOURCE: &str = concat!(
+            "return \"\"\"\n",
+            "    {\"shareId\": \"share-1\", \"name\": \"Launch buddy\"}\n",
+            "    \"\"\"\n",
+            "\n",
+            "    // MARK: - Presentation\n",
+            "\n",
+            "    @Test\n",
+            "    func presentationFollowsTheHostStampUntilTheStoreChangesIt() {\n",
+        );
+        let tokens = swift_scope_tokens(SOURCE);
+        assert_interpolation_closed_before(&tokens, "MARK");
+        assert_interpolation_closed_before(&tokens, "Test");
+        assert_interpolation_closed_before(
+            &tokens,
+            "presentationFollowsTheHostStampUntilTheStoreChangesIt",
+        );
+        assert!(
+            token_scopes(&tokens, "MARK")
+                .split_whitespace()
+                .any(|s| s == "comment.line.double-slash.swift"),
+            "MARK should be a line comment, got {}",
+            token_scopes(&tokens, "MARK")
+        );
+        assert!(
+            token_scopes(&tokens, "Test")
+                .split_whitespace()
+                .any(|s| s == "storage.modifier.attribute.swift"),
+            "@Test should be an attribute, got {}",
+            token_scopes(&tokens, "Test")
+        );
+    }
+
+    #[test]
+    fn swift_triple_quoted_string_keeps_nested_paren_interpolation() {
+        const SOURCE: &str = concat!(
+            "let s = \"\"\"\n",
+            "Delete \\((pendingDeletion?.name ?? \"\").localeQuoted)\n",
+            "\"\"\"\n",
+            "let trailing = 1\n",
+        );
+        let tokens = swift_scope_tokens(SOURCE);
+        assert_in_interpolation(token_scopes(&tokens, "localeQuoted"), "localeQuoted");
+        assert_interpolation_closer(&tokens);
+        assert_interpolation_closed_before(&tokens, "trailing");
+    }
+
+    #[test]
+    fn swift_triple_quoted_line_wrap_backslash_is_not_illegal() {
+        const SOURCE: &str = concat!(
+            "let s = \"\"\"\n",
+            "hello \\\n",
+            "world\n",
+            "bad \\ slash\n",
+            "spaced \\  \n",
+            "ok\n",
+            "\"\"\"\n",
+            "let trailing = 1\n",
+        );
+        let tokens = swift_scope_tokens(SOURCE);
+        let wraps: Vec<&str> = tokens
+            .iter()
+            .filter_map(|(text, scopes)| {
+                let trimmed = text.trim_end_matches(['\r', '\n']);
+                let rest = trimmed.strip_prefix('\\')?;
+                rest.bytes()
+                    .all(|b| matches!(b, b' ' | b'\t'))
+                    .then_some(scopes.as_str())
+            })
+            .collect();
+        let [eol, mid, spaced] = wraps.as_slice() else {
+            panic!("expected wrap + mid-line + spaced wrap backslashes, got {tokens:?}");
+        };
+        assert!(
+            !eol.split_whitespace().any(|s| s == "invalid.illegal.swift"),
+            "EOL \\ in \"\"\" should be a line wrap, got {eol}"
+        );
+        assert!(
+            mid.split_whitespace().any(|s| s == "invalid.illegal.swift"),
+            "mid-line lone \\ should stay illegal, got {mid}"
+        );
+        assert!(
+            !spaced
+                .split_whitespace()
+                .any(|s| s == "invalid.illegal.swift"),
+            "EOL \\ with trailing spaces should be a line wrap, got {spaced}"
+        );
+        assert_interpolation_closed_before(&tokens, "trailing");
+    }
+
+    #[test]
+    fn swift_triple_quoted_inner_quotes_do_not_toggle_string() {
+        const SOURCE: &str = concat!(
+            "let s = \"\"\"\n",
+            "\"odd\" quote count: \"one\" \"two\" \"three\"\n",
+            "\"\"\"\n",
+            "// after\n",
+        );
+        let tokens = swift_scope_tokens(SOURCE);
+        assert_interpolation_closed_before(&tokens, "after");
+        assert!(
+            token_scopes(&tokens, "after")
+                .split_whitespace()
+                .any(|s| s == "comment.line.double-slash.swift"),
+            "code after closing delimiter should be a comment, got {}",
+            token_scopes(&tokens, "after")
+        );
+    }
+    #[test]
+    fn theme_instances_share_one_syntax_set() {
+        let first = super::Syntect::new(include_bytes!("../assets/tokyo-night.tmTheme"));
+        let second = super::Syntect::new(include_bytes!("../assets/tokyo-night.tmTheme"));
+        assert!(std::ptr::eq(first.syntax_set, second.syntax_set));
     }
 }
