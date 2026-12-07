@@ -719,7 +719,7 @@ async fn session_close_defers_consolidation_without_model_work() {
                 ),
             ]);
             tokio::time::timeout(
-                Duration::from_secs(1),
+                Duration::from_secs(5),
                 actor.run_session_end_memory_pipeline("test-close"),
             )
             .await

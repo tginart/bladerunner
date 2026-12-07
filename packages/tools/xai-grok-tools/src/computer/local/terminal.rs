@@ -3541,6 +3541,18 @@ mod tests {
         assert!(snapshot.completed);
         assert_eq!(snapshot.exit_code, Some(0));
         assert!(snapshot.output.contains("CHILD_EXIT_OK"));
+        let mut request = make_request("sleep 60");
+        request.output_file = output.path().join("waiting-output");
+        let handle = backend.run_background(request).await.unwrap();
+        let waiting = tokio::time::timeout(
+            Duration::from_secs(2),
+            backend.wait_for_completion(&handle.task_id, Some(Duration::from_millis(50))),
+        )
+        .await
+        .expect("the caller deadline must also beat the 30s sweep")
+        .unwrap();
+        assert!(!waiting.completed);
+        backend.kill_task(&handle.task_id).await;
         backend.cancel();
         actor.await.unwrap();
     }
