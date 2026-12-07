@@ -3,6 +3,7 @@
 //! Output is a read-only view and explicit review chat actions.
 
 pub mod github;
+pub(crate) mod header;
 pub mod summary;
 use summary::Summary;
 
@@ -337,16 +338,26 @@ impl Viewer {
             .is_none_or(|(width, _)| *width != body.width)
         {
             let text = &item.parts[self.part];
-            let lines = if self.window.active_tab != 1 {
-                use crate::scrollback::blocks::markdown_content::MarkdownContent;
-                MarkdownContent::new_with_table_width(text.clone(), Some(usize::from(body.width)))
-                    .output(usize::from(body.width))
-                    .lines
-                    .into_iter()
-                    .map(|line| line.content)
-                    .collect()
-            } else {
+            let lines = if self.window.active_tab == 1 {
                 patch_lines(text, body.width, theme)
+            } else {
+                use crate::scrollback::blocks::markdown_content::MarkdownContent;
+                let width = usize::from(body.width);
+                let mut lines = Vec::new();
+                if self.window.active_tab == 0 {
+                    let pr = self.data.as_ref().expect("overview requires a snapshot");
+                    lines = overview_header_lines(pr, width, theme);
+                    lines.push(Line::default());
+                }
+                let markdown = MarkdownContent::new_with_table_width(text.clone(), Some(width));
+                lines.extend(
+                    markdown
+                        .output(width)
+                        .lines
+                        .into_iter()
+                        .map(|line| line.content),
+                );
+                lines
             };
             self.cached_lines = Some((body.width, lines));
         }
@@ -481,6 +492,19 @@ impl Viewer {
             },
         })
     }
+}
+
+/// Purpose: Keep the header colors on every display row.
+/// Input: A PR snapshot, the pane width, and the active theme.
+/// Output: The header rows used for display and scroll limits.
+fn overview_header_lines(pr: &Snapshot, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let mut checks = pr.checks.styled(theme);
+    checks.push_span(" · ");
+    checks.spans.extend(pr.thread_status.styled(theme).spans);
+    crate::render::wrapping::word_wrap_lines(
+        [pr.byline.styled(theme), pr.stats.styled(theme), checks],
+        width,
+    )
 }
 
 /// Wrap once at the current viewport width. Keep diff colors on continuation lines.

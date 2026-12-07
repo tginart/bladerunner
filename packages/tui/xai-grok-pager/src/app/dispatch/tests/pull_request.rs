@@ -4,6 +4,7 @@ use crate::app::app_view::InputOutcome;
 use crate::views::{
     modal::ActiveModal,
     pull_request::github::{Item, Snapshot},
+    pull_request::header::{HeaderLine, Tone},
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -13,11 +14,13 @@ fn snapshot() -> Snapshot {
     Snapshot {
         badge: "PR #8 · OPEN".into(),
         subject: "Fix resume".into(),
-        changed_files: 1,
-        additions: 2,
-        deletions: 0,
-        thread_status: "0 open threads".into(),
-        checks: "Checks · 3 passed".into(),
+        byline: HeaderLine(vec![(Tone::Success, "OPEN".into())]),
+        stats: HeaderLine::diff_stats(1, 2, 0),
+        thread_status: HeaderLine::open_threads(Some(0)),
+        checks: HeaderLine(vec![
+            (Tone::Muted, "Checks · ".into()),
+            (Tone::Success, "3 passed".into()),
+        ]),
         url: "https://github.example/test/repo/pull/8".into(),
         title: "Fix resume".into(),
         head: "abc123".into(),
@@ -244,6 +247,36 @@ fn label_position(buf: &ratatui::buffer::Buffer, label: &str) -> (u16, u16) {
         }
     }
     panic!("Missing {label} from frame");
+}
+
+#[test]
+fn overview_colors_diff_counts_and_statuses_at_wide_and_narrow_widths() {
+    use ratatui::{buffer::Buffer, layout::Rect};
+    let mut pr = snapshot();
+    pr.stats = HeaderLine::diff_stats(52, 50442, 945);
+    pr.thread_status = HeaderLine::open_threads(Some(11));
+    pr.overview.parts[0] = "## Summary\n\nBody +123".into();
+    assert!(pr.overview_context().contains("52 files · +50442 −945"));
+    let mut viewer = crate::views::pull_request::Viewer::loading();
+    viewer.data = Some(pr);
+    let theme = crate::theme::Theme::current();
+    for width in [130, 36] {
+        let area = Rect::new(0, 0, width, 26);
+        let mut frame = Buffer::empty(area);
+        viewer.render(&mut frame, area, &theme);
+        for (label, color) in [
+            ("+50442", theme.accent_success),
+            ("−945", theme.accent_error),
+            ("3 passed", theme.accent_success),
+            ("threads", theme.warning),
+            ("Body +123", theme.md_text),
+        ] {
+            let (x, y) = label_position(&frame, label);
+            for offset in 0..label.chars().count() as u16 {
+                assert_eq!(frame[(x + offset, y)].fg, color, "{label}");
+            }
+        }
+    }
 }
 
 fn pointer_event(kind: MouseEventKind, (column, row): (u16, u16)) -> Event {
