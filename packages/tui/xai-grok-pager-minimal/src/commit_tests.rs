@@ -870,6 +870,10 @@ fn small_commit_is_not_capped() {
 
 #[test]
 fn committed_edit_keeps_diff_line_backgrounds() {
+    // Other fixtures change the process-wide native-color lock.
+    let _guard = xai_grok_pager::theme::cache::test_lock()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
     use similar::ChangeTag;
