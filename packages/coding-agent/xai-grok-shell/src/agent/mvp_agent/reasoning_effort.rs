@@ -21,15 +21,16 @@ impl ModelsManager {
     pub(crate) fn apply_supported_effort(
         &self,
         sampling: &mut SamplingConfig,
+        catalog_id: &str,
         effort: Option<ReasoningEffort>,
     ) -> bool {
         let Some(effort) = effort else {
             return false;
         };
-        if !self.model_supports_reasoning_effort(&sampling.model) {
+        if !self.model_supports_reasoning_effort(catalog_id) {
             return false;
         }
-        if let Some(model) = self.model_for_effort(&sampling.model, effort) {
+        if let Some(model) = self.model_for_effort(catalog_id, effort) {
             sampling.model = model;
         }
         sampling.reasoning_effort = Some(effort);

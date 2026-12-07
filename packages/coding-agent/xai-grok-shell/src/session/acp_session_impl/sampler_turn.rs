@@ -293,13 +293,18 @@ impl SessionActor {
             return None;
         }
         let models = self.models_manager.models();
+        if let Some(selected) = self.catalog_model_id.borrow().as_ref() {
+            let entry = models.get(selected.0.as_ref())?;
+            return crate::agent::config::model_uses_radius_oauth(entry)
+                .then_some(entry.platform_oauth_active);
+        }
+
         let matches = |entry: &&crate::agent::config::ModelEntry| {
             crate::agent::config::model_uses_radius_oauth(entry)
-                && entry.info().model == model_id
+                && entry.info().has_model_id(model_id)
                 && (base_url.is_empty() || entry.info().base_url == base_url)
         };
-        models
-            .get(model_id)
+        self.find_model_for_session(&models, model_id)
             .filter(|entry| crate::agent::config::model_uses_radius_oauth(entry))
             .or_else(|| models.values().find(matches))
             .map(|entry| entry.platform_oauth_active)
@@ -333,14 +338,24 @@ impl SessionActor {
             return None;
         }
         let models = self.models_manager.models();
+        if let Some(selected) = self.catalog_model_id.borrow().as_ref() {
+            let entry = models.get(selected.0.as_ref())?;
+            return if base_url.is_none_or(|base| {
+                crate::agent::config::catalog_base_matches_request(&entry.info.base_url, base)
+            }) {
+                entry.own_credential()
+            } else {
+                None
+            };
+        }
         if let Some(base) = base_url.map(str::trim).filter(|b| !b.is_empty()) {
-            if let Some(entry) = models.get(model_id)
+            if let Some(entry) = self.find_model_for_session(&models, model_id)
                 && crate::agent::config::catalog_base_matches_request(&entry.info.base_url, base)
             {
                 return entry.own_credential();
             }
             for entry in models.values() {
-                if entry.model == model_id
+                if entry.info().has_model_id(model_id)
                     && crate::agent::config::catalog_base_matches_request(
                         &entry.info.base_url,
                         base,
@@ -351,7 +366,7 @@ impl SessionActor {
             }
             return None;
         }
-        crate::agent::config::find_model_by_id(&models, model_id)
+        self.find_model_for_session(&models, model_id)
             .and_then(|entry| entry.own_credential())
     }
 
@@ -378,7 +393,7 @@ impl SessionActor {
         if models.is_empty() {
             return None;
         }
-        let entry = crate::agent::config::find_model_by_id(&models, model_id)?;
+        let entry = self.find_model_for_session(&models, model_id)?;
         let facts = crate::agent::config::ModelAuthFacts {
             byok: if entry.has_own_credentials() {
                 ModelByok::Byok
@@ -394,6 +409,20 @@ impl SessionActor {
     }
     /// Reads and populates [`Self::model_auth_memo`]; a fresh `Unknown`
     /// falls back to the last definite entry (see the field's contract).
+    /// Purpose: Keep provider lookups on the selected catalog when wire IDs collide or change.
+    /// Input: The current catalog and requested wire or catalog ID.
+    /// Output: The selected route, or a legacy fallback only when no catalog identity exists.
+    fn find_model_for_session<'a>(
+        &self,
+        models: &'a indexmap::IndexMap<String, crate::agent::config::ModelEntry>,
+        model_id: &str,
+    ) -> Option<&'a crate::agent::config::ModelEntry> {
+        match self.catalog_model_id.borrow().as_ref() {
+            Some(selected) => models.get(selected.0.as_ref()),
+            None => crate::agent::config::find_model_by_id(models, model_id),
+        }
+    }
+
     fn model_auth_state(
         &self,
         model_id: &str,
@@ -412,7 +441,9 @@ impl SessionActor {
             return (memo.facts, memo.provider.clone());
         }
         let (fresh, provider) = self.live_catalog_auth_facts(model_id).unwrap_or_else(|| {
-            crate::agent::config::resolve_model_auth_facts_and_provider(model_id)
+            let selected = self.catalog_model_id.borrow();
+            let id = selected.as_ref().map_or(model_id, |id| id.0.as_ref());
+            crate::agent::config::resolve_model_auth_facts_and_provider(id)
         });
         if fresh.byok == ModelByok::Unknown {
             // Fall back to the last definite entry only when it was built
@@ -454,7 +485,7 @@ impl SessionActor {
         model_id: &str,
     ) -> Result<Option<crate::auth::AuthProviderRef>, ()> {
         let models = self.models_manager.models();
-        let entry = crate::agent::config::find_model_by_id(&models, model_id).ok_or(())?;
+        let entry = self.find_model_for_session(&models, model_id).ok_or(())?;
         let provider = entry.effective_auth_provider().cloned();
         let Some(mut config) = sampling else {
             return Ok(provider);

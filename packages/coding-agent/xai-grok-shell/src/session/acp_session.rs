@@ -126,6 +126,8 @@ pub(crate) use laziness::*;
 #[path = "acp_session_impl/prompt_queue.rs"]
 mod prompt_queue;
 pub(super) use prompt_queue::QueueInputRequest;
+#[path = "acp_session_impl/computer_use.rs"]
+mod computer_use;
 #[path = "acp_session_impl/hooks_plugins.rs"]
 mod hooks_plugins;
 #[path = "acp_session_impl/mcp.rs"]
@@ -134,8 +136,6 @@ mod mcp;
 mod model_switch;
 #[path = "acp_session_impl/slash_exec.rs"]
 mod slash_exec;
-#[path = "acp_session_impl/computer_use.rs"]
-mod computer_use;
 use super::PromptOrigin;
 use super::acp_types;
 use super::chat_persistence;
@@ -152,12 +152,12 @@ use session_mode::*;
 #[path = "acp_session_impl/sampler_turn.rs"]
 mod sampler_turn;
 use sampler_turn::*;
-#[path = "acp_session_impl/transient_retry.rs"]
-mod transient_retry;
 #[path = "acp_session_impl/goal_retry.rs"]
 mod goal_retry;
 #[path = "acp_session_impl/length_salvage.rs"]
 mod length_salvage;
+#[path = "acp_session_impl/transient_retry.rs"]
+mod transient_retry;
 use transient_retry::*;
 #[path = "acp_session_impl/rate_limit_waits.rs"]
 mod rate_limit_waits;
@@ -656,6 +656,8 @@ pub(crate) struct SessionActor {
     /// its id, keying on the id alone is insufficient: each model/credential
     /// chokepoint must clear this memo (`replace(None)`).
     pub(crate) model_auth_memo: std::cell::RefCell<Option<ModelAuthMemo>>,
+    /// Stable catalog identity for the selected route, separate from its effort-specific wire ID.
+    pub(crate) catalog_model_id: std::cell::RefCell<Option<acp::ModelId>>,
     /// 401-attribution callback. Joined with the bearer the
     /// sampler sends on the wire to emit an `auth 401 attribution`
     /// event at each of the six `OaiCompatClient` 401 arms in
@@ -1488,11 +1490,11 @@ fn load_prompt_context_from_dir(
         .ok()
 }
 #[cfg(test)]
-#[path = "acp_session_tests/plugin_hooks_tests.rs"]
-mod plugin_hooks_tests;
-#[cfg(test)]
 #[path = "acp_session_tests/client_hooks_tests.rs"]
 mod client_hooks_tests;
+#[cfg(test)]
+#[path = "acp_session_tests/plugin_hooks_tests.rs"]
+mod plugin_hooks_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/replace_system_prompt_tests.rs"]
 mod replace_system_prompt_tests;
@@ -1939,9 +1941,6 @@ mod auth_error_no_retry_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/turn/auth_retry_budget_tests.rs"]
 mod auth_retry_budget_tests;
-#[cfg(test)]
-#[path = "acp_session_tests/turn/turn_recovery_loop_tests.rs"]
-mod turn_recovery_loop_tests;
 /// Regression coverage for the auto-wake suppression sweep + shutdown
 /// drain. These exercise the helpers added to fix the trailing
 /// `<system-reminder>` chat history bug.
@@ -1961,11 +1960,11 @@ mod cancel_running_task_tests;
 #[path = "acp_session_tests/turn/chat_history_integrity_tests.rs"]
 mod chat_history_integrity_tests;
 #[cfg(test)]
-#[path = "acp_session_tests/turn/embedded_image_persistence_tests.rs"]
-mod embedded_image_persistence_tests;
-#[cfg(test)]
 #[path = "acp_session_tests/turn/disk_full_tests.rs"]
 mod disk_full_tests;
+#[cfg(test)]
+#[path = "acp_session_tests/turn/embedded_image_persistence_tests.rs"]
+mod embedded_image_persistence_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/feedback_turn_lookup_tests.rs"]
 mod feedback_turn_lookup_tests;
@@ -2011,6 +2010,9 @@ mod tool_layer_images_bridge_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/turn/turn_end_guard_tests.rs"]
 mod turn_end_guard_tests;
+#[cfg(test)]
+#[path = "acp_session_tests/turn/turn_recovery_loop_tests.rs"]
+mod turn_recovery_loop_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/wait_for_mcp_prefix_tests.rs"]
 mod wait_for_mcp_prefix_tests;

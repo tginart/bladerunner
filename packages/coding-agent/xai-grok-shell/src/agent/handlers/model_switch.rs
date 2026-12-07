@@ -217,12 +217,10 @@ pub(crate) async fn apply(
     let model_unchanged = previous_model_id == model_id.0;
     let new_threshold = {
         let cfg = agent.cfg.borrow();
-        let models = agent.models_manager.models();
-        let model = config::find_model_by_id(&models, model_sampling.model.as_str());
         crate::util::config::resolve_auto_compact_threshold_percent(
             &cfg,
-            model_sampling.model.as_str(),
-            model.map(|e| &e.info),
+            model_id.0.as_ref(),
+            Some(model.info()),
         )
     };
     let (tx, rx) = oneshot::channel();

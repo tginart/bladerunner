@@ -1662,6 +1662,7 @@ pub(crate) async fn spawn_session_actor(
         session_info: session_info.clone(),
         auth_method_id,
         model_auth_memo: std::cell::RefCell::new(None),
+        catalog_model_id: std::cell::RefCell::new(Some(session_model_id.clone())),
         attribution_callback,
         auth_manager,
         is_chat_kind,

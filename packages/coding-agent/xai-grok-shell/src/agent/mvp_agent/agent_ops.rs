@@ -4319,7 +4319,7 @@ impl MvpAgent {
                 origin_client.clone(),
             );
         self.models_manager
-            .apply_supported_effort(&mut sampling_config, initial_reasoning_effort);
+            .apply_supported_effort(&mut sampling_config, session_model_id.0.as_ref(), initial_reasoning_effort);
         let max_turns = {
             let cfg = self.cfg.borrow();
             cfg.cli_agent_overrides

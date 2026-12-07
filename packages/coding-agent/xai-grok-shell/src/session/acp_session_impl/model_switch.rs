@@ -21,6 +21,8 @@ impl SessionActor {
                 tracing::debug!(outcome = <&'static str>::from(report.outcome), duration_ms = report.duration_ms, origin = ?report.origin, "model transport prewarm");
             });
         }
+        self.catalog_model_id.replace(Some(catalog_id.clone()));
+        self.invalidate_model_auth_memo();
         let model_id = acp::ModelId::new(sampling_config.model.clone());
         let new_context_window = self.compaction.context_window_override.unwrap_or_else(|| {
             std::num::NonZeroU64::new(sampling_config.context_window).unwrap_or_else(|| {
@@ -94,7 +96,6 @@ impl SessionActor {
                 alpha_test_key: existing.alpha_test_key,
                 client_version: sampling_config.client_version.clone(),
             });
-        self.invalidate_model_auth_memo();
         self.signals_handle()
             .record_model_usage(&sampling_config.model);
         if apply_prompt_override && !skip_prompt_rewrite {
