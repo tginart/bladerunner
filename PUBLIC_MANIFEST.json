@@ -12862,8 +12862,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager-minimal/src/commit_tests.rs",
-      "bytes": 46524,
-      "sha256": "21ea4c6108878b367c0d5ecf7c681d62adc6b06d35d5e21e01014e92c536ddea",
+      "bytes": 46717,
+      "sha256": "e44ea4a97ed6cb50b0fb2874bd8ea7d50ace81b2e988c7e7c0130b3275503cda",
       "mode": "0644"
     },
     {
