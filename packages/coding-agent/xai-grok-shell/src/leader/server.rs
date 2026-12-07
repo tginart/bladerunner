@@ -5761,9 +5761,20 @@ mod tests {
                 serde_json::from_str::<serde_json::Value>(&replayed).unwrap(),
                 request
             );
+            let (mut reader_d, mut writer_d) =
+                connect_and_register(&sock_path, "late-while-pending").await;
+            load_session(&mut writer_d, "sess-mcp").await;
+            complete_load(&mut acp_rx, &response_tx).await;
+            let replayed = next_acp_payload_matching(&mut reader_d, "x.ai/mcp/elicit")
+                .await
+                .expect("another attached client must recover the same pending request");
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&replayed).unwrap(),
+                request
+            );
             let answer = serde_json::json!({"jsonrpc": "2.0", "id": "mcp-request", "result": {"action": "accept"}});
             write_message(
-                &mut writer_c,
+                &mut writer_d,
                 &ClientMessage::Acp {
                     payload: answer.to_string(),
                 },
@@ -5794,12 +5805,18 @@ mod tests {
                     .await
                     .is_some()
             );
-            let (mut reader_d, mut writer_d) =
+            assert!(
+                next_acp_payload_matching(&mut reader_d, "interaction_resolved")
+                    .await
+                    .is_some(),
+                "the answering subscriber must also receive resolution"
+            );
+            let (mut reader_e, mut writer_e) =
                 connect_and_register(&sock_path, "late-after-resolution").await;
-            load_session(&mut writer_d, "sess-mcp").await;
+            load_session(&mut writer_e, "sess-mcp").await;
             complete_load(&mut acp_rx, &response_tx).await;
             assert!(
-                next_acp_payload_matching(&mut reader_d, "x.ai/mcp/elicit")
+                next_acp_payload_matching(&mut reader_e, "x.ai/mcp/elicit")
                     .await
                     .is_none(),
                 "resolved MCP input must not replay to a later client"
