@@ -272,7 +272,7 @@ impl AsyncTerminalRunner for TerminalRunner {
                     continue;
                 }
                 if let Some(note) = completion.note {
-                    result.combined_output.push_str("\n");
+                    result.combined_output.push('\n');
                     result.combined_output.push_str(&note);
                 }
             }

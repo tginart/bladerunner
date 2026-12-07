@@ -2365,6 +2365,24 @@ struct SessionInitResult {
     permission_events_rx: mpsc::UnboundedReceiver<PermissionEvent>,
     system_prompt: String,
 }
+/*
+Purpose: This function closes an initialized actor when its caller abandons the response channel.
+Input: The initialization channel, its completed payload, and the actual owner's command mailbox.
+Output: The caller receives the payload, or the owner receives a cancel-and-shutdown command.
+Note: The session thread still awaits normal actor completion after this handoff.
+*/
+fn deliver_session_initialization<T>(
+    response: tokio::sync::oneshot::Sender<Result<T, xai_grok_agent::AgentBuildError>>,
+    initialized: T,
+    owner_commands: &mpsc::UnboundedSender<SessionCommand>,
+) {
+    if let Err(Ok(_undelivered)) = response.send(Ok(initialized)) {
+        let _ = owner_commands.send(SessionCommand::Shutdown(
+            crate::session::ShutdownKind::CancelRunningTurn,
+        ));
+    }
+}
+
 /// Spawn a session actor on a dedicated thread with its own tokio runtime and `LocalSet`.
 ///
 /// The entire `spawn_session_actor` body runs on the session thread — the `!Send`
@@ -2663,11 +2681,16 @@ pub(crate) async fn spawn_session_on_thread(
                             return;
                         }
                     };
-                let _ = init_tx.send(Ok(SessionInitResult {
-                    handle,
-                    permission_events_rx,
-                    system_prompt,
-                }));
+                let owner_commands = handle.cmd_tx.clone();
+                deliver_session_initialization(
+                    init_tx,
+                    SessionInitResult {
+                        handle,
+                        permission_events_rx,
+                        system_prompt,
+                    },
+                    &owner_commands,
+                );
                 let _ = session_done_rx.await;
             });
         });
