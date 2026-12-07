@@ -35,6 +35,9 @@ fn default_schema_version() -> String {
 /// tracking, etc.) but MUST NOT block — hooks are fire-and-forget.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BeforeTurnPayload {
+    /// Promoted prompt identity for restart recovery. Absent from older harnesses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
     /// Per-session user-turn counter, 0-based. Not strictly monotonic: a tool-result continuation keeps the issuing turn's number, and
     /// editing or regenerating an earlier message reuses that turn's number (consumers deduping on it treat a regenerate as the same turn).
     pub turn_number: u64,
@@ -64,6 +67,7 @@ impl Default for BeforeTurnPayload {
     /// use `..Default::default()` instead of repeating literal stub values.
     fn default() -> Self {
         Self {
+            prompt_id: None,
             turn_number: 0,
             model_id: String::new(),
             yolo_mode: false,
@@ -252,6 +256,7 @@ mod tests {
     #[test]
     fn before_turn_round_trip() {
         let payload = BeforeTurnPayload {
+            prompt_id: None,
             turn_number: 42,
             model_id: "grok-3".to_string(),
             yolo_mode: true,
@@ -430,6 +435,7 @@ mod tests {
     #[test]
     fn before_turn_yolo_false_serialized() {
         let payload = BeforeTurnPayload {
+            prompt_id: None,
             turn_number: 1,
             model_id: "grok-3".to_string(),
             yolo_mode: false,
@@ -449,6 +455,7 @@ mod tests {
     #[test]
     fn turn_hook_request_before_round_trip() {
         let req = TurnHookRequest::Before(BeforeTurnPayload {
+            prompt_id: None,
             turn_number: 7,
             model_id: "grok-3".to_string(),
             yolo_mode: true,

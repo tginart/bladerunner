@@ -23,17 +23,22 @@ pub(crate) async fn record(
     updates_path: &Path,
     persistence: &PersistenceHandle,
 ) -> Result<(), acp::Error> {
-    let Some(prompt_id) = summary.request_id.as_deref() else {
-        return Ok(());
-    };
     let Some(directory) = updates_path.parent() else {
         return Ok(());
     };
     let events_path = directory.join("events.jsonl");
     let events_read = events_path.clone();
-    if !recovery_io(move || has_open_turn(&events_read)).await? {
+    let Some(open_turn) = recovery_io(move || find_open_turn(&events_read)).await? else {
         return Ok(());
-    }
+    };
+    // New records bind the promoted turn directly. Older logs use their legacy summary identity.
+    let Some(prompt_id) = open_turn
+        .prompt_id
+        .as_deref()
+        .or(summary.request_id.as_deref())
+    else {
+        return Ok(());
+    };
     // This is a cold load before a resident actor exists. Flush its persistence queue before tail repair.
     let (respond_to, flushed) = tokio::sync::oneshot::channel();
     persistence
@@ -154,14 +159,18 @@ fn has_terminal(path: &Path, prompt_id: &str) -> io::Result<bool> {
     Ok(false)
 }
 
+struct OpenTurn {
+    prompt_id: Option<String>,
+}
+
 /// Purpose: Find the latest turn boundary without a full history scan on ordinary resume.
 /// Input: The event log path. A partial final JSON line is permitted after a crash.
-/// Output: True only when the latest complete turn boundary starts a turn.
+/// Output: The open turn identity, or none when the latest turn ended.
 /// Method: Read blocks backward until a turn boundary appears. Keep split lines between blocks.
-fn has_open_turn(path: &Path) -> io::Result<bool> {
+fn find_open_turn(path: &Path) -> io::Result<Option<OpenTurn>> {
     let mut file = match File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     let mut end = file.metadata()?.len();
@@ -184,8 +193,16 @@ fn has_open_turn(path: &Path) -> io::Result<bool> {
         for line in block[first_complete..].split(|byte| *byte == b'\n').rev() {
             if let Ok(event) = serde_json::from_slice::<serde_json::Value>(line) {
                 match event.get("type").and_then(serde_json::Value::as_str) {
-                    Some("turn_started") => return Ok(true),
-                    Some("turn_ended") => return Ok(false),
+                    Some("turn_started") => {
+                        return Ok(Some(OpenTurn {
+                            prompt_id: event
+                                .get("prompt_id")
+                                .or_else(|| event.get("promptId"))
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned),
+                        }));
+                    }
+                    Some("turn_ended") => return Ok(None),
                     _ => {}
                 }
             }
@@ -193,7 +210,12 @@ fn has_open_turn(path: &Path) -> io::Result<bool> {
         suffix = block[..first_complete.saturating_sub(1)].to_vec();
         end = start;
     }
-    Ok(false)
+    Ok(None)
+}
+
+#[cfg(test)]
+fn has_open_turn(path: &Path) -> io::Result<bool> {
+    find_open_turn(path).map(|turn| turn.is_some())
 }
 
 fn io_error(error: io::Error) -> acp::Error {
@@ -340,5 +362,33 @@ mod tests {
                 if matches!(&notification.update, crate::extensions::notification::SessionUpdate::TurnCompleted { prompt_id, .. } if prompt_id == "torn-prompt"))).count();
         assert_eq!(terminals, 1);
         assert!(!has_open_turn(&events).unwrap());
+    }
+    #[tokio::test]
+    async fn promoted_event_identity_wins_over_a_later_queued_summary() {
+        let directory = tempfile::tempdir().unwrap();
+        let info = crate::session::info::Info {
+            id: acp::SessionId::new("queued-summary"),
+            cwd: directory.path().to_string_lossy().into_owned(),
+        };
+        let persistence = crate::session::persistence::new_with_explicit_dir(
+            &info,
+            directory.path().to_path_buf(),
+            acp::ModelId::new("test-model"),
+        )
+        .await
+        .unwrap();
+        let mut summary = Summary::new(&info, acp::ModelId::new("test-model")).unwrap();
+        summary.request_id = Some("queued-later".into());
+        std::fs::write(
+            directory.path().join("events.jsonl"),
+            "{\"type\":\"turn_started\",\"prompt_id\":\"active-turn\"}\n",
+        )
+        .unwrap();
+        let updates = directory.path().join("updates.jsonl");
+        record(&info.id, &summary, &updates, &persistence)
+            .await
+            .unwrap();
+        assert!(has_terminal(&updates, "active-turn").unwrap());
+        assert!(!has_terminal(&updates, "queued-later").unwrap());
     }
 }
