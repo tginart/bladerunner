@@ -2819,3 +2819,65 @@ async fn initial_mode_effect_waits_for_the_permission_actor_ack() {
     request.response_tx.send(Ok(acp::ExtResponse::new(Arc::from(raw)))).unwrap();
     assert!(matches!(tasks.join_next().await.unwrap().unwrap(), TaskResult::InitialModesApplied { result: Ok(()), .. }));
 }
+
+
+/// Purpose: Verify both model-switch effects retain the new-session recovery dialog.
+/// Input: A server harness mismatch for a plain or context-window model switch.
+/// Output: The typed failure reaches dispatch, which opens the recovery question.
+#[tokio::test]
+async fn model_switch_effects_preserve_incompatible_agent_recovery() {
+    use crate::app::actions::{Action, ModelSwitchScope};
+    use xai_grok_shell::agent::config::ModelSwitchIncompatibleAgentError;
+    for with_context_window in [false, true] {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (progress_tx, _progress_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut tasks = JoinSet::new();
+        let model_id = acp::ModelId::new("cursor-model");
+        let scope = ModelSwitchScope::Preferred;
+        let effect = if with_context_window {
+            Effect::SetContextWindow {
+                agent_id: AgentId(0),
+                session_id: acp::SessionId::new("session"),
+                model_id: model_id.clone(),
+                effort: None,
+                window: std::num::NonZeroU64::new(128000).unwrap(),
+                scope,
+            }
+        } else {
+            Effect::SwitchModel {
+                agent_id: AgentId(0),
+                session_id: acp::SessionId::new("session"),
+                model_id: model_id.clone(),
+                effort: None,
+                prev_model_id: None,
+                scope,
+            }
+        };
+        execute(effect, &mut tasks, &tx, Path::new("."), &SessionFlags::default(), &progress_tx);
+        let message = rx.recv().await.expect("model switch request");
+        let xai_acp_lib::AcpAgentMessage::SetSessionModel(args) = message else {
+            panic!("expected model switch request");
+        };
+        let mismatch = ModelSwitchIncompatibleAgentError {
+            code: "MODEL_SWITCH_INCOMPATIBLE_AGENT".into(),
+            active_agent_type: "grok-build".into(),
+            required_agent_type: "cursor".into(),
+            model_id: "cursor-model".into(),
+            suggestion: "start_new_session".into(),
+        };
+        let error = acp::Error::invalid_request().data(serde_json::to_value(&mismatch).unwrap());
+        args.response_tx.send(Err(error)).expect("request still awaits its response");
+        let result = tasks.join_next().await.unwrap().unwrap();
+        let typed = match &result {
+            TaskResult::SwitchModelComplete { result, .. }
+            | TaskResult::SetContextWindowComplete { result, .. } => result,
+            _ => panic!("unexpected effect completion"),
+        };
+        assert!(matches!(typed, Err(SwitchModelError::IncompatibleAgent { error, .. }) if error == &mismatch));
+        let mut app = crate::app::app_view::tests::test_app_with_agent();
+        let effects = dispatch::dispatch(Action::TaskComplete(result), &mut app);
+        assert!(effects.is_empty());
+        let question = app.agents[&AgentId(0)].question_view.as_ref().unwrap();
+        assert!(matches!(question.local_kind, Some(crate::views::question_view::LocalQuestionKind::AgentTypeMismatch { .. })));
+    }
+}
