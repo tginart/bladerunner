@@ -244,7 +244,9 @@ impl AgentView {
                     form.field_cursor = i;
                 }
                 ev.focus = ElicitationFocus::Fields;
-                let _ = ev.enter_edit_or_options();
+                if !ev.enter_edit_or_options() {
+                    ev.toggle_bool_or_enum();
+                }
                 InputOutcome::Changed
             }
             ElicitHit::Option { field, option } => {
