@@ -134,10 +134,6 @@ pub(super) fn normalize_startup_submissions(events: &mut Vec<TimedInputEvent>) {
         }
     });
 }
-/// Poll-drain the terminal input queue, returning the events `keep` selects and discarding the rest.
-/// `poll_timeout` is the quiet window and restarts after each event.
-/// Startup capture uses [`capture_startup_typeahead`] for an absolute deadline.
-
 /// Purpose: This function captures pending input under one time budget.
 /// Input: The poll interval, deadline policy and event map.
 /// Output: The selected terminal events.
