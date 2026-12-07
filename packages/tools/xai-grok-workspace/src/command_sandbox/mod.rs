@@ -301,7 +301,7 @@ impl CommandSandbox {
         }
         let store = GrantStore::open_in(
             &grok_home,
-            root.spelled(),
+            root.real(),
             initial.protected.clone(),
             user_home.as_deref(),
             clock.clone(),
@@ -350,10 +350,10 @@ impl CommandSandbox {
         self.owners.write().insert(session_id, prompter);
     }
 
-    /// Purpose: Withdraw an owner's authority and all its live proxy credentials.
-    /// Input: The session that has ended. Other sessions keep their own grants and commands.
-    /// Output: Pending requests reject. The host also stops the owner's command processes.
-    pub async fn unbind_owner(&self, session_id: &str) {
+    /// Purpose: Revoke the owner's live authority before asynchronous teardown can yield.
+    /// Input: The session that has ended. Other owners retain their own calls and credentials.
+    /// Output: Pending requests and active proxy relays cancel immediately.
+    pub fn withdraw_owner(&self, session_id: &str) {
         self.owners.write().remove(session_id);
         self.owner_profiles.write().remove(session_id);
         let ids: Vec<CallId> = self
@@ -366,6 +366,13 @@ impl CommandSandbox {
         for id in ids {
             self.release(&id);
         }
+    }
+
+    /// Purpose: Finish owner teardown after its authority has been withdrawn.
+    /// Input: The ended session. The host also stops the owner's command processes.
+    /// Output: Session grants are discarded. Persistent decisions remain available to later sessions.
+    pub async fn unbind_owner(&self, session_id: &str) {
+        self.withdraw_owner(session_id);
         self.store.lock().await.clear_session(session_id);
         self.refresh_rows().await;
     }
@@ -486,11 +493,12 @@ impl CommandSandbox {
     }
 
     fn same_attempt(&self, id: &CallId, epoch: u64, owner: &str, must_run: bool) -> bool {
-        self.calls.lock().get(id).is_some_and(|call| {
+        let same = self.calls.lock().get(id).is_some_and(|call| {
             call.epoch == epoch
                 && call.owner.as_deref() == Some(owner)
                 && (!must_run || call.running)
-        }) && self.owners.read().contains_key(owner)
+        });
+        same && self.owners.read().contains_key(owner)
     }
 
     async fn network_permitted(&self, id: &CallId, origin: &WebsiteOrigin) -> bool {
@@ -608,7 +616,7 @@ impl CommandSandbox {
         // Workspace identity is fixed here, never accepted from a remote card.
         let scope = match scope {
             GrantScope::Workspace { .. } => GrantScope::Workspace {
-                root: self.root.spelled().to_owned(),
+                root: self.root.real().to_owned(),
             },
             other => other,
         };
@@ -689,18 +697,25 @@ impl CommandSandbox {
                 "private command directory changed".into(),
             ));
         }
-        if self.calls.lock().get(id).is_some_and(|call| call.running) {
-            return Err(CommandSandboxError::Refused(
-                "the sandbox call already has a live command".into(),
-            ));
-        }
+        let (owner, once, prior_epoch) = match id.kind() {
+            CallKind::ShellInit => (None, Vec::new(), 0),
+            CallKind::Tool => {
+                let calls = self.calls.lock();
+                let call = calls
+                    .get(id)
+                    .filter(|call| call.owner.is_some())
+                    .ok_or_else(|| {
+                        CommandSandboxError::Refused("no actual owner for this sandbox call".into())
+                    })?;
+                if call.running {
+                    return Err(CommandSandboxError::Refused(
+                        "the sandbox call already has a live command".into(),
+                    ));
+                }
+                (call.owner.clone(), call.once.clone(), call.epoch)
+            }
+        };
         let proxy = self.proxy()?;
-        let (owner, once) = self
-            .calls
-            .lock()
-            .get(id)
-            .map(|call| (call.owner.clone(), call.once.clone()))
-            .unwrap_or_default();
         let profile = self.profile_for_owner(owner.as_deref())?;
         let grants = allows_not_denied(&self.live_rows(owner.as_deref(), &once));
         let mut policy = SandboxPolicy::build(PolicyInputs {
@@ -755,33 +770,23 @@ impl CommandSandbox {
         }
         if id.kind() == CallKind::Tool {
             let mut calls = self.calls.lock();
-            // A live child is never evicted to make room. Exited orphan receipts are safe to forget.
-            if !calls.contains_key(id) && calls.len() >= MAX_CALLS {
-                let ended = calls
-                    .iter()
-                    .find(|(_, call)| !call.running)
-                    .map(|(id, _)| id.clone());
-                if let Some(ended) = ended {
-                    calls.remove(&ended);
-                }
-            }
-            if !calls.contains_key(id) && calls.len() >= MAX_CALLS {
-                return Err(CommandSandboxError::Refused(
-                    "too many live sandbox commands".into(),
-                ));
-            }
-            let call = calls.entry(id.clone()).or_insert_with(|| Call {
-                owner: None,
-                command: String::new(),
-                epoch: 0,
-                running: false,
-                replayed: false,
-                once: Vec::new(),
-                policy: None,
-                original: None,
-                bases: Vec::new(),
-                cancel: CancellationToken::new(),
-            });
+            let owners = self.owners.read();
+            let call = calls
+                .get_mut(id)
+                .filter(|call| {
+                    !call.running
+                        && call.epoch == prior_epoch
+                        && call.owner == owner
+                        && call
+                            .owner
+                            .as_ref()
+                            .is_some_and(|owner| owners.contains_key(owner))
+                })
+                .ok_or_else(|| {
+                    CommandSandboxError::Refused(
+                        "the sandbox owner or command attempt ended before launch".into(),
+                    )
+                })?;
             call.epoch = call
                 .epoch
                 .checked_add(1)
@@ -811,6 +816,20 @@ impl SandboxLaunch for CommandSandbox {
         let mut calls = self.calls.lock();
         if calls.contains_key(id) {
             return;
+        }
+        if calls.len() >= MAX_CALLS {
+            let ended = calls
+                .iter()
+                .find(|(_, call)| !call.running)
+                .map(|(id, _)| id.clone());
+            if let Some(ended) = ended {
+                if let Some(call) = calls.remove(&ended) {
+                    call.cancel.cancel();
+                }
+                if let Some(proxy) = self.proxy.get() {
+                    proxy.revoke_call_credential(&CommandTag::for_call(&ended));
+                }
+            }
         }
         if calls.len() >= MAX_CALLS {
             return;

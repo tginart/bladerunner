@@ -7,6 +7,7 @@ use super::*;
 enum Owner {
     Ready(Arc<CommandSandbox>),
     Pending(Arc<PendingOwner>),
+    Withdrawn(Arc<CommandSandbox>),
 }
 
 struct PendingOwner {
@@ -54,7 +55,13 @@ impl CommandSandboxRouter {
                 "an owner's live sandbox route cannot be replaced".into(),
             ));
         }
-        self.owners.write().insert(owner, Owner::Ready(runtime));
+        let mut owners = self.owners.write();
+        if matches!(owners.get(&owner), Some(Owner::Withdrawn(_))) {
+            return Err(CommandSandboxError::Refused(
+                "a withdrawn sandbox owner must finish teardown before registration".into(),
+            ));
+        }
+        owners.insert(owner, Owner::Ready(runtime));
         Ok(())
     }
 
@@ -80,10 +87,30 @@ impl CommandSandboxRouter {
         Ok(())
     }
 
+    /// Purpose: Remove command authority synchronously when an owner begins to close.
+    /// Input: The actual owner. Async unbind later clears only that owner's session grants.
+    /// Output: No pending initialization, permission request, or credential can survive this removal.
+    pub fn withdraw_owner(&self, owner: &str) {
+        let runtime = {
+            let mut owners = self.owners.write();
+            match owners.remove(owner) {
+                Some(Owner::Ready(runtime) | Owner::Withdrawn(runtime)) => {
+                    owners.insert(owner.to_owned(), Owner::Withdrawn(runtime.clone()));
+                    Some(runtime)
+                }
+                _ => None,
+            }
+        };
+        self.calls.lock().retain(|_, route| route.owner != owner);
+        if let Some(runtime) = runtime {
+            runtime.withdraw_owner(owner);
+        }
+    }
+
     pub async fn unbind_owner(&self, owner: &str) {
         let runtime = self.owners.write().remove(owner);
         self.calls.lock().retain(|_, route| route.owner != owner);
-        if let Some(Owner::Ready(runtime)) = runtime {
+        if let Some(Owner::Ready(runtime) | Owner::Withdrawn(runtime)) = runtime {
             runtime.unbind_owner(owner).await;
         }
     }
@@ -99,7 +126,7 @@ impl CommandSandboxRouter {
             .iter()
             .filter_map(|(owner, state)| match state {
                 Owner::Pending(pending) => Some((owner.clone(), pending.clone())),
-                Owner::Ready(_) => None,
+                Owner::Ready(_) | Owner::Withdrawn(_) => None,
             })
             .collect();
         for (owner, pending) in pending {
@@ -145,7 +172,7 @@ impl SandboxLaunch for CommandSandboxRouter {
             .values()
             .filter_map(|owner| match owner {
                 Owner::Ready(runtime) => Some(runtime.clone()),
-                Owner::Pending(_) => None,
+                Owner::Pending(_) | Owner::Withdrawn(_) => None,
             })
             .collect();
         runtimes.push(self.setup.clone());

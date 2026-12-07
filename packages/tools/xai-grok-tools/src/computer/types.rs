@@ -386,6 +386,10 @@ pub trait TerminalBackend: Send + Sync {
     /// Used for context compaction to include task state in summaries.
     async fn list_tasks(&self) -> Vec<TaskSnapshot>;
 
+    /// Discard only this owner's cached shell state after its command processes have stopped.
+    /// Other owners and their active commands remain unchanged.
+    async fn forget_owner_state(&self, _owner_session_id: &str) {}
+
     /// Return the persistent shell's current working directory, if persistent
     /// shell state is enabled. Returns `None` when persistence is off or the
     /// backend doesn't support it (e.g. ACP/remote).

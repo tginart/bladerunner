@@ -1,5 +1,17 @@
 # 沙箱模式
 
+## macOS 命令沙箱
+
+可在用户 `~/.bladerunner/config.toml`（或 `$BLADERUNNER_HOME/config.toml`）中设置 `[sandbox] commands = true`，或使用 `BLADERUNNER_COMMAND_SANDBOX=1 bladerunner` 显式启用。此模式默认关闭，与下文已有的 `--sandbox` 进程配置档独立。它要求可用的 macOS Seatbelt；不支持的平台或无法强制执行的策略会拒绝命令，不会无沙箱继续执行。
+
+此边界覆盖 agent 命令、终端执行器、shell 初始化和 `.envrc`。直接网络访问被阻止；HTTP/HTTPS 通过每条命令独立认证的代理及显式批准访问公共目标。推理、MCP、进程内文件工具、受信任的 hook 执行器和人工编辑器仍使用各自已有的权限边界。
+
+批准可仅用于本次命令、会话、工作区或全部工作区，并支持一小时有效期或持久决定。“永不允许”也会持久保存。文件系统批准最多重试命令一次；网络批准恢复等待的请求，不重跑命令。已启用的会话在恢复和派生时保留此边界。
+
+持久决定位于 `$BLADERUNNER_HOME/sandbox_grants.toml` 和 `$BLADERUNNER_HOME/sessions/<encoded-workspace>/sandbox_grants.toml`。撤销前先停止相关实例及后台命令，备份文件，移除完整匹配的 `[[grant]]` 行并保留文件权限，然后重启。新的命令和代理授权会重新检查变更及有效期；运行中进程的文件系统策略不会自动收紧。目前没有独立的授权管理界面。详细范围、限制和操作步骤见[英文说明](../user-guide/18-sandbox.md#command-sandbox-macos)。
+
+## 进程配置档
+
 沙箱模式通过操作系统内核原语（Linux 上的 Landlock、macOS 上的 Seatbelt）限制 agent 进程及其派生命令对文件系统和网络的访问。内核在整个进程生命周期内强制执行这些限制。
 
 沙箱模式默认关闭。

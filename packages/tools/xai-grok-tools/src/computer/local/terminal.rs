@@ -227,6 +227,11 @@ enum TerminalCommand {
         reply: oneshot::Sender<Vec<String>>,
     },
 
+    ForgetOwnerState {
+        owner_session_id: String,
+        reply: oneshot::Sender<()>,
+    },
+
     /// Query the persistent shell's current working directory.
     GetShellCwd {
         reply: oneshot::Sender<Option<PathBuf>>,
@@ -1101,6 +1106,22 @@ impl LocalTerminalActor {
                     snapshots.push(snap.clone());
                 }
                 let _ = reply.send(snapshots);
+            }
+            TerminalCommand::ForgetOwnerState {
+                owner_session_id,
+                reply,
+            } => {
+                #[cfg(unix)]
+                if self.sandbox_launch.is_some() && self.persistent_shell {
+                    self.parked_shell_states
+                        .remove(&Some(owner_session_id.clone()));
+                    if self.persistent_owner.as_deref() == Some(&owner_session_id) {
+                        self.shell_state = None;
+                    }
+                }
+                #[cfg(not(unix))]
+                let _ = owner_session_id;
+                let _ = reply.send(());
             }
             TerminalCommand::GetShellCwd { reply } => {
                 #[cfg(unix)]
@@ -2798,10 +2819,14 @@ impl TerminalBackend for LocalTerminalBackend {
                     reply: reply_tx,
                 })
                 .await
-                .map_err(|_| ComputerError::io("terminal actor shut down"))?;
-            let result = reply_rx
-                .await
-                .map_err(|_| ComputerError::io("terminal actor dropped reply channel"))?;
+                .map_err(|_| {
+                    crate::sandbox_launch::exited(self.sandbox_launch.as_deref(), &call);
+                    ComputerError::io("terminal actor shut down")
+                })?;
+            let result = reply_rx.await.map_err(|_| {
+                crate::sandbox_launch::exited(self.sandbox_launch.as_deref(), &call);
+                ComputerError::io("terminal actor dropped reply channel")
+            })?;
             let mut result = match result {
                 Ok(result) => result,
                 Err(error) => {
@@ -2853,11 +2878,19 @@ impl TerminalBackend for LocalTerminalBackend {
                 reply: reply_tx,
             })
             .await
-            .map_err(|_| ComputerError::io("terminal actor shut down"))?;
+            .map_err(|_| {
+                crate::sandbox_launch::exited(self.sandbox_launch.as_deref(), &call);
+                ComputerError::io("terminal actor shut down")
+            })?;
 
-        reply_rx
-            .await
-            .map_err(|_| ComputerError::io("terminal actor dropped reply channel"))?
+        let result = reply_rx.await.map_err(|_| {
+            crate::sandbox_launch::exited(self.sandbox_launch.as_deref(), &call);
+            ComputerError::io("terminal actor dropped reply channel")
+        })?;
+        if result.is_err() {
+            crate::sandbox_launch::exited(self.sandbox_launch.as_deref(), &call);
+        }
+        result
     }
 
     async fn get_task(&self, task_id: &str) -> Option<TaskSnapshot> {
@@ -2916,6 +2949,21 @@ impl TerminalBackend for LocalTerminalBackend {
             return vec![];
         }
         reply_rx.await.unwrap_or_default()
+    }
+
+    async fn forget_owner_state(&self, owner_session_id: &str) {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(TerminalCommand::ForgetOwnerState {
+                owner_session_id: owner_session_id.to_owned(),
+                reply: reply_tx,
+            })
+            .await
+            .is_ok()
+        {
+            let _ = reply_rx.await;
+        }
     }
 
     async fn get_shell_cwd(&self) -> Option<PathBuf> {
@@ -5376,6 +5424,58 @@ mod tests {
         assert_eq!(
             backend.run(parent_read).await.unwrap().combined_output,
             "parent"
+        );
+        backend.cancel();
+    }
+
+    /// Owner teardown drops both current and parked snapshots without changing a sibling's exports.
+    #[tokio::test]
+    async fn forgetting_owner_state_preserves_other_owners_and_clears_current_and_parked_exports() {
+        let backend = LocalTerminalBackend::new_inner(LocalTerminalConfig {
+            persistent_shell: true,
+            sandbox_launch: Some(Arc::new(ExitRecordingHook::default())),
+            ..Default::default()
+        });
+        let request = |owner: &str, command: &str| {
+            let mut request = make_request(command);
+            request.owner_session_id = Some(owner.to_owned());
+            request
+        };
+        for (owner, value) in [("first", "a"), ("second", "b")] {
+            backend
+                .run(request(
+                    owner,
+                    &format!("export BLADERUNNER_OWNER_EXPORT={value}"),
+                ))
+                .await
+                .unwrap();
+        }
+        backend.forget_owner_state("first").await;
+        let read = r#"printf '%s' "${BLADERUNNER_OWNER_EXPORT-unset}""#;
+        assert_eq!(
+            backend
+                .run(request("first", read))
+                .await
+                .unwrap()
+                .combined_output,
+            "unset"
+        );
+        assert_eq!(
+            backend
+                .run(request("second", read))
+                .await
+                .unwrap()
+                .combined_output,
+            "b"
+        );
+        backend.forget_owner_state("second").await;
+        assert_eq!(
+            backend
+                .run(request("second", read))
+                .await
+                .unwrap()
+                .combined_output,
+            "unset"
         );
         backend.cancel();
     }
