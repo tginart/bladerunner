@@ -467,6 +467,73 @@ fn standalone_fetch_pseudoref_requires_a_surviving_copy() {
 }
 
 #[test]
+fn equal_reference_tips_do_not_make_a_shallow_survivor_complete() {
+    let fixture = Fixture::new("");
+    let ancestor = run_git(&fixture.source, &["rev-parse", "HEAD"]);
+    std::fs::write(fixture.source.join("tracked.txt"), "new tip\n").unwrap();
+    run_git(&fixture.source, &["commit", "-am", "second commit"]);
+    run_git(&fixture.source, &["push", "origin", "HEAD:refs/heads/main"]);
+    run_git(&fixture.source, &["fetch", "origin"]);
+    let candidate = fixture.standalone("complete-candidate");
+    run_git(&candidate, &["reflog", "expire", "--expire=now", "--all"]);
+    let complete = fixture.root.path().join("complete-survivor");
+    copy_tree(&candidate, &complete);
+    assert_eq!(verdict(&candidate, Some(&complete)), Safety::Delete);
+    let shallow = fixture.root.path().join("shallow-survivor");
+    run_git(
+        fixture.root.path(),
+        &[
+            "clone",
+            "--no-local",
+            "--depth",
+            "1",
+            candidate.to_str().unwrap(),
+            shallow.to_str().unwrap(),
+        ],
+    );
+    for name in ["config", "FETCH_HEAD"] {
+        std::fs::copy(
+            candidate.join(".git").join(name),
+            shallow.join(".git").join(name),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        run_git(&candidate, &["rev-parse", "HEAD"]),
+        run_git(&shallow, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        run_git(&shallow, &["rev-parse", "--is-shallow-repository"]),
+        "true"
+    );
+    assert!(
+        super::reachability::collect_reflog_tips(&candidate.join(".git"))
+            .unwrap()
+            .is_empty()
+    );
+    let missing = probe_command(&shallow)
+        .args(["cat-file", "-e", &ancestor])
+        .output()
+        .unwrap();
+    assert!(
+        !missing.status.success(),
+        "the matching shallow tip must lack the candidate ancestor"
+    );
+    assert_eq!(
+        verdict(&candidate, Some(&shallow)),
+        Safety::Keep(KeepReason::OnlyCopy)
+    );
+    assert!(candidate.exists());
+    assert!(
+        probe_command(&candidate)
+            .args(["cat-file", "-e", &ancestor])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
 fn submodule_content_is_kept_and_an_uninitialized_gitlink_can_clear() {
     let fixture = Fixture::new("");
     let commit = run_git(&fixture.source, &["rev-parse", "HEAD"]);

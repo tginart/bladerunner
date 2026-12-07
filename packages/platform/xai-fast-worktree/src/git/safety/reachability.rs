@@ -93,6 +93,12 @@ pub(super) fn find_missing_objects(
     repo: &gix::Repository,
     surviving: &gix::Repository,
 ) -> Option<KeepReason> {
+    // Equal tips do not prove that a shallow survivor retains the candidate's ancestors.
+    match std::fs::symlink_metadata(surviving.common_dir().join("shallow")) {
+        Ok(_) => return Some(KeepReason::OnlyCopy),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(_) => return Some(KeepReason::CheckFailed),
+    }
     if let Some(reason) = find_dependent_object_store(repo, surviving) {
         return Some(reason);
     }
