@@ -39,6 +39,13 @@ pub enum SandboxPermissionDecision {
 /// Output: A decision. Cancellation, absent transport, timeout, or hook deny must reject.
 #[async_trait]
 pub trait SandboxPermissionPrompter: Send + Sync {
+    /// Snapshot actual manager rules, including CLI and inherited rules, before a new kernel policy.
+    async fn filesystem_permissions(
+        &self,
+    ) -> Result<Option<crate::permission::types::PermissionConfig>, String> {
+        Err("filesystem permission policy is unavailable".into())
+    }
+
     /// Existing managed and remembered domain denies apply before any sandbox grant.
     async fn permits_network(&self, _request: SandboxNetworkPreflight) -> bool {
         false

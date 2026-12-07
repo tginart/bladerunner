@@ -17,6 +17,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_proxy_options(EgressProxyOptions::default()).await
+    }
+
+    async fn with_proxy_options(proxy_options: EgressProxyOptions) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("workspace");
         let home = temp.path().join("home");
@@ -41,10 +45,18 @@ impl Fixture {
             tmp_dirs: &[],
             backend: Box::new(SeatbeltBackend::new()),
             clock: clock.clone(),
-            proxy_options: EgressProxyOptions::default(),
+            proxy_options,
         })
         .await
         .unwrap();
+        runtime.bind_owner(
+            "owner".into(),
+            Arc::new(Answers {
+                calls: AtomicUsize::new(0),
+                answer: SandboxPermissionDecision::Reject,
+            }),
+        );
+        runtime.refresh().await;
         Self {
             temp,
             runtime,
@@ -79,6 +91,16 @@ struct Answers {
 
 #[async_trait]
 impl SandboxPermissionPrompter for Answers {
+    async fn filesystem_permissions(
+        &self,
+    ) -> Result<Option<crate::permission::types::PermissionConfig>, String> {
+        Ok(None)
+    }
+
+    async fn permits_network(&self, request: permission::SandboxNetworkPreflight) -> bool {
+        request.owner_session_id == "owner" && request.origin.hostname() == "allowed.example"
+    }
+
     async fn request(&self, request: SandboxPermissionRequest) -> SandboxPermissionDecision {
         assert_eq!(request.owner_session_id, "owner");
         assert!(request.violation.is_grantable());
@@ -195,9 +217,13 @@ async fn expiry_is_checked_before_a_later_command_and_never_inherits_another_own
     );
     let mut other = fixture.request("other", command.clone());
     other.owner_session_id = Some("unbound-child".into());
-    assert_ne!(backend.run(other).await.unwrap().exit_code, Some(0));
+    assert!(backend.run(other).await.is_err());
     fixture.clock.advance(3);
-    fixture.runtime.owners.write().remove("owner");
+    let rejected = Arc::new(Answers {
+        calls: AtomicUsize::new(0),
+        answer: SandboxPermissionDecision::Reject,
+    });
+    fixture.runtime.bind_owner("owner".into(), rejected.clone());
     assert_ne!(
         backend
             .run(fixture.request("expired", command))
@@ -254,6 +280,13 @@ async fn shared_backend_routes_equal_tool_ids_to_each_registered_worktree() {
     router
         .register_owner("child".into(), child.runtime.clone())
         .unwrap();
+    child.runtime.bind_owner(
+        "child".into(),
+        Arc::new(Answers {
+            calls: AtomicUsize::new(0),
+            answer: SandboxPermissionDecision::Reject,
+        }),
+    );
     let backend = LocalTerminalBackend::new_with_sandbox_launch(router.clone());
     let parent_target = parent.runtime.root.real().join("parent-target");
     let result = backend
@@ -344,4 +377,218 @@ async fn proxy_status_for_command(
         .unwrap()
         .parse()
         .unwrap()
+}
+
+struct PublicFixtureResolver;
+
+#[async_trait]
+impl xai_grok_egress_proxy::Resolver for PublicFixtureResolver {
+    async fn resolve(
+        &self,
+        hostname: &str,
+        port: u16,
+    ) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        assert_eq!(hostname, "allowed.example");
+        Ok(vec![std::net::SocketAddr::from(([93, 184, 216, 34], port))])
+    }
+}
+
+/// Only the host-side test connector maps a checked public address to a local test server.
+struct FixtureConnector(std::net::SocketAddr);
+
+#[async_trait]
+impl xai_grok_egress_proxy::Connector for FixtureConnector {
+    async fn connect(
+        &self,
+        addresses: &[std::net::SocketAddr],
+    ) -> std::io::Result<xai_grok_egress_proxy::BoxProxyIo> {
+        assert!(
+            addresses
+                .iter()
+                .all(|address| address.ip() == std::net::Ipv4Addr::new(93, 184, 216, 34))
+        );
+        Ok(Box::new(tokio::net::TcpStream::connect(self.0).await?))
+    }
+}
+
+async fn serve_fixture_response(
+    stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut request = Vec::new();
+    while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+        let mut byte = [0];
+        assert_eq!(stream.read(&mut byte).await.unwrap(), 1);
+        request.push(byte[0]);
+        assert!(request.len() < 16 * 1024);
+    }
+    let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+    assert!(
+        !request.contains("proxy-authorization"),
+        "proxy credentials never reach the origin"
+    );
+    assert!(request.contains("host: allowed.example"));
+    stream
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nsandbox-ok")
+        .await
+        .unwrap();
+    stream.shutdown().await.unwrap();
+}
+
+/// Both actual clients use per-call credentials inside Seatbelt; a held answer resumes the same command once.
+#[tokio::test]
+async fn sandboxed_curl_http_and_https_resume_authenticated_requests_without_command_replay() {
+    for tls in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            if tls {
+                use tokio_rustls::rustls;
+                let certificate =
+                    rcgen::generate_simple_self_signed(vec!["allowed.example".into()]).unwrap();
+                let key = rustls::pki_types::PrivatePkcs8KeyDer::from(
+                    certificate.key_pair.serialize_der(),
+                );
+                let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+                    rustls::crypto::ring::default_provider(),
+                ))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![certificate.cert.der().clone()], key.into())
+                .unwrap();
+                let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(config))
+                    .accept(stream)
+                    .await
+                    .unwrap();
+                serve_fixture_response(&mut stream).await;
+            } else {
+                serve_fixture_response(&mut stream).await;
+            }
+        });
+        let fixture = Fixture::with_proxy_options(EgressProxyOptions {
+            resolver: Arc::new(PublicFixtureResolver),
+            connector: Arc::new(FixtureConnector(address)),
+            ..Default::default()
+        })
+        .await;
+        let answers = Arc::new(Answers {
+            calls: AtomicUsize::new(0),
+            answer: SandboxPermissionDecision::Allow {
+                scope: GrantScope::Call,
+                expires: Expiry::Ttl { seconds: 30 },
+            },
+        });
+        fixture.runtime.bind_owner("owner".into(), answers.clone());
+        let backend = LocalTerminalBackend::new_with_sandbox_launch(fixture.runtime.clone());
+        let scheme = if tls { "https" } else { "http" };
+        let count = fixture.runtime.root.real().join("command-count");
+        let command = format!(
+            "printf x >> {}; /usr/bin/curl -kfSs --max-time 8 --noproxy '' {scheme}://allowed.example/proof",
+            quote(&count)
+        );
+        let result = backend
+            .run(fixture.request("network", command))
+            .await
+            .unwrap();
+        assert_eq!(result.exit_code, Some(0), "{}", result.combined_output);
+        assert_eq!(result.combined_output, "sandbox-ok");
+        assert_eq!(
+            std::fs::read_to_string(count).unwrap(),
+            "x",
+            "network approval must not replay prior command side effects"
+        );
+        assert_eq!(answers.calls.load(Ordering::SeqCst), 1);
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        backend.cancel();
+    }
+}
+
+struct ConfiguredAnswers {
+    answers: Answers,
+    config: Mutex<crate::permission::types::PermissionConfig>,
+}
+
+#[async_trait]
+impl SandboxPermissionPrompter for ConfiguredAnswers {
+    async fn filesystem_permissions(
+        &self,
+    ) -> Result<Option<crate::permission::types::PermissionConfig>, String> {
+        Ok(Some(self.config.lock().clone()))
+    }
+    async fn request(&self, request: SandboxPermissionRequest) -> SandboxPermissionDecision {
+        self.answers.request(request).await
+    }
+}
+
+#[tokio::test]
+async fn granted_roots_never_reopen_configured_denied_descendants() {
+    use crate::permission::types::{
+        PatternMode, PermissionConfig, PermissionRule, RuleAction, ToolFilter,
+    };
+    for filter in [ToolFilter::Read, ToolFilter::Edit] {
+        let fixture = Fixture::new().await;
+        let outside = fixture.temp.path().join("outside");
+        let protected = outside.join("private");
+        std::fs::create_dir_all(&protected).unwrap();
+        let secret = protected.join("secret.txt");
+        std::fs::write(&secret, "fixture-secret").unwrap();
+        let configured = Arc::new(ConfiguredAnswers {
+            answers: Answers {
+                calls: AtomicUsize::new(0),
+                answer: SandboxPermissionDecision::Allow {
+                    scope: GrantScope::Session,
+                    expires: Expiry::Ttl { seconds: 30 },
+                },
+            },
+            config: Mutex::new(PermissionConfig::default()),
+        });
+        fixture
+            .runtime
+            .bind_owner("owner".into(), configured.clone());
+        let backend = LocalTerminalBackend::new_with_sandbox_launch(fixture.runtime.clone());
+        let result = backend
+            .run(fixture.request(
+                "grant-root",
+                format!("touch {}", quote(&outside.join("allowed"))),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(result.exit_code, Some(0), "{}", result.combined_output);
+        assert_eq!(configured.answers.calls.load(Ordering::SeqCst), 1);
+        // A policy reload after a broad remembered grant must still close the descendant on the next launch.
+        configured.config.lock().rules.push(PermissionRule {
+            action: RuleAction::Deny,
+            tool: filter.clone(),
+            pattern: Some(protected.join("*.txt").to_string_lossy().into_owned()),
+            pattern_mode: PatternMode::Glob,
+        });
+        let proof = protected.join("proof.md");
+        let result = backend
+            .run(fixture.request(
+                "denied-descendant",
+                format!("cat {}; touch {}", quote(&secret), quote(&proof)),
+            ))
+            .await
+            .unwrap();
+        assert_ne!(result.exit_code, Some(0));
+        assert!(
+            !proof.exists(),
+            "a broader grant must not reopen a denied descendant"
+        );
+        if filter == ToolFilter::Read {
+            assert!(!result.combined_output.contains("fixture-secret"));
+        } else {
+            assert!(
+                result.combined_output.contains("fixture-secret"),
+                "Edit denies remain readable"
+            );
+        }
+        assert_eq!(configured.answers.calls.load(Ordering::SeqCst), 1);
+        backend.cancel();
+    }
 }
