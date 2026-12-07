@@ -61,7 +61,7 @@ pub fn highlight_bash_command(command: &str) -> Vec<Span<'static>> {
     };
 
     let line = format!("{command}\n");
-    match hl.highlight_line(&line, &syntect.syntax_set) {
+    match hl.highlight_line(&line, syntect.syntax_set) {
         Ok(ranges) => {
             let mut spans = Vec::new();
             for (style, segment) in ranges {

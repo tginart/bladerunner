@@ -181,3 +181,6 @@ pub fn render_markdown_ratatui(
     let (out, _checkpoint) = render_markdown_ratatui_full(text, ms, pretty, syntect);
     (out.lines, out.line_source_map)
 }
+
+#[cfg(test)]
+mod syntax_backend_tests;

@@ -576,10 +576,12 @@ fn render_tab_bar(
             // but unreadable as text glyphs on grokday.
             let style = if is_active {
                 if state.tabs_focused && !is_embedded {
-                    Style::default()
-                        .fg(theme.text_primary)
-                        .bg(theme.bg_visual)
-                        .add_modifier(Modifier::BOLD)
+                    let style = theme.primary().add_modifier(Modifier::BOLD);
+                    if theme.is_bandless() {
+                        style.add_modifier(Modifier::REVERSED)
+                    } else {
+                        style.bg(theme.bg_visual)
+                    }
                 } else {
                     Style::default()
                         .fg(theme.accent_user)
@@ -778,7 +780,11 @@ pub fn render_modal_shortcuts(
 
             // Underlay: fill cell bg with bg_highlight on hover.
             if is_hovered {
-                let hover_bg = Style::default().bg(theme.bg_highlight);
+                let hover_bg = if theme.is_bandless() {
+                    Style::default().add_modifier(Modifier::REVERSED)
+                } else {
+                    Style::default().bg(theme.bg_highlight)
+                };
                 for x in cur_x..cur_x + visible_w {
                     if let Some(cell) = buf.cell_mut((x, y)) {
                         cell.set_style(hover_bg);
@@ -796,7 +802,11 @@ pub fn render_modal_shortcuts(
                 .fg(theme.text_secondary)
                 .add_modifier(Modifier::BOLD);
             if is_hovered {
-                key_style = key_style.bg(theme.bg_highlight);
+                key_style = if theme.is_bandless() {
+                    key_style.add_modifier(Modifier::REVERSED)
+                } else {
+                    key_style.bg(theme.bg_highlight)
+                };
             }
             buf.set_string(cur_x, y, key_part, key_style);
 
@@ -804,7 +814,11 @@ pub fn render_modal_shortcuts(
                 let key_w = key_part.width() as u16;
                 let mut label_style = Style::default().fg(theme.gray);
                 if is_hovered {
-                    label_style = label_style.bg(theme.bg_highlight);
+                    label_style = if theme.is_bandless() {
+                        label_style.add_modifier(Modifier::REVERSED)
+                    } else {
+                        label_style.bg(theme.bg_highlight)
+                    };
                 }
                 buf.set_string(cur_x + key_w, y, label_part, label_style);
             }

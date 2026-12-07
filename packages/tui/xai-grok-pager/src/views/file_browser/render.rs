@@ -204,10 +204,12 @@ fn render_tree(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, the
             .to_string_lossy();
         let label = format!("{}{marker} {name}", "  ".repeat(row.depth.min(32)));
         let style = if index == browser.selected {
-            Style::default()
-                .fg(theme.text_primary)
-                .bg(theme.bg_visual)
-                .add_modifier(Modifier::BOLD)
+            let style = theme.primary().add_modifier(Modifier::BOLD);
+            if theme.is_bandless() {
+                style.add_modifier(Modifier::REVERSED)
+            } else {
+                style.bg(theme.bg_visual)
+            }
         } else {
             Style::default().fg(if row.entry.is_directory {
                 theme.path
@@ -263,7 +265,11 @@ fn render_preview(browser: &mut FileBrowserState, buf: &mut Buffer, area: Rect, 
         ];
         for (index, label) in labels.iter().enumerate().take(inner.height as usize) {
             let style = if index == selected + 1 {
-                Style::default().fg(theme.text_primary).bg(theme.bg_visual)
+                if theme.is_bandless() {
+                    theme.selected_row_style()
+                } else {
+                    theme.primary().bg(theme.bg_visual)
+                }
             } else {
                 Style::default().fg(theme.gray)
             };

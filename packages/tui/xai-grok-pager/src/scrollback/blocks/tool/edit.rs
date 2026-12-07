@@ -328,7 +328,7 @@ pub fn compute_file_scoped_styles(
         let expanded = expand_tabs(line);
         let owned = format!("{expanded}\n");
         let ranges = highlighter
-            .highlight_line(&owned, &syntect.syntax_set)
+            .highlight_line(&owned, syntect.syntax_set)
             .unwrap_or_default();
         let Some(expected_text) = expected.get(&ln) else {
             continue;
@@ -721,7 +721,7 @@ fn advance_highlighter(
     syntect: &Syntect,
 ) {
     if let Some(hl) = highlighter.as_mut() {
-        let _ = hl.highlight_line(&format!("{content}\n"), &syntect.syntax_set);
+        let _ = hl.highlight_line(&format!("{content}\n"), syntect.syntax_set);
     }
 }
 
@@ -746,7 +746,7 @@ fn render_content_spans(
 
     // Try syntax highlighting
     if let Some(hl) = highlighter.as_mut()
-        && let Ok(ranges) = hl.highlight_line(&format!("{content}\n"), &syntect.syntax_set)
+        && let Ok(ranges) = hl.highlight_line(&format!("{content}\n"), syntect.syntax_set)
     {
         let mut wrote = false;
         for (style, segment) in ranges {
@@ -2798,7 +2798,7 @@ mod tests {
         let syntect = get_syntect();
         let owned = format!("{line}\n");
         let ranges = hl
-            .highlight_line(&owned, &syntect.syntax_set)
+            .highlight_line(&owned, syntect.syntax_set)
             .unwrap_or_default();
         let mut spans = Vec::new();
         for (style, segment) in ranges {
