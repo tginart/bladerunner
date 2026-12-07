@@ -720,9 +720,11 @@ pub struct CleanupReport {
     pub btrfs_deleted: u64,
     /// Number of errors encountered (worktrees that couldn't be removed).
     pub errors: u64,
+    /// Worktrees retained because removal could discard data.
+    pub kept_unsafe: u64,
 }
 
-/// Remove all worktrees under a directory.
+/// Remove reclaimable worktrees under a directory.
 ///
 /// Scans the given directory for subdirectories (one or two levels deep to
 /// handle `~/.grok/worktrees/<repo>/<session>/`) and calls `remove_worktree()`
@@ -733,7 +735,7 @@ pub fn cleanup_worktrees_in(dir: &std::path::Path) -> CleanupReport {
     cleanup_worktrees_in_with_delegate(dir, None)
 }
 
-/// Remove all worktrees under a directory, using an optional delegate for
+/// Remove reclaimable worktrees under a directory, using an optional delegate for
 /// privileged btrfs operations.
 ///
 /// Like `cleanup_worktrees_in`, but forwards the delegate to each
@@ -792,6 +794,7 @@ pub fn cleanup_worktrees_in_with_delegate(
         overlays = report.overlays_unmounted,
         btrfs = report.btrfs_deleted,
         errors = report.errors,
+        kept_unsafe = report.kept_unsafe,
         "worktree cleanup complete"
     );
 
@@ -804,6 +807,10 @@ fn cleanup_single_worktree(
     delegate: Option<&Arc<dyn BtrfsDelegate>>,
     report: &mut CleanupReport,
 ) {
+    if !automatic_removal_is_safe(path) {
+        report.kept_unsafe += 1;
+        return;
+    }
     match remove_worktree_inner(path, delegate) {
         Ok(r) => {
             report.removed += 1;
@@ -821,6 +828,33 @@ fn cleanup_single_worktree(
                 "failed to clean up worktree"
             );
             report.errors += 1;
+        }
+    }
+}
+
+/// Purpose: Protect repository data during automatic cleanup outside metadata GC.
+/// Input: A repository or orphan snapshot path.
+/// Output: True only when the deletion gate passes and discarded commits have durable references.
+/// Note: Explicit remove_worktree calls retain their existing destructive semantics.
+pub(crate) fn automatic_removal_is_safe(path: &Path) -> bool {
+    if let Ok(cwd) = std::env::current_dir()
+        && let (Ok(cwd), Ok(root)) = (dunce::canonicalize(cwd), dunce::canonicalize(path))
+        && cwd.starts_with(root)
+    {
+        return false;
+    }
+    match crate::git::reclaimed::prepare_within(path, None, crate::git::safety::GATE_TIMEOUT) {
+        crate::git::reclaimed::Reclaim::Now { named } => {
+            tracing::debug!(path = %path.display(), named, "automatic removal cleared the safety gate");
+            true
+        }
+        crate::git::reclaimed::Reclaim::Keep(reason) => {
+            tracing::info!(path = %path.display(), %reason, "keeping automatic cleanup candidate");
+            false
+        }
+        crate::git::reclaimed::Reclaim::Unnamed(error) => {
+            tracing::warn!(path = %path.display(), %error, "could not preserve discarded commits; keeping worktree");
+            false
         }
     }
 }
@@ -1303,12 +1337,12 @@ fn cleanup_orphaned_btrfs_snapshots_inner(
 
                 let meta_path = dir_entry.path();
                 let Ok(content) = std::fs::read_to_string(&meta_path) else {
-                    let _ = std::fs::remove_file(&meta_path);
+                    report.errors += 1;
                     continue;
                 };
                 let Ok(meta) = serde_json::from_str::<btrfs::BtrfsSnapshotMetadata>(&content)
                 else {
-                    let _ = std::fs::remove_file(&meta_path);
+                    report.errors += 1;
                     continue;
                 };
 
@@ -1357,6 +1391,11 @@ fn cleanup_orphaned_btrfs_snapshots_inner(
                         "refusing to delete btrfs snapshot outside scanned storage"
                     );
                     report.errors += 1;
+                    continue;
+                }
+
+                if !automatic_removal_is_safe(&meta.snapshot_path) {
+                    report.kept_unsafe += 1;
                     continue;
                 }
 
@@ -1503,6 +1542,7 @@ pub mod gc {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     use anyhow::Result;
 
@@ -1515,6 +1555,7 @@ pub mod gc {
         /// Default max age for kinds not in [`Self::max_age_by_kind`].
         /// `None` + empty map disables the age path.
         pub max_age_secs: Option<i64>,
+        /// Bypass liveness guards, but never the last-copy safety gate.
         pub force: bool,
         pub dry_run: bool,
         /// Paths that must not be age-expired (auto path: process cwd).
@@ -1555,6 +1596,17 @@ pub mod gc {
         /// from agents predating this field still deserialize.
         #[serde(default)]
         pub remove_failed: u64,
+        /// Expired candidates retained by the last-copy safety gate.
+        #[serde(default)]
+        pub kept_unsafe: u64,
+        #[serde(default)]
+        pub kept_reasons: BTreeMap<String, u64>,
+        /// Reflog-only tips preserved under shared reclaimed references.
+        #[serde(default)]
+        pub commits_preserved: u64,
+        /// Candidates left for a later pass when the wall-clock budget expires.
+        #[serde(default)]
+        pub not_judged: u64,
         // Rebuild / stale-registration hygiene live on `AutoGcReport` (optional
         // auto path), not on every `gc_worktrees` call.
     }
@@ -1784,6 +1836,48 @@ pub mod gc {
         last_active(rec) < cutoff && !is_guarded(rec, live_cwds)
     }
 
+    const AGE_PASS_BUDGET: Duration = Duration::from_secs(60);
+
+    /// Purpose: Apply the same safety policy to real and preview garbage collection.
+    /// Input: A candidate record, preview mode, and the current report.
+    /// Output: True only when content survives removal. A preview never writes reclaimed references.
+    fn safety_allows_removal(
+        rec: &crate::db::WorktreeRecord,
+        dry_run: bool,
+        report: &mut GcReport,
+    ) -> bool {
+        use crate::git::reclaimed::Reclaim;
+        use crate::git::safety::{GATE_TIMEOUT, KeepReason, Safety};
+
+        let path = Path::new(&rec.path);
+        let reason = if dry_run {
+            match crate::git::safety::check_within(path, Some(&rec.source_repo), GATE_TIMEOUT) {
+                Safety::Delete => return true,
+                Safety::Keep(reason) => reason,
+            }
+        } else {
+            match crate::git::reclaimed::prepare_within(path, Some(&rec.source_repo), GATE_TIMEOUT)
+            {
+                Reclaim::Now { named } => {
+                    report.commits_preserved += named as u64;
+                    return true;
+                }
+                Reclaim::Keep(reason) => reason,
+                Reclaim::Unnamed(error) => {
+                    tracing::warn!(path = %path.display(), %error, "could not preserve discarded commits; keeping worktree");
+                    KeepReason::CheckFailed
+                }
+            }
+        };
+        report.kept_unsafe += 1;
+        *report
+            .kept_reasons
+            .entry(reason.name().to_string())
+            .or_default() += 1;
+        tracing::info!(path = %path.display(), %reason, "keeping expired worktree");
+        false
+    }
+
     pub fn gc_worktrees(db: &WorktreeDb, opts: &GcOptions) -> Result<GcReport> {
         gc_worktrees_with_delegate(db, opts, None)
     }
@@ -1850,7 +1944,12 @@ pub mod gc {
                 LiveCwdScan::Failed => unreachable!("gated by age_path_cwd_usable"),
             };
             let alive = db.list(&ListFilter::default())?;
-            for rec in alive {
+            let pass_started = Instant::now();
+            for (index, rec) in alive.iter().enumerate() {
+                if pass_started.elapsed() >= AGE_PASS_BUDGET {
+                    report.not_judged += (alive.len() - index) as u64;
+                    break;
+                }
                 let Some(max_age) = effective_max_age(opts, rec.kind) else {
                     // Metrics-only: never-expire kinds are retained on purpose.
                     // Prefer global `max_age_secs` as the "would have expired"
@@ -1859,7 +1958,7 @@ pub mod gc {
                     // skip totals are not under-counted.
                     if let Some(ref_age) = opts.max_age_secs {
                         let ref_cutoff = now.saturating_sub(ref_age.max(0));
-                        if last_active(&rec) < ref_cutoff {
+                        if last_active(rec) < ref_cutoff {
                             report.skipped_alive += 1;
                         }
                     } else {
@@ -1868,20 +1967,31 @@ pub mod gc {
                     continue;
                 };
                 let cutoff = now.saturating_sub(max_age.max(0));
-                if last_active(&rec) >= cutoff {
+                if last_active(rec) >= cutoff {
                     continue;
                 }
                 let path = Path::new(&rec.path);
                 if !opts.force
-                    && (is_guarded(&rec, live_cwds) || is_path_protected(path, &opts.protect_paths))
+                    && (is_guarded(rec, live_cwds) || is_path_protected(path, &opts.protect_paths))
                 {
                     report.skipped_alive += 1;
+                    continue;
+                }
+                if !safety_allows_removal(rec, opts.dry_run, &mut report) {
                     continue;
                 }
                 if opts.dry_run {
                     if path.exists() {
                         report.expired_removed += 1;
                     }
+                    continue;
+                }
+                if opts.force
+                    && !matches!(db.get_by_id(&rec.id), Ok(Some(fresh))
+                        if fresh.path == rec.path && fresh.source_repo == rec.source_repo
+                            && effective_max_age(opts, fresh.kind).is_some_and(|max_age|
+                                last_active(&fresh) < now.saturating_sub(max_age.max(0))))
+                {
                     continue;
                 }
                 // Fresh DB row + fresh CWD scan immediately before remove.
@@ -1902,7 +2012,10 @@ pub mod gc {
                                     unreachable!("gated by age_path_cwd_usable")
                                 }
                             };
-                            if !is_reclaimable(&fresh, now, recheck_cwds, opts) {
+                            if fresh.path != rec.path
+                                || fresh.source_repo != rec.source_repo
+                                || !is_reclaimable(&fresh, now, recheck_cwds, opts)
+                            {
                                 report.skipped_alive += 1;
                                 continue;
                             }
@@ -1911,8 +2024,11 @@ pub mod gc {
                     }
                 }
                 if path.exists() {
-                    match super::remove_worktree_with_delegate(path, delegate.clone()) {
-                        Ok(_) => report.expired_removed += 1,
+                    match super::remove_worktree_from_disk(path, delegate.as_ref()) {
+                        Ok(_) => {
+                            db.unregister(&rec.id)?;
+                            report.expired_removed += 1;
+                        }
                         Err(e) => {
                             tracing::warn!(
                                 path = %path.display(),
@@ -3798,15 +3914,15 @@ mod tests {
         }
 
         #[test]
-        fn gc_expired_failed_removal_keeps_record() {
+        fn gc_keeps_nonrepository_files_and_their_records() {
             // When the expired worktree can't be removed, expired_removed must
             // NOT be counted and the DB record must survive (so it stays
             // visible to a later gc).
             let tmp = tempfile::TempDir::new().unwrap();
             let db = db_at(&tmp);
 
-            // A regular file makes remove_worktree's `remove_dir_all` fail
-            // (ENOTDIR) deterministically, even as root.
+            // A non-repository file can hold the only copy of data. Keep it
+            // before attempting removal, even when liveness checks are forced.
             let path = tmp.path().join("doomed-wt");
             std::fs::write(&path, b"not a dir").unwrap();
 
@@ -3841,12 +3957,10 @@ mod tests {
 
             assert_eq!(
                 report.expired_removed, 0,
-                "a failed removal must not be counted"
+                "an unsafe candidate must not be counted as removed"
             );
-            assert_eq!(
-                report.remove_failed, 1,
-                "a failed removal must be surfaced in remove_failed"
-            );
+            assert_eq!(report.remove_failed, 0);
+            assert_eq!(report.kept_unsafe, 1);
             let all = db.list(&ListFilter::default()).unwrap();
             assert_eq!(all.len(), 1, "record must survive a failed removal");
             assert!(path.exists(), "the un-removable path is still present");
@@ -4024,6 +4138,7 @@ mod tests {
                 expired_removed: 1,
                 skipped_alive: 2,
                 remove_failed: 4,
+                ..Default::default()
             };
             let json = serde_json::to_string(&report).unwrap();
             let deser: gc::GcReport = serde_json::from_str(&json).unwrap();
