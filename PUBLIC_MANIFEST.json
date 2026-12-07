@@ -3232,8 +3232,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-hooks/src/runner/command.rs",
-      "bytes": 66549,
-      "sha256": "91219809a270bc2a5dda51027d1c13a55fc299b14d731e3c502d216e18cba7e0",
+      "bytes": 68240,
+      "sha256": "1b34a318161dd78df48444e3a35d940ff7668ee2b4b8c01439ef3cdf458e3b34",
       "mode": "0644"
     },
     {

@@ -634,7 +634,7 @@ fn parse_post_tool_use_result(
     };
     if exit_code == GATE_EXIT_CODE {
         outcome.block_reason = Some(
-            stderr_first_line(stderr)
+            super::bounded_context(Some(stderr.trim().to_owned()))
                 .unwrap_or_else(|| format!("Feedback from hook '{hook_name}'")),
         );
     }
@@ -1783,5 +1783,43 @@ mod outcome_tests {
         assert_eq!(outcome.additional_context.as_deref(), Some("context"));
         let (result, _) = parse_post_tool_use_result(output, "crash", 1, "guard", Duration::ZERO);
         assert!(matches!(result, HookRunnerResult::Failed(_)));
+    }
+
+    /// Purpose: Preserve actionable stderr lines within the model feedback limit.
+    /// Input: Multiline Unicode diagnostics, excess text, and empty output.
+    /// Output: Complete bounded diagnostics or the empty-output fallback.
+    #[test]
+    fn post_tool_exit_two_preserves_bounded_multiline_stderr() {
+        let stderr = format!(
+            "\n  Test failures:\n{}\nsecond actionable failure\n  ",
+            "界".repeat(300)
+        );
+        let (result, _) = parse_post_tool_use_result("", &stderr, 2, "guard", Duration::ZERO);
+        let HookRunnerResult::PostToolUse(outcome) = result else {
+            panic!("no feedback");
+        };
+        assert_eq!(outcome.block_reason.as_deref(), Some(stderr.trim()));
+
+        let stderr = format!(
+            "first failure\n{}",
+            "界".repeat(crate::event::MAX_HOOK_FEEDBACK_CHARS)
+        );
+        let (result, _) = parse_post_tool_use_result("", &stderr, 2, "guard", Duration::ZERO);
+        let HookRunnerResult::PostToolUse(outcome) = result else {
+            panic!("no feedback");
+        };
+        let reason = outcome.block_reason.unwrap();
+        assert!(reason.starts_with("first failure\n"));
+        assert!(reason.ends_with(" chars]"));
+        assert!(reason.chars().count() <= crate::event::MAX_HOOK_FEEDBACK_CHARS + 32);
+
+        let (result, _) = parse_post_tool_use_result("", " \n\t ", 2, "guard", Duration::ZERO);
+        let HookRunnerResult::PostToolUse(outcome) = result else {
+            panic!("no feedback");
+        };
+        assert_eq!(
+            outcome.block_reason.as_deref(),
+            Some("Feedback from hook 'guard'")
+        );
     }
 }
