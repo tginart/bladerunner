@@ -42,7 +42,8 @@ async fn fire_session_end_hooks(session: &SessionActor, reason: &str) {
             tool_call_count: None,
         },
     );
-    if let Some(registry) = session.hook_registry.borrow().clone() {
+    let registry = session.hook_registry.borrow().clone();
+    if let Some(registry) = registry {
         let ctx = session.hook_run_ctx();
         let results = xai_grok_hooks::dispatcher::dispatch_non_blocking(
             &registry,
@@ -1816,7 +1817,8 @@ pub(super) async fn run_session(
                                     agent_type: None,
                                 },
                             );
-                            if let Some(registry) = session.hook_registry.borrow().clone() {
+                            let registry = session.hook_registry.borrow().clone();
+                            if let Some(registry) = registry {
                                 let ctx = session.hook_run_ctx();
                                 let results = xai_grok_hooks::dispatcher::dispatch_non_blocking(
                                     &registry,

@@ -4383,6 +4383,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn forced_confirmation_without_hook_annotation_overrides_yolo_but_not_persisted_denies() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let cwd = AbsPathBuf::new(dir.path().to_path_buf()).unwrap();
+                let mut state = PermissionState::default();
+                state.allowed_mcp_servers.insert("linear".into());
+                state.disallowed_mcp_tools.insert("linear__delete".into());
+                persist_state(&cwd, &state, None).await;
+                let client = RecordingClient::default();
+                let prompts = client.prompts.clone();
+                let (handle, _) =
+                    manager_with_recording_client(&cwd, None, client, ClientType::Generic);
+                handle.set_yolo_mode(true);
+                for denied in [true, false] {
+                    let mut call = tool_call();
+                    crate::permission::ForcedConfirmation::new().attach(&mut call);
+                    let access = if denied {
+                        AccessKind::MCPTool {
+                            name: "linear__delete".into(),
+                            input: serde_json::Value::Null,
+                        }
+                    } else {
+                        AccessKind::Read(Some("safe.txt".into()))
+                    };
+                    let resolution = handle
+                        .request_with_path_context_resolved(access, call, None, None, None, None)
+                        .await;
+                    assert!(matches!(resolution.decision, Decision::Reject(_)));
+                    assert_eq!(
+                        prompts.borrow().len(),
+                        usize::from(!denied),
+                        "a deny must not become an overridable confirmation"
+                    );
+                }
+                let mut call = tool_call();
+                crate::permission::ForcedConfirmation::new().attach(&mut call);
+                let result = PermissionHandle::AllowAll
+                    .request_with_path_context_resolved(
+                        AccessKind::Read(None),
+                        call,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                assert!(matches!(result.decision, Decision::Reject(_)));
+            })
+            .await;
+    }
+
+    #[tokio::test]
     async fn hook_ask_hub_without_confirmation_support_fails_closed() {
         tokio::task::LocalSet::new()
             .run_until(async {

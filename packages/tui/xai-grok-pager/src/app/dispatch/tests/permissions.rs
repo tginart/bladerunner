@@ -809,9 +809,35 @@ fn yolo_transition_preserves_forced_confirmation_until_manual_selection() {
         .unwrap()
         .option_id
         .clone();
-    let meta = super::super::permissions::build_selection_meta(permission, &option_id, None);
+    let _ = dispatch(Action::PermissionSelect(option_id), &mut app);
+    let response = response_rx
+        .try_recv()
+        .expect("manual selection must reply")
+        .unwrap();
     assert!(
-        confirmation.accepts(meta.as_ref()),
+        confirmation.accepts(response.meta.as_ref()),
         "only a manual selection returns the nonce"
     );
+    assert!(app.agents[&AgentId(0)].permission_queue.is_empty());
+}
+
+#[test]
+fn forced_confirmation_survives_mixed_yolo_drain_without_previous_scope_editor() {
+    let mut app = test_app_with_agent();
+    let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+    let mut ordinary = push_synthetic_permission(agent, 1, vec![("allow", "Allow")]);
+    let mut forced = push_synthetic_permission(agent, 2, vec![("allow", "Allow")]);
+    let permission = agent.permission_queue.back_mut().unwrap();
+    xai_grok_workspace::permission::ForcedConfirmation::new()
+        .attach(&mut permission.request.request.tool_call);
+    agent.permission_pattern_edit = Some(dirty_pattern_edit("old command"));
+    let _ = dispatch(Action::SetYoloMode(true), &mut app);
+    assert!(ordinary.try_recv().unwrap().is_ok());
+    assert!(matches!(
+        forced.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    let agent = &app.agents[&AgentId(0)];
+    assert_eq!(agent.permission_queue.front().unwrap().id, 2);
+    assert!(agent.permission_pattern_edit.is_none());
 }

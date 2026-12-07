@@ -340,9 +340,7 @@ pub(super) fn set_yolo_mode_inner(app: &mut AppView, new: bool) {
                     .ok();
             }
         }
-        if agent.permission_queue.is_empty() {
-            super::permissions::restore_permission_stashes(agent);
-        }
+        super::permissions::resolve_permission_queue_transition(agent);
     }
 
     // Telemetry + tracing guarded on real state change only.

@@ -135,6 +135,11 @@ pub(super) struct TurnEndQueue {
 }
 
 impl TurnEndQueue {
+    /*
+    Purpose: This method starts one terminal-report worker outside the prompt task.
+    Input: The session actor that owns the terminal-hook consumers.
+    Output: A queue handle that must drain or abort the worker on session exit.
+    */
     pub(super) fn spawn(session: Arc<SessionActor>) -> Self {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<QueueItem>();
         *session.turn_end_tx.borrow_mut() = Some(tx.clone());
@@ -243,7 +248,7 @@ impl SessionActor {
         if !self.has_enabled_hooks_for(event::HookEventName::StopCancelled) {
             return None;
         }
-        // Joined report: a cancelled salvaged turn's hook payload carries every committed segment, not just the last fragment
+        // Read the last committed assistant message before the current prompt boundary.
         self.chat_state_handle
             .get_last_assistant_text_in_turn()
             .await
@@ -254,8 +259,15 @@ impl SessionActor {
         self.claim_and_queue(prompt_id, self.turn_report.epoch(), end)
     }
 
-    /// Reports the turn named by `epoch`, which a caller may capture before an await.
-    /// If a newer turn started since, the report is refused rather than filed against it.
+    /*
+    Purpose: This method gives one terminal report to the session worker.
+    Input: The prompt identity, captured turn epoch, and classified terminal payload.
+    Output: The queue result. Stale epochs and duplicate reports cannot change a live turn.
+    Method:
+        1. Check the consumer and inherited-interrupt policy.
+        2. Claim the current epoch, queue the report, and commit the claim.
+        3. Release the claim if the queue is closed.
+    */
     pub(super) fn claim_and_queue(
         &self,
         prompt_id: &str,

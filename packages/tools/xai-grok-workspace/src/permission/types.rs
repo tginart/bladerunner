@@ -290,6 +290,11 @@ pub struct HookAsk {
 }
 
 impl HookAsk {
+    /*
+    Purpose: This method makes a single safe display line for a hook confirmation.
+    Input: The hook identity and optional reason.
+    Output: A bounded identity and a reason without control-line breaks.
+    */
     pub fn ask_line(&self) -> String {
         let hook_name: String = self
             .hook_name

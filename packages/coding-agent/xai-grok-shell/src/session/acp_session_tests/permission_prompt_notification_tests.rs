@@ -92,15 +92,23 @@ fn spawn_gateway_loop(
                                 tokio::task::yield_now().await;
                             }
                         }
-                        let _ = args
-                            .response_tx
-                            .send(Ok(acp::RequestPermissionResponse::new(
-                                acp::RequestPermissionOutcome::Selected(
-                                    acp::SelectedPermissionOutcome::new(
-                                        acp::PermissionOptionId::new("allow-once"),
-                                    ),
-                                ),
-                            )));
+                        let mut response = acp::RequestPermissionResponse::new(
+                            acp::RequestPermissionOutcome::Selected(
+                                acp::SelectedPermissionOutcome::new(acp::PermissionOptionId::new(
+                                    "allow-once",
+                                )),
+                            ),
+                        );
+                        // This fixture represents the explicit user answer, not an automatic allow.
+                        if let Some(confirmation) =
+                            xai_grok_workspace::permission::ForcedConfirmation::from_tool_call(
+                                &args.request.tool_call,
+                            )
+                        {
+                            confirmation
+                                .acknowledge(response.meta.get_or_insert_with(Default::default));
+                        }
+                        let _ = args.response_tx.send(Ok(response));
                     });
                 }
                 xai_acp_lib::AcpClientMessage::ExtNotification(args) => {

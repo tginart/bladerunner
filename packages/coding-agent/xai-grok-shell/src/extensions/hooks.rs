@@ -120,7 +120,7 @@ pub(crate) const ADVERTISED_DECISIONS: &[&str] = &["deny", "block", "ask", "defe
 pub(crate) const ADVERTISED_STOP_SIGNALS: &[&str] =
     &["continue", "stopReason", "additionalContext"];
 
-/// Only `Deny` blocks; every other value proceeds (fail-open).
+/// Deny vetoes the tool. Ask requires explicit confirmation. Defer preserves ordinary permission rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ClientHookDecision {
@@ -501,10 +501,15 @@ mod tests {
         for decision in ADVERTISED_DECISIONS {
             let parsed: ClientHookDecision =
                 serde_json::from_value(serde_json::json!(decision)).unwrap();
+            let expected = match *decision {
+                "deny" | "block" => ClientHookDecision::Deny,
+                "ask" => ClientHookDecision::Ask,
+                "defer" => ClientHookDecision::Defer,
+                other => panic!("unsupported advertised decision {other:?}"),
+            };
             assert_eq!(
-                parsed,
-                ClientHookDecision::Deny,
-                "advertised decision {decision:?} must parse as a blocking decision"
+                parsed, expected,
+                "advertised decision {decision:?} must match the parser"
             );
         }
 

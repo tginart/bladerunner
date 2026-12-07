@@ -960,14 +960,14 @@ impl SessionActor {
                         .await;
                 self.send_hook_execution(
                     "pre_tool_use",
-                    Some(&resolved_tool_name),
+                    Some(resolved_tool_name),
                     None,
                     &pre_result.results,
                 )
                 .await;
                 self.emit_hook_executed_telemetry(
                     "pre_tool_use",
-                    Some(&resolved_tool_name),
+                    Some(resolved_tool_name),
                     &pre_result.results,
                 )
                 .await;
@@ -977,7 +977,7 @@ impl SessionActor {
                     return Ok(Err(self
                         .deny_tool(
                             &call.id,
-                            &tool_call_id,
+                            tool_call_id,
                             resolved_tool_name.to_owned(),
                             hook_name.clone(),
                             reason.clone(),
@@ -1099,13 +1099,13 @@ impl SessionActor {
                 crate::session::wasm_tools::emit_wasm_extension_blocked(
                     self.telemetry_enabled,
                     &extension,
-                    &resolved_tool_name,
+                    resolved_tool_name,
                     crate::session::wasm_tools::deny_category_from_reason(&reason),
                 );
                 return Ok(Err(self
                     .deny_tool(
                         &call.id,
-                        &tool_call_id,
+                        tool_call_id,
                         resolved_tool_name.to_owned(),
                         format!("wasm:{extension}"),
                         reason,
