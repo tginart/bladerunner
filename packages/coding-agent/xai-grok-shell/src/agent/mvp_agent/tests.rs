@@ -1357,7 +1357,11 @@ async fn new_session_sampler_keeps_current_effort_over_catalog_default() {
     let mut cfg = agent.prepare_sampling_config_for_model(&supported, None);
     assert_eq!(cfg.reasoning_effort, Some(ReasoningEffort::High));
     let current = agent.models_manager.current_reasoning_effort();
-    assert!(agent.models_manager.apply_supported_effort(&mut cfg, current));
+    assert!(
+        agent
+            .models_manager
+            .apply_supported_effort(&mut cfg, current)
+    );
     assert_eq!(
         cfg.reasoning_effort,
         Some(ReasoningEffort::Low),
@@ -1365,9 +1369,15 @@ async fn new_session_sampler_keeps_current_effort_over_catalog_default() {
     );
 
     let plain = ModelEntry::fallback("plain-model", &EndpointsConfig::default());
-    agent.models_manager.insert_test_entry("plain-model", plain.clone());
+    agent
+        .models_manager
+        .insert_test_entry("plain-model", plain.clone());
     let mut plain_cfg = agent.prepare_sampling_config_for_model(&plain, None);
-    assert!(!agent.models_manager.apply_supported_effort(&mut plain_cfg, current));
+    assert!(
+        !agent
+            .models_manager
+            .apply_supported_effort(&mut plain_cfg, current)
+    );
     assert_eq!(plain_cfg.reasoning_effort, None);
 }
 /// The model switch that follows a `session/new` with a `modelId` rebuilds the
@@ -2025,8 +2035,10 @@ fn build_minimal_agent_for_tests() -> MvpAgent {
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let cfg = AgentConfig::default();
@@ -2130,8 +2142,10 @@ fn build_agent_with_auth(auth: crate::auth::GrokAuth) -> MvpAgent {
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     auth_manager.hot_swap(auth);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
@@ -2164,8 +2178,10 @@ async fn ensure_plugin_registry_lazily_populates_snapshot() {
     )
     .unwrap();
     let auth_home = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(auth_home.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        auth_home.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let mut cfg = AgentConfig::default();
@@ -2358,8 +2374,10 @@ async fn push_roster_activity_delta_broadcasts_overridden_activity() {
     use crate::agent::roster::RosterActivity;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let cfg = AgentConfig::default();
@@ -2886,8 +2904,10 @@ fn build_agent_with_api_key_auth_disabled() -> MvpAgent {
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let mut cfg = AgentConfig::default();
@@ -4899,8 +4919,10 @@ fn build_agent_with_auth_and_proxy(
     // Best-effort: only effective when `grok_home()` has not been initialized
     // yet in this process (it is a `OnceLock`).
     let _isolated_home = EnvGuard::set("BLADERUNNER_HOME", temp_dir.path());
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     auth_manager.hot_swap(auth);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
@@ -5255,8 +5277,10 @@ fn build_agent_with_gateway_rx() -> (
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let cfg = AgentConfig::default();
@@ -6491,6 +6515,110 @@ fn subagent_overlay_stop_reaches_the_coordinator_only_through_the_parent() {
         .expect("the cancel must not hang");
         let body: serde_json::Value =
             serde_json::from_str(response.expect("ext call").0.get()).unwrap();
-        assert_eq!(body["result"]["cancelled"], serde_json::json!(true), "{body}");
+        assert_eq!(
+            body["result"]["cancelled"],
+            serde_json::json!(true),
+            "{body}"
+        );
     });
+}
+
+/// Purpose: Verify that an explicit MCP replacement also updates the actor's rebuild seed.
+/// Input: A client server replacement, then an empty client server list.
+/// Output: The actor rebuild and resident handle retain each acknowledged list.
+#[tokio::test(flavor = "current_thread")]
+async fn mcp_update_rpc_keeps_replacement_seed_for_agent_switches() {
+    use crate::session::agent_mcp::{RematerializeParams, rematerialize_live_for_agent_seat};
+    use acp::Agent as _;
+    use xai_grok_agent::config::{AgentDefinition, AgentScope, McpServerRef};
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let agent = build_minimal_agent_for_tests();
+            let root = tempfile::tempdir().unwrap();
+            let sid = acp::SessionId::new("client-seed-update");
+            let old = acp::McpServer::Stdio(acp::McpServerStdio::new(
+                "review-client",
+                "old-fixture-command",
+            ));
+            let replacement = acp::McpServer::Stdio(acp::McpServerStdio::new(
+                "review-client",
+                "new-fixture-command",
+            ));
+            let (mut handle, _tx, mut commands) = make_live_session_handle(&sid, None);
+            handle.info.cwd = root.path().to_string_lossy().into_owned();
+            handle.initial_client_mcp_servers = vec![old.clone()];
+            agent.insert_resident(&sid, handle);
+            let mut compat = agent.cfg.borrow().compat_resolved;
+            compat.claude.mcps = false;
+            compat.cursor.mcps = false;
+            agent.cfg.borrow_mut().compat_resolved = compat;
+            let actor_root = root.path().to_path_buf();
+            let (observed_tx, mut observed_rx) = tokio::sync::mpsc::unbounded_channel();
+            tokio::task::spawn_local(async move {
+                let mut actor_seed = vec![old];
+                let mut next_agent = AgentDefinition::default_grok_build();
+                next_agent.scope = AgentScope::User;
+                next_agent.mcp_servers = vec![McpServerRef::Named("review-client".into())];
+                while let Some(command) = commands.recv().await {
+                    if let SessionCommand::UpdateMcpServers {
+                        client_seed,
+                        mcp_servers,
+                        respond_to,
+                    } = command
+                    {
+                        if let Some(seed) = client_seed {
+                            actor_seed = seed;
+                        }
+                        let switched = rematerialize_live_for_agent_seat(
+                            &mcp_servers,
+                            &[McpServerRef::Named("review-client".into())],
+                            RematerializeParams {
+                                initial_client_mcp_servers: actor_seed.clone(),
+                                cwd: &actor_root,
+                                parent_cwd: None,
+                                plugin_registry: None,
+                                compat: &compat,
+                                definition: &next_agent,
+                            },
+                        );
+                        let _ = observed_tx.send((actor_seed.clone(), switched));
+                        let _ = respond_to.send(Ok(()));
+                    }
+                }
+            });
+            for requested in [vec![replacement], vec![]] {
+                let params = serde_json::json!({"sessionId": sid, "mcpServers": requested});
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    agent.ext_method(acp::ExtRequest::new(
+                        "x.ai/session/update_mcp_servers",
+                        std::sync::Arc::from(serde_json::value::to_raw_value(&params).unwrap()),
+                    )),
+                )
+                .await
+                .expect("the actor acknowledges the update")
+                .expect("the MCP update RPC succeeds");
+                let (seed, switched) = observed_rx.recv().await.expect("actor update observed");
+                let expected = serde_json::to_value(&requested).unwrap();
+                assert_eq!(serde_json::to_value(seed).unwrap(), expected);
+                let switched_client: Vec<_> = switched
+                    .into_iter()
+                    .filter(|server| {
+                        crate::session::mcp_servers::mcp_server_name(server) == "review-client"
+                    })
+                    .collect();
+                assert_eq!(
+                    serde_json::to_value(switched_client).unwrap(),
+                    expected,
+                    "agent switches must not restore the old client server"
+                );
+                let resident = agent.resident_handle(&sid).unwrap();
+                assert_eq!(
+                    serde_json::to_value(&resident.initial_client_mcp_servers).unwrap(),
+                    expected
+                );
+            }
+        })
+        .await;
 }
