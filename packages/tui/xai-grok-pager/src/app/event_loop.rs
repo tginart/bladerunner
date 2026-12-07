@@ -36,7 +36,7 @@ pub(super) struct TimedInputEvent {
 }
 
 impl TimedInputEvent {
-    fn now(event: Event) -> Self {
+    pub(super) fn now(event: Event) -> Self {
         Self {
             event,
             arrived_at: std::time::Instant::now(),
@@ -44,6 +44,175 @@ impl TimedInputEvent {
     }
 }
 
+/// Terminal noise (mouse/focus/resize reports, cursor/device-attribute replies) and control keys do not.
+/// Shift+Enter is kept so the live composer inserts a newline. Bare Enter is handled separately as a submission only after non-empty text.
+/// The Esc is non-text, and [`filter_startup_typeahead`] truncates the batch at the first Esc key, so such residue is unlikely to reach the composer.
+fn is_typeahead_event(event: &Event) -> bool {
+    match event {
+        Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
+            (crate::input::key::is_text_input_key(key)
+                && !matches!(key.code, KeyCode::Char(character) if character.is_control()))
+                || key.code == KeyCode::Backspace
+                || (key.code == KeyCode::Enter
+                    && key
+                        .modifiers
+                        .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT))
+        }
+        Event::Paste(_) => true,
+        _ => false,
+    }
+}
+/// Apply the type-ahead policy to one ordered drain batch: keep only genuine typing (see [`is_typeahead_event`]), truncating at the first Esc key.
+/// After `EnableMouseCapture`/`EnableFocusChange` it is often prefixed by mouse/focus reports in the same drain, so the Esc is not necessarily first.
+/// Dropping from the Esc onward discards the printable tail the per-event filter would keep as ghost text, while keeping typing that came before it.
+fn is_startup_submission_enter(event: &Event) -> bool {
+    matches!(event, Event::Key(key)
+        if key.kind == KeyEventKind::Press
+            && key.code == KeyCode::Enter
+            && key.modifiers.is_empty())
+        || is_paste_lf(event)
+}
+fn filter_startup_typeahead(batch: Vec<TimedInputEvent>) -> Vec<TimedInputEvent> {
+    let cutoff = batch
+        .iter()
+        .position(|e| matches!(&e.event, Event::Key(key) if key.code == KeyCode::Esc))
+        .unwrap_or(batch.len());
+    batch
+        .into_iter()
+        .take(cutoff)
+        .filter(|event| {
+            is_typeahead_event(&event.event) || is_startup_submission_enter(&event.event)
+        })
+        .collect()
+}
+/// Purpose: This function rejects empty launch-time submissions.
+/// Input: The complete captured event sequence.
+/// Output: The input vector without premature bare Enter events.
+pub(super) fn normalize_startup_submissions(events: &mut Vec<TimedInputEvent>) {
+    let mut previous_was_enter = false;
+    for event in events.iter_mut() {
+        let is_line_feed = is_paste_lf(&event.event);
+        let is_enter = matches!(&event.event, Event::Key(key) if key.code == KeyCode::Enter && key.modifiers.is_empty());
+        if is_line_feed && !previous_was_enter {
+            // Cooked-mode ICRNL changes an early Enter to LF. A raw CRLF pair
+            // must keep its LF so the paste coalescer does not submit a paste.
+            if let Event::Key(key) = &mut event.event {
+                key.code = KeyCode::Enter;
+                key.modifiers = KeyModifiers::NONE;
+            }
+        }
+        previous_was_enter = is_enter;
+    }
+    let mut draft = String::new();
+    let mut activated = false;
+    events.retain(|event| {
+        if activated {
+            return true;
+        }
+        if is_typeahead_event(&event.event) {
+            match &event.event {
+                Event::Paste(text) => draft.push_str(text),
+                Event::Key(key) if key.code == KeyCode::Backspace => {
+                    draft.pop();
+                }
+                Event::Key(key) if key.code == KeyCode::Enter => draft.push('\n'),
+                Event::Key(key) => {
+                    if let KeyCode::Char(character) = key.code
+                        && !character.is_control()
+                    {
+                        draft.push(character);
+                    }
+                }
+                _ => {}
+            }
+            true
+        } else if is_startup_submission_enter(&event.event) {
+            activated = !draft.trim().is_empty();
+            activated
+        } else {
+            false
+        }
+    });
+}
+/// Poll-drain the terminal input queue, returning the events `keep` selects and discarding the rest.
+/// `poll_timeout` is the quiet window and restarts after each event.
+/// Startup capture uses [`capture_startup_typeahead`] for an absolute deadline.
+
+/// Purpose: This function captures pending input under one time budget.
+/// Input: The poll interval, deadline policy and event map.
+/// Output: The selected terminal events.
+fn drain_pending_events_with(
+    poll_timeout: Duration,
+    absolute_deadline: bool,
+    mut map: impl FnMut(Event) -> Option<TimedInputEvent>,
+) -> Vec<TimedInputEvent> {
+    let deadline = std::time::Instant::now() + poll_timeout.max(Duration::from_millis(20));
+    let mut kept = Vec::new();
+    loop {
+        let remaining = if absolute_deadline && !poll_timeout.is_zero() {
+            deadline.saturating_duration_since(std::time::Instant::now())
+        } else {
+            poll_timeout
+        };
+        if !crossterm::event::poll(remaining).unwrap_or(false) {
+            break;
+        }
+        match crossterm::event::read() {
+            Ok(event) => kept.extend(map(event)),
+            Err(_) => break,
+        }
+        if absolute_deadline && std::time::Instant::now() >= deadline {
+            break;
+        }
+    }
+    kept
+}
+/// Capture keyboard type-ahead pending in the terminal input queue.
+/// A prompt typed while the app was still loading is therefore not lost.
+/// If a login/trust/paywall screen is still up, [`run`] drops the events rather than let that screen swallow (or be answered by) the keys.
+fn normalize_startup_event(event: Event) -> Event {
+    match event {
+        Event::Key(mut key) if matches!(key.code, KeyCode::Char('\u{0008}' | '\u{007f}')) => {
+            key.code = KeyCode::Backspace;
+            key.modifiers = KeyModifiers::NONE;
+            Event::Key(key)
+        }
+        event => event,
+    }
+}
+pub(super) fn capture_startup_typeahead(poll_timeout: Duration) -> Vec<TimedInputEvent> {
+    let captured =
+        filter_startup_typeahead(drain_pending_events_with(poll_timeout, true, |event| {
+            Some(TimedInputEvent::now(normalize_startup_event(event)))
+        }));
+    if !captured.is_empty() {
+        crate::unified_log::debug(
+            "startup type-ahead captured",
+            None,
+            Some(serde_json::json!({ "count": captured.len() })),
+        );
+    }
+    captured
+}
+/// Replay captured startup type-ahead into the input channel, in order, before the reader thread starts, so it lands ahead of live keystrokes.
+/// Drains `pending` and logs the count (no contents).
+fn replay_startup_typeahead(
+    input_tx: &tokio::sync::mpsc::UnboundedSender<TimedInputEvent>,
+    pending: &mut Vec<TimedInputEvent>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let count = pending.len();
+    for event in pending.drain(..) {
+        let _ = input_tx.send(event);
+    }
+    crate::unified_log::debug(
+        "startup type-ahead replayed",
+        None,
+        Some(serde_json::json!({ "count": count })),
+    );
+}
 /// Values resolved before `init_terminal` and consumed by the event loop.
 ///
 /// All fields must be computed while stdin is still in cooked mode and
@@ -58,6 +227,7 @@ pub(crate) struct TerminalState {
     /// Do NOT re-resolve via `theme::cache::resolve_initial_theme()` here:
     /// its OSC 11 fallback reads stdin and competes with the input reader.
     pub initial_theme: ThemeKind,
+    pub startup_typeahead: Vec<TimedInputEvent>,
 }
 
 /// Result of the event loop run.
@@ -741,7 +911,7 @@ pub(crate) async fn run(
     args: &PagerArgs,
     session_cwd: Option<std::path::PathBuf>,
     remote_settings: Option<xai_grok_shell::util::config::RemoteSettings>,
-    term_state: TerminalState,
+    mut term_state: TerminalState,
     materialized: crate::app::session_startup::MaterializedStartup,
     bg_update_rx: Option<
         tokio::sync::oneshot::Receiver<Option<xai_grok_update::auto_update::UpdateAvailable>>,
@@ -761,6 +931,9 @@ pub(crate) async fn run(
     crate::unified_log::init(connection.tx.clone());
     crate::unified_log::info("pager started", None, None);
     xai_grok_telemetry::startup::enter(xai_grok_telemetry::startup::StartupPhase::AppInit);
+    let _escape_queue = crate::render::draw::EscapeQueueGuard::install(
+        terminal.backend_mut().writer_mut().escape_writer(),
+    );
     let mut app = AppView::new(
         connection.tx,
         connection.models,
@@ -1478,6 +1651,18 @@ pub(crate) async fn run(
     // to re-poll (every ~20s via recap_poll). The always-on tracing_rx tick
     // used to mask this by re-polling ~30Hz; this removes that dependency.
     let (input_tx, mut input_rx) = tokio::sync::mpsc::unbounded_channel::<TimedInputEvent>();
+    seed_trust_state(&mut app, remote_settings.as_ref());
+    let mut startup_typeahead = std::mem::take(&mut term_state.startup_typeahead);
+    startup_typeahead.extend(capture_startup_typeahead(Duration::ZERO));
+    normalize_startup_submissions(&mut startup_typeahead);
+    if app.session_startup_allowed()
+        && app.has_access()
+        && !app.is_zdr_blocked()
+        && !app.privacy_banner_should_show()
+    {
+        replay_startup_typeahead(&input_tx, &mut startup_typeahead);
+    }
+
     // Set true around tty handoffs (e.g. $EDITOR) so the reader stops touching
     // stdin and the inheriting child process keeps every keystroke. The handoff
     // does not proceed until `reader_parked` acknowledges this pause.
@@ -1488,18 +1673,20 @@ pub(crate) async fn run(
     // main-thread drain must be the sole crossterm caller.
     let reader_parked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reader_parked_thread = reader_parked.clone();
-    std::thread::spawn(move || {
+    let reader_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = reader_stop.clone();
+    let reader_handle = std::thread::spawn(move || {
         use std::sync::atomic::Ordering;
         // Short enough that a pause / receiver-drop is observed promptly, long
         // enough to keep the thread parked when idle. A `poll()` timeout here
         // does NOT wake the main loop -- only a successful `send` does -- so the
         // idle event loop still parks (no reintroduced metronome tick).
-        const POLL_TIMEOUT: Duration = Duration::from_millis(100);
+        const POLL_TIMEOUT: Duration = Duration::from_millis(20);
         let mut consecutive_event_errors: u32 = 0;
         loop {
             // Shutdown observed within one poll cycle in every state (idle or
             // paused); the send() break below covers close-while-sending.
-            if input_tx.is_closed() {
+            if stop.load(Ordering::Acquire) || input_tx.is_closed() {
                 break;
             }
             // While a tty handoff owns stdin, do not read(): the child (e.g. the
@@ -1544,6 +1731,7 @@ pub(crate) async fn run(
             }
         }
     });
+    let _reader_thread = super::reader_thread::ReaderThread::new(reader_handle, reader_stop);
     let mut acp_rx = connection.rx;
     let connection_cancel = connection.cancel;
     let mut leader_status_rx = connection.leader_status_rx;
@@ -4387,6 +4575,89 @@ fn mention_preview(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn startup_typeahead_keeps_prompt_text_and_split_enter_but_not_control_noise() {
+        use super::*;
+        let text = |code| TimedInputEvent::now(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+        let mut events =
+            filter_startup_typeahead(vec![text(KeyCode::Enter), text(KeyCode::Char('a'))]);
+        events.extend(filter_startup_typeahead(vec![text(KeyCode::Enter)]));
+        normalize_startup_submissions(&mut events);
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            events[1].event,
+            Event::Key(KeyEvent {
+                code: KeyCode::Enter,
+                ..
+            })
+        ));
+        let events = filter_startup_typeahead(vec![
+            text(KeyCode::Char('a')),
+            text(KeyCode::Esc),
+            text(KeyCode::Char('b')),
+        ]);
+        assert_eq!(events.len(), 1);
+        assert!(
+            filter_startup_typeahead(vec![TimedInputEvent::now(Event::FocusGained)]).is_empty()
+        );
+    }
+    #[test]
+    fn startup_typeahead_normalizes_cooked_mode_line_feed() {
+        use super::*;
+        let mut captured = vec![
+            TimedInputEvent::now(Event::Paste("prompt".into())),
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Char('j'),
+                KeyModifiers::CONTROL,
+            ))),
+        ];
+        normalize_startup_submissions(&mut captured);
+        assert!(matches!(
+            captured[1].event,
+            Event::Key(KeyEvent {
+                code: KeyCode::Enter,
+                ..
+            })
+        ));
+        let mut raw_crlf = vec![
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Char('x'),
+                KeyModifiers::NONE,
+            ))),
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+            ))),
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Char('j'),
+                KeyModifiers::CONTROL,
+            ))),
+        ];
+        normalize_startup_submissions(&mut raw_crlf);
+        assert!(is_paste_lf(&raw_crlf[2].event));
+        assert!(matches!(
+            coalesce_rapid_keys(raw_crlf)[0].event,
+            Event::Paste(_)
+        ));
+    }
+    #[test]
+    fn startup_typeahead_backspace_cannot_submit_an_empty_prompt() {
+        use super::*;
+        let mut events = filter_startup_typeahead(vec![
+            TimedInputEvent::now(Event::Paste("a".into())),
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Backspace,
+                KeyModifiers::NONE,
+            ))),
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+            ))),
+        ]);
+        normalize_startup_submissions(&mut events);
+        assert_eq!(events.len(), 2);
+    }
+
     use super::*;
     use crossterm::event::{KeyEvent, KeyEventState};
 

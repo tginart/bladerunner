@@ -620,7 +620,7 @@ pub(in crate::app::dispatch) fn dispatch_toggle_mouse_capture(app: &mut AppView)
             "active_view": format!("{:?}", app.active_view),
         })),
     );
-    xai_grok_shell::util::with_locked_stderr(|stderr| {
+    crate::render::draw::with_queued_stderr(|stderr| {
         let _ = if enable {
             crossterm::execute!(stderr, crossterm::event::EnableMouseCapture)
         } else {
