@@ -1161,12 +1161,13 @@ fn resolve_model_override_to_config(
     model_id: &str,
     ctx: &SubagentSpawnContext,
 ) -> Option<(xai_grok_sampler::SamplerConfig, acp::ModelId)> {
-    let entry = crate::agent::config::find_model_by_id(&ctx.available_models, model_id).cloned()?;
-    let canonical_model_id = if ctx.available_models.contains_key(model_id) {
-        acp::ModelId::new(model_id)
-    } else {
-        acp::ModelId::new(entry.info().model.clone())
-    };
+    let (catalog_id, entry) = ctx.available_models.get_key_value(model_id).or_else(|| {
+        ctx.available_models
+            .iter()
+            .find(|(_, entry)| entry.info().has_model_id(model_id))
+    })?;
+    let canonical_model_id = acp::ModelId::new(catalog_id.clone());
+    let entry = entry.clone();
     let session_key = ctx.auth.as_ref().map(|a| a.key.as_str());
     let has_session_key = session_key.is_some();
     let mut credentials = resolve_credentials(&entry, session_key);
