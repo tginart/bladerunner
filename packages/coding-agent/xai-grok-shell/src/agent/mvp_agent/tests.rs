@@ -1357,11 +1357,7 @@ async fn new_session_sampler_keeps_current_effort_over_catalog_default() {
     let mut cfg = agent.prepare_sampling_config_for_model(&supported, None);
     assert_eq!(cfg.reasoning_effort, Some(ReasoningEffort::High));
     let current = agent.models_manager.current_reasoning_effort();
-    assert!(
-        agent
-            .models_manager
-            .apply_supported_effort(&mut cfg, current)
-    );
+    assert!(agent.models_manager.apply_supported_effort(&mut cfg, current));
     assert_eq!(
         cfg.reasoning_effort,
         Some(ReasoningEffort::Low),
@@ -1369,15 +1365,9 @@ async fn new_session_sampler_keeps_current_effort_over_catalog_default() {
     );
 
     let plain = ModelEntry::fallback("plain-model", &EndpointsConfig::default());
-    agent
-        .models_manager
-        .insert_test_entry("plain-model", plain.clone());
+    agent.models_manager.insert_test_entry("plain-model", plain.clone());
     let mut plain_cfg = agent.prepare_sampling_config_for_model(&plain, None);
-    assert!(
-        !agent
-            .models_manager
-            .apply_supported_effort(&mut plain_cfg, current)
-    );
+    assert!(!agent.models_manager.apply_supported_effort(&mut plain_cfg, current));
     assert_eq!(plain_cfg.reasoning_effort, None);
 }
 /// The model switch that follows a `session/new` with a `modelId` rebuilds the
@@ -2035,10 +2025,8 @@ fn build_minimal_agent_for_tests() -> MvpAgent {
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
-        temp_dir.path(),
-        GrokComConfig::default(),
-    ));
+    let auth_manager =
+        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let cfg = AgentConfig::default();
@@ -2142,10 +2130,8 @@ fn build_agent_with_auth(auth: crate::auth::GrokAuth) -> MvpAgent {
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
-        temp_dir.path(),
-        GrokComConfig::default(),
-    ));
+    let auth_manager =
+        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
     auth_manager.hot_swap(auth);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
@@ -2178,10 +2164,8 @@ async fn ensure_plugin_registry_lazily_populates_snapshot() {
     )
     .unwrap();
     let auth_home = tempfile::tempdir().unwrap();
-    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
-        auth_home.path(),
-        GrokComConfig::default(),
-    ));
+    let auth_manager =
+        std::sync::Arc::new(AuthManager::new_test_isolated(auth_home.path(), GrokComConfig::default()));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let mut cfg = AgentConfig::default();
@@ -2374,10 +2358,8 @@ async fn push_roster_activity_delta_broadcasts_overridden_activity() {
     use crate::agent::roster::RosterActivity;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
-        temp_dir.path(),
-        GrokComConfig::default(),
-    ));
+    let auth_manager =
+        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let cfg = AgentConfig::default();
@@ -2904,10 +2886,8 @@ fn build_agent_with_api_key_auth_disabled() -> MvpAgent {
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
-        temp_dir.path(),
-        GrokComConfig::default(),
-    ));
+    let auth_manager =
+        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let mut cfg = AgentConfig::default();
@@ -4919,10 +4899,8 @@ fn build_agent_with_auth_and_proxy(
     // Best-effort: only effective when `grok_home()` has not been initialized
     // yet in this process (it is a `OnceLock`).
     let _isolated_home = EnvGuard::set("BLADERUNNER_HOME", temp_dir.path());
-    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
-        temp_dir.path(),
-        GrokComConfig::default(),
-    ));
+    let auth_manager =
+        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
     auth_manager.hot_swap(auth);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
@@ -5277,10 +5255,8 @@ fn build_agent_with_gateway_rx() -> (
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
-        temp_dir.path(),
-        GrokComConfig::default(),
-    ));
+    let auth_manager =
+        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let cfg = AgentConfig::default();
@@ -6515,11 +6491,7 @@ fn subagent_overlay_stop_reaches_the_coordinator_only_through_the_parent() {
         .expect("the cancel must not hang");
         let body: serde_json::Value =
             serde_json::from_str(response.expect("ext call").0.get()).unwrap();
-        assert_eq!(
-            body["result"]["cancelled"],
-            serde_json::json!(true),
-            "{body}"
-        );
+        assert_eq!(body["result"]["cancelled"], serde_json::json!(true), "{body}");
     });
 }
 
