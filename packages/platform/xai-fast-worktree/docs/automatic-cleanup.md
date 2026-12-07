@@ -51,6 +51,11 @@ remains, even when its mount directory is empty or absent: recovery metadata
 elsewhere can still name a populated backing snapshot. Inspect or restore that
 backing storage before explicit removal.
 
+Recursive cleanup can unlink a definitively dangling symlink directly. That
+operation removes only the link, without snapshot recovery, backing deletion,
+unmount, or registration/metadata cleanup. Live or uncertain links still require
+the content gate.
+
 Recursive session cleanup and
 Linux orphan snapshot cleanup apply the same conservative gate. An orphan
 snapshot with content that cannot be proved recoverable remains on disk with

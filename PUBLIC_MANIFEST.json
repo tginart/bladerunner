@@ -8146,14 +8146,14 @@
     },
     {
       "path": "packages/platform/xai-fast-worktree/docs/automatic-cleanup.md",
-      "bytes": 3693,
-      "sha256": "c51c641aa6d67d0e90c6fc00b2d2a68827e28c87db950d442a8e3e0ce6dd772c",
+      "bytes": 3947,
+      "sha256": "c82c54f3917902d58467439d92b1bd6cdb0d30a2a813f43951a8b839e5fab4c7",
       "mode": "0644"
     },
     {
       "path": "packages/platform/xai-fast-worktree/src/api.rs",
-      "bytes": 196804,
-      "sha256": "143420897f3121c5f00bb94b0cb1728660714e81ac719c6d76d390e9dc8db433",
+      "bytes": 200343,
+      "sha256": "fd7b846ad0d66cda0904d0dc3bff762a0db9a2cbfb1a028256efe8facda970dd",
       "mode": "0644"
     },
     {

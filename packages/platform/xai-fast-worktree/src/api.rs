@@ -727,8 +727,9 @@ pub struct CleanupReport {
 /// Remove reclaimable worktrees under a directory.
 ///
 /// Scans the given directory for subdirectories (one or two levels deep to
-/// handle `~/.grok/worktrees/<repo>/<session>/`) and calls `remove_worktree()`
-/// on each. Useful during session teardown to clean up all session worktrees.
+/// handle `~/.grok/worktrees/<repo>/<session>/`). Ordinary entries pass the
+/// content gate before worktree removal. A dangling symlink is only unlinked;
+/// its backing storage and recovery metadata stay untouched.
 ///
 /// This is a **blocking** operation.
 pub fn cleanup_worktrees_in(dir: &std::path::Path) -> CleanupReport {
@@ -807,6 +808,18 @@ fn cleanup_single_worktree(
     delegate: Option<&Arc<dyn BtrfsDelegate>>,
     report: &mut CleanupReport,
 ) {
+    match unlink_dangling_worktree_link(path) {
+        Ok(true) => {
+            report.removed += 1;
+            return;
+        }
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "could not inspect or unlink a worktree link");
+            report.errors += 1;
+            return;
+        }
+    }
     if !automatic_removal_is_safe(path) {
         report.kept_unsafe += 1;
         return;
@@ -830,6 +843,23 @@ fn cleanup_single_worktree(
             report.errors += 1;
         }
     }
+}
+
+/// Purpose: Remove only a stale worktree link without recovery-based backing deletion.
+/// Input: A worktree entry that can be a dangling symlink.
+/// Output: True after unlink, false for another entry, or the filesystem error.
+/// Note: This function does not alter a snapshot, registration, or recovery metadata.
+fn unlink_dangling_worktree_link(path: &Path) -> std::io::Result<bool> {
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !metadata.file_type().is_symlink() || path.try_exists()? {
+        return Ok(false);
+    }
+    std::fs::remove_file(path)?;
+    Ok(true)
 }
 
 /// Purpose: Protect repository data during automatic cleanup outside metadata GC.
@@ -2761,6 +2791,57 @@ mod tests {
             "nested dangling symlink worktree must be removed"
         );
         assert_eq!(report.removed, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_link_cleanup_never_recovers_or_deletes_backing_storage() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        for nested in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let managed = root.path().join("worktrees");
+            let parent = if nested {
+                managed.join("repo")
+            } else {
+                managed.clone()
+            };
+            std::fs::create_dir_all(&parent).unwrap();
+            let backing = root.path().join("backing-snapshot");
+            std::fs::create_dir(&backing).unwrap();
+            std::fs::write(backing.join("only-copy"), "preserve backing data").unwrap();
+            let dangling = parent.join("stale-link");
+            std::os::unix::fs::symlink("../missing-alias", &dangling).unwrap();
+            let live = parent.join("live-uninspected-link");
+            std::os::unix::fs::symlink(&backing, &live).unwrap();
+            let metadata = root.path().join("snapshot.btrfs-meta.json");
+            let metadata_bytes = serde_json::to_vec(&serde_json::json!({
+                "type": "btrfs", "mount_target": dangling, "snapshot_path": backing
+            }))
+            .unwrap();
+            std::fs::write(&metadata, &metadata_bytes).unwrap();
+            let deletes = Arc::new(AtomicUsize::new(0));
+            let delegate: Arc<dyn BtrfsDelegate> = Arc::new(RecordingDelegate {
+                snapshot_path: backing.clone(),
+                worktree_path: dangling.clone(),
+                deletes: deletes.clone(),
+            });
+
+            let report = cleanup_worktrees_in_with_delegate(&managed, Some(delegate));
+            assert!(dangling.symlink_metadata().is_err());
+            assert!(live.symlink_metadata().unwrap().file_type().is_symlink());
+            assert_eq!(
+                std::fs::read_to_string(backing.join("only-copy")).unwrap(),
+                "preserve backing data"
+            );
+            assert_eq!(std::fs::read(metadata).unwrap(), metadata_bytes);
+            assert_eq!(deletes.load(Ordering::Relaxed), 0);
+            assert_eq!(report.removed, 1);
+            assert_eq!(report.kept_unsafe, 1);
+            assert_eq!(report.btrfs_deleted, 0);
+            assert_eq!(report.overlays_unmounted, 0);
+            assert_eq!(report.errors, 0);
+        }
     }
 
     #[test]
