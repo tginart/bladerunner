@@ -3055,6 +3055,10 @@ pub struct McpClient {
     /// inside the transport holds a clone of this Arc so token updates are
     /// visible to both the transport and the re-auth path.
     auth_manager: Option<Arc<tokio::sync::Mutex<rmcp::transport::auth::AuthorizationManager>>>,
+    /// Compare disk recovery with the token from the attempted handshake.
+    /// The SDK's credential getter rereads disk and cannot provide that baseline.
+    /// The outer option distinguishes an absent attempt from an attempt without a token.
+    attempted_access_token: parking_lot::Mutex<Option<Option<String>>>,
     /// Stored for OAuth clients so we can rebuild the transport after re-auth.
     http_config: Option<HttpConfig>,
     /// BYO OAuth config for the full browser flow fallback (when refresh fails).
@@ -3227,6 +3231,7 @@ impl McpClient {
             tool_timeouts,
             expose_image_base64,
             auth_manager,
+            attempted_access_token: parking_lot::Mutex::new(None),
             http_config,
             byo_oauth_config,
             warn_budget: crate::mcp_http_client::WarnBudget::default(),
@@ -3278,43 +3283,13 @@ impl McpClient {
             return false;
         };
 
-        // Token-changed gate: rmcp's `initialize_from_store` returns Ok(true)
-        // for any disk-resident creds regardless of expiry, so without
-        // comparing against the in-memory token we'd claim "fresh tokens from
-        // disk" on the same stale token that triggered this retry. The
-        // downstream handshake would catch it, but the log line would lie
-        // during incident debugging — and the divergence from `force_reauth`'s
-        // gate is the exact invariant drift we just fixed there.
-        {
-            use oauth2::TokenResponse as _;
-            let mut mgr = auth_mgr.lock().await;
-            let before = mgr.get_credentials().await;
-            let was_hydrated = before.is_ok();
-            let token_before = before
-                .ok()
-                .and_then(|(_, token)| token)
-                .map(|token| token.access_token().secret().to_string());
-            if let Ok(true) = crate::oauth::hydrate_stored_credentials(&mut mgr).await {
-                let token_after = mgr
-                    .get_credentials()
-                    .await
-                    .ok()
-                    .and_then(|(_, tok)| tok)
-                    .map(|t| t.access_token().secret().to_string());
-                if was_hydrated && token_after.is_some() && token_after != token_before {
-                    tracing::info!(
-                        server = self.server_name.as_str(),
-                        "Loaded fresh tokens from disk"
-                    );
-                    drop(mgr);
-                    self.replace_state(ClientState::Pending(PendingTransport::HttpAuth {
-                        config: config.clone(),
-                        auth_manager: auth_mgr.clone(),
-                    }))
-                    .await;
-                    return true;
-                }
-            }
+        if self.reload_changed_disk_token(auth_mgr).await {
+            self.replace_state(ClientState::Pending(PendingTransport::HttpAuth {
+                config: config.clone(),
+                auth_manager: auth_mgr.clone(),
+            }))
+            .await;
+            return true;
         }
 
         let refresh_ok = {
@@ -3334,6 +3309,41 @@ impl McpClient {
         false
     }
 
+    /*
+    Purpose: This function detects a usable replacement for the attempted handshake token.
+    Input: The shared OAuth manager with its configured credential store.
+    Output: True only when verified metadata permits a different usable access token.
+    Note: The attempted token remains the baseline until the next handshake starts.
+    */
+    async fn reload_changed_disk_token(
+        &self,
+        manager: &Arc<tokio::sync::Mutex<rmcp::transport::auth::AuthorizationManager>>,
+    ) -> bool {
+        let attempted = self.attempted_access_token.lock().clone();
+        let mut manager = manager.lock().await;
+        let baseline = match attempted {
+            Some(token) => token,
+            None => manager.get_access_token().await.ok(),
+        };
+        if !matches!(
+            crate::oauth::hydrate_stored_credentials(&mut manager).await,
+            Ok(true)
+        ) {
+            return false;
+        }
+        let Ok(token) = manager.get_access_token().await else {
+            return false;
+        };
+        if baseline.as_ref() == Some(&token) {
+            return false;
+        }
+        tracing::info!(
+            server = self.server_name.as_str(),
+            "Loaded fresh tokens from disk"
+        );
+        true
+    }
+
     /// Force token acquisition and reset the transport so the next
     /// `ensure_initialized` rebuilds it with the fresh token.
     ///
@@ -3351,48 +3361,13 @@ impl McpClient {
             return false;
         };
 
-        // Check if another process/session wrote *fresh* tokens to disk. We
-        // must compare against the token we already had in memory — rmcp's
-        // `initialize_from_store` returns Ok(true) for any disk-resident
-        // credentials regardless of expiry, so without the token-changed
-        // check we'd short-circuit on the same stale token that triggered
-        // this re-auth in the first place (real bug: pressing the auth
-        // shortcut on a server with an expired bearer + no refresh_token
-        // would no-op and then 401 on the next handshake).
-        //
-        // Hold a single lock guard across `token_before` → `initialize_from_store`
-        // → `token_after` so the comparison's invariant ("snapshot, reload,
-        // re-read") can't be torn by an interleaved mutation.
-        {
-            use oauth2::TokenResponse as _;
-            let mut mgr = auth_mgr.lock().await;
-            let before = mgr.get_credentials().await;
-            let was_hydrated = before.is_ok();
-            let token_before = before
-                .ok()
-                .and_then(|(_, token)| token)
-                .map(|token| token.access_token().secret().to_string());
-            if let Ok(true) = crate::oauth::hydrate_stored_credentials(&mut mgr).await {
-                let token_after = mgr
-                    .get_credentials()
-                    .await
-                    .ok()
-                    .and_then(|(_, tok)| tok)
-                    .map(|t| t.access_token().secret().to_string());
-                if was_hydrated && token_after.is_some() && token_after != token_before {
-                    tracing::info!(
-                        server = self.server_name.as_str(),
-                        "Loaded fresh tokens from disk (background auth or other process)"
-                    );
-                    drop(mgr);
-                    self.replace_state(ClientState::Pending(PendingTransport::HttpAuth {
-                        config: config.clone(),
-                        auth_manager: auth_mgr.clone(),
-                    }))
-                    .await;
-                    return true;
-                }
-            }
+        if self.reload_changed_disk_token(auth_mgr).await {
+            self.replace_state(ClientState::Pending(PendingTransport::HttpAuth {
+                config: config.clone(),
+                auth_manager: auth_mgr.clone(),
+            }))
+            .await;
+            return true;
         }
 
         // Try token refresh.
@@ -4015,13 +3990,17 @@ impl McpClient {
                 let transport =
                     StreamableHttpClientTransport::with_client(mcp_http_client, transport_config);
                 let handler = self.make_client_handler();
-                tokio::time::timeout(timeout, handler.serve(transport))
-                    .await
-                    .map_err(|_| McpError::timeout(name, timeout))?
-                    .map_err(|e| McpError::HandshakeFailed {
-                        server: name.to_string(),
-                        source: Box::new(e),
-                    })
+                tokio::time::timeout(timeout, async {
+                    let attempted = auth_manager.lock().await.get_access_token().await.ok();
+                    *self.attempted_access_token.lock() = Some(attempted);
+                    handler.serve(transport).await
+                })
+                .await
+                .map_err(|_| McpError::timeout(name, timeout))?
+                .map_err(|e| McpError::HandshakeFailed {
+                    server: name.to_string(),
+                    source: Box::new(e),
+                })
             }
             PendingTransport::Acp { server_id, invoker } => {
                 // Per-reverse-call backstop on `x.ai/mcp/sdk_call`: the larger of the
