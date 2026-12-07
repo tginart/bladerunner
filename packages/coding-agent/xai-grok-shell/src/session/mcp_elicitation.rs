@@ -318,6 +318,86 @@ mod coordinator_tests {
         }
     }
     /*
+    Purpose: This test releases the serial coordinator after its MCP owner abandons input.
+    Input: A live unanswered client form, an abandoned MCP receiver, and a second queued job.
+    Output: The first form is withdrawn and the next form accepts input without a user-response deadline delay.
+    */
+    #[tokio::test(start_paused = true)]
+    async fn abandoned_owned_job_withdraws_card_and_admits_next_coordinator_input() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                    let pending: PendingInteractions = Arc::default();
+                    let inbox = ElicitationInbox::new();
+                    let _coordinator = spawn_elicitation_coordinator(
+                        inbox.clone(),
+                        GatewaySender::new(tx),
+                        acp::SessionId::new("fixture"),
+                        pending.clone(),
+                        Rc::new(Cell::new(false)),
+                    );
+                    let (first_job, first_response) = job();
+                    inbox.push(first_job).unwrap();
+                    let mut first_client = loop {
+                        if let xai_acp_lib::AcpClientMessage::ExtMethod(args) = rx.recv().await.unwrap() {
+                            assert_eq!(args.request.method.as_ref(), MCP_ELICIT);
+                            break args;
+                        }
+                    };
+                    let first_params: McpElicitExtRequest =
+                        serde_json::from_str(first_client.request.params.get()).unwrap();
+                    assert!(pending.lock().unwrap().contains_key(&first_params.tool_call_id));
+
+                    // The MCP bridge drops this receiver when its owning tool ends.
+                    drop(first_response);
+                    first_client.response_tx.closed().await;
+                    let (next_job, next_response) = job();
+                    inbox.push(next_job).unwrap();
+                    let mut saw_withdrawal = false;
+                    let next_client = loop {
+                        match rx.recv().await.unwrap() {
+                            xai_acp_lib::AcpClientMessage::ExtNotification(args) => {
+                                let notification: crate::extensions::notification::SessionNotification =
+                                    serde_json::from_str(args.request.params.get()).unwrap();
+                                if let crate::extensions::notification::SessionUpdate::InteractionResolved {
+                                    tool_call_id,
+                                } = notification.update {
+                                    assert_eq!(tool_call_id, first_params.tool_call_id);
+                                    saw_withdrawal = true;
+                                }
+                            }
+                            xai_acp_lib::AcpClientMessage::ExtMethod(args) => {
+                                assert_eq!(args.request.method.as_ref(), MCP_ELICIT);
+                                break args;
+                            }
+                            _ => {}
+                        }
+                    };
+                    assert!(saw_withdrawal, "withdrawal must precede the next input card");
+                    let next_params: McpElicitExtRequest =
+                        serde_json::from_str(next_client.request.params.get()).unwrap();
+                    assert_ne!(next_params.tool_call_id, first_params.tool_call_id);
+                    {
+                        let pending = pending.lock().unwrap();
+                        assert_eq!(pending.len(), 1);
+                        assert!(pending.contains_key(&next_params.tool_call_id));
+                    }
+                    let answer = McpElicitExtResponse::Accept {
+                        content: Some(serde_json::json!({"next": true})),
+                    };
+                    let raw = serde_json::value::to_raw_value(&answer).unwrap();
+                    next_client.response_tx.send(Ok(acp::ExtResponse::new(raw.into()))).unwrap();
+                    assert_eq!(next_response.await.unwrap().action, ElicitationAction::Accept);
+                    assert!(pending.lock().unwrap().is_empty());
+                })
+                .await
+                .expect("abandoned input must not block the coordinator for the 600-second response window");
+            })
+            .await;
+    }
+
+    /*
     Purpose: This test removes an abandoned server request from the UI lifecycle.
     Input: A server response receiver that closes after the reverse request starts.
     Output: The coordinator returns and removes the pending-interaction entry.
