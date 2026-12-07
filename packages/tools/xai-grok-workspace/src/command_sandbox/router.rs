@@ -4,15 +4,41 @@
 
 use super::*;
 
+/// Purpose: Identify one registration and serialize its final grant cleanup.
+/// Input: A fresh host registration. Clones retain the same registration identity.
+/// Output: A token that cannot withdraw or clear a later registration.
+#[derive(Clone)]
+pub struct OwnerRegistration(Arc<tokio::sync::OnceCell<()>>);
+
+impl OwnerRegistration {
+    fn new() -> Self {
+        Self(Arc::new(tokio::sync::OnceCell::new()))
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 enum Owner {
-    Ready(Arc<CommandSandbox>),
+    Ready(Arc<CommandSandbox>, OwnerRegistration),
     Pending(Arc<PendingOwner>),
-    Withdrawn(Arc<CommandSandbox>),
+    Withdrawn(Option<Arc<CommandSandbox>>, OwnerRegistration),
+}
+
+impl Owner {
+    fn registration(&self) -> &OwnerRegistration {
+        match self {
+            Self::Ready(_, registration) | Self::Withdrawn(_, registration) => registration,
+            Self::Pending(pending) => &pending.registration,
+        }
+    }
 }
 
 struct PendingOwner {
     cwd: PathBuf,
     prompter: Arc<dyn SandboxPermissionPrompter>,
+    registration: OwnerRegistration,
 }
 
 struct Route {
@@ -41,28 +67,23 @@ impl CommandSandboxRouter {
         })
     }
 
-    /// A registered session's cwd, never a path from tool arguments, selects its runtime.
+    /// Purpose: Register one actor without replacing another actor's authority.
+    /// Input: The actual owner and its immutable workspace boundary.
+    /// Output: A fresh rollback token, or a refusal until the prior actor completes teardown.
     pub fn register_owner(
         &self,
         owner: String,
         runtime: Arc<CommandSandbox>,
-    ) -> Result<(), CommandSandboxError> {
-        let calls = self.calls.lock();
-        if calls.values().any(|route| {
-            route.owner == owner && route.running && !Arc::ptr_eq(&route.runtime, &runtime)
-        }) {
-            return Err(CommandSandboxError::Refused(
-                "an owner's live sandbox route cannot be replaced".into(),
-            ));
-        }
+    ) -> Result<OwnerRegistration, CommandSandboxError> {
         let mut owners = self.owners.write();
-        if matches!(owners.get(&owner), Some(Owner::Withdrawn(_))) {
+        if owners.contains_key(&owner) {
             return Err(CommandSandboxError::Refused(
-                "a withdrawn sandbox owner must finish teardown before registration".into(),
+                "a registered sandbox owner must finish teardown before registration".into(),
             ));
         }
-        owners.insert(owner, Owner::Ready(runtime));
-        Ok(())
+        let registration = OwnerRegistration::new();
+        owners.insert(owner, Owner::Ready(runtime, registration.clone()));
+        Ok(registration)
     }
 
     /// Purpose: Record a host-authorized workspace before an asynchronous boundary can open.
@@ -82,36 +103,104 @@ impl CommandSandboxRouter {
         }
         owners.insert(
             owner,
-            Owner::Pending(Arc::new(PendingOwner { cwd, prompter })),
+            Owner::Pending(Arc::new(PendingOwner {
+                cwd,
+                prompter,
+                registration: OwnerRegistration::new(),
+            })),
         );
         Ok(())
     }
 
-    /// Purpose: Remove command authority synchronously when an owner begins to close.
-    /// Input: The actual owner. Async unbind later clears only that owner's session grants.
-    /// Output: No pending initialization, permission request, or credential can survive this removal.
-    pub fn withdraw_owner(&self, owner: &str) {
-        let runtime = {
-            let mut owners = self.owners.write();
-            match owners.remove(owner) {
-                Some(Owner::Ready(runtime) | Owner::Withdrawn(runtime)) => {
-                    owners.insert(owner.to_owned(), Owner::Withdrawn(runtime.clone()));
-                    Some(runtime)
-                }
-                _ => None,
-            }
+    /// Purpose: Revoke authority synchronously and prevent reuse until final cleanup completes.
+    /// Input: The actual owner. Pending owners also retain a teardown tombstone.
+    /// Output: The exact registration to use for asynchronous cleanup.
+    pub fn withdraw_owner(&self, owner: &str) -> Option<OwnerRegistration> {
+        let mut owners = self.owners.write();
+        self.withdraw_locked(owner, &mut owners)
+    }
+
+    /// Withdraw only the actor that owns the expected runtime.
+    pub fn withdraw_owner_for(
+        &self,
+        owner: &str,
+        expected: &Arc<CommandSandbox>,
+    ) -> Option<OwnerRegistration> {
+        let mut owners = self.owners.write();
+        if !matches!(owners.get(owner), Some(Owner::Ready(runtime, _) | Owner::Withdrawn(Some(runtime), _)) if Arc::ptr_eq(runtime, expected))
+        {
+            return None;
+        }
+        self.withdraw_locked(owner, &mut owners)
+    }
+
+    fn withdraw_locked(
+        &self,
+        owner: &str,
+        owners: &mut HashMap<String, Owner>,
+    ) -> Option<OwnerRegistration> {
+        let state = owners.remove(owner)?;
+        let registration = state.registration().clone();
+        let runtime = match state {
+            Owner::Ready(runtime, _) | Owner::Withdrawn(Some(runtime), _) => Some(runtime),
+            Owner::Pending(_) | Owner::Withdrawn(None, _) => None,
         };
         self.calls.lock().retain(|_, route| route.owner != owner);
-        if let Some(runtime) = runtime {
+        if let Some(runtime) = &runtime {
+            runtime.withdraw_owner(owner);
+        }
+        owners.insert(
+            owner.to_owned(),
+            Owner::Withdrawn(runtime, registration.clone()),
+        );
+        Some(registration)
+    }
+
+    /// Purpose: Roll back startup without a task that can disappear with a failed actor runtime.
+    /// Input: The fresh registration token. The actor has not accepted commands or grants.
+    /// Output: Only that registration loses its authority and retained runtime.
+    pub fn rollback_owner(&self, owner: &str, registration: &OwnerRegistration) {
+        let mut owners = self.owners.write();
+        if !matches!(owners.get(owner), Some(Owner::Ready(_, current)) if current.matches(registration))
+        {
+            return;
+        }
+        if let Some(Owner::Ready(runtime, _)) = owners.remove(owner) {
+            self.calls.lock().retain(|_, route| route.owner != owner);
             runtime.withdraw_owner(owner);
         }
     }
 
     pub async fn unbind_owner(&self, owner: &str) {
-        let runtime = self.owners.write().remove(owner);
-        self.calls.lock().retain(|_, route| route.owner != owner);
-        if let Some(Owner::Ready(runtime) | Owner::Withdrawn(runtime)) = runtime {
-            runtime.unbind_owner(owner).await;
+        if let Some(registration) = self.withdraw_owner(owner) {
+            self.unbind_registration(owner, &registration).await;
+        }
+    }
+
+    /// Purpose: Clear grants once and keep the owner unavailable until cleanup completes.
+    /// Input: The withdrawn registration from this actor's teardown.
+    /// Output: Old cleanup cannot clear a replacement actor's grants or routes.
+    pub async fn unbind_registration(&self, owner: &str, registration: &OwnerRegistration) {
+        let runtime = match self.owners.read().get(owner) {
+            Some(Owner::Withdrawn(runtime, current)) if current.matches(registration) => {
+                runtime.clone()
+            }
+            _ => return,
+        };
+        registration
+            .0
+            .get_or_init(|| async {
+                if let Some(runtime) = runtime {
+                    runtime.unbind_owner(owner).await;
+                }
+            })
+            .await;
+        let mut owners = self.owners.write();
+        if owners
+            .get(owner)
+            .is_some_and(|state| state.registration().matches(registration))
+        {
+            owners.remove(owner);
         }
     }
 
@@ -126,7 +215,7 @@ impl CommandSandboxRouter {
             .iter()
             .filter_map(|(owner, state)| match state {
                 Owner::Pending(pending) => Some((owner.clone(), pending.clone())),
-                Owner::Ready(_) | Owner::Withdrawn(_) => None,
+                Owner::Ready(_, _) | Owner::Withdrawn(_, _) => None,
             })
             .collect();
         for (owner, pending) in pending {
@@ -141,7 +230,7 @@ impl CommandSandboxRouter {
             if matches!(owners.get(&owner), Some(Owner::Pending(current)) if Arc::ptr_eq(current, &pending))
             {
                 runtime.bind_owner(owner.clone(), pending.prompter.clone());
-                owners.insert(owner, Owner::Ready(runtime));
+                owners.insert(owner, Owner::Ready(runtime, pending.registration.clone()));
             }
         }
     }
@@ -171,8 +260,8 @@ impl SandboxLaunch for CommandSandboxRouter {
             .read()
             .values()
             .filter_map(|owner| match owner {
-                Owner::Ready(runtime) => Some(runtime.clone()),
-                Owner::Pending(_) | Owner::Withdrawn(_) => None,
+                Owner::Ready(runtime, _) => Some(runtime.clone()),
+                Owner::Pending(_) | Owner::Withdrawn(_, _) => None,
             })
             .collect();
         runtimes.push(self.setup.clone());
@@ -187,8 +276,9 @@ impl SandboxLaunch for CommandSandboxRouter {
         let Some(owner) = owner else {
             return;
         };
-        let runtime = match self.owners.read().get(owner) {
-            Some(Owner::Ready(runtime)) => runtime.clone(),
+        let owners = self.owners.read();
+        let runtime = match owners.get(owner) {
+            Some(Owner::Ready(runtime, _)) => runtime.clone(),
             _ => return,
         };
         let mut calls = self.calls.lock();

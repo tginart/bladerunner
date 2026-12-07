@@ -1143,3 +1143,116 @@ async fn synchronous_owner_withdrawal_revokes_only_its_credential_before_async_t
     );
     router.unbind_owner("sibling").await;
 }
+
+#[tokio::test]
+async fn pending_withdrawal_blocks_reuse_until_exact_teardown_finishes() {
+    let fixture = Fixture::new().await;
+    let router = CommandSandboxRouter::new(fixture.runtime.clone());
+    let answers = Arc::new(Answers {
+        calls: AtomicUsize::new(0),
+        answer: SandboxPermissionDecision::Reject,
+    });
+    router
+        .register_pending_owner(
+            "owner".into(),
+            fixture.runtime.workspace_root().to_owned(),
+            answers.clone(),
+        )
+        .unwrap();
+    let registration = router.withdraw_owner("owner").unwrap();
+    assert!(
+        router
+            .register_pending_owner(
+                "owner".into(),
+                fixture.runtime.workspace_root().to_owned(),
+                answers
+            )
+            .is_err()
+    );
+    router.refresh().await;
+    let id = xai_grok_tools::sandbox_launch::call_id(Some("owner"), "withdrawn-pending");
+    router.started(&id, Some("owner"), "true");
+    assert!(router.route(&id).is_err());
+    router.unbind_registration("owner", &registration).await;
+    assert!(
+        router
+            .register_owner("owner".into(), fixture.runtime.clone())
+            .is_ok()
+    );
+    router.unbind_registration("owner", &registration).await;
+    assert!(
+        router
+            .register_owner("owner".into(), fixture.runtime.clone())
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn startup_rollback_and_stale_cleanup_cannot_remove_a_replacement_registration() {
+    let fixture = Fixture::new().await;
+    let router = CommandSandboxRouter::new(fixture.runtime.clone());
+    let old = router
+        .register_owner("owner".into(), fixture.runtime.clone())
+        .unwrap();
+    assert!(
+        router
+            .register_owner("owner".into(), fixture.runtime.clone())
+            .is_err()
+    );
+    router.rollback_owner("owner", &old);
+    let current = router
+        .register_owner("owner".into(), fixture.runtime.clone())
+        .unwrap();
+    router.rollback_owner("owner", &old);
+    router.unbind_registration("owner", &old).await;
+    assert!(
+        router
+            .register_owner("owner".into(), fixture.runtime.clone())
+            .is_err()
+    );
+    router.rollback_owner("owner", &current);
+    assert!(
+        router
+            .register_owner("owner".into(), fixture.runtime.clone())
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn owner_tombstone_survives_cancelled_async_cleanup_and_prevents_replacement() {
+    let fixture = Fixture::new().await;
+    let router = CommandSandboxRouter::new(fixture.runtime.clone());
+    router
+        .register_owner("owner".into(), fixture.runtime.clone())
+        .unwrap();
+    let registration = router
+        .withdraw_owner_for("owner", &fixture.runtime)
+        .unwrap();
+    let store = fixture.runtime.store.lock().await;
+    let mut cleanup = Box::pin(router.unbind_registration("owner", &registration));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), &mut cleanup)
+            .await
+            .is_err()
+    );
+    assert!(
+        router
+            .register_owner("owner".into(), fixture.runtime.clone())
+            .is_err()
+    );
+    drop(cleanup);
+    drop(store);
+    tokio::join!(
+        router.unbind_registration("owner", &registration),
+        router.unbind_registration("owner", &registration)
+    );
+    router
+        .register_owner("owner".into(), fixture.runtime.clone())
+        .unwrap();
+    router.unbind_registration("owner", &registration).await;
+    assert!(
+        router
+            .register_owner("owner".into(), fixture.runtime.clone())
+            .is_err()
+    );
+}

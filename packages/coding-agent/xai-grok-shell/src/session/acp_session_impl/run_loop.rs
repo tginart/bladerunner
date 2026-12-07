@@ -82,6 +82,20 @@ async fn fire_session_end_hooks(session: &SessionActor, reason: &str) {
 /// `FeedbackManager::shutdown` short-circuits force_sync/drain when telemetry
 /// is off or the session is empty with nothing pending (empty open→exit).
 async fn finish_session_exit_feedback(session: &SessionActor) {
+    if let (Some(router), Some(runtime)) = (
+        &session.tool_context.sandbox_router,
+        &session.tool_context.command_sandbox,
+    ) {
+        let owner = session.session_info.id.0.as_ref();
+        if let Some(registration) = router.withdraw_owner_for(owner, runtime) {
+            let backend = &session.rebuild_spec.terminal_backend;
+            backend.kill_foreground_commands_by_owner(owner).await;
+            backend.kill_all_background_tasks_by_owner(owner).await;
+            backend.forget_owner_state(owner).await;
+            router.unbind_registration(owner, &registration).await;
+        }
+    }
+
     if let Some(cancel) = &session.sync_loop_cancel {
         cancel.cancel();
     }

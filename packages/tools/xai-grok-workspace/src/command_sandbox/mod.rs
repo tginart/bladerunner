@@ -10,7 +10,7 @@ mod policy_floor;
 mod router;
 pub mod settings;
 pub(crate) mod workspace_permission;
-pub use router::CommandSandboxRouter;
+pub use router::{CommandSandboxRouter, OwnerRegistration};
 
 use std::collections::HashMap;
 use std::ffi::OsString;

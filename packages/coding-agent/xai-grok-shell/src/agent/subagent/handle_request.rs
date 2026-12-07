@@ -1057,16 +1057,57 @@ pub(crate) async fn run_shell_child(
         xai_grok_paths::AbsPathBuf::new(std::env::current_dir().unwrap_or_default())
             .expect("current_dir should be absolute")
     });
+    let child_boundary = match crate::session::command_sandbox::open_child(
+        &persistence,
+        &child_cwd_abs,
+        ctx.command_sandbox.as_ref(),
+        ctx.permission_handle.as_ref(),
+    )
+    .await
+    {
+        Ok(boundary) => boundary,
+        Err(error) => {
+            return child_run_output(
+                fail_subagent(
+                    &format!("Command sandbox refused: {error}"),
+                    &subagent_id,
+                    &child_session_id,
+                    &subagent_meta_dir,
+                    0,
+                    &early_gcs_ctx,
+                ),
+                completion_data,
+                None,
+            );
+        }
+    };
+    let terminal = if let Some((_, router)) = &child_boundary {
+        Arc::new(
+            crate::terminal::TerminalRunner::new(
+                Arc::new(gateway.clone()),
+                child_session_id.clone(),
+            )
+            .with_sandbox_launch(
+                xai_grok_tools::sandbox_launch::SandboxLaunchHook::new(router.clone()),
+            ),
+        ) as Arc<dyn crate::terminal::AsyncTerminalRunner>
+    } else {
+        ctx.terminal.clone()
+    };
     let mut tool_ctx = ToolContext::with_preloaded_env(
         child_cwd_abs,
         Some(gateway.clone()),
         Some(child_session_id.clone()),
         ctx.fs.clone(),
-        ctx.terminal.clone(),
+        terminal,
         ctx.hunk_tracker_handle.clone(),
         (*ctx.session_env).clone(),
     )
     .with_hunk_tracking_enabled(ctx.hunk_tracking_enabled);
+    if let Some((runtime, router)) = child_boundary {
+        tool_ctx.command_sandbox = Some(runtime);
+        tool_ctx.sandbox_router = Some(router);
+    }
     tool_ctx.subagent_event_tx = Some(ctx.subagent_event_tx.clone());
     let task_output_budget = request
         .runtime_overrides

@@ -2802,6 +2802,10 @@ impl Default for LocalTerminalBackend {
 
 #[async_trait::async_trait]
 impl TerminalBackend for LocalTerminalBackend {
+    fn sandbox_launch_hook(&self) -> Option<Arc<dyn crate::sandbox_launch::SandboxLaunch>> {
+        self.sandbox_launch.clone()
+    }
+
     async fn run(&self, request: TerminalRunRequest) -> Result<TerminalRunResult, ComputerError> {
         let call = crate::sandbox_launch::call_id(
             request.owner_session_id.as_deref(),

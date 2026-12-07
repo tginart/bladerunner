@@ -301,6 +301,11 @@ pub enum KillOutcome {
 /// - `AcpTerminalBackend` (in xai-grok-shell, calls ACP protocol)
 #[async_trait::async_trait]
 pub trait TerminalBackend: Send + Sync {
+    /// Return the actual immutable launch hook so a child can prove a shared backend uses its router.
+    fn sandbox_launch_hook(&self) -> Option<Arc<dyn crate::sandbox_launch::SandboxLaunch>> {
+        None
+    }
+
     /// Run a command. Blocks until completion or timeout.
     async fn run(&self, request: TerminalRunRequest) -> Result<TerminalRunResult, ComputerError>;
 
