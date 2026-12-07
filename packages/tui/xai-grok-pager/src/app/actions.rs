@@ -33,6 +33,8 @@ pub enum SwitchModelError {
         /// (if any). Used to roll back `models.current` when the user
         /// declines to start a new session.
         prev_model_id: Option<acp::ModelId>,
+        /// Requested context choice retained by the new-session recovery dialog.
+        context_window: Option<std::num::NonZeroU64>,
     },
     /// Any other failure (network, auth, server error, etc.).
     Other(String),
@@ -44,6 +46,13 @@ pub enum SwitchModelError {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum Action {
+    SetContextWindow {
+        model_id: acp::ModelId,
+        effort: Option<ReasoningEffort>,
+        window: std::num::NonZeroU64,
+        scope: ModelSwitchScope,
+    },
+
     /// Quit the application.
     Quit,
     /// Restart the binary to pick up a downloaded update.
@@ -918,6 +927,7 @@ pub enum Action {
         start_new: bool,
         model_id: acp::ModelId,
         effort: Option<ReasoningEffort>,
+        context_window: Option<std::num::NonZeroU64>,
     },
     DoctorFixConfirmed {
         target: DoctorFixTarget,
@@ -1543,6 +1553,15 @@ pub enum AfterSessionDelete {
 /// [`TaskResult`] as `Action::TaskComplete`.
 #[derive(Debug)]
 pub enum Effect {
+    SetContextWindow {
+        agent_id: AgentId,
+        session_id: acp::SessionId,
+        model_id: acp::ModelId,
+        effort: Option<ReasoningEffort>,
+        window: std::num::NonZeroU64,
+        scope: ModelSwitchScope,
+    },
+
     FetchPullRequest {
         agent_id: AgentId,
         request_id: uuid::Uuid,
@@ -2497,6 +2516,15 @@ impl TaskResult {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum TaskResult {
+    SetContextWindowComplete {
+        agent_id: AgentId,
+        model_id: acp::ModelId,
+        effort: Option<ReasoningEffort>,
+        window: std::num::NonZeroU64,
+        scope: ModelSwitchScope,
+        result: Result<(), SwitchModelError>,
+    },
+
     PullRequestLoaded {
         agent_id: AgentId,
         request_id: uuid::Uuid,

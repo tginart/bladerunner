@@ -22,6 +22,7 @@ pub(crate) async fn apply(
     );
     tracing::debug!("session_session_model::mvp_agent: {:?}", &args);
     let effort_override = parse_reasoning_effort_meta(args.meta.as_ref());
+    let context_override = xai_grok_sampling_types::parse_context_window_meta(args.meta.as_ref());
     let acp::SetSessionModelRequest {
         session_id,
         model_id,
@@ -31,7 +32,8 @@ pub(crate) async fn apply(
         .session_handle_waiting_for_load(&session_id)
         .await
         .ok_or_else(|| acp::Error::invalid_params().data("unknown session id"))?;
-    let model = agent.resolve_model_id(&model_id)?;
+    let (catalog_id, model) = agent.resolve_model_with_catalog_id(&model_id)?;
+    let model_id = catalog_id;
     let use_concise = model.info().use_concise;
     let session_default = handle
         .session_default_agent_profile
@@ -144,7 +146,26 @@ pub(crate) async fn apply(
             );
         }
     }
+    if let Some(effort) = model_sampling.reasoning_effort {
+        model_sampling.model = model.info().model_at(effort).to_owned();
+    }
+    let retained_context = if previous_model_id == model_id.0 {
+        handle
+            .chat_state_handle
+            .get_sampling_config()
+            .await
+            .and_then(|config| config.selected_context_window)
+    } else {
+        None
+    };
+    let selected_context =
+        resolve_context_selection(model.info(), context_override, retained_context)?;
+    if let Some(window) = selected_context {
+        model_sampling.context_window = window.get();
+        model_sampling.selected_context_window = Some(window);
+    }
     let applied_effort = model_sampling.reasoning_effort;
+    let applied_context_window = model_sampling.context_window;
     let gate_closed = !handle
         .gateway_enabled
         .load(std::sync::atomic::Ordering::Relaxed);
@@ -197,12 +218,10 @@ pub(crate) async fn apply(
     let model_unchanged = previous_model_id == model_id.0;
     let new_threshold = {
         let cfg = agent.cfg.borrow();
-        let models = agent.models_manager.models();
-        let model = config::find_model_by_id(&models, model_sampling.model.as_str());
         crate::util::config::resolve_auto_compact_threshold_percent(
             &cfg,
-            model_sampling.model.as_str(),
-            model.map(|e| &e.info),
+            model_id.0.as_ref(),
+            Some(model.info()),
         )
     };
     let (tx, rx) = oneshot::channel();
@@ -221,6 +240,10 @@ pub(crate) async fn apply(
     agent.with_resident_mut(&session_id, |handle| {
         handle.model_id = model_id.clone();
         handle.reasoning_effort = applied_effort;
+        handle.context_window_selection.store(
+            selected_context.map_or(0, |window| window.get()),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         handle.agent_name =
             agent_name_after_model_switch(did_rebuild, &required_agent_type, &handle.agent_name);
     });
@@ -229,6 +252,7 @@ pub(crate) async fn apply(
         &session_id,
         model_id.0.as_ref(),
         applied_effort.map(|eff| eff.to_string()),
+        Some(applied_context_window),
     );
     xai_grok_telemetry::session_ctx::log_event(xai_grok_telemetry::events::ModelSwitched {
         session_id: session_id.0.to_string(),
@@ -249,11 +273,31 @@ pub(crate) async fn apply(
     Ok(acp::SetSessionModelResponse::new().meta(
         serde_json::json!({
             "model": updated_model,
+            "contextWindow": applied_context_window,
         })
         .as_object()
         .cloned(),
     ))
 }
+/// Purpose: Validate a new context choice and retain a prior supported choice.
+/// Input: Current model metadata, an explicit request, and an optional prior choice.
+/// Output: A supported selection or an invalid-parameter error for an unsupported request.
+fn resolve_context_selection(
+    model: &config::ModelInfo,
+    requested: Option<std::num::NonZeroU64>,
+    retained: Option<std::num::NonZeroU64>,
+) -> Result<Option<std::num::NonZeroU64>, acp::Error> {
+    if let Some(window) = requested {
+        if !model.supports_context_window(window) {
+            return Err(
+                acp::Error::invalid_params().data("context window is not offered by this model")
+            );
+        }
+        return Ok(Some(window));
+    }
+    Ok(retained.filter(|window| model.supports_context_window(*window)))
+}
+
 /// Broadcast a `ModelChanged` to every client subscribed to this session so
 /// followers mirror the new model. The originating client ignores its own echo
 /// (gated by `model_switch_pending`). Broadcast-only — no eventId, not persisted.
@@ -262,12 +306,14 @@ fn broadcast_model_changed(
     session_id: &acp::SessionId,
     model_id: &str,
     reasoning_effort: Option<String>,
+    context_window: Option<u64>,
 ) {
     let notification = crate::extensions::notification::SessionNotification {
         session_id: session_id.clone(),
         update: crate::extensions::notification::SessionUpdate::ModelChanged {
             model_id: model_id.to_owned(),
             reasoning_effort,
+            context_window,
         },
         meta: None,
     };
@@ -278,5 +324,33 @@ fn broadcast_model_changed(
                 "x.ai/session_notification",
                 params.into(),
             ));
+    }
+}
+
+#[cfg(test)]
+mod context_selection_tests {
+    use super::*;
+    use std::num::NonZeroU64;
+    #[test]
+    fn explicit_unknown_choices_fail_and_stale_saved_choices_fall_back() {
+        let small = NonZeroU64::new(128000).unwrap();
+        let large = NonZeroU64::new(256000).unwrap();
+        let removed = NonZeroU64::new(1000000).unwrap();
+        let mut model = config::ModelInfo::fallback("model");
+        model.context_window = small;
+        model.context_windows = vec![small, large];
+        assert_eq!(
+            resolve_context_selection(&model, Some(large), Some(small)).unwrap(),
+            Some(large)
+        );
+        assert_eq!(
+            resolve_context_selection(&model, None, Some(large)).unwrap(),
+            Some(large)
+        );
+        assert_eq!(
+            resolve_context_selection(&model, None, Some(removed)).unwrap(),
+            None
+        );
+        assert!(resolve_context_selection(&model, Some(removed), None).is_err());
     }
 }

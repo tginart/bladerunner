@@ -764,36 +764,14 @@ pub(crate) async fn run_shell_child(
     if request.fork_context {
         effective_runtime.model = Some(fork_model_override(&request, ctx.model_id.0.as_ref()));
     }
-    let (mut effective_sampling_config, mut effective_model_id) = resolve_effective_model_config(
+    let (mut effective_sampling_config, mut effective_model_id) = resolve_child_sampling_config(
+        &request,
         effective_runtime.model.as_deref(),
-        &request.subagent_type,
         &definition.model,
         &ctx,
     )
     .await;
     let subagent_max_turns = resolve_subagent_max_turns(definition.max_turns, ctx.parent_max_turns);
-    {
-        let model_str = &effective_sampling_config.model;
-        let model_unknown = !model_str.is_empty()
-            && !ctx.available_models.is_empty()
-            && !ctx.available_models.contains_key(model_str)
-            && !ctx
-                .available_models
-                .values()
-                .any(|e| e.info().model == *model_str);
-        if model_unknown {
-            let (parent_config, parent_mid) = read_parent_sampling_config(&ctx).await;
-            tracing::warn!(
-                subagent_id = %request.id,
-                resolved_model = %model_str,
-                parent_model = %parent_config.model,
-                "Resolved subagent model not found in available models — \
-                 falling back to parent model"
-            );
-            effective_sampling_config = parent_config;
-            effective_model_id = parent_mid;
-        }
-    }
     if let Some(ref source) = resume_source
         && let Some(ref source_model) = source.model_id
         && effective_model_id.0.as_ref() != source_model.as_str()
@@ -824,7 +802,13 @@ pub(crate) async fn run_shell_child(
         // Fork's typed effort enum; strings align 1:1 with the sampler's
         // canonical tokens (none..ultra), so parse is total.
         match effort.as_str().parse::<ReasoningEffort>() {
-            Ok(eff) => effective_sampling_config.reasoning_effort = Some(eff),
+            Ok(eff) => {
+                ctx.models_manager.apply_supported_effort(
+                    &mut effective_sampling_config,
+                    effective_model_id.0.as_ref(),
+                    Some(eff),
+                );
+            }
             Err(err) => {
                 tracing::warn!(
                     value = %effort,
@@ -1317,13 +1301,13 @@ pub(crate) async fn run_shell_child(
         skills_inherited_count,
     });
     let subagent_session_default_agent_profile = Some(definition.name.clone());
-    let subagent_model_id = effective_sampling_config.model.clone();
     let _ = persistence
         .tx
         .send(crate::session::persistence::PersistenceMsg::CurrentModel {
             model_id: effective_model_id.clone(),
             agent_name: Some(definition.name.clone()),
             reasoning_effort: Some(effective_sampling_config.reasoning_effort),
+            context_window_selection: Some(effective_sampling_config.selected_context_window),
             title_context: crate::session::helpers::session_summary::TitleContext::new(
                 &ctx.models_manager,
                 &effective_sampling_config,
@@ -1361,7 +1345,7 @@ pub(crate) async fn run_shell_child(
             ..Default::default()
         },
         xai_grok_workspace::permission::ClientType::Generic,
-        ctx.resolve_auto_compact_threshold_percent(&subagent_model_id),
+        ctx.resolve_auto_compact_threshold_percent(effective_model_id.0.as_ref()),
         xai_grok_agent::DEFAULT_SYSTEM_PROMPT_LABEL.to_string(),
         xai_chat_state::CompactionMode::Summary,
         ctx.resolve_compaction_verbatim_input(),

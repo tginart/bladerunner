@@ -37,6 +37,21 @@ use agent::AgentId;
 use crate::unified_log as ulog;
 use xai_grok_shell::sampling::error::http_status_from_error;
 use xai_grok_shell::session::{ExtMethodResult, SessionInfoResponse};
+/// Purpose: This function preserves structured model-switch recovery errors.
+/// Input: The ACP error, prior model identity and requested context choice.
+/// Output: A typed harness mismatch, or a sanitized ordinary error.
+fn decode_switch_model_error(
+    error: &acp::Error,
+    prev_model_id: Option<acp::ModelId>,
+    context_window: Option<std::num::NonZeroU64>,
+) -> SwitchModelError {
+    use xai_grok_shell::agent::config::ModelSwitchIncompatibleAgentError;
+    match ModelSwitchIncompatibleAgentError::from_acp_error(error) {
+        Some(error) => SwitchModelError::IncompatibleAgent { error, prev_model_id, context_window },
+        None => SwitchModelError::Other(sanitize_user_error(&error.to_string())),
+    }
+}
+
 /// Load the MCP servers to pass on session open, on the blocking pool.
 /// Discovery reads and parses several config sources (global, project, and
 /// every directory from `cwd` up to the repository root), so it must not run
@@ -1999,6 +2014,19 @@ pub(crate) fn execute(
                     TaskResult::CancelComplete
                 });
         }
+        Effect::SetContextWindow { agent_id, session_id, model_id, effort, window, scope } => {
+            let tx = acp_tx.clone();
+            tasks.spawn(async move {
+                let mut meta = acp::Meta::new();
+                meta.insert(xai_grok_shell::sampling::types::CONTEXT_WINDOW_META_KEY.to_owned(), xai_grok_shell::sampling::types::context_window_meta_value(window));
+                if let Some(effort) = effort {
+                    meta.insert(xai_grok_shell::sampling::types::REASONING_EFFORT_META_KEY.to_owned(), xai_grok_shell::sampling::types::reasoning_effort_meta_value(effort));
+                }
+                let result = acp_send(acp::SetSessionModelRequest::new(session_id, model_id.clone()).meta(Some(meta)), &tx)
+                    .await.map(|_| ()).map_err(|error| decode_switch_model_error(&error, None, Some(window)));
+                TaskResult::SetContextWindowComplete { agent_id, model_id, effort, window, scope, result }
+            });
+        }
         Effect::SwitchModel {
             agent_id,
             session_id,
@@ -2032,19 +2060,7 @@ pub(crate) fn execute(
                     let result = acp_send(req, &tx)
                         .await
                         .map(|_| ())
-                        .map_err(|e| {
-                            use xai_grok_shell::agent::config::ModelSwitchIncompatibleAgentError;
-                            if let Some(typed) = ModelSwitchIncompatibleAgentError::from_acp_error(
-                                &e,
-                            ) {
-                                SwitchModelError::IncompatibleAgent {
-                                    error: typed,
-                                    prev_model_id: prev_model_id.clone(),
-                                }
-                            } else {
-                                SwitchModelError::Other(sanitize_user_error(&e.to_string()))
-                            }
-                        });
+                        .map_err(|error| decode_switch_model_error(&error, prev_model_id.clone(), None));
                     TaskResult::SwitchModelComplete {
                         agent_id,
                         model_id,

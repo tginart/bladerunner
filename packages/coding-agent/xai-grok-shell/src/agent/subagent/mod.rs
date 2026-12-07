@@ -780,6 +780,50 @@ async fn resolve_effective_model_config(
     }
     resolve_subagent_sampling_config(subagent_type, definition_model, ctx).await
 }
+/// Purpose: This function validates the child route and preserves a fork's live context choice.
+/// Input: The request, model override, agent model and parent session context.
+/// Output: The child sampler and catalog identity, with parent fallback for unknown wire models.
+async fn resolve_child_sampling_config(
+    request: &SubagentRequest,
+    runtime_override_model: Option<&str>,
+    definition_model: &xai_grok_agent::config::ModelOverride,
+    ctx: &SubagentSpawnContext,
+) -> (xai_grok_sampler::SamplerConfig, acp::ModelId) {
+    let (mut config, mut model_id) = resolve_effective_model_config(
+        runtime_override_model,
+        &request.subagent_type,
+        definition_model,
+        ctx,
+    )
+    .await;
+    let model_unknown = !config.model.is_empty()
+        && !ctx.available_models.is_empty()
+        && !ctx.available_models.contains_key(&config.model)
+        && !ctx
+            .available_models
+            .values()
+            .any(|entry| entry.info().has_model_id(&config.model));
+    if model_unknown {
+        let (parent_config, parent_model_id) = read_parent_sampling_config(ctx).await;
+        tracing::warn!(
+            subagent_id = %request.id,
+            resolved_model = %config.model,
+            parent_model = %parent_config.model,
+            "Resolved subagent model not found in available models — falling back to parent model"
+        );
+        config = parent_config;
+        model_id = parent_model_id;
+    }
+    if request.fork_context && model_id == ctx.model_id {
+        let (parent_config, parent_model_id) = read_parent_sampling_config(ctx).await;
+        if model_id == parent_model_id {
+            config.context_window = parent_config.context_window;
+            config.selected_context_window = parent_config.selected_context_window;
+        }
+    }
+    (config, model_id)
+}
+
 /// Truncate an API key to a safe prefix for logging. Counts characters, not
 /// bytes: a configured key with a multi-byte character would panic a byte
 /// slice, and this only ever runs to build a log line.
@@ -999,6 +1043,10 @@ async fn read_parent_sampling_config(
                 };
             let strip_guard = ctx.would_strip_fallback_key(effective_api_key.as_deref());
             let inherited = xai_grok_sampler::SamplerConfig {
+                selected_context_window: cfg.selected_context_window,
+                max_request_bytes: cfg.max_request_bytes,
+                reasoning_summary: cfg.reasoning_summary,
+                rate_limit_retry_threshold: cfg.rate_limit_retry_threshold,
                 api_key: effective_api_key,
                 base_url: cfg.base_url,
                 model: cfg.model.clone(),
@@ -1107,18 +1155,17 @@ fn subagent_auth_type(
         xai_chat_state::AuthType::ApiKey
     }
 }
-/// Resolve a model override string (config key or model ID) to a
-/// `(SamplerConfig, ModelId)` pair.
+/// Purpose: Resolve a child model pin with its selected effort and provider identity.
+/// Input: A catalog key or wire alias and the parent spawn context.
+/// Output: The child sampler and canonical catalog ID, or no match.
 fn resolve_model_override_to_config(
     model_id: &str,
     ctx: &SubagentSpawnContext,
 ) -> Option<(xai_grok_sampler::SamplerConfig, acp::ModelId)> {
-    let entry = crate::agent::config::find_model_by_id(&ctx.available_models, model_id).cloned()?;
-    let canonical_model_id = if ctx.available_models.contains_key(model_id) {
-        acp::ModelId::new(model_id)
-    } else {
-        acp::ModelId::new(entry.info().model.clone())
-    };
+    let (canonical_model_id, entry) = crate::agent::models::resolve_catalog_model(
+        &ctx.available_models,
+        &acp::ModelId::new(model_id),
+    )?;
     let session_key = ctx.auth.as_ref().map(|a| a.key.as_str());
     let has_session_key = session_key.is_some();
     let mut credentials = resolve_credentials(&entry, session_key);

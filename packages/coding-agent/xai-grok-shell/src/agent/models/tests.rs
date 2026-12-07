@@ -2233,6 +2233,11 @@ fn make_entry_config_with_id(
     name: Option<&str>,
 ) -> config::ModelEntryConfig {
     config::ModelEntryConfig {
+        context_windows: Vec::new(),
+        max_request_bytes: None,
+        rate_limit_retry_threshold: None,
+        reasoning_summary: None,
+        variants: Vec::new(),
         id: id.map(|s| s.to_owned()),
         model: model.to_owned(),
         base_url: "https://test.api/v1".to_owned(),
@@ -2373,6 +2378,40 @@ fn resolve_catalog_key_prefers_exact_key_match() {
     let persisted = acp::ModelId::new("grok-4.5");
     let key = resolve_catalog_key(&models, &persisted).expect("exact key must resolve");
     assert_eq!(key.0.as_ref(), "grok-4.5");
+}
+
+#[test]
+fn resolve_catalog_key_maps_effort_aliases_with_exact_key_precedence() {
+    let mut models = IndexMap::new();
+    let mut first = make_model_entry("provider-wire");
+    first.info.variants = vec![config::ModelVariant {
+        effort: ReasoningEffort::Low,
+        model_id: "provider-low".into(),
+    }];
+    models.insert("first-provider".into(), first.clone());
+    assert_eq!(
+        resolve_catalog_key(&models, &acp::ModelId::new("provider-low"))
+            .unwrap()
+            .0
+            .as_ref(),
+        "first-provider"
+    );
+    models.insert("last-provider".into(), first);
+    assert_eq!(
+        resolve_catalog_key(&models, &acp::ModelId::new("provider-low"))
+            .unwrap()
+            .0
+            .as_ref(),
+        "last-provider"
+    );
+    models.insert("provider-low".into(), make_model_entry("unrelated-wire"));
+    assert_eq!(
+        resolve_catalog_key(&models, &acp::ModelId::new("provider-low"))
+            .unwrap()
+            .0
+            .as_ref(),
+        "provider-low"
+    );
 }
 
 #[test]

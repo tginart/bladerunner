@@ -92,6 +92,10 @@ mod tests {
         let (persistence, _persist_rx) = xai_chat_state::MockChatPersistence::new();
         let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel();
         let config = xai_grok_sampling_types::SamplingConfig {
+            selected_context_window: None,
+            max_request_bytes: None,
+            reasoning_summary: None,
+            rate_limit_retry_threshold: None,
             base_url: "https://api.test/v1".into(),
             model: "test-model".into(),
             max_completion_tokens: None,

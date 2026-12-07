@@ -16,9 +16,9 @@ fn visible_in_bladerunner_product(entry: &ModelEntry) -> bool {
     }
     #[cfg(feature = "bladerunner-product")]
     {
-        entry.managed_provider().is_none_or(|provider| {
-            matches!(provider.as_str(), "openai-codex" | "xai-direct")
-        })
+        entry
+            .managed_provider()
+            .is_none_or(|provider| matches!(provider.as_str(), "openai-codex" | "xai-direct"))
     }
 }
 
@@ -34,8 +34,40 @@ pub(crate) fn resolve_catalog_key(
     models
         .iter()
         .rev()
-        .find(|(_, entry)| entry.info.model == id_str)
+        .find(|(_, entry)| {
+            entry.info.model == id_str
+                || entry
+                    .info
+                    .variants
+                    .iter()
+                    .any(|variant| variant.model_id == id_str)
+        })
         .map(|(key, _)| acp::ModelId::new(key.clone()))
+}
+
+/// Purpose: Resolve a model alias and retain its effort under a stable catalog identity.
+/// Input: The catalog and a catalog key, base wire ID, or effort wire ID.
+/// Output: The canonical catalog ID and an entry with the requested variant effort.
+pub(crate) fn resolve_catalog_model(
+    models: &IndexMap<String, ModelEntry>,
+    requested: &acp::ModelId,
+) -> Option<(acp::ModelId, ModelEntry)> {
+    let catalog_id = resolve_catalog_key(models, requested)?;
+    let mut entry = models
+        .get(catalog_id.0.as_ref())
+        .expect("resolve_catalog_key returns a key present in models")
+        .clone();
+    if catalog_id != *requested
+        && entry.info.model != requested.0.as_ref()
+        && let Some(variant) = entry
+            .info
+            .variants
+            .iter()
+            .find(|variant| variant.model_id == requested.0.as_ref())
+    {
+        entry.info.reasoning_effort = Some(variant.effort);
+    }
+    Some((catalog_id, entry))
 }
 
 /// Whether `id` is in the ACP projection AND actually usable — locked

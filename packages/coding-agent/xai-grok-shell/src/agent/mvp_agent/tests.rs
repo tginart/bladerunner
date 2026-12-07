@@ -1179,6 +1179,7 @@ fn make_test_handle(
         hunk_cancel,
     );
     crate::session::SessionHandle {
+        context_window_selection: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         cmd_tx,
         persistence_tx,
         current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -1357,7 +1358,11 @@ async fn new_session_sampler_keeps_current_effort_over_catalog_default() {
     let mut cfg = agent.prepare_sampling_config_for_model(&supported, None);
     assert_eq!(cfg.reasoning_effort, Some(ReasoningEffort::High));
     let current = agent.models_manager.current_reasoning_effort();
-    assert!(agent.models_manager.apply_supported_effort(&mut cfg, current));
+    assert!(
+        agent
+            .models_manager
+            .apply_supported_effort(&mut cfg, "effort-model", current)
+    );
     assert_eq!(
         cfg.reasoning_effort,
         Some(ReasoningEffort::Low),
@@ -1365,9 +1370,15 @@ async fn new_session_sampler_keeps_current_effort_over_catalog_default() {
     );
 
     let plain = ModelEntry::fallback("plain-model", &EndpointsConfig::default());
-    agent.models_manager.insert_test_entry("plain-model", plain.clone());
+    agent
+        .models_manager
+        .insert_test_entry("plain-model", plain.clone());
     let mut plain_cfg = agent.prepare_sampling_config_for_model(&plain, None);
-    assert!(!agent.models_manager.apply_supported_effort(&mut plain_cfg, current));
+    assert!(
+        !agent
+            .models_manager
+            .apply_supported_effort(&mut plain_cfg, "plain-model", current)
+    );
     assert_eq!(plain_cfg.reasoning_effort, None);
 }
 /// The model switch that follows a `session/new` with a `modelId` rebuilds the
@@ -2025,8 +2036,10 @@ fn build_minimal_agent_for_tests() -> MvpAgent {
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let cfg = AgentConfig::default();
@@ -2046,6 +2059,10 @@ async fn first_prompt_publishes_a_session_title_when_the_configured_model_is_mis
     let agent = build_minimal_agent_for_tests();
 
     let primary = SamplingConfig {
+        selected_context_window: None,
+        max_request_bytes: None,
+        reasoning_summary: None,
+        rate_limit_retry_threshold: None,
         model: "active-wire-model".into(),
         api_backend: crate::sampling::ApiBackend::ChatCompletions,
         base_url: server.url(),
@@ -2130,8 +2147,10 @@ fn build_agent_with_auth(auth: crate::auth::GrokAuth) -> MvpAgent {
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     auth_manager.hot_swap(auth);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
@@ -2164,8 +2183,10 @@ async fn ensure_plugin_registry_lazily_populates_snapshot() {
     )
     .unwrap();
     let auth_home = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(auth_home.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        auth_home.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let mut cfg = AgentConfig::default();
@@ -2358,8 +2379,10 @@ async fn push_roster_activity_delta_broadcasts_overridden_activity() {
     use crate::agent::roster::RosterActivity;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let cfg = AgentConfig::default();
@@ -2596,6 +2619,11 @@ mod eligibility_gates {
 fn find_model_by_id_prefers_key_then_falls_back_to_slug() {
     let entry = |model: &str| ModelEntry {
         info: config::ModelInfo {
+            context_windows: Vec::new(),
+            max_request_bytes: None,
+            rate_limit_retry_threshold: None,
+            reasoning_summary: None,
+            variants: Vec::new(),
             user_selectable: true,
             id: None,
             model: model.to_string(),
@@ -2886,8 +2914,10 @@ fn build_agent_with_api_key_auth_disabled() -> MvpAgent {
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let mut cfg = AgentConfig::default();
@@ -4899,8 +4929,10 @@ fn build_agent_with_auth_and_proxy(
     // Best-effort: only effective when `grok_home()` has not been initialized
     // yet in this process (it is a `OnceLock`).
     let _isolated_home = EnvGuard::set("BLADERUNNER_HOME", temp_dir.path());
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     auth_manager.hot_swap(auth);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
@@ -5255,8 +5287,10 @@ fn build_agent_with_gateway_rx() -> (
     use crate::agent::config::Config as AgentConfig;
     use crate::auth::{AuthManager, GrokComConfig};
     let temp_dir = tempfile::tempdir().unwrap();
-    let auth_manager =
-        std::sync::Arc::new(AuthManager::new_test_isolated(temp_dir.path(), GrokComConfig::default()));
+    let auth_manager = std::sync::Arc::new(AuthManager::new_test_isolated(
+        temp_dir.path(),
+        GrokComConfig::default(),
+    ));
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let gateway = GatewaySender::new(tx);
     let cfg = AgentConfig::default();
@@ -6491,8 +6525,102 @@ fn subagent_overlay_stop_reaches_the_coordinator_only_through_the_parent() {
         .expect("the cancel must not hang");
         let body: serde_json::Value =
             serde_json::from_str(response.expect("ext call").0.get()).unwrap();
-        assert_eq!(body["result"]["cancelled"], serde_json::json!(true), "{body}");
+        assert_eq!(
+            body["result"]["cancelled"],
+            serde_json::json!(true),
+            "{body}"
+        );
     });
+}
+
+/// Purpose: Keep user compaction settings and effort routes keyed by the selected catalog.
+/// Input: Two catalog entries with the same effort wire alias.
+/// Output: The selected provider's route and per-catalog threshold reach the actor.
+#[tokio::test]
+#[serial_test::serial]
+async fn effort_alias_keeps_catalog_compaction_threshold_and_route() {
+    use crate::agent::config::{ConfigModelOverride, EndpointsConfig, ModelEntry, ModelVariant};
+    use crate::session::SessionCommand;
+    use xai_grok_sampling_types::ReasoningEffort;
+    let _environment =
+        xai_grok_test_support::EnvGuard::unset("GROK_AUTO_COMPACT_THRESHOLD_PERCENT");
+    let agent = build_minimal_agent_for_tests();
+    for (key, credential, remote_threshold) in
+        [("provider-a", "key-a", 11), ("provider-b", "key-b", 33)]
+    {
+        let mut entry = ModelEntry::fallback(key, &EndpointsConfig::default());
+        entry.info.model = format!("{key}-wire");
+        entry.info.base_url = "https://shared.gateway.test/v1".into();
+        entry.info.supports_reasoning_effort = true;
+        entry.info.reasoning_effort = Some(ReasoningEffort::High);
+        entry.info.auto_compact_threshold_percent = Some(remote_threshold);
+        entry.info.variants = vec![
+            ModelVariant {
+                effort: ReasoningEffort::High,
+                model_id: "shared-high".into(),
+            },
+            ModelVariant {
+                effort: ReasoningEffort::Low,
+                model_id: format!("{key}-low"),
+            },
+        ];
+        entry.api_key = Some(credential.into());
+        agent.models_manager.insert_test_entry(key, entry);
+    }
+    agent.cfg.borrow_mut().config_models.insert(
+        "provider-b".into(),
+        ConfigModelOverride {
+            auto_compact_threshold_percent: Some(17),
+            ..Default::default()
+        },
+    );
+    let model = agent.models_manager.models()["provider-b"].clone();
+    let mut config = agent.prepare_sampling_config_for_model(&model, None);
+    assert!(agent.models_manager.apply_supported_effort(
+        &mut config,
+        "provider-b",
+        Some(ReasoningEffort::Low)
+    ));
+    assert_eq!(config.model, "provider-b-low");
+    let session_id = acp::SessionId::new("shared-effort-alias");
+    let mut handle = make_test_handle("provider-b", false, None);
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    handle.cmd_tx = sender;
+    agent.insert_resident(&session_id, handle);
+    let request = acp::SetSessionModelRequest::new(session_id, "provider-b");
+    let actor = async {
+        while let Some(command) = receiver.recv().await {
+            match command {
+                SessionCommand::GetActiveAgent { responds_to } => {
+                    let _ = responds_to.send(None);
+                }
+                SessionCommand::SetSessionModel {
+                    catalog_id,
+                    sampling_config,
+                    auto_compact_threshold_percent,
+                    responds_to,
+                    ..
+                } => {
+                    assert_eq!(catalog_id.0.as_ref(), "provider-b");
+                    assert_eq!(sampling_config.model, "shared-high");
+                    assert_eq!(sampling_config.api_key.as_deref(), Some("key-b"));
+                    assert_eq!(auto_compact_threshold_percent, 17);
+                    let _ = responds_to.send(Ok(catalog_id));
+                    break;
+                }
+                _ => panic!("unexpected model-switch command"),
+            }
+        }
+    };
+    let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(
+            crate::agent::handlers::model_switch::apply(&agent, request),
+            actor
+        )
+    })
+    .await
+    .unwrap();
+    response.unwrap();
 }
 
 /// Purpose: Verify that an explicit MCP replacement also updates the actor's rebuild seed.
@@ -6593,4 +6721,131 @@ async fn mcp_update_rpc_keeps_replacement_seed_for_agent_switches() {
             }
         })
         .await;
+}
+
+/// Purpose: Keep top-level wire-ID switches attached to the live provider catalog.
+/// Input: Base and effort aliases, followed by a provider credential and endpoint rotation.
+/// Output: The actor and resident handle retain the catalog key and use the rotated provider.
+#[tokio::test]
+async fn model_switch_wire_alias_keeps_live_catalog_identity() {
+    use crate::agent::config::{EndpointsConfig, ModelEntry, ModelVariant};
+    use crate::session::SessionCommand;
+    use xai_grok_sampling_types::ReasoningEffort;
+    for (alias, requested_effort, expected_effort, expected_wire) in [
+        (
+            "provider-wire",
+            None,
+            ReasoningEffort::High,
+            "provider-high",
+        ),
+        (
+            "provider-high",
+            None,
+            ReasoningEffort::High,
+            "provider-high",
+        ),
+        (
+            "custom/provider",
+            None,
+            ReasoningEffort::High,
+            "provider-high",
+        ),
+        ("provider-low", None, ReasoningEffort::Low, "provider-low"),
+        (
+            "provider-low",
+            Some(ReasoningEffort::High),
+            ReasoningEffort::High,
+            "provider-high",
+        ),
+    ] {
+        let agent = build_minimal_agent_for_tests();
+        let mut entry = ModelEntry::fallback("provider-wire", &EndpointsConfig::default());
+        entry.info.base_url = "https://original.provider.test/v1".into();
+        entry.info.supports_reasoning_effort = true;
+        entry.info.reasoning_effort = Some(ReasoningEffort::High);
+        entry.info.variants = vec![
+            ModelVariant {
+                effort: ReasoningEffort::High,
+                model_id: "provider-high".into(),
+            },
+            ModelVariant {
+                effort: ReasoningEffort::Low,
+                model_id: "provider-low".into(),
+            },
+        ];
+        entry.api_key = Some("original-provider-key".into());
+        agent
+            .models_manager
+            .insert_test_entry("custom/provider", entry);
+        let session_id = acp::SessionId::new(format!("alias-{alias}"));
+        let mut handle = make_test_handle("initial", false, None);
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        handle.cmd_tx = sender;
+        agent.insert_resident(&session_id, handle);
+        let actor = async {
+            while let Some(command) = receiver.recv().await {
+                match command {
+                    SessionCommand::GetActiveAgent { responds_to } => {
+                        let _ = responds_to.send(None);
+                    }
+                    SessionCommand::SetSessionModel {
+                        catalog_id,
+                        sampling_config,
+                        responds_to,
+                        ..
+                    } => {
+                        assert_eq!(
+                            catalog_id.0.as_ref(),
+                            "custom/provider",
+                            "requested {alias}"
+                        );
+                        assert_eq!(sampling_config.model, expected_wire);
+                        assert_eq!(sampling_config.reasoning_effort, Some(expected_effort));
+                        assert_eq!(
+                            sampling_config.api_key.as_deref(),
+                            Some("original-provider-key")
+                        );
+                        let _ = responds_to.send(Ok(acp::ModelId::new(sampling_config.model)));
+                        break;
+                    }
+                    _ => panic!("unexpected model-switch command"),
+                }
+            }
+        };
+        let mut request = acp::SetSessionModelRequest::new(session_id.clone(), alias);
+        if let Some(effort) = requested_effort {
+            let mut meta = serde_json::Map::new();
+            meta.insert(
+                xai_grok_sampling_types::REASONING_EFFORT_META_KEY.to_owned(),
+                xai_grok_sampling_types::reasoning_effort_meta_value(effort),
+            );
+            request.meta = Some(meta);
+        }
+        let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                crate::agent::handlers::model_switch::apply(&agent, request),
+                actor
+            )
+        })
+        .await
+        .unwrap();
+        response.unwrap();
+        let handle = agent.resident_handle(&session_id).unwrap();
+        let selected = handle.model_id;
+        assert_eq!(selected.0.as_ref(), "custom/provider");
+        assert_eq!(handle.reasoning_effort, Some(expected_effort));
+        let mut rotated = agent.models_manager.models()["custom/provider"].clone();
+        rotated.api_key = Some("rotated-provider-key".into());
+        rotated.info.base_url = "https://rotated.provider.test/v2".into();
+        agent
+            .models_manager
+            .insert_test_entry("custom/provider", rotated);
+        let live = agent.models_manager.models();
+        let current = live
+            .get(selected.0.as_ref())
+            .expect("live key lookup must retain provider ownership");
+        let config = agent.prepare_sampling_config_for_model(current, None);
+        assert_eq!(config.api_key.as_deref(), Some("rotated-provider-key"));
+        assert_eq!(config.base_url, "https://rotated.provider.test/v2");
+    }
 }

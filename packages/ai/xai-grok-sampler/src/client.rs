@@ -1157,7 +1157,8 @@ fn strip_codex_unsupported_body_fields(body: &mut serde_json::Value) {
 /// `reasoning.effort: "max"`.
 ///
 /// async-openai only types through `xhigh`, so Max would also collapse on
-/// serialize without this post-serialize rewrite.
+/// serialize without this post-serialize rewrite. Preserve the configured summary
+/// policy when this rewrite creates or updates the reasoning object.
 ///
 /// - `None` → drop `reasoning` (off)
 /// - `Minimal` → `"low"` (Pi alias on Codex xhigh models)
@@ -1166,8 +1167,9 @@ fn strip_codex_unsupported_body_fields(body: &mut serde_json::Value) {
 fn patch_codex_reasoning_effort_wire(
     body: &mut serde_json::Value,
     effort: Option<xai_grok_sampling_types::ReasoningEffort>,
+    summary: Option<xai_grok_sampling_types::ReasoningSummary>,
 ) {
-    use xai_grok_sampling_types::ReasoningEffort as E;
+    use xai_grok_sampling_types::{ReasoningEffort as E, ReasoningSummary as S};
     let Some(obj) = body.as_object_mut() else {
         return;
     };
@@ -1193,8 +1195,18 @@ fn patch_codex_reasoning_effort_wire(
                 .or_insert_with(|| serde_json::json!({}));
             if let Some(r) = reasoning.as_object_mut() {
                 r.insert("effort".into(), serde_json::Value::String(wire.into()));
-                r.entry("summary")
-                    .or_insert_with(|| serde_json::Value::String("auto".into()));
+                match summary {
+                    Some(S::None) => {
+                        r.remove("summary");
+                    }
+                    Some(summary) => {
+                        r.insert("summary".into(), serde_json::json!(summary));
+                    }
+                    None => {
+                        r.entry("summary")
+                            .or_insert_with(|| serde_json::Value::String("auto".into()));
+                    }
+                }
             }
         }
     }
@@ -1204,9 +1216,10 @@ fn patch_codex_request_body(
     body: &mut serde_json::Value,
     request: &CreateResponseWrapper,
     reasoning_effort: Option<xai_grok_sampling_types::ReasoningEffort>,
+    reasoning_summary: Option<xai_grok_sampling_types::ReasoningSummary>,
 ) {
     strip_codex_unsupported_body_fields(body);
-    patch_codex_reasoning_effort_wire(body, reasoning_effort);
+    patch_codex_reasoning_effort_wire(body, reasoning_effort, reasoning_summary);
     // Codex's canonical request struct always serializes `tools`, including
     // an empty array. Some relays validate that fixed request shape.
     if body.get("tools").is_none() {
@@ -1526,6 +1539,8 @@ impl std::fmt::Debug for SamplingClient {
 
 #[derive(Clone, Debug, Default)]
 struct ClientDefaults {
+    max_request_bytes: Option<std::num::NonZeroU64>,
+    reasoning_summary: Option<xai_grok_sampling_types::ReasoningSummary>,
     model: String,
     max_completion_tokens: Option<u32>,
     temperature: Option<f32>,
@@ -1885,7 +1900,14 @@ impl SamplingClient {
         let adapter = BackendAdapter::from_route(adapter_kind, config.api_backend.clone())?;
         adapter.ensure_implemented()?;
 
+        crate::prewarm::note_first_sampling_use(&config.base_url);
         let defaults = ClientDefaults {
+            max_request_bytes: Some(
+                config
+                    .max_request_bytes
+                    .unwrap_or_else(|| config.api_backend.default_max_request_bytes()),
+            ),
+            reasoning_summary: config.reasoning_summary,
             model: config.model,
             max_completion_tokens: config.max_completion_tokens,
             temperature: config.temperature,
@@ -2495,11 +2517,14 @@ impl SamplingClient {
         &self,
         http_request: reqwest::RequestBuilder,
         request: &messages::MessagesRequest,
-    ) -> reqwest::RequestBuilder {
+    ) -> Result<reqwest::RequestBuilder> {
         if self.defaults.adapter.uses_vertex_anthropic_dialect() {
-            http_request.json(&crate::vertex_anthropic::VertexBody::new(request))
+            self.json_with_budget(
+                http_request,
+                &crate::vertex_anthropic::VertexBody::new(request),
+            )
         } else {
-            http_request.json(request)
+            self.json_with_budget(http_request, request)
         }
     }
 
@@ -2676,7 +2701,7 @@ impl SamplingClient {
         if self.defaults.adapter.uses_github_copilot_dialect() {
             http_request = apply_copilot_dynamic_headers(http_request, &request_body);
         }
-        let http_request = http_request.json(&request_body);
+        let http_request = self.json_with_budget(http_request, &request_body)?;
 
         let response = http_request.send().await.map_err(|e| {
             // Log at debug level; errors are surfaced to the caller.
@@ -2750,7 +2775,7 @@ impl SamplingClient {
         if self.defaults.adapter.uses_github_copilot_dialect() {
             http_request = apply_copilot_dynamic_headers(http_request, &request_body);
         }
-        let http_request = http_request.json(&request_body);
+        let http_request = self.json_with_budget(http_request, &request_body)?;
 
         let built_request = http_request.build().map_err(|e| {
             tracing::error!("Failed to build HTTP request: {}", e);
@@ -2882,6 +2907,37 @@ impl SamplingClient {
         Ok((chunks, model_metadata))
     }
 
+    /// Purpose: Enforce the provider cap on the exact wire body before any upload.
+    /// Input: A request builder and its serializable body.
+    /// Output: A request builder with JSON bytes, or a recoverable size error.
+    fn json_with_budget<T: serde::Serialize + ?Sized>(
+        &self,
+        builder: reqwest::RequestBuilder,
+        body: &T,
+    ) -> Result<reqwest::RequestBuilder> {
+        let (client, request) = builder.build_split();
+        let mut request = request?;
+        let bytes = serde_json::to_vec(body)?;
+        self.check_request_bytes(bytes.len())?;
+        request
+            .headers_mut()
+            .entry(CONTENT_TYPE)
+            .or_insert(HeaderValue::from_static("application/json"));
+        *request.body_mut() = Some(bytes.into());
+        Ok(reqwest::RequestBuilder::from_parts(client, request))
+    }
+
+    fn check_request_bytes(&self, size_bytes: usize) -> Result<()> {
+        crate::request_budget::enforce_request_byte_budget(
+            size_bytes,
+            self.defaults.max_request_bytes.unwrap_or_else(|| {
+                self.defaults
+                    .configured_api_backend
+                    .default_max_request_bytes()
+            }),
+        )
+    }
+
     // =========================================================================
     // Responses API
     // =========================================================================
@@ -2935,6 +2991,20 @@ impl SamplingClient {
             apply_codex_dialect(request);
             if is_azure_responses_endpoint(&self.base_url) {
                 request.inner.store = Some(true);
+            }
+        }
+
+        if let Some(summary) = self.defaults.reasoning_summary {
+            let summary = summary.to_responses_api();
+            match request.inner.reasoning.as_mut() {
+                Some(reasoning) => reasoning.summary = summary,
+                None if summary.is_some() => {
+                    request.inner.reasoning = Some(rs::Reasoning {
+                        effort: None,
+                        summary,
+                    });
+                }
+                None => {}
             }
         }
 
@@ -3005,7 +3075,7 @@ impl SamplingClient {
         if self.defaults.adapter.uses_github_copilot_dialect() {
             http_request = apply_copilot_dynamic_headers(http_request, &request_body);
         }
-        let http_request = http_request.json(&request_body);
+        let http_request = self.json_with_budget(http_request, &request_body)?;
 
         let response = http_request.send().await.map_err(|e| {
             tracing::debug!("HTTP request failed: {}", e);
@@ -3157,7 +3227,12 @@ impl SamplingClient {
         // otherwise — which our error parser used to collapse to a generic 400.
         request_body["stream"] = serde_json::json!(true);
         if self.defaults.adapter.uses_openai_codex_dialect() {
-            patch_codex_request_body(&mut request_body, &request, self.defaults.reasoning_effort);
+            patch_codex_request_body(
+                &mut request_body,
+                &request,
+                self.defaults.reasoning_effort,
+                self.defaults.reasoning_summary,
+            );
         }
         // Fresh per attempt so signals never leak across retries; `None`
         // (check disabled) sends no header and does no peek work per event.
@@ -3217,7 +3292,7 @@ impl SamplingClient {
         if self.defaults.adapter.uses_github_copilot_dialect() {
             http_request = apply_copilot_dynamic_headers(http_request, &request_body);
         }
-        let http_request = http_request.json(&request_body);
+        let http_request = self.json_with_budget(http_request, &request_body)?;
 
         let built_request = http_request.build().map_err(|e| {
             tracing::error!("Failed to build HTTP request: {}", e);
@@ -3478,7 +3553,7 @@ impl SamplingClient {
                 serde_json::to_value(&request.inner).map_err(SamplingError::Serialization)?;
             http_request = apply_copilot_dynamic_headers(http_request, &request_body);
         }
-        let http_request = self.messages_json(http_request, &request.inner);
+        let http_request = self.messages_json(http_request, &request.inner)?;
 
         let response = http_request.send().await.map_err(|e| {
             tracing::debug!("HTTP request failed: {}", e);
@@ -3610,7 +3685,7 @@ impl SamplingClient {
                 serde_json::to_value(&request.inner).map_err(SamplingError::Serialization)?;
             http_request = apply_copilot_dynamic_headers(http_request, &request_body);
         }
-        let http_request = self.messages_json(http_request, &request.inner);
+        let http_request = self.messages_json(http_request, &request.inner)?;
 
         let built_request = http_request.build().map_err(|e| {
             tracing::error!("Failed to build HTTP request: {}", e);
@@ -3808,7 +3883,12 @@ impl SamplingClient {
                 let mut body = serde_json::to_value(&wrapper.inner)
                     .expect("reasoning request is serializable");
                 if self.defaults.adapter.uses_openai_codex_dialect() {
-                    patch_codex_request_body(&mut body, &wrapper, self.defaults.reasoning_effort);
+                    patch_codex_request_body(
+                        &mut body,
+                        &wrapper,
+                        self.defaults.reasoning_effort,
+                        self.defaults.reasoning_summary,
+                    );
                 }
                 body.pointer("/reasoning/effort")
                     .and_then(serde_json::Value::as_str)
@@ -3866,6 +3946,7 @@ impl SamplingClient {
         &self,
         request: &mut ConversationRequest,
     ) -> Result<()> {
+        crate::prewarm::note_first_sampling_use(&self.base_url);
         if request.model.is_none() {
             request.model = Some(self.defaults.model.clone());
         }
@@ -3964,10 +4045,7 @@ impl SamplingClient {
             bearer.as_deref(),
         );
         let response = self
-            .http
-            .post(url)
-            .headers(headers)
-            .json(&body)
+            .json_with_budget(self.http.post(url).headers(headers), &body)?
             .send()
             .await?;
         let status = response.status();
@@ -4020,7 +4098,17 @@ impl SamplingClient {
             ApiBackend::BedrockConverseStream,
             cfg.endpoint_url.as_deref().unwrap_or(&self.base_url),
         );
-        let stream = crate::bedrock::converse_stream(client, model, request).await?;
+        let stream = crate::bedrock::converse_stream_with_budget(
+            client,
+            model,
+            request,
+            self.defaults.max_request_bytes.unwrap_or_else(|| {
+                self.defaults
+                    .configured_api_backend
+                    .default_max_request_bytes()
+            }),
+        )
+        .await?;
         Ok((stream, identity))
     }
 
@@ -4043,10 +4131,10 @@ impl SamplingClient {
             builder,
             sent_bearer,
         } = self.post(self.endpoint("messages"));
-        let http_request = builder
-            .header(ACCEPT, HeaderValue::from_static("text/event-stream"))
-            .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
-            .json(&body);
+        let http_request = self.json_with_budget(
+            builder.header(ACCEPT, HeaderValue::from_static("text/event-stream")),
+            &body,
+        )?;
         let response = http_request.send().await.map_err(|e| {
             tracing::debug!("HTTP request failed: {}", e);
             record_stream_request_failure(&e);
@@ -4226,7 +4314,11 @@ impl SamplingClient {
         let mut normal_body =
             serde_json::to_value(&wrapper.inner).map_err(SamplingError::Serialization)?;
         xai_grok_sampling_types::patch_reasoning_text_types(&mut normal_body);
-        patch_codex_reasoning_effort_wire(&mut normal_body, self.defaults.reasoning_effort);
+        patch_codex_reasoning_effort_wire(
+            &mut normal_body,
+            self.defaults.reasoning_effort,
+            self.defaults.reasoning_summary,
+        );
         if self
             .defaults
             .responses_compat()
@@ -4344,8 +4436,8 @@ impl SamplingClient {
         {
             http_request = http_request.header(X_CODEX_TURN_STATE_HEADER, turn_state);
         }
-        let built_request = http_request
-            .json(&compact_body)
+        let built_request = self
+            .json_with_budget(http_request, &compact_body)?
             .build()
             .map_err(SamplingError::Http)?;
         Self::log_request_headers(&built_request, "responses/compact");
@@ -4758,8 +4850,186 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn every_http_backend_rejects_an_oversized_wire_body_before_upload() {
+        for backend in [
+            ApiBackend::ChatCompletions,
+            ApiBackend::Responses,
+            ApiBackend::CodexResponses,
+            ApiBackend::Messages,
+            ApiBackend::PiMessages,
+            ApiBackend::GoogleGenerateContent,
+            ApiBackend::BedrockConverseStream,
+        ] {
+            let client = SamplingClient::new(SamplerConfig {
+                api_backend: backend.clone(),
+                max_request_bytes: std::num::NonZeroU64::new(1),
+                base_url: "http://127.0.0.1:1".to_string(),
+                ..minimal_config()
+            })
+            .unwrap();
+            let error = client
+                .conversation_stream(ConversationRequest {
+                    items: vec![xai_grok_sampling_types::ConversationItem::user(
+                        "request text",
+                    )],
+                    ..Default::default()
+                })
+                .await
+                .map(|_| ())
+                .unwrap_err();
+            assert!(error.is_payload_too_large(), "{backend:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn vertex_messages_envelope_is_also_subject_to_the_wire_cap() {
+        let client = SamplingClient::new(SamplerConfig {
+            api_backend: ApiBackend::VertexMessages,
+            max_request_bytes: std::num::NonZeroU64::new(1),
+            ..minimal_config()
+        })
+        .unwrap();
+        let error = client
+            .messages_json(
+                client.http.post("http://127.0.0.1:1"),
+                &messages::MessagesRequest::default(),
+            )
+            .unwrap_err();
+        assert!(error.is_payload_too_large());
+    }
+
+    #[test]
+    fn exact_wire_budget_counts_escaped_text_tools_and_images() {
+        let body = serde_json::json!({"text": "quote \" and newline\n", "tools": [{"schema": "x".repeat(100)}], "image": "data:image/png;base64,AAAA"});
+        let bytes = serde_json::to_vec(&body).unwrap();
+        let mut config = minimal_config();
+        config.max_request_bytes = std::num::NonZeroU64::new(bytes.len() as u64);
+        let client = SamplingClient::new(config.clone()).unwrap();
+        let built = client
+            .json_with_budget(client.http.post("http://127.0.0.1/"), &body)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(built.body().unwrap().as_bytes().unwrap(), bytes);
+        assert_eq!(built.headers()[CONTENT_TYPE], "application/json");
+        let custom = client
+            .json_with_budget(
+                client
+                    .http
+                    .post("http://127.0.0.1/")
+                    .header(CONTENT_TYPE, "application/vnd.test+json"),
+                &body,
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(custom.headers()[CONTENT_TYPE], "application/vnd.test+json");
+        assert_eq!(custom.headers().get_all(CONTENT_TYPE).iter().count(), 1);
+        config.max_request_bytes = std::num::NonZeroU64::new(bytes.len() as u64 - 1);
+        let client = SamplingClient::new(config).unwrap();
+        let error = client
+            .json_with_budget(client.http.post("http://127.0.0.1/"), &body)
+            .unwrap_err();
+        assert!(error.is_payload_too_large());
+        assert!(matches!(
+            crate::retry::classify_error(&error, 0, 3, 40),
+            crate::retry::RetryDecision::RetryWithImageStrip
+        ));
+    }
+
+    #[test]
+    fn explicit_summary_override_wins_over_codex_default_and_preserves_effort() {
+        use xai_grok_sampling_types::ReasoningSummary;
+        for summary in [
+            ReasoningSummary::None,
+            ReasoningSummary::Auto,
+            ReasoningSummary::Concise,
+            ReasoningSummary::Detailed,
+        ] {
+            let client = SamplingClient::new(SamplerConfig {
+                api_backend: ApiBackend::CodexResponses,
+                reasoning_summary: Some(summary),
+                ..minimal_config()
+            })
+            .unwrap();
+            let mut request = CreateResponseWrapper::default();
+            request.inner.reasoning = Some(rs::Reasoning {
+                effort: Some(rs::ReasoningEffort::High),
+                summary: None,
+            });
+            client.apply_response_defaults(&mut request).unwrap();
+            let reasoning = request.inner.reasoning.unwrap();
+            assert_eq!(reasoning.effort, Some(rs::ReasoningEffort::High));
+            assert_eq!(reasoning.summary, summary.to_responses_api());
+        }
+    }
+
+    /*
+    Purpose: This test checks summary policy after the complete Codex wire rewrite.
+    Input: Default and explicit summary settings with high, max, and disabled effort.
+    Output: Explicit omission survives serialization, while default summaries and effort mapping remain correct.
+    */
+    #[test]
+    fn codex_final_wire_preserves_summary_policy() {
+        use xai_grok_sampling_types::{ReasoningEffort as E, ReasoningSummary as S};
+        for summary in [
+            None,
+            Some(S::None),
+            Some(S::Auto),
+            Some(S::Concise),
+            Some(S::Detailed),
+        ] {
+            for effort in [E::High, E::Ultra, E::None] {
+                let client = SamplingClient::new(SamplerConfig {
+                    api_backend: ApiBackend::CodexResponses,
+                    reasoning_effort: Some(effort),
+                    reasoning_summary: summary,
+                    ..minimal_config()
+                })
+                .unwrap();
+                for typed_reasoning in [
+                    None,
+                    Some(rs::Reasoning {
+                        effort: Some(rs::ReasoningEffort::High),
+                        summary: None,
+                    }),
+                ] {
+                    let mut request = CreateResponseWrapper::default();
+                    request.inner.reasoning = typed_reasoning;
+                    client.apply_response_defaults(&mut request).unwrap();
+                    let mut body = serde_json::to_value(&request.inner).unwrap();
+                    patch_codex_request_body(
+                        &mut body,
+                        &request,
+                        client.defaults.reasoning_effort,
+                        client.defaults.reasoning_summary,
+                    );
+                    if effort == E::None {
+                        assert!(body.get("reasoning").is_none());
+                        continue;
+                    }
+                    let expected_effort = if effort == E::Ultra { "max" } else { "high" };
+                    assert_eq!(body["reasoning"]["effort"], expected_effort);
+                    if summary == Some(S::None) {
+                        assert!(body["reasoning"].get("summary").is_none());
+                    } else {
+                        assert_eq!(
+                            body["reasoning"]["summary"],
+                            serde_json::json!(summary.unwrap_or(S::Auto))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn minimal_config() -> SamplerConfig {
         SamplerConfig {
+            selected_context_window: None,
+            max_request_bytes: None,
+            rate_limit_retry_threshold: None,
+            reasoning_summary: None,
             api_key: Some("test-key".to_string()),
             base_url: "https://example.test".to_string(),
             model: "test-model".to_string(),
@@ -4983,7 +5253,12 @@ mod tests {
                     client.apply_response_defaults(&mut wrapper).unwrap();
                     let mut wire = serde_json::to_value(&wrapper.inner).unwrap();
                     if backend == ApiBackend::CodexResponses {
-                        patch_codex_request_body(&mut wire, &wrapper, configured);
+                        patch_codex_request_body(
+                            &mut wire,
+                            &wrapper,
+                            configured,
+                            client.defaults.reasoning_summary,
+                        );
                     }
                     let expected = wire
                         .pointer("/reasoning/effort")
@@ -5731,7 +6006,12 @@ mod tests {
         client.apply_response_defaults(&mut wrapper).unwrap();
 
         let mut body = serde_json::to_value(&wrapper.inner).unwrap();
-        patch_codex_request_body(&mut body, &wrapper, client.defaults.reasoning_effort);
+        patch_codex_request_body(
+            &mut body,
+            &wrapper,
+            client.defaults.reasoning_effort,
+            client.defaults.reasoning_summary,
+        );
 
         assert_eq!(body["tool_choice"], "auto");
         assert_eq!(body["parallel_tool_calls"], true);
@@ -7864,13 +8144,13 @@ mod tests {
             "model": "gpt-5.6-sol",
             "reasoning": { "effort": "xhigh", "summary": "auto" }
         });
-        patch_codex_reasoning_effort_wire(&mut body, Some(E::Ultra));
+        patch_codex_reasoning_effort_wire(&mut body, Some(E::Ultra), None);
         assert_eq!(body["reasoning"]["effort"], "max");
-        patch_codex_reasoning_effort_wire(&mut body, Some(E::Max));
+        patch_codex_reasoning_effort_wire(&mut body, Some(E::Max), None);
         assert_eq!(body["reasoning"]["effort"], "max");
-        patch_codex_reasoning_effort_wire(&mut body, Some(E::Xhigh));
+        patch_codex_reasoning_effort_wire(&mut body, Some(E::Xhigh), None);
         assert_eq!(body["reasoning"]["effort"], "xhigh");
-        patch_codex_reasoning_effort_wire(&mut body, Some(E::None));
+        patch_codex_reasoning_effort_wire(&mut body, Some(E::None), None);
         assert!(body.get("reasoning").is_none());
     }
 

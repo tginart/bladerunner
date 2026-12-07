@@ -11,6 +11,18 @@ impl SessionActor {
         skip_prompt_rewrite: bool,
         auto_compact_threshold_percent: u8,
     ) -> Result<acp::ModelId, acp::Error> {
+        if !sampling_config.force_http1
+            && sampling_config.api_backend
+                != xai_grok_sampling_types::ApiBackend::BedrockConverseStream
+        {
+            let base_url = sampling_config.base_url.clone();
+            tokio::spawn(async move {
+                let report = xai_grok_sampler::prewarm_transport(&base_url).await;
+                tracing::debug!(outcome = <&'static str>::from(report.outcome), duration_ms = report.duration_ms, origin = ?report.origin, "model transport prewarm");
+            });
+        }
+        self.catalog_model_id.replace(Some(catalog_id.clone()));
+        self.invalidate_model_auth_memo();
         let model_id = acp::ModelId::new(sampling_config.model.clone());
         let new_context_window = self.compaction.context_window_override.unwrap_or_else(|| {
             std::num::NonZeroU64::new(sampling_config.context_window).unwrap_or_else(|| {
@@ -48,6 +60,10 @@ impl SessionActor {
         );
         self.chat_state_handle
             .update_sampling_config(xai_grok_sampling_types::SamplingConfig {
+                selected_context_window: sampling_config.selected_context_window,
+                max_request_bytes: sampling_config.max_request_bytes,
+                reasoning_summary: sampling_config.reasoning_summary,
+                rate_limit_retry_threshold: sampling_config.rate_limit_retry_threshold,
                 base_url: sampling_config.base_url.clone(),
                 model: sampling_config.model.clone(),
                 max_completion_tokens: sampling_config.max_completion_tokens,
@@ -80,7 +96,6 @@ impl SessionActor {
                 alpha_test_key: existing.alpha_test_key,
                 client_version: sampling_config.client_version.clone(),
             });
-        self.invalidate_model_auth_memo();
         self.signals_handle()
             .record_model_usage(&sampling_config.model);
         if apply_prompt_override && !skip_prompt_rewrite {
@@ -125,6 +140,7 @@ impl SessionActor {
                 model_id: catalog_id,
                 agent_name: Some(agent_name),
                 reasoning_effort: Some(sampling_config.reasoning_effort),
+                context_window_selection: Some(sampling_config.selected_context_window),
                 title_context: crate::session::helpers::session_summary::TitleContext::new(
                     &self.models_manager,
                     &sampling_config,

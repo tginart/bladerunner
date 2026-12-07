@@ -1981,6 +1981,28 @@ fn ctx_with_parent_chat_state(
     ctx
 }
 #[tokio::test]
+async fn read_parent_sampling_config_inherits_byte_limits_summary_retry_and_context_selection() {
+    let mut models = indexmap::IndexMap::new();
+    models.insert("custom".to_string(), test_model_entry("wire-model"));
+    let ctx = ctx_with_parent_chat_state("custom", "wire-model", "custom", models);
+    let chat_state = ctx.parent_chat_state.as_ref().unwrap();
+    let mut parent = chat_state.get_sampling_config().await.unwrap();
+    parent.max_request_bytes = std::num::NonZeroU64::new(4096);
+    parent.reasoning_summary = Some(xai_grok_sampling_types::ReasoningSummary::None);
+    parent.rate_limit_retry_threshold = Some(2);
+    parent.selected_context_window = std::num::NonZeroU64::new(128000);
+    parent.context_window = parent.selected_context_window.unwrap();
+    chat_state.update_sampling_config(parent);
+    let (inherited, catalog_id) = read_parent_sampling_config(&ctx).await;
+    assert_eq!(catalog_id.0.as_ref(), "custom");
+    assert_eq!(inherited.max_request_bytes.unwrap().get(), 4096);
+    assert_eq!(inherited.reasoning_summary, Some(xai_grok_sampling_types::ReasoningSummary::None));
+    assert_eq!(inherited.rate_limit_retry_threshold, Some(2));
+    assert_eq!(inherited.selected_context_window.unwrap().get(), 128000);
+    assert_eq!(inherited.context_window, 128000);
+}
+
+#[tokio::test]
 async fn read_parent_sampling_config_keeps_auto_catalog_id_with_routing_slug() {
     let mut models = indexmap::IndexMap::new();
     models.insert("auto".to_string(), test_model_entry("grok-4.5"));
@@ -3576,4 +3598,204 @@ async fn progress_publisher_delivers_ticks_to_parent_cmd_channel() {
             assert_eq!(tool_call_count, 1);
         })
         .await;
+}
+
+
+#[tokio::test]
+async fn child_sampling_config_accepts_effort_variant_without_parent_fallback() {
+    use crate::agent::config::ModelVariant;
+    use xai_grok_agent::config::ModelOverride;
+    use xai_grok_sampling_types::ReasoningEffort;
+    let mut ctx = ctx_with_toggle(HashMap::new());
+    ctx.sampling_config.model = "parent-wire".into();
+    ctx.sampling_config.base_url = "https://parent.invalid/v1".into();
+    ctx.sampling_config.api_key = Some("parent-fixture-key".into());
+    ctx.model_id = acp::ModelId::new("parent");
+    let mut child = test_model_entry("child-base");
+    child.info.base_url = "https://child.invalid/v1".into();
+    child.info.reasoning_effort = Some(ReasoningEffort::High);
+    child.info.variants = vec![ModelVariant {
+        effort: ReasoningEffort::High,
+        model_id: "child-high-wire".into(),
+    }];
+    child.api_key = Some("child-fixture-key".into());
+    ctx.available_models.insert("child".into(), child);
+    let request = bootstrap_test_request(false);
+    let (config, model_id) = resolve_child_sampling_config(
+        &request, Some("child"), &ModelOverride::Inherit, &ctx,
+    ).await;
+    assert_eq!(model_id.0.as_ref(), "child");
+    assert_eq!(config.model, "child-high-wire");
+    assert_eq!(config.base_url, "https://child.invalid/v1");
+    assert_eq!(config.api_key.as_deref(), Some("child-fixture-key"));
+}
+
+#[tokio::test]
+async fn child_sampling_config_fork_keeps_live_context_selection() {
+    use xai_grok_agent::config::ModelOverride;
+    let mut models = indexmap::IndexMap::new();
+    models.insert("parent".into(), test_model_entry("parent-wire"));
+    models.insert("global-other".into(), test_model_entry("other-wire"));
+    let mut ctx = ctx_with_parent_chat_state("parent", "parent-wire", "global-other", models);
+    ctx.sampling_config.context_window = 64000;
+    ctx.sampling_config.selected_context_window = std::num::NonZeroU64::new(64000);
+    let chat_state = ctx.parent_chat_state.as_ref().unwrap();
+    let mut live = chat_state.get_sampling_config().await.unwrap();
+    live.context_window = std::num::NonZeroU64::new(512000).unwrap();
+    live.selected_context_window = std::num::NonZeroU64::new(512000);
+    chat_state.update_sampling_config(live);
+    let request = bootstrap_test_request(true);
+    let (config, model_id) = resolve_child_sampling_config(
+        &request, Some("parent"), &ModelOverride::Inherit, &ctx,
+    ).await;
+    assert_eq!(model_id.0.as_ref(), "parent");
+    assert_eq!(config.context_window, 512000);
+    assert_eq!(config.selected_context_window.unwrap().get(), 512000);
+    let request = bootstrap_test_request(false);
+    let (config, _) = resolve_child_sampling_config(
+        &request, Some("parent"), &ModelOverride::Inherit, &ctx,
+    ).await;
+    assert_eq!(config.context_window, 256000);
+    assert_eq!(config.selected_context_window, None);
+}
+
+#[tokio::test]
+async fn child_sampling_config_workflow_fork_keeps_alternate_context_limits() {
+    use xai_grok_agent::config::ModelOverride;
+    let mut models = indexmap::IndexMap::new();
+    models.insert("parent".into(), test_model_entry("parent-wire"));
+    let mut alternate = test_model_entry("alternate-wire");
+    alternate.info.context_window = std::num::NonZeroU64::new(96000).unwrap();
+    models.insert("alternate".into(), alternate);
+    let ctx = ctx_with_parent_chat_state("parent", "parent-wire", "parent", models);
+    let chat_state = ctx.parent_chat_state.as_ref().unwrap();
+    let mut live = chat_state.get_sampling_config().await.unwrap();
+    live.context_window = std::num::NonZeroU64::new(512000).unwrap();
+    live.selected_context_window = std::num::NonZeroU64::new(512000);
+    chat_state.update_sampling_config(live);
+    let mut request = bootstrap_test_request(true);
+    request.owner = SubagentOwner::workflow("wf_shots");
+    request.runtime_overrides.model = Some("alternate".into());
+    request.runtime_overrides.model_override_provenance = ModelOverrideProvenance::Tool;
+    let model_override = fork_model_override(&request, ctx.model_id.0.as_ref());
+    let (config, model_id) = resolve_child_sampling_config(
+        &request, Some(&model_override), &ModelOverride::Inherit, &ctx,
+    ).await;
+    assert_eq!(model_id.0.as_ref(), "alternate");
+    assert_eq!(config.model, "alternate-wire");
+    assert_eq!(config.context_window, 96000);
+    assert_eq!(config.selected_context_window, None);
+}
+
+
+/// Purpose: Verify wire aliases retain the catalog identity used for live credential refresh.
+/// Input: A provider entry with high and low effort aliases, then a rotated catalog key.
+/// Output: Each alias selects its effort and retains the provider's stable catalog identity.
+#[test]
+fn wire_model_override_keeps_catalog_identity_for_credential_rotation() {
+    use crate::agent::config::ModelVariant;
+    use xai_grok_sampling_types::ReasoningEffort;
+    let mut ctx = ctx_with_toggle(HashMap::new());
+    let mut entry = test_model_entry("wire-model");
+    entry.info.base_url = "https://custom-provider.invalid/v1".into();
+    entry.info.supports_reasoning_effort = true;
+    entry.info.reasoning_effort = Some(ReasoningEffort::High);
+    entry.info.variants = vec![
+        ModelVariant {
+            effort: ReasoningEffort::High,
+            model_id: "wire-model-high".into(),
+        },
+        ModelVariant {
+            effort: ReasoningEffort::Low,
+            model_id: "wire-model-low".into(),
+        },
+    ];
+    entry.api_key = Some("original-fixture-credential".into());
+    ctx.models_manager
+        .insert_test_entry("custom/provider", entry.clone());
+    ctx.available_models.insert("custom/provider".into(), entry);
+    for (alias, effort_override, expected_effort, expected_wire) in [
+        ("wire-model", None, ReasoningEffort::High, "wire-model-high"),
+        (
+            "wire-model-high",
+            None,
+            ReasoningEffort::High,
+            "wire-model-high",
+        ),
+        (
+            "wire-model-low",
+            None,
+            ReasoningEffort::Low,
+            "wire-model-low",
+        ),
+        (
+            "wire-model-low",
+            Some(ReasoningEffort::High),
+            ReasoningEffort::High,
+            "wire-model-high",
+        ),
+        (
+            "custom/provider",
+            None,
+            ReasoningEffort::High,
+            "wire-model-high",
+        ),
+    ] {
+        let (mut config, selected_id) = resolve_model_override_to_config(alias, &ctx).unwrap();
+        ctx.models_manager.apply_supported_effort(
+            &mut config,
+            selected_id.0.as_ref(),
+            effort_override,
+        );
+        assert_eq!(selected_id.0.as_ref(), "custom/provider");
+        assert_eq!(config.model, expected_wire);
+        assert_eq!(config.reasoning_effort, Some(expected_effort));
+        assert_eq!(config.base_url, "https://custom-provider.invalid/v1");
+        assert_eq!(
+            config.api_key.as_deref(),
+            Some("original-fixture-credential")
+        );
+        ctx.available_models
+            .get_mut("custom/provider")
+            .unwrap()
+            .api_key = Some("rotated-fixture-credential".into());
+        assert_eq!(
+            ctx.available_models
+                .get(selected_id.0.as_ref())
+                .unwrap()
+                .own_credential()
+                .as_deref(),
+            Some("rotated-fixture-credential")
+        );
+        ctx.available_models
+            .get_mut("custom/provider")
+            .unwrap()
+            .api_key = Some("original-fixture-credential".into());
+    }
+}
+
+/// Purpose: Keep an exact child catalog selection above another entry's variant alias.
+/// Input: A catalog key that also names a low variant on another provider.
+/// Output: The exact entry supplies the child wire model, effort, and credential.
+#[test]
+fn wire_model_override_prefers_exact_catalog_key() {
+    use crate::agent::config::ModelVariant;
+    use xai_grok_sampling_types::ReasoningEffort;
+    let mut ctx = ctx_with_toggle(HashMap::new());
+    let mut aliased = test_model_entry("other-wire");
+    aliased.info.variants = vec![ModelVariant {
+        effort: ReasoningEffort::Low,
+        model_id: "custom/provider".into(),
+    }];
+    ctx.available_models
+        .insert("other/provider".into(), aliased);
+    let mut exact = test_model_entry("exact-wire");
+    exact.info.reasoning_effort = Some(ReasoningEffort::High);
+    exact.api_key = Some("exact-key".into());
+    ctx.available_models.insert("custom/provider".into(), exact);
+    let (config, selected_id) = resolve_model_override_to_config("custom/provider", &ctx).unwrap();
+    assert_eq!(selected_id.0.as_ref(), "custom/provider");
+    assert_eq!(config.model, "exact-wire");
+    assert_eq!(config.reasoning_effort, Some(ReasoningEffort::High));
+    assert_eq!(config.api_key.as_deref(), Some("exact-key"));
 }

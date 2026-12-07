@@ -185,6 +185,7 @@ fn dispatch_cycle_scoped_model(app: &mut AppView, reverse: bool) -> Vec<Effect> 
         agent.session.deferred_model_switch = Some(crate::app::agent::DeferredModelSwitch {
             model_id,
             effort: None,
+            context_window: None,
             prev_model_id,
         });
         return vec![];
@@ -1063,6 +1064,39 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         }
         Action::NextModel => dispatch_cycle_scoped_model(app, false),
         Action::PrevModel => dispatch_cycle_scoped_model(app, true),
+        Action::SetContextWindow {
+            model_id,
+            effort,
+            window,
+            scope,
+        } => {
+            let ActiveView::Agent(id) = app.active_view else {
+                return vec![];
+            };
+            let Some(agent) = app.agents.get_mut(&id) else {
+                return vec![];
+            };
+            let Some(session_id) = agent.session.session_id.clone() else {
+                return vec![];
+            };
+            if !agent
+                .session
+                .models
+                .context_window_options_for(&model_id)
+                .contains(&window.get())
+            {
+                return vec![];
+            }
+            agent.session.model_switch_pending = true;
+            vec![Effect::SetContextWindow {
+                agent_id: id,
+                session_id,
+                model_id,
+                effort,
+                window,
+                scope,
+            }]
+        }
         Action::SwitchModel { model_id, effort } => {
             let ActiveView::Agent(id) = app.active_view else {
                 return vec![];
@@ -1087,6 +1121,7 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
                     Some(crate::app::agent::DeferredModelSwitch {
                         model_id: model_id.clone(),
                         effort,
+                        context_window: None,
                         prev_model_id: rollback_prev,
                     });
                 return if unchanged {
@@ -1499,7 +1534,10 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             start_new,
             model_id,
             effort,
-        } => dispatch_agent_type_mismatch_answered(app, start_new, model_id, effort),
+            context_window,
+        } => {
+            dispatch_agent_type_mismatch_answered(app, start_new, model_id, effort, context_window)
+        }
         Action::PersistMemoryFullscreen(fs) => {
             vec![Effect::PersistMemoryFullscreen { fullscreen: fs }]
         }
