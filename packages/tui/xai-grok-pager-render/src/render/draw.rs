@@ -293,14 +293,20 @@ impl Drop for EscapeQueueGuard {
 pub fn with_queued_stderr(write: impl FnOnce(&mut Vec<u8>)) {
     let mut bytes = Vec::new();
     write(&mut bytes);
+    let _ = emit_terminal_bytes(bytes);
+}
+
+/// Purpose: This function sends complete terminal bytes through the active queue.
+/// Input: Trusted command bytes. Output: Queue acceptance or a direct I/O error.
+pub fn emit_terminal_bytes(bytes: Vec<u8>) -> std::io::Result<()> {
     let writer = ESCAPE_QUEUE.with(|slot| slot.borrow().clone());
     if let Some(writer) = writer {
-        let _ = writer.emit(bytes);
+        writer.emit(bytes)
     } else {
         xai_grok_shared::stderr::with_locked_stderr(|out| {
-            let _ = out.write_all(&bytes);
-            let _ = out.flush();
-        });
+            out.write_all(&bytes)?;
+            out.flush()
+        })
     }
 }
 

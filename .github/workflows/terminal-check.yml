@@ -8,6 +8,7 @@ on:
       - 'packages/coding-agent/xai-grok-shared/src/stderr.rs'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
       - '.github/workflows/terminal-check.yml'
   workflow_dispatch:
 
@@ -48,6 +49,7 @@ jobs:
           set -euo pipefail
           export GROK_VERSION="$(cat VERSION)"
           cargo build -p xai-grok-pager-bin --bin bladerunner --features community-build --locked
+          echo "GROK_VERSION=$GROK_VERSION" >> "$GITHUB_ENV"
           echo "PAGER_BINARY=$GITHUB_WORKSPACE/target/debug/bladerunner" >> "$GITHUB_ENV"
           git rev-parse HEAD
           target/debug/bladerunner --version
