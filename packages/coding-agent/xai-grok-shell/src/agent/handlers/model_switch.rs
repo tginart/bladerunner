@@ -33,17 +33,6 @@ pub(crate) async fn apply(
         .await
         .ok_or_else(|| acp::Error::invalid_params().data("unknown session id"))?;
     let (catalog_id, model) = agent.resolve_model_with_catalog_id(&model_id)?;
-    // An explicit variant wire ID selects its effort unless request metadata overrides it.
-    let variant_effort = if catalog_id != model_id && model.info().model != model_id.0.as_ref() {
-        model
-            .info()
-            .variants
-            .iter()
-            .find(|variant| variant.model_id == model_id.0.as_ref())
-            .map(|variant| variant.effort)
-    } else {
-        None
-    };
     let model_id = catalog_id;
     let use_concise = model.info().use_concise;
     let session_default = handle
@@ -137,9 +126,6 @@ pub(crate) async fn apply(
     }
     let mut model_sampling =
         agent.prepare_sampling_config_for_model(&model, handle.origin_client.clone());
-    if let Some(effort) = variant_effort {
-        model_sampling.reasoning_effort = Some(effort);
-    }
     if let Some(eff) = effort_override {
         if agent
             .models_manager

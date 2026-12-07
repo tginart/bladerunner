@@ -357,6 +357,8 @@ pub(crate) fn apply_prompt_text(app: &mut AppView, agent_id: AgentId, text: Stri
         })
         .cloned()
         .collect();
+    // A short marker must not claim the prefix of a longer attachment marker.
+    attachments.sort_by_key(|chip| std::cmp::Reverse(chip.range.len()));
     let mut ranges = Vec::new();
     for chip in &mut attachments {
         let Some(label) = draft.text.get(chip.range.clone()) else {
@@ -732,6 +734,94 @@ mod tests {
         apply_prompt_text(&mut app, id, "only @src/main.rs remains".into());
         assert_eq!(app.agents[&id].prompt.text(), edited);
         assert_eq!(app.agents[&id].prompt.textarea.elements().len(), 2);
+    }
+
+    /// Purpose: Assign whole attachment markers before any shorter marker can claim their prefixes.
+    /// Input: Reordered file chips with shared prefixes, an edited paste and an owned image.
+    /// Output: Every marker retains its range and owner; a missing marker keeps the prior draft.
+    #[test]
+    fn editor_matches_longer_attachment_markers_before_prefixes() {
+        use crate::views::prompt_widget::{KIND_FILE_REF, KIND_IMAGE, KIND_PASTE};
+        let short = "@src/main.rs";
+        let long = "@src/main.rs.bak";
+        for original_order in [[short, long], [long, short]] {
+            let (mut app, _) = app_with_prompt_request();
+            let id = AgentId(0);
+            let staged =
+                std::env::temp_dir().join(format!("editor-prefix-image-{}", uuid::Uuid::new_v4()));
+            std::fs::write(&staged, b"fixture").unwrap();
+            let agent = app.agents.get_mut(&id).unwrap();
+            agent.prompt.set_text("");
+            agent.prompt.handle_paste("first\nsecond\nthird\nfourth");
+            assert!(
+                agent
+                    .prompt
+                    .textarea
+                    .elements()
+                    .iter()
+                    .any(|chip| chip.kind == KIND_PASTE)
+            );
+            for label in original_order {
+                agent.prompt.textarea.insert_str(" ");
+                agent
+                    .prompt
+                    .textarea
+                    .insert_element(label, KIND_FILE_REF, None);
+            }
+            let mut image = super::super::agent_view::test_fixtures::test_pasted_image();
+            image.dimensions = Some((8, 8));
+            image.staged_temp_path = Some(staged.clone());
+            agent.prompt.insert_image(image).unwrap();
+            let original = agent.prompt.text().to_owned();
+            let edited = format!(
+                "first\nrevised second\nthird\nfourth\ncompare {long} with {short} please [Image #1]"
+            );
+            let file = PromptEditorFile::create(&original).unwrap();
+            std::fs::write(file.path(), &edited).unwrap();
+            finish(
+                &mut app,
+                PreparedEditorRequest::PromptDraft {
+                    launch: EditorLaunch {
+                        argv: vec!["editor".into()],
+                        path: file.path().to_path_buf(),
+                    },
+                    agent_id: id,
+                    original_text: original,
+                    file,
+                },
+                Ok(success_status()),
+            );
+            let agent = &app.agents[&id];
+            assert_eq!(agent.prompt.text(), edited);
+            let chips = agent.prompt.textarea.elements();
+            assert_eq!(chips.len(), 3);
+            let files: Vec<_> = chips
+                .iter()
+                .filter(|chip| chip.kind == KIND_FILE_REF)
+                .map(|chip| &edited[chip.range.clone()])
+                .collect();
+            assert_eq!(files, vec![long, short]);
+            assert!(chips.iter().any(|chip| chip.kind == KIND_IMAGE));
+            assert!(chips.iter().all(|chip| chip.kind != KIND_PASTE));
+            assert!(
+                chips
+                    .windows(2)
+                    .all(|pair| pair[0].range.end <= pair[1].range.start)
+            );
+            assert_eq!(agent.prompt.images.len(), 1);
+            assert_eq!(
+                agent.prompt.images[0].staged_temp_path.as_ref(),
+                Some(&staged)
+            );
+            assert!(staged.exists());
+            apply_prompt_text(&mut app, id, edited.replace(long, "removed"));
+            assert_eq!(app.agents[&id].prompt.text(), edited);
+            assert_eq!(app.agents[&id].prompt.textarea.elements().len(), 3);
+            assert_eq!(app.agents[&id].prompt.images.len(), 1);
+            assert!(staged.exists());
+            app.agents.get_mut(&id).unwrap().prompt.set_text("");
+            assert!(!staged.exists());
+        }
     }
 
     /// Purpose: Permit edits inside real paste chips while keeping file and image attachments.

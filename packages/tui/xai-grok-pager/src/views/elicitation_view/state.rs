@@ -525,7 +525,7 @@ impl ElicitationViewState {
         }
     }
 
-    /// Toggle a boolean or cycle a single-select on the current field.
+    /// Toggle a boolean or cycle a single-select, including omission for optional fields.
     pub fn toggle_bool_or_enum(&mut self) {
         let Some(field) = self.current_field_mut() else {
             return;
@@ -543,7 +543,14 @@ impl ElicitationViewState {
                 if option_count == 0 {
                     return;
                 }
-                *index = Some(index.map(|i| (i + 1) % option_count).unwrap_or(0));
+                let next = index.map_or(0, |i| i + 1);
+                *index = if next < option_count {
+                    Some(next)
+                } else if field.spec.required {
+                    Some(0)
+                } else {
+                    None
+                };
                 field.error = None;
             }
             _ => {}

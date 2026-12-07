@@ -1155,19 +1155,17 @@ fn subagent_auth_type(
         xai_chat_state::AuthType::ApiKey
     }
 }
-/// Resolve a model override string (config key or model ID) to a
-/// `(SamplerConfig, ModelId)` pair.
+/// Purpose: Resolve a child model pin with its selected effort and provider identity.
+/// Input: A catalog key or wire alias and the parent spawn context.
+/// Output: The child sampler and canonical catalog ID, or no match.
 fn resolve_model_override_to_config(
     model_id: &str,
     ctx: &SubagentSpawnContext,
 ) -> Option<(xai_grok_sampler::SamplerConfig, acp::ModelId)> {
-    let (catalog_id, entry) = ctx.available_models.get_key_value(model_id).or_else(|| {
-        ctx.available_models
-            .iter()
-            .find(|(_, entry)| entry.info().has_model_id(model_id))
-    })?;
-    let canonical_model_id = acp::ModelId::new(catalog_id.clone());
-    let entry = entry.clone();
+    let (canonical_model_id, entry) = crate::agent::models::resolve_catalog_model(
+        &ctx.available_models,
+        &acp::ModelId::new(model_id),
+    )?;
     let session_key = ctx.auth.as_ref().map(|a| a.key.as_str());
     let has_session_key = session_key.is_some();
     let mut credentials = resolve_credentials(&entry, session_key);
