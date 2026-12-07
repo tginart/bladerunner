@@ -85,6 +85,7 @@ async fn update_current_model_persists_leaves_and_clears_reasoning_effort() {
             &model,
             None,
             Some(Some(ReasoningEffort::High)),
+            None,
         )
         .await
         .unwrap();
@@ -99,7 +100,7 @@ async fn update_current_model_persists_leaves_and_clears_reasoning_effort() {
             "model-only update must not wipe the persisted effort",
         );
     adapter
-        .update_current_model_and_agent(&info, &model, None, Some(None))
+        .update_current_model_and_agent(&info, &model, None, Some(None), None)
         .await
         .unwrap();
     assert_eq!(
@@ -1239,6 +1240,7 @@ fn write_test_summary(
     let session_dir = root.join("sessions").join(cwd_encoded).join(session_id);
     std::fs::create_dir_all(&session_dir).unwrap();
     let summary = Summary {
+        context_window_selection: None,
         info: Info {
             id: acp::SessionId::new(session_id),
             cwd: urlencoding::decode(cwd_encoded).unwrap().into_owned(),
@@ -2275,6 +2277,10 @@ async fn retry_after_lost_ack_converges_memory_and_disk_to_authoritative_item() 
     let chat = xai_chat_state::ChatStateActor::spawn(
         vec![],
         xai_grok_sampling_types::SamplingConfig {
+            selected_context_window: None,
+            max_request_bytes: None,
+            reasoning_summary: None,
+            rate_limit_retry_threshold: None,
             base_url: String::new(),
             model: String::new(),
             max_completion_tokens: None,
@@ -2528,4 +2534,20 @@ async fn command_sandbox_pin_survives_resume_disable_and_stale_replacement() {
     let resumed = JsonlStorageAdapter::with_root(temp.path().to_path_buf());
     assert!(resumed.command_sandbox_mode(&info, false).await.unwrap());
     assert!(resumed.load_summary(&info).await.unwrap().command_sandbox);
+}
+
+#[tokio::test]
+async fn selected_context_window_persists_survives_model_only_writes_and_can_clear() {
+    let directory = TempDir::new().unwrap();
+    let adapter = JsonlStorageAdapter::with_root(directory.path().to_path_buf());
+    let info = create_test_info();
+    let model = default_model_id();
+    adapter.init_session(&info, model.clone()).await.unwrap();
+    let window = std::num::NonZeroU64::new(128000);
+    adapter.update_current_model_and_agent(&info, &model, None, None, Some(window)).await.unwrap();
+    assert_eq!(adapter.read_summary_sync(&info).unwrap().context_window_selection, window);
+    adapter.update_current_model(&info, &model).await.unwrap();
+    assert_eq!(adapter.read_summary_sync(&info).unwrap().context_window_selection, window);
+    adapter.update_current_model_and_agent(&info, &model, None, None, Some(None)).await.unwrap();
+    assert_eq!(adapter.read_summary_sync(&info).unwrap().context_window_selection, None);
 }

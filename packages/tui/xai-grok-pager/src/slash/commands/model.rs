@@ -45,7 +45,7 @@ impl SlashCommand for ModelCommand {
     }
 
     fn usage(&self) -> &str {
-        "/model <name> [effort]"
+        "/model <name> [context-window] [effort]"
     }
 
     fn takes_args(&self) -> bool {
@@ -57,7 +57,7 @@ impl SlashCommand for ModelCommand {
     }
 
     fn arg_placeholder(&self) -> Option<&str> {
-        Some("<model> [effort]")
+        Some("<model> [context-window] [effort]")
     }
 
     fn suggest_args(&self, ctx: &AppCtx, args_query: &str) -> Option<Vec<ArgItem>> {
@@ -70,6 +70,51 @@ impl SlashCommand for ModelCommand {
         };
         if refreshed.is_empty() {
             return None;
+        }
+
+        if let Some((id, prefix, tail)) = model_prefix(&refreshed, args_query) {
+            let options = refreshed.context_window_options_for(&id);
+            if options.len() > 1 && locked_model(&refreshed, &id).is_none() {
+                let tokens: Vec<&str> = tail.split_whitespace().collect();
+                if tokens
+                    .first()
+                    .and_then(|token| super::context_window::supported_window(token, &options))
+                    .is_some()
+                    && (tokens.len() > 1 || tail.ends_with(char::is_whitespace))
+                    && refreshed
+                        .available
+                        .get(&id)
+                        .is_some_and(supports_reasoning_effort)
+                {
+                    let mut items = build_effort_items(&refreshed, &id);
+                    for item in &mut items {
+                        let effort = item
+                            .insert_text
+                            .rsplit_once(' ')
+                            .map(|(_, effort)| effort)
+                            .unwrap_or_default();
+                        item.insert_text = format!("{prefix} {} {effort}", tokens[0]);
+                    }
+                    return Some(items);
+                }
+                return Some(super::context_window::window_arg_items(
+                    &options,
+                    refreshed.get_context_window(),
+                    refreshed.model_default_window(&id),
+                    |label, _| {
+                        let suffix = if refreshed
+                            .available
+                            .get(&id)
+                            .is_some_and(supports_reasoning_effort)
+                        {
+                            " "
+                        } else {
+                            ""
+                        };
+                        format!("{prefix} {label}{suffix}")
+                    },
+                ));
+            }
         }
 
         // Effort phase if input is "<reasoning-model> ", else model phase.
@@ -104,6 +149,47 @@ impl SlashCommand for ModelCommand {
             return CommandResult::Error(msg);
         }
 
+        if let Some((id, prefix, tail)) = model_prefix(models, trimmed) {
+            let tokens: Vec<&str> = tail.split_whitespace().collect();
+            if let Some(token) = tokens.first()
+                && super::context_window::parse_window_token(token).is_some()
+            {
+                if let Some(lock) = locked_model(models, &id) {
+                    return CommandResult::Error(lock_message(&lock, prefix));
+                }
+                if ctx.session_id.is_none() {
+                    return CommandResult::Error(
+                        "No active session yet; select the context window after it starts".into(),
+                    );
+                }
+                let options = models.context_window_options_for(&id);
+                let Some(window) = super::context_window::supported_window(token, &options) else {
+                    return CommandResult::Error(super::context_window::unknown_window_error(
+                        token, &options,
+                    ));
+                };
+                if tokens.len() > 2 {
+                    return CommandResult::Error(
+                        "Usage: /model <name> [context-window] [effort]".into(),
+                    );
+                }
+                let effort = match tokens.get(1) {
+                    Some(token) => match models.resolve_effort_for_model(&id, token) {
+                        Ok(effort) => Some(effort),
+                        Err(error) => return CommandResult::Error(error.message()),
+                    },
+                    None if models.current.as_ref() == Some(&id) => models.reasoning_effort,
+                    None => None,
+                };
+                return CommandResult::Action(Action::SetContextWindow {
+                    model_id: id,
+                    effort,
+                    window,
+                    scope: crate::app::actions::ModelSwitchScope::Preferred,
+                });
+            }
+        }
+
         // Trailing effort token + reasoning model → session-scoped switch
         // (not persisted as default). Resolve via the shared gate so a rejected
         // level (e.g. `none` on grok-4.5) surfaces the effort error with the
@@ -135,6 +221,24 @@ impl SlashCommand for ModelCommand {
 
         CommandResult::Error(format!("Unknown model: {trimmed}"))
     }
+}
+
+/// Purpose: Find the longest complete model token before optional context and effort tokens.
+/// Input: The catalog and the command arguments.
+/// Output: The model ID, exact model token, and remaining arguments.
+fn model_prefix<'a>(
+    models: &ModelState,
+    args: &'a str,
+) -> Option<(acp::ModelId, &'a str, &'a str)> {
+    for (index, character) in args.char_indices().rev() {
+        if character.is_whitespace() {
+            let prefix = args[..index].trim_end();
+            if let Some(id) = resolve_model(models, prefix) {
+                return Some((id, prefix, &args[index..]));
+            }
+        }
+    }
+    None
 }
 
 /// Lock metadata when `id` is a credential-less managed platform model.
@@ -397,7 +501,11 @@ pub(crate) fn build_model_items(models: &ModelState) -> Vec<ArgItem> {
         // Trailing space on reasoning models: signals "more input
         // expected" to the prompt widget so Enter advances to effort
         // phase instead of submitting.
-        let insert_text = if supports { format!("{token} ") } else { token };
+        let insert_text = if supports || models.context_window_options_for(id).len() > 1 {
+            format!("{token} ")
+        } else {
+            token
+        };
 
         let match_text = match provider.as_deref() {
             Some(p) => format!("{} {p} {}", info.name, id.0),
@@ -492,6 +600,43 @@ mod tests {
                 ..crate::settings::PagerLocalSnapshot::default()
             },
         }
+    }
+
+    #[test]
+    fn chained_model_context_and_effort_use_the_catalog_menu() {
+        let mut state = ModelState::default();
+        let (id, mut info) = model_with_reasoning("reasoning-x", "Reasoning X");
+        let meta = info.meta.as_mut().unwrap();
+        meta.insert("totalContextTokens".into(), serde_json::json!(128000));
+        meta.insert("contextWindows".into(), serde_json::json!([128000, 256000]));
+        state.available.insert(id.clone(), info);
+        state.current = Some(id.clone());
+        let session_id = acp::SessionId::new("session");
+        let mut ctx = dummy_exec_ctx(&state);
+        ctx.session_id = Some(&session_id);
+        match ModelCommand.run(&mut ctx, "Reasoning X 256k high") {
+            CommandResult::Action(Action::SetContextWindow {
+                model_id,
+                effort,
+                window,
+                scope,
+            }) => {
+                assert_eq!(model_id, id);
+                assert_eq!(effort, Some(ReasoningEffort::High));
+                assert_eq!(window.get(), 256000);
+                assert_eq!(scope, crate::app::actions::ModelSwitchScope::Preferred);
+            }
+            other => panic!("unexpected model selection: {other:?}"),
+        }
+        assert!(
+            matches!(ModelCommand.run(&mut ctx, "Reasoning X 512k"), CommandResult::Error(message) if message.contains("unknown context window"))
+        );
+        assert!(
+            matches!(super::super::context_window::ContextWindowCommand.run(&mut ctx, "256k"), CommandResult::Action(Action::SetContextWindow { window, scope: crate::app::actions::ModelSwitchScope::SessionOnly, .. }) if window.get() == 256000)
+        );
+        let prefix = model_prefix(&state, "Reasoning X 256k ").unwrap();
+        assert_eq!(prefix.0, id);
+        assert_eq!(prefix.1, "Reasoning X");
     }
 
     #[test]

@@ -3692,7 +3692,9 @@ pub(crate) fn resolve_model_list(
             let donor = resolved.get(key);
             if let Some(donor) = donor {
                 if entry.info.context_window.get() == default_cw
-                    && donor.info.context_window.get() != default_cw
+                    && entry.info.context_windows.is_empty()
+                    && (donor.info.context_window.get() != default_cw
+                        || !donor.info.context_windows.is_empty())
                 {
                     tracing::debug!(
                         model_key = %key,
@@ -3703,6 +3705,7 @@ pub(crate) fn resolve_model_list(
                         "prefetched model missing context_window, inheriting from hardcoded default"
                     );
                     entry.info.context_window = donor.info.context_window;
+                    entry.info.context_windows = donor.info.context_windows.clone();
                 }
                 if entry.info.agent_type == DEFAULT_AGENT_TYPE {
                     entry.info.agent_type.clone_from(&donor.info.agent_type);
@@ -3726,7 +3729,7 @@ pub(crate) fn resolve_model_list(
         let base = resolved.shift_remove(key);
         if !had_base {
             tracing::debug!(model_key = %key, "config model adding new entry (not in defaults/prefetched)");
-            if model_override.context_window.is_none() {
+            if model_override.context_window.is_none() && model_override.context_windows.is_none() {
                 tracing::debug!(
                     model_key = %key,
                     default = 200_000,
@@ -3786,14 +3789,25 @@ pub(crate) fn resolve_model_list(
     }
     {
         let default_cw = DEFAULT_CONTEXT_WINDOW;
-        let donors: std::collections::HashMap<String, std::num::NonZeroU64> = resolved
+        let donors: std::collections::HashMap<
+            String,
+            (std::num::NonZeroU64, Vec<std::num::NonZeroU64>),
+        > = resolved
             .values()
-            .filter(|e| e.info.context_window.get() != default_cw)
-            .map(|e| (e.info.model.clone(), e.info.context_window))
+            .filter(|e| {
+                e.info.context_window.get() != default_cw || !e.info.context_windows.is_empty()
+            })
+            .map(|e| {
+                (
+                    e.info.model.clone(),
+                    (e.info.context_window, e.info.context_windows.clone()),
+                )
+            })
             .collect();
         for entry in resolved.values_mut() {
-            if let Some(donor_cw) = donors.get(&entry.info.model)
+            if let Some((donor_cw, donor_choices)) = donors.get(&entry.info.model)
                 && entry.info.context_window.get() == default_cw
+                && entry.info.context_windows.is_empty()
             {
                 tracing::debug!(
                     model = %entry.info.model,
@@ -3802,6 +3816,7 @@ pub(crate) fn resolve_model_list(
                     "slug-match: inheriting context_window from sibling catalog entry"
                 );
                 entry.info.context_window = *donor_cw;
+                entry.info.context_windows.clone_from(donor_choices);
             }
         }
     }
@@ -4337,6 +4352,11 @@ fn inject_moonshot_builtin_models(resolved: &mut IndexMap<String, ModelEntry>) {
             Vec::new()
         };
         let config = ModelEntryConfig {
+            context_windows: Vec::new(),
+            max_request_bytes: None,
+            rate_limit_retry_threshold: None,
+            reasoning_summary: None,
+            variants: Vec::new(),
             id: Some(key.clone()),
             model: resolved_runtime.wire_model_id.clone(),
             base_url: resolved_runtime.base_url.clone(),
@@ -4639,7 +4659,7 @@ pub(crate) fn find_model_by_id<'a>(
 ) -> Option<&'a ModelEntry> {
     models
         .get(model_id)
-        .or_else(|| models.values().find(|m| m.model == model_id))
+        .or_else(|| models.values().find(|m| m.info.has_model_id(model_id)))
 }
 /// Whether the EFFECTIVE Auto-mode classifier model supports reasoning effort:
 /// the model actually routed to (`aux_model` when the aux sampler resolved) else
@@ -4655,10 +4675,46 @@ pub(crate) fn effective_classifier_supports_re(
         .map(|e| e.info().supports_reasoning_effort)
         .unwrap_or(false)
 }
+/// Purpose: Normalize the explicit context menu while retaining its configured order.
+/// Input: An optional scalar default and a list of positive context windows.
+/// Output: The default and unique choices, or no choice when both inputs are absent.
+pub(crate) fn context_window_choices(
+    default: Option<NonZeroU64>,
+    listed: &[NonZeroU64],
+) -> Option<(NonZeroU64, Vec<NonZeroU64>)> {
+    let default = default.or_else(|| listed.first().copied())?;
+    if listed.is_empty() {
+        return Some((default, Vec::new()));
+    }
+    let mut choices = Vec::new();
+    if !listed.contains(&default) {
+        choices.push(default);
+    }
+    for window in listed {
+        if !choices.contains(window) {
+            choices.push(*window);
+        }
+    }
+    Some((default, choices))
+}
+
+/// A wire model ID selected by a supported reasoning effort.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelVariant {
+    pub effort: ReasoningEffort,
+    pub model_id: String,
+}
+
 /// JSON-only subset of `ModelEntryConfig`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct DefaultModelJson {
+    context_windows: Vec<NonZeroU64>,
+    max_request_bytes: Option<NonZeroU64>,
+    rate_limit_retry_threshold: Option<u32>,
+    reasoning_summary: Option<xai_grok_sampling_types::ReasoningSummary>,
+    variants: Vec<ModelVariant>,
     id: Option<String>,
     model: String,
     name: Option<String>,
@@ -4715,10 +4771,15 @@ fn default_models(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntryCon
                 m.id
             );
             let key = m.id.clone().unwrap_or_else(|| m.model.clone());
-            let context_window = m
-                .context_window
-                .unwrap_or_else(|| NonZeroU64::new(200_000).expect("200000 is non-zero"));
+            let (context_window, context_windows) =
+                context_window_choices(m.context_window, &m.context_windows)
+                    .unwrap_or_else(|| (NonZeroU64::new(200_000).unwrap(), Vec::new()));
             let config = ModelEntryConfig {
+                context_windows,
+                max_request_bytes: m.max_request_bytes,
+                rate_limit_retry_threshold: m.rate_limit_retry_threshold,
+                reasoning_summary: m.reasoning_summary,
+                variants: m.variants,
                 id: m.id,
                 model: m.model,
                 base_url: endpoints.resolve_inference_base_url(),
@@ -4761,6 +4822,16 @@ fn default_models(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntryCon
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelEntryConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_windows: Vec<NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_request_bytes: Option<NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_retry_threshold: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_summary: Option<xai_grok_sampling_types::ReasoningSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<ModelVariant>,
     /// Stable unique identifier for this catalog entry. When present,
     /// used as the catalog map key. Falls back to `model` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4907,6 +4978,11 @@ fn is_default_laziness_detector(cfg: &LazinessDetectorPerModelConfig) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ConfigModelOverride {
+    pub context_windows: Option<Vec<NonZeroU64>>,
+    pub max_request_bytes: Option<NonZeroU64>,
+    pub rate_limit_retry_threshold: Option<u32>,
+    pub reasoning_summary: Option<xai_grok_sampling_types::ReasoningSummary>,
+    pub variants: Option<Vec<ModelVariant>>,
     pub model: Option<String>,
     pub base_url: Option<String>,
     pub name: Option<String>,
@@ -5014,8 +5090,39 @@ impl ConfigModelOverride {
         if !self.env_http_headers.is_empty() {
             entry.info.env_http_headers = self.env_http_headers.clone();
         }
-        if let Some(cw) = self.context_window.and_then(NonZeroU64::new) {
-            entry.info.context_window = cw;
+        let scalar = self.context_window.and_then(NonZeroU64::new);
+        let listed = self
+            .context_windows
+            .as_deref()
+            .unwrap_or(&entry.info.context_windows);
+        if (scalar.is_some() || self.context_windows.is_some())
+            && let Some((default, choices)) = context_window_choices(scalar, listed)
+        {
+            entry.info.context_window = default;
+            entry.info.context_windows = choices;
+        }
+        if self.max_request_bytes.is_some() {
+            entry.info.max_request_bytes = self.max_request_bytes;
+        }
+        if self.reasoning_summary.is_some() {
+            entry.info.reasoning_summary = self.reasoning_summary;
+        }
+        if self.rate_limit_retry_threshold.is_some() {
+            entry.info.rate_limit_retry_threshold = self.rate_limit_retry_threshold;
+        }
+        if let Some(variants) = &self.variants {
+            entry.info.variants = variants
+                .iter()
+                .filter(|variant| {
+                    !variant.model_id.is_empty()
+                        && (self.reasoning_efforts.is_empty()
+                            || self
+                                .reasoning_efforts
+                                .iter()
+                                .any(|option| option.value == variant.effort))
+                })
+                .cloned()
+                .collect();
         }
         if let Some(v) = self.use_concise {
             entry.info.use_concise = v;
@@ -5087,6 +5194,16 @@ impl ConfigModelOverride {
 /// Shared model metadata — the common fields across all model sources.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ModelInfo {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_windows: Vec<NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_request_bytes: Option<NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_retry_threshold: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_summary: Option<xai_grok_sampling_types::ReasoningSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<ModelVariant>,
     /// Stable unique identifier for this catalog entry.
     /// Falls back to `model` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5167,6 +5284,21 @@ pub struct ModelInfo {
     pub laziness_detector: LazinessDetectorPerModelConfig,
 }
 impl ModelInfo {
+    pub(crate) fn has_model_id(&self, id: &str) -> bool {
+        self.model == id || self.variants.iter().any(|variant| variant.model_id == id)
+    }
+
+    pub(crate) fn supports_context_window(&self, window: NonZeroU64) -> bool {
+        self.context_window == window || self.context_windows.contains(&window)
+    }
+
+    pub(crate) fn model_at(&self, effort: ReasoningEffort) -> &str {
+        self.variants
+            .iter()
+            .find(|variant| variant.effort == effort)
+            .map_or(&self.model, |variant| &variant.model_id)
+    }
+
     /// Platform label shown beside the model in `/model`.
     ///
     /// Purpose: This function gives the label for every model source.
@@ -5190,6 +5322,11 @@ impl ModelInfo {
     /// Used when a configured model ID isn't found in presets or remote models.
     pub fn fallback(slug: &str) -> Self {
         ModelInfo {
+            context_windows: Vec::new(),
+            max_request_bytes: None,
+            rate_limit_retry_threshold: None,
+            reasoning_summary: None,
+            variants: Vec::new(),
             user_selectable: true,
             id: None,
             model: slug.to_owned(),
@@ -5230,6 +5367,11 @@ impl ModelInfo {
     /// Extract shared model metadata from a flat config entry.
     pub(crate) fn from_config(entry: &ModelEntryConfig) -> Self {
         ModelInfo {
+            context_windows: entry.context_windows.clone(),
+            max_request_bytes: entry.max_request_bytes,
+            rate_limit_retry_threshold: entry.rate_limit_retry_threshold,
+            reasoning_summary: entry.reasoning_summary,
+            variants: entry.variants.clone(),
             user_selectable: true,
             id: entry.id.clone(),
             model: entry.model.clone(),
@@ -5273,6 +5415,22 @@ impl ModelInfo {
     /// then just reads these fields. Idempotent (the remote/CCP path already sets
     /// them); the empty-list path leaves both legacy fields untouched.
     fn derive_reasoning_effort_fields(&mut self) {
+        self.variants.retain(|variant| {
+            !variant.model_id.is_empty()
+                && (self.reasoning_efforts.is_empty()
+                    || self
+                        .reasoning_efforts
+                        .iter()
+                        .any(|option| option.value == variant.effort))
+        });
+        let mut seen = Vec::new();
+        self.variants.retain(|variant| {
+            if seen.contains(&variant.effort) {
+                return false;
+            }
+            seen.push(variant.effort);
+            true
+        });
         if self.reasoning_efforts.is_empty() {
             return;
         }
@@ -6139,6 +6297,11 @@ pub(crate) fn resolve_aux_model_sampling_config(
     if let Some(bearer) = xai_bearer {
         let entry = ModelEntry {
             info: ModelInfo {
+                context_windows: Vec::new(),
+                max_request_bytes: None,
+                rate_limit_retry_threshold: None,
+                reasoning_summary: None,
+                variants: Vec::new(),
                 user_selectable: true,
                 id: None,
                 model: catalog_entry
@@ -6296,7 +6459,10 @@ pub(crate) fn sampling_config_for_model(
     user_id: Option<String>,
 ) -> SamplerConfig {
     let info = model.info();
-    let model_name = info.model.clone();
+    let model_name = info.reasoning_effort.map_or_else(
+        || info.model.clone(),
+        |effort| info.model_at(effort).to_owned(),
+    );
     let max_completion_tokens = info.max_completion_tokens;
     let temperature = info.temperature;
     let top_p = info.top_p;
@@ -6355,6 +6521,13 @@ pub(crate) fn sampling_config_for_model(
     // The Codex bearer resolver returns `chatgpt-account-id` from the same
     // live credential resolution; no second per-request header lookup is needed.
     SamplerConfig {
+        selected_context_window: None,
+        max_request_bytes: Some(
+            info.max_request_bytes
+                .unwrap_or_else(|| api_backend.default_max_request_bytes()),
+        ),
+        reasoning_summary: info.reasoning_summary,
+        rate_limit_retry_threshold: info.rate_limit_retry_threshold,
         api_key: credentials.api_key,
         model: model_name,
         base_url: credentials.base_url,
@@ -6878,6 +7051,16 @@ pub(crate) fn to_acp_model_info(
                     "totalContextTokens".to_string(),
                     serde_json::Value::Number(total_context_tokens.into()),
                 );
+                let mut windows = vec![info.context_window];
+                windows.extend(info.context_windows.iter().copied());
+                windows.sort_unstable();
+                windows.dedup();
+                if windows.len() > 1 {
+                    map.insert(
+                        xai_grok_sampling_types::CONTEXT_WINDOWS_META_KEY.to_string(),
+                        xai_grok_sampling_types::context_windows_meta_value(&windows),
+                    );
+                }
                 map.insert(
                     "agentType".to_string(),
                     serde_json::Value::String(info.agent_type.clone()),
@@ -8095,6 +8278,11 @@ reasoning_effort = "low"
     ) -> ModelEntry {
         ModelEntry {
             info: ModelInfo {
+                context_windows: Vec::new(),
+                max_request_bytes: None,
+                rate_limit_retry_threshold: None,
+                reasoning_summary: None,
+                variants: Vec::new(),
                 user_selectable: true,
                 id: None,
                 model: model.to_string(),
@@ -9751,6 +9939,11 @@ default = 42
     #[test]
     fn model_info_from_config_propagates_use_concise() {
         let entry = ModelEntryConfig {
+            context_windows: Vec::new(),
+            max_request_bytes: None,
+            rate_limit_retry_threshold: None,
+            reasoning_summary: None,
+            variants: Vec::new(),
             id: None,
             model: "test".to_string(),
             base_url: "https://test.api/v1".to_string(),
@@ -9913,6 +10106,11 @@ default = 42
     #[test]
     fn model_info_from_config_propagates_agent_type() {
         let entry = ModelEntryConfig {
+            context_windows: Vec::new(),
+            max_request_bytes: None,
+            rate_limit_retry_threshold: None,
+            reasoning_summary: None,
+            variants: Vec::new(),
             id: None,
             model: "test".to_string(),
             base_url: "https://test.api/v1".to_string(),
@@ -10367,6 +10565,11 @@ default = 42
     #[test]
     fn inference_idle_timeout_propagates_to_model_info() {
         let entry = ModelEntryConfig {
+            context_windows: Vec::new(),
+            max_request_bytes: None,
+            rate_limit_retry_threshold: None,
+            reasoning_summary: None,
+            variants: Vec::new(),
             id: None,
             model: "test".to_string(),
             base_url: "https://test.api/v1".to_string(),
@@ -14326,6 +14529,11 @@ default = "grok-4.5"
     ) -> ModelEntry {
         ModelEntry {
             info: ModelInfo {
+                context_windows: Vec::new(),
+                max_request_bytes: None,
+                rate_limit_retry_threshold: None,
+                reasoning_summary: None,
+                variants: Vec::new(),
                 user_selectable: true,
                 id: None,
                 model: slug.to_owned(),
@@ -16291,5 +16499,112 @@ api_key = "per-model-key"
             Some(true),
             true,
         );
+    }
+}
+
+#[cfg(test)]
+mod model_controls_tests {
+    use super::*;
+
+    #[test]
+    fn overrides_resolve_caps_summary_retry_routes_and_ordered_context_choices() {
+        let settings: ConfigModelOverride = toml::from_str(r#"
+            model = "wire-model"
+            base_url = "https://provider.test/v1"
+            context_windows = [128000, 256000, 128000]
+            max_request_bytes = 8000
+            rate_limit_retry_threshold = 2
+            reasoning_summary = "none"
+            supports_reasoning_effort = true
+            reasoning_effort = "high"
+            reasoning_efforts = ["low", "high", "ultra"]
+            variants = [{ effort = "high", model_id = "wire-high" }, { effort = "ultra", model_id = "wire-ultra" }]
+        "#).unwrap();
+        let entry = settings.apply("custom/provider", None, &EndpointsConfig::default());
+        assert_eq!(entry.info.context_window.get(), 128_000);
+        assert_eq!(
+            entry
+                .info
+                .context_windows
+                .iter()
+                .map(|window| window.get())
+                .collect::<Vec<_>>(),
+            vec![128_000, 256_000]
+        );
+        assert!(
+            entry
+                .info
+                .supports_context_window(NonZeroU64::new(256_000).unwrap())
+        );
+        assert!(
+            !entry
+                .info
+                .supports_context_window(NonZeroU64::new(512_000).unwrap())
+        );
+        let sampler = sampling_config_for_model(
+            &entry,
+            ResolvedCredentials {
+                api_key: Some("local-key".into()),
+                base_url: entry.info.base_url.clone(),
+                auth_type: xai_chat_state::AuthType::ApiKey,
+                auth_scheme: AuthScheme::Bearer,
+            },
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(sampler.model, "wire-high");
+        assert_eq!(sampler.max_request_bytes.unwrap().get(), 8000);
+        assert_eq!(sampler.rate_limit_retry_threshold, Some(2));
+        assert_eq!(
+            sampler.reasoning_summary,
+            Some(xai_grok_sampling_types::ReasoningSummary::None)
+        );
+        let models = IndexMap::from([("custom/provider".to_owned(), entry)]);
+        assert_eq!(
+            find_model_by_id(&models, "wire-ultra")
+                .unwrap()
+                .info
+                .model_at(ReasoningEffort::Low),
+            "wire-model"
+        );
+        let acp = to_acp_model_info(&models);
+        assert_eq!(
+            acp.values().next().unwrap().meta.as_ref().unwrap()["contextWindows"],
+            serde_json::json!([128000, 256000])
+        );
+    }
+
+    #[test]
+    fn explicit_remote_context_menu_is_not_replaced_by_a_sibling_default() {
+        let mut first = ModelEntry::fallback("remote", &EndpointsConfig::default());
+        first.info.model = "shared-wire-model".into();
+        first.info.context_window = NonZeroU64::new(DEFAULT_CONTEXT_WINDOW).unwrap();
+        first.info.context_windows =
+            vec![first.info.context_window, NonZeroU64::new(256000).unwrap()];
+        let mut sibling = ModelEntry::fallback("sibling", &EndpointsConfig::default());
+        sibling.info.model = "shared-wire-model".into();
+        sibling.info.context_window = NonZeroU64::new(1000000).unwrap();
+        let prefetched = IndexMap::from([("remote".into(), first), ("sibling".into(), sibling)]);
+        let resolved = resolve_model_list(&Config::default(), Some(prefetched));
+        assert_eq!(
+            resolved["remote"].info.context_window.get(),
+            DEFAULT_CONTEXT_WINDOW
+        );
+        assert_eq!(resolved["remote"].info.context_windows.len(), 2);
+    }
+
+    #[test]
+    fn small_request_caps_and_explicit_scalar_defaults_survive_serde() {
+        let settings: ConfigModelOverride = toml::from_str("context_window=64000\ncontext_windows=[128000,256000]\nmax_request_bytes=1\nrate_limit_retry_threshold=0").unwrap();
+        let entry = settings.apply("custom", None, &EndpointsConfig::default());
+        assert_eq!(entry.info.context_window.get(), 64_000);
+        assert_eq!(entry.info.context_windows[0].get(), 64_000);
+        assert_eq!(entry.info.max_request_bytes.unwrap().get(), 1);
+        assert_eq!(entry.info.rate_limit_retry_threshold, Some(0));
+        let round_trip: ModelInfo =
+            serde_json::from_value(serde_json::to_value(&entry.info).unwrap()).unwrap();
+        assert_eq!(round_trip.context_windows, entry.info.context_windows);
     }
 }

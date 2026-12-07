@@ -85,8 +85,18 @@ async fn actual_user_cancel_delivers_one_classified_report() {
                 user_initiated: true,
                 ..Default::default()
             };
-            let _ = actor.cancel_running_task(options.clone()).await;
-            let _ = actor.cancel_running_task(options).await;
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                actor.cancel_running_task(options.clone()),
+            )
+            .await
+            .expect("first cancel must remain bounded");
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                actor.cancel_running_task(options),
+            )
+            .await
+            .expect("repeated cancel must remain bounded");
             queue.flush().await;
             let mut terminal = Vec::new();
             while let Ok(message) = events.try_recv() {

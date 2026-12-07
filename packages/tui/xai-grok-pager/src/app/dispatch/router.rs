@@ -247,15 +247,16 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             super::dispatch_initial_prompt(app, prompt)
         }
         Action::RelaunchInScreenMode { minimal } => {
-            if let Some(session_id) = app.active_session_id().map(str::to_owned) {
-                app.relaunch = Some(crate::app::app_view::ScreenModeRelaunch {
-                    minimal,
-                    session_id,
-                });
+            if let Some(reason) = crate::app::mode_switch::switch_refusal(app) {
+                app.show_toast(reason);
+                return vec![];
             }
-            let mut effects = unregister_all_active_sessions(app);
-            effects.push(Effect::Quit);
-            effects
+            app.pending_screen_mode_switch = Some(if minimal {
+                crate::app::ScreenMode::Minimal
+            } else {
+                crate::app::ScreenMode::Fullscreen
+            });
+            vec![]
         }
         Action::NewSession => dispatch_new_session(app),
         #[cfg(feature = "local-workspace")]
@@ -1063,6 +1064,39 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         }
         Action::NextModel => dispatch_cycle_scoped_model(app, false),
         Action::PrevModel => dispatch_cycle_scoped_model(app, true),
+        Action::SetContextWindow {
+            model_id,
+            effort,
+            window,
+            scope,
+        } => {
+            let ActiveView::Agent(id) = app.active_view else {
+                return vec![];
+            };
+            let Some(agent) = app.agents.get_mut(&id) else {
+                return vec![];
+            };
+            let Some(session_id) = agent.session.session_id.clone() else {
+                return vec![];
+            };
+            if !agent
+                .session
+                .models
+                .context_window_options_for(&model_id)
+                .contains(&window.get())
+            {
+                return vec![];
+            }
+            agent.session.model_switch_pending = true;
+            vec![Effect::SetContextWindow {
+                agent_id: id,
+                session_id,
+                model_id,
+                effort,
+                window,
+                scope,
+            }]
+        }
         Action::SwitchModel { model_id, effort } => {
             let ActiveView::Agent(id) = app.active_view else {
                 return vec![];
@@ -1715,6 +1749,19 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::JumpPickerSelect(turn_idx) => dispatch_jump_picker_select(app, turn_idx),
         Action::JumpDismiss => dispatch_jump_dismiss(app),
     };
+    if let ActiveView::Agent(id) = app.active_view
+        && let Some(agent) = app.agents.get_mut(&id)
+    {
+        if let Some(sid) = agent.active_subagent.clone()
+            && let Some(child) = agent.subagent_views.get_mut(&sid)
+            && child.take_draft_consumed()
+        {
+            child.auto_restore_stash_after_send();
+        }
+        if agent.take_draft_consumed() {
+            agent.auto_restore_stash_after_send();
+        }
+    }
     app.reconcile_foreign_resume_launch();
     sync_sleep_inhibitor(app);
     effects

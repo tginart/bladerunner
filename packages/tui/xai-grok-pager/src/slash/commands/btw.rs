@@ -9,6 +9,10 @@ use crate::slash::command::{CommandExecCtx, CommandResult, SlashCommand};
 pub struct BtwCommand;
 
 impl SlashCommand for BtwCommand {
+    fn can_hoist_from_mid_text(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "btw"
     }

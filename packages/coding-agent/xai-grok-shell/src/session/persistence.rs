@@ -412,6 +412,7 @@ pub enum PersistenceMsg {
         /// on the mutable model catalog.
         agent_name: Option<String>,
         reasoning_effort: Option<Option<ReasoningEffort>>,
+        context_window_selection: Option<Option<std::num::NonZeroU64>>,
         title_context: TitleContext,
     },
     PlanState(TodoState),
@@ -1244,6 +1245,8 @@ pub struct Summary {
     pub sandbox_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_selection: Option<std::num::NonZeroU64>,
     /// Ultra-short summary of the most recent successful turn, shown as the
     /// dashboard row's secondary line (via the roster for non-attached
     /// clients). Displayed until replaced by the next successful turn (or
@@ -1310,6 +1313,7 @@ impl Summary {
             agent_name: None,
             sandbox_profile: None,
             reasoning_effort: None,
+            context_window_selection: None,
             last_turn_summary: None,
             last_turn_summary_prompt_id: None,
         })
@@ -2739,6 +2743,7 @@ impl SessionPersistence {
                     model_id,
                     agent_name,
                     reasoning_effort,
+                    context_window_selection,
                     title_context,
                 } => {
                     self.summary.set_model(model_id.clone(), title_context);
@@ -2749,6 +2754,7 @@ impl SessionPersistence {
                             &model_id,
                             agent_name.as_deref(),
                             reasoning_effort,
+                            context_window_selection,
                         )
                         .await
                     {

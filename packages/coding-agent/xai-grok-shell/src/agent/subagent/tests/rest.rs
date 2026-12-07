@@ -1981,6 +1981,28 @@ fn ctx_with_parent_chat_state(
     ctx
 }
 #[tokio::test]
+async fn read_parent_sampling_config_inherits_byte_limits_summary_retry_and_context_selection() {
+    let mut models = indexmap::IndexMap::new();
+    models.insert("custom".to_string(), test_model_entry("wire-model"));
+    let ctx = ctx_with_parent_chat_state("custom", "wire-model", "custom", models);
+    let chat_state = ctx.parent_chat_state.as_ref().unwrap();
+    let mut parent = chat_state.get_sampling_config().await.unwrap();
+    parent.max_request_bytes = std::num::NonZeroU64::new(4096);
+    parent.reasoning_summary = Some(xai_grok_sampling_types::ReasoningSummary::None);
+    parent.rate_limit_retry_threshold = Some(2);
+    parent.selected_context_window = std::num::NonZeroU64::new(128000);
+    parent.context_window = parent.selected_context_window.unwrap();
+    chat_state.update_sampling_config(parent);
+    let (inherited, catalog_id) = read_parent_sampling_config(&ctx).await;
+    assert_eq!(catalog_id.0.as_ref(), "custom");
+    assert_eq!(inherited.max_request_bytes.unwrap().get(), 4096);
+    assert_eq!(inherited.reasoning_summary, Some(xai_grok_sampling_types::ReasoningSummary::None));
+    assert_eq!(inherited.rate_limit_retry_threshold, Some(2));
+    assert_eq!(inherited.selected_context_window.unwrap().get(), 128000);
+    assert_eq!(inherited.context_window, 128000);
+}
+
+#[tokio::test]
 async fn read_parent_sampling_config_keeps_auto_catalog_id_with_routing_slug() {
     let mut models = indexmap::IndexMap::new();
     models.insert("auto".to_string(), test_model_entry("grok-4.5"));

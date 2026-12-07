@@ -244,7 +244,7 @@ pub async fn dispatch_pre_tool_use(
 
     record_dispatch_counts(&span, &run_results);
     PreToolUseResult {
-        decision: pending_ask.unwrap_or_else(|| match deferring_hook {
+        decision: pending_ask.unwrap_or(match deferring_hook {
             Some(hook_name) => HookDecision::Defer { hook_name },
             None => HookDecision::Allow,
         }),
@@ -734,7 +734,7 @@ mod tests {
             "post",
             None,
             true,
-            r#"echo '{"decision":"block","reason":"correct it","additionalContext":"tool context"}'"#,
+            r#"echo '{"decision":"block","reason":"correct it","hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"tool context"}}'"#,
         );
         success.event = HookEventName::PostToolUse;
         let mut crash = make_command_spec(

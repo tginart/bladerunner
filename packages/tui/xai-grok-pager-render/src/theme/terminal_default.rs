@@ -119,6 +119,18 @@ impl Theme {
             link_fg: Color::Blue,
         }
     }
+    /// Purpose: Preserve the host canvas with readable content and quiet decoration.
+    /// Input: No external polarity detection or RGB palette.
+    /// Output: A palette with Reset backgrounds and named ANSI foregrounds.
+    pub const fn terminal() -> Self {
+        let mut theme = Self::terminal_default();
+        theme.selection_border = Color::DarkGray;
+        theme.hover_border = Color::DarkGray;
+        theme.prompt_border = Color::DarkGray;
+        theme.scrollbar_fg = Color::DarkGray;
+        theme.gray_dim = Color::DarkGray;
+        theme
+    }
 }
 
 #[cfg(test)]
@@ -297,6 +309,38 @@ mod tests {
         assert!(
             !muted.add_modifier.contains(Modifier::DIM),
             "RGB muted should not force SGR dim: {muted:?}"
+        );
+    }
+    #[test]
+    fn full_terminal_theme_keeps_canvas_clear_and_focus_visible() {
+        let theme = Theme::terminal();
+        for (name, color) in all_colors(&theme) {
+            assert!(
+                matches!(
+                    color,
+                    Color::Reset
+                        | Color::Red
+                        | Color::Green
+                        | Color::Yellow
+                        | Color::Blue
+                        | Color::Magenta
+                        | Color::Cyan
+                        | Color::DarkGray
+                ),
+                "unexpected non-native {name}: {color:?}"
+            );
+            if name.contains("bg") {
+                assert_eq!(color, Color::Reset, "opaque {name}");
+            }
+        }
+        assert!(theme.is_bandless());
+        assert!(theme.dim().add_modifier.contains(Modifier::DIM));
+        assert_eq!(theme.dim().fg, None);
+        assert!(
+            theme
+                .selected_row_style()
+                .add_modifier
+                .contains(Modifier::REVERSED)
         );
     }
 }

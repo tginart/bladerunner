@@ -824,7 +824,15 @@ pub(crate) async fn run_shell_child(
         // Fork's typed effort enum; strings align 1:1 with the sampler's
         // canonical tokens (none..ultra), so parse is total.
         match effort.as_str().parse::<ReasoningEffort>() {
-            Ok(eff) => effective_sampling_config.reasoning_effort = Some(eff),
+            Ok(eff) => {
+                effective_sampling_config.reasoning_effort = Some(eff);
+                if let Some(model) = ctx
+                    .models_manager
+                    .model_for_effort(effective_model_id.0.as_ref(), eff)
+                {
+                    effective_sampling_config.model = model;
+                }
+            }
             Err(err) => {
                 tracing::warn!(
                     value = %effort,
@@ -1358,13 +1366,13 @@ pub(crate) async fn run_shell_child(
         skills_inherited_count,
     });
     let subagent_session_default_agent_profile = Some(definition.name.clone());
-    let subagent_model_id = effective_sampling_config.model.clone();
     let _ = persistence
         .tx
         .send(crate::session::persistence::PersistenceMsg::CurrentModel {
             model_id: effective_model_id.clone(),
             agent_name: Some(definition.name.clone()),
             reasoning_effort: Some(effective_sampling_config.reasoning_effort),
+            context_window_selection: Some(effective_sampling_config.selected_context_window),
             title_context: crate::session::helpers::session_summary::TitleContext::new(
                 &ctx.models_manager,
                 &effective_sampling_config,
@@ -1402,7 +1410,7 @@ pub(crate) async fn run_shell_child(
             ..Default::default()
         },
         xai_grok_workspace::permission::ClientType::Generic,
-        ctx.resolve_auto_compact_threshold_percent(&subagent_model_id),
+        ctx.resolve_auto_compact_threshold_percent(effective_model_id.0.as_ref()),
         xai_grok_agent::DEFAULT_SYSTEM_PROMPT_LABEL.to_string(),
         xai_chat_state::CompactionMode::Summary,
         ctx.resolve_compaction_verbatim_input(),

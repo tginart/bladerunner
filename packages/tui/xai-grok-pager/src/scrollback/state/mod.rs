@@ -136,6 +136,8 @@ pub struct ScrollbackState {
     /// Cleared after one use. This lets dispatch_send_prompt position the
     /// prompt at the viewport top while still enabling follow for new content.
     follow_preserve_scroll: bool,
+    pin_reserve_prompt_id: Option<EntryId>,
+    pin_reserve_after_turn: bool,
 
     // Selection
     /// Currently selected entry index.
@@ -258,6 +260,8 @@ impl ScrollbackState {
             viewport_height: 0,
             follow_mode: true,
             follow_preserve_scroll: false,
+            pin_reserve_prompt_id: None,
+            pin_reserve_after_turn: false,
             selected: None,
             selection_box: None,
             turns: Vec::new(),
@@ -1868,6 +1872,8 @@ impl ScrollbackState {
             scroll_offset: self.scroll_offset,
             follow_mode: self.follow_mode,
             follow_preserve_scroll: self.follow_preserve_scroll,
+            pin_reserve_prompt_id: self.pin_reserve_prompt_id,
+            pin_reserve_after_turn: self.pin_reserve_after_turn,
             viewport_height: self.viewport_height,
             last_width: self.last_width,
             selected: self.selected,
@@ -1881,6 +1887,8 @@ impl ScrollbackState {
         self.scroll_offset = snap.scroll_offset;
         self.follow_mode = snap.follow_mode;
         self.follow_preserve_scroll = snap.follow_preserve_scroll;
+        self.pin_reserve_prompt_id = snap.pin_reserve_prompt_id;
+        self.pin_reserve_after_turn = snap.pin_reserve_after_turn;
         self.viewport_height = snap.viewport_height;
         self.last_width = snap.last_width;
         self.selected = snap.selected;

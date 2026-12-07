@@ -502,7 +502,12 @@ pub(crate) fn default_palette_entries(
                 "Edit Prompt in External Editor",
             )
             .into(),
-            shortcut: "Ctrl+G".into(),
+            shortcut: if screen_mode.is_minimal() {
+                "Ctrl+G"
+            } else {
+                "Alt+E"
+            }
+            .into(),
             command: PaletteCommand::EditPromptExternal,
         },
         // ── Tools ──
@@ -607,7 +612,7 @@ pub(crate) fn default_palette_entries(
         {
             return false;
         }
-        screen_mode.is_minimal() || !matches!(entry.command, PaletteCommand::EditPromptExternal)
+        true
     });
     entries
 }
@@ -1424,7 +1429,7 @@ mod palette_sharing_tests {
         }
     }
     #[test]
-    fn edit_prompt_palette_entry_is_minimal_only() {
+    fn edit_prompt_palette_entry_supports_both_screen_modes() {
         let minimal = default_palette_entries(true, &slash(crate::app::ScreenMode::Minimal));
         assert!(
             minimal
@@ -1433,7 +1438,7 @@ mod palette_sharing_tests {
         );
         let fullscreen = default_palette_entries(true, &slash(crate::app::ScreenMode::Fullscreen));
         assert!(
-            !fullscreen
+            fullscreen
                 .iter()
                 .any(|entry| matches!(entry.command, PaletteCommand::EditPromptExternal))
         );

@@ -50,9 +50,23 @@ async fn handle_btw(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
     struct BtwRequest {
         session_id: String,
         question: String,
+        #[serde(default)]
+        images: Vec<acp::ImageContent>,
     }
 
     let req: BtwRequest = parse_params(args)?;
+    // Bound the optional attachment envelope before a provider request is built.
+    if req.images.len() > 20
+        || req
+            .images
+            .iter()
+            .map(|image| image.data.len())
+            .sum::<usize>()
+            > 64 * 1024 * 1024
+    {
+        return Err(acp::Error::invalid_params()
+            .data("side-question attachments exceed the request budget"));
+    }
     let sid: acp::SessionId = req.session_id.clone().into();
     let session_handle = agent.resident_handle(&sid);
     let Some(session) = session_handle else {
@@ -63,6 +77,7 @@ async fn handle_btw(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
     let (tx, rx) = oneshot::channel();
     let _ = session.cmd_tx.send(SessionCommand::SideQuestion {
         question: req.question,
+        images: req.images,
         respond_to: tx,
     });
     let result = rx

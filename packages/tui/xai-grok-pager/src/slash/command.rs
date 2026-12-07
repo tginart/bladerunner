@@ -354,6 +354,10 @@ pub trait SlashCommand: Send + Sync {
 
     /// Whether this command is a skill (ACP-advertised with skill metadata).
     /// Used for visual theming (accent color, prefix glyph).
+    fn can_hoist_from_mid_text(&self) -> bool {
+        false
+    }
+
     fn is_skill(&self) -> bool {
         false
     }

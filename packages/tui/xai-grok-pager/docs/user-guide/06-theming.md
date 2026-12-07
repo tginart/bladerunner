@@ -29,8 +29,20 @@ Bladerunner includes nineteen built-in themes, plus an `auto` option that follow
 | **Paper** | `paper`, `sepia` | Warm sepia paper canvas. | Yes |
 | **Base16 Default Dark** | `base16-default-dark`, `base16-default`, `base16-dark`, `base16` | Canonical Base16 Default Dark palette by Chris Kempson. | Yes |
 | **OMP Titanium** | `omp`, `titanium`, `omp-titanium` | High-contrast titanium surfaces with electric-blue accents. | Yes |
+| **Terminal** | `terminal`, `terminal-default`, `transparent`, `native` | Host canvas with polarity-safe terminal colors. | No |
 
 Theme names are case-insensitive. The `auto` option (alias `system`) is documented under [Auto Theme (System Appearance)](#auto-theme-system-appearance).
+
+### Terminal Theme
+
+Select `/theme terminal` or choose **Terminal** in the Appearance settings. This
+full-screen theme uses your terminal's foreground, background, and ANSI accents.
+All structural backgrounds stay transparent. Selection uses reverse or bold
+text, and syntax colors stay readable on light and dark terminal profiles.
+
+The choice is explicit and persists as `[ui] theme = "terminal"`. It remains the
+full-screen choice when you enter and leave minimal mode. The existing
+`transparent_background` option keeps its behavior for other color themes.
 
 ### Minimal Mode Has No Theming
 
@@ -150,13 +162,13 @@ Run `/doctor` to see the detected color level and the themes available on this t
 
 ### Automatic Quantization
 
-Every theme is defined using full RGB values. At startup, Bladerunner quantizes all colors to match the detected capability level. This means:
+RGB themes use full RGB values. The Terminal theme uses native ANSI colors. At startup, Bladerunner quantizes all colors to match the detected capability level. This means:
 
 - On **truecolor** terminals, colors pass through unchanged.
 - On **256-color** terminals, each RGB value is mapped to the nearest indexed palette entry.
 - On **16-color** terminals, colors map to ANSI names.
 
-BladerunnerNight and BladerunnerDay use neutral grays that quantize cleanly. All other fullscreen themes rely on explicit RGB canvases and semantic shades, so the theme picker hides them on non-truecolor terminals. In minimal mode, a terminal configured with a Base16 palette is still honored directly through terminal-native ANSI colors.
+BladerunnerNight and BladerunnerDay use neutral grays that quantize cleanly. Other fullscreen color themes rely on explicit RGB canvases and semantic shades, so the theme picker hides them on non-truecolor terminals. In minimal mode, a terminal configured with a Base16 palette is still honored directly through terminal-native ANSI colors.
 
 ### Runtime-Generated Colors
 

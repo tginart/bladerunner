@@ -60,7 +60,7 @@ pub fn syntect_to_ratatui_fg(style: syntect::highlighting::Style) -> Style {
 /// Under the terminal-native lock, uses [`polarity_safe_syntax_fg`]; otherwise
 /// quantizes via the normal theme color pipeline.
 pub fn syntect_rgb_to_fg(r: u8, g: u8, b: u8) -> Color {
-    if crate::theme::cache::terminal_native_locked() {
+    if crate::theme::cache::terminal_native_active() {
         polarity_safe_syntax_fg(r, g, b)
     } else {
         crate::theme::quantize(Color::Rgb(r, g, b))
@@ -120,7 +120,7 @@ pub fn highlight_line(
     fallback: Style,
 ) -> Vec<Span<'static>> {
     if let Some(hl) = highlighter.as_mut()
-        && let Ok(ranges) = hl.highlight_line(&format!("{text}\n"), &syntect.syntax_set)
+        && let Ok(ranges) = hl.highlight_line(&format!("{text}\n"), syntect.syntax_set)
     {
         let mut spans = Vec::new();
         for (style, segment) in ranges {
@@ -151,6 +151,7 @@ pub fn get_syntect() -> &'static Syntect {
         ThemeKind::GrokNight
         | ThemeKind::RosePineMoon
         | ThemeKind::OscuraMidnight
+        | ThemeKind::Terminal
         | ThemeKind::Auto
         // Dark Hyper presets share the night syntect palette.
         | ThemeKind::Everforest

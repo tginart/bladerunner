@@ -70,6 +70,34 @@ pub(crate) fn client() -> Result<reqwest::Client, reqwest::Error> {
     shared(&SHARED_H2, build_http_client, sharing_disabled())
 }
 
+pub(crate) enum PooledClient {
+    SharingDisabled,
+    Unavailable(reqwest::Error),
+    Ready(reqwest::Client),
+}
+
+pub(crate) fn pooled_client() -> PooledClient {
+    if sharing_disabled() {
+        return PooledClient::SharingDisabled;
+    }
+    match client() {
+        Ok(client) => PooledClient::Ready(client),
+        Err(error) => PooledClient::Unavailable(error),
+    }
+}
+
+pub(crate) fn pool_idle_timeout() -> Duration {
+    static IDLE_TIMEOUT: OnceLock<Duration> = OnceLock::new();
+    *IDLE_TIMEOUT.get_or_init(|| {
+        Duration::from_secs(
+            std::env::var("GROK_POOL_IDLE_TIMEOUT_SECS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(90),
+        )
+    })
+}
+
 /// Shared HTTP/1.1 fallback client. Pool-less by construction, so sharing it
 /// is behaviorally identical to building a fresh one.
 pub(crate) fn client_http1() -> Result<reqwest::Client, reqwest::Error> {
@@ -138,10 +166,6 @@ fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(2);
-    let pool_idle_timeout_secs: u64 = std::env::var("GROK_POOL_IDLE_TIMEOUT_SECS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(90);
     let connect_timeout_secs: u64 = std::env::var("GROK_CONNECT_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -150,7 +174,7 @@ fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
     xai_grok_extra_ca::with_extra_root_certificates(
         reqwest::Client::builder()
             .pool_max_idle_per_host(pool_max_idle)
-            .pool_idle_timeout(Duration::from_secs(pool_idle_timeout_secs))
+            .pool_idle_timeout(pool_idle_timeout())
             .connect_timeout(Duration::from_secs(connect_timeout_secs))
             .tcp_nodelay(true)
             .redirect(same_origin_https_redirect_policy())

@@ -3915,6 +3915,11 @@ allow = ["Bash(evil *)"]
     /// All permission rule strings fail to parse → skip-only resolution must not panic.
     #[test]
     fn skip_only_invalid_permissions_resolves_without_panic() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let test_home = tempfile::tempdir().unwrap();
+        let _home_guard = EnvVarGuard::set("HOME", test_home.path());
+        let _grok_guard = EnvVarGuard::set("BLADERUNNER_HOME", test_home.path());
+        let _marker_guard = EnvVarGuard::unset("_GROK_CLAUDE_MARKER_OVERRIDE");
         let tmp = tempfile::tempdir().unwrap();
         let claude_dir = tmp.path().join(".claude");
         std::fs::create_dir_all(&claude_dir).unwrap();

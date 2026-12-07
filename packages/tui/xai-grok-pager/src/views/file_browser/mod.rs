@@ -1156,3 +1156,37 @@ impl FileBrowserState {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, unix))]
+impl FileBrowserState {
+    /// Purpose: Exercise mode changes with an actual embedded editor process.
+    /// Input: A temporary file whose contents the child must leave unchanged.
+    /// Output: A live PTY editor stand-in with an independent text buffer.
+    pub(crate) fn start_mode_test_editor(&mut self, path: &Path) -> anyhow::Result<()> {
+        let terminal = TerminalPane::spawn(
+            "/bin/sh",
+            &[std::ffi::OsStr::new("-c"), std::ffi::OsStr::new("cat")],
+            &self.root,
+            50,
+            10,
+        )?;
+        self.editor = Some(EditorPane {
+            terminal,
+            path: path.to_path_buf(),
+            editor: Editor::Nano,
+        });
+        self.focus = Focus::Preview;
+        self.focused = true;
+        self.visible = true;
+        Ok(())
+    }
+
+    pub(crate) fn mode_test_editor_text(&mut self) -> String {
+        let editor = self.editor.as_mut().expect("editor must remain owned");
+        editor.terminal.poll();
+        let area = Rect::new(0, 0, 50, 10);
+        let mut buffer = Buffer::empty(area);
+        editor.terminal.render(&mut buffer, area, true);
+        buffer.content.iter().map(|cell| cell.symbol()).collect()
+    }
+}

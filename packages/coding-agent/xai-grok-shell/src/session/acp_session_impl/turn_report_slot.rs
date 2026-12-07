@@ -4,8 +4,7 @@ Purpose: This module gives one turn-end reporter ownership across cancellation r
 Input: A promoted turn epoch and a short-lived report or stop-gate claim.
 Output: At most one committed terminal hook, without a stale claim changing a successor.
 */
-//! The two things a turn may only do once: report its end, and announce its abort.
-//! Both need guarding because the stop gate runs on the turn task while a cancel runs on the command loop.
+//! The stop gate runs on the prompt task. Cancellation reports run on the command loop.
 
 use std::cell::RefCell;
 

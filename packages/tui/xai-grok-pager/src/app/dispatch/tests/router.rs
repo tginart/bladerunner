@@ -100,12 +100,17 @@ fn external_prompt_editor_arms_typed_request_and_preserves_composer_modes() {
     }
 }
 #[test]
-fn external_prompt_editor_refuses_nonminimal_and_owned_input() {
+fn external_prompt_editor_supports_full_mode_and_refuses_owned_input() {
     let mut app = test_app_with_agent();
     let id = AgentId(0);
+    app.agents.get_mut(&id).unwrap().active_pane = ActivePane::Prompt;
     app.agents.get_mut(&id).unwrap().prompt.set_text("draft");
     let _ = dispatch(Action::EditPromptExternal, &mut app);
-    assert!(app.pending_editor.is_none(), "full TUI must refuse");
+    assert!(
+        app.pending_editor.is_some(),
+        "full TUI composer supports editing"
+    );
+    app.pending_editor = None;
     app.screen_mode = crate::app::ScreenMode::Minimal;
     app.agents.get_mut(&id).unwrap().active_pane = ActivePane::Scrollback;
     let _ = dispatch(Action::EditPromptExternal, &mut app);
@@ -148,7 +153,7 @@ fn external_prompt_editor_refuses_nonminimal_and_owned_input() {
     assert!(app.pending_editor.is_none(), "dropdown owner must refuse");
 }
 #[test]
-fn external_prompt_editor_refuses_elements_with_visible_message() {
+fn external_prompt_editor_preserves_elements_at_launch() {
     let mut app = test_app_with_agent();
     let id = AgentId(0);
     app.screen_mode = crate::app::ScreenMode::Minimal;
@@ -162,16 +167,10 @@ fn external_prompt_editor_refuses_elements_with_visible_message() {
     let _ = agent.prompt.handle_paste(pasted);
     assert!(!agent.prompt.textarea.elements().is_empty());
     let _ = dispatch(Action::EditPromptExternal, &mut app);
-    assert!(app.pending_editor.is_none());
+    assert!(app.pending_editor.is_some());
+    app.pending_editor = None;
     assert_eq!(app.agents[&id].prompt.text(), pasted);
     assert!(!app.agents[&id].prompt.textarea.elements().is_empty());
-    assert!(
-        app.agents[&id]
-            .scrollback
-            .iter_entries()
-            .any(|(_, entry)| entry.block.searchable_text().as_deref()
-                == Some(crate::app::external_editor::ATTACHMENT_MESSAGE))
-    );
     let agent = app.agents.get_mut(&id).unwrap();
     agent.prompt.set_text("");
     agent.prompt.textarea.insert_element(
@@ -181,7 +180,8 @@ fn external_prompt_editor_refuses_elements_with_visible_message() {
     );
     let file_ref_text = agent.prompt.text().to_owned();
     let _ = dispatch(Action::EditPromptExternal, &mut app);
-    assert!(app.pending_editor.is_none());
+    assert!(app.pending_editor.is_some());
+    app.pending_editor = None;
     assert_eq!(app.agents[&id].prompt.text(), file_ref_text);
     assert!(!app.agents[&id].prompt.textarea.elements().is_empty());
     let agent = app.agents.get_mut(&id).unwrap();
@@ -201,7 +201,8 @@ fn external_prompt_editor_refuses_elements_with_visible_message() {
     agent.prompt.insert_image(image).unwrap();
     let image_text = agent.prompt.text().to_owned();
     let _ = dispatch(Action::EditPromptExternal, &mut app);
-    assert!(app.pending_editor.is_none());
+    assert!(app.pending_editor.is_some());
+    app.pending_editor = None;
     assert_eq!(app.agents[&id].prompt.text(), image_text);
     assert_eq!(app.agents[&id].prompt.images.len(), 1);
 }
