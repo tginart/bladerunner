@@ -2947,5 +2947,48 @@ async fn model_switch_effects_preserve_incompatible_agent_recovery() {
         assert!(effects.is_empty());
         let question = app.agents[&AgentId(0)].question_view.as_ref().unwrap();
         assert!(matches!(question.local_kind, Some(crate::views::question_view::LocalQuestionKind::AgentTypeMismatch { .. })));
+        if with_context_window {
+            assert!(matches!(&question.local_kind,
+                Some(crate::views::question_view::LocalQuestionKind::AgentTypeMismatch { context_window: Some(window), .. }) if window.get() == 128000));
+            let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+            agent.question_view.as_mut().unwrap().selections[0] =
+                crate::views::question_view::QuestionSelection::Single(Some(0));
+            let crate::app::app_view::InputOutcome::Action(answer) =
+                agent.submit_question_answers_for_test(false) else {
+                panic!("accepting recovery must produce the new-session action");
+            };
+            let create = dispatch::dispatch(answer, &mut app);
+            let new_id = create.iter().find_map(|effect| match effect {
+                Effect::CreateSession { agent_id, model_id: Some(selected), .. }
+                    if selected == &model_id => Some(*agent_id),
+                _ => None,
+            }).expect("recovery creates a session with the requested harness model");
+            app.agents.get_mut(&new_id).unwrap().session.enqueue_prompt("held prompt".to_owned());
+            let model = acp::ModelInfo::new(model_id.clone(), "Cursor model").meta(Some(
+                serde_json::from_value(serde_json::json!({"totalContextTokens":64000,"contextWindows":[64000,128000]})).unwrap(),
+            ));
+            let ready = dispatch::dispatch(Action::TaskComplete(TaskResult::SessionCreated {
+                agent_id: new_id,
+                session_id: "replacement-session".into(),
+                models: Some(acp::SessionModelState::new(model_id.clone(), vec![model])),
+                scheduler_background_loops: None,
+            }), &mut app);
+            assert!(!ready.iter().any(|effect| matches!(effect, Effect::SendPrompt { .. } | Effect::SendPromptBlocks { .. })));
+            let configure = ready.into_iter().find(|effect| matches!(effect,
+                Effect::SetContextWindow { agent_id, window, .. } if *agent_id == new_id && window.get() == 128000
+            )).expect("new session applies the saved context choice before its first prompt");
+            execute(configure, &mut tasks, &tx, Path::new("."), &SessionFlags::default(), &progress_tx);
+            let xai_acp_lib::AcpAgentMessage::SetSessionModel(request) = rx.recv().await.unwrap() else {
+                panic!("context choice must reach the replacement session");
+            };
+            assert_eq!(request.request.session_id.0.as_ref(), "replacement-session");
+            assert_eq!(request.request.model_id, model_id);
+            assert_eq!(request.request.meta.as_ref().unwrap()[xai_grok_shell::sampling::types::CONTEXT_WINDOW_META_KEY], serde_json::json!(128000));
+            request.response_tx.send(Ok(acp::SetSessionModelResponse::new())).unwrap();
+            let configured = tasks.join_next().await.unwrap().unwrap();
+            let sent = dispatch::dispatch(Action::TaskComplete(configured), &mut app);
+            assert_eq!(app.agents[&new_id].session.models.get_context_window(), Some(128000));
+            assert!(sent.iter().any(|effect| matches!(effect, Effect::SendPrompt { .. } | Effect::SendPromptBlocks { .. })));
+        }
     }
 }

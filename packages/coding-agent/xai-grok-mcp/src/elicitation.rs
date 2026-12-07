@@ -162,7 +162,7 @@ pub(crate) struct ServiceId(u64);
 #[derive(Debug, Default)]
 struct CallAsks {
     state: parking_lot::Mutex<CallAskState>,
-    ask_ended: Notify,
+    ask_changed: Notify,
 }
 
 /// Notes describe the latest `tools/call` send. That covers the answers it carried and the input requests raised during it.
@@ -174,10 +174,24 @@ struct CallAskState {
     request_id: Option<(ServiceId, RequestId)>,
     /// Input requests raised during the latest send that have not ended.
     open: usize,
+    /// Legacy requests share the MRTR admission limit for each wire round.
+    server_asks: usize,
+    /// The union of owned legacy input waits excluded from the active tool budget.
+    wait_started: Option<tokio::time::Instant>,
+    waited: Duration,
     /// Refused MRTR input requests. The latest send carries their answers, or the next send once it goes out.
     answered: Vec<ElicitationRefusal>,
     /// Refused `elicitation/create` requests raised during the latest send.
     raised: Vec<ElicitationRefusal>,
+}
+
+impl CallAskState {
+    fn excluded_wait_at(&self, now: tokio::time::Instant) -> Duration {
+        self.waited
+            + self.wait_started.map_or(Duration::ZERO, |started| {
+                now.saturating_duration_since(started)
+            })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -229,13 +243,20 @@ impl RequestTracker {
             return AskGuard::unowned();
         };
         let mut state = asks.state.lock();
+        if state.open == 0 {
+            state.wait_started = Some(tokio::time::Instant::now());
+        }
         state.open += 1;
-        AskGuard::owned(
+        state.server_asks += 1;
+        let mut ask = AskGuard::owned(
             asks,
             AskKind::Raised {
                 send_seq: state.send_seq,
             },
-        )
+        );
+        ask.is_over_limit = state.server_asks > rmcp::model::DEFAULT_MRTR_MAX_ROUNDS;
+        asks.ask_changed.notify_waiters();
+        ask
     }
 }
 
@@ -258,7 +279,48 @@ impl RunningRequest {
         state.send_seq += 1;
         state.request_id = None;
         state.open = 0;
+        state.server_asks = 0;
+        state.wait_started = None;
+        state.waited = Duration::ZERO;
         state.raised.clear();
+    }
+
+    /*
+    Purpose: This function limits active tool time and excludes owned legacy input waits.
+    Input: The configured execution budget and the cancellable wire request future.
+    Output: The wire response or a timeout after the active execution budget expires.
+    Method: Subtract the union of input waits, so concurrent input requests do not add time twice.
+    */
+    pub(crate) async fn with_tool_timeout<T>(
+        &self,
+        timeout: Duration,
+        future: impl std::future::Future<Output = Result<T, rmcp::ServiceError>>,
+    ) -> Result<T, rmcp::ServiceError> {
+        tokio::pin!(future);
+        let started = tokio::time::Instant::now();
+        let waited_before = self.asks.state.lock().excluded_wait_at(started);
+        loop {
+            let changed = self.asks.ask_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let now = tokio::time::Instant::now();
+            let (is_waiting, waited) = {
+                let state = self.asks.state.lock();
+                (state.open != 0, state.excluded_wait_at(now))
+            };
+            let active = now
+                .duration_since(started)
+                .saturating_sub(waited.saturating_sub(waited_before));
+            if active >= timeout {
+                return Err(rmcp::ServiceError::Timeout { timeout });
+            }
+            tokio::select! {
+                biased;
+                result = &mut future => return result,
+                _ = &mut changed => {},
+                _ = tokio::time::sleep(timeout - active), if !is_waiting => {},
+            }
+        }
     }
 
     /// Records the service and rmcp id of the send [`Self::begin_send`] started.
@@ -278,7 +340,7 @@ impl RunningRequest {
     pub(crate) async fn annotate(self, server_name: &str, result: &mut CallToolResult) {
         let deadline = tokio::time::Instant::now() + ASK_END_GRACE;
         loop {
-            let ended = self.asks.ask_ended.notified();
+            let ended = self.asks.ask_changed.notified();
             if self.asks.state.lock().open == 0
                 || tokio::time::timeout_at(deadline, ended).await.is_err()
             {
@@ -335,6 +397,7 @@ pub(crate) struct AskGuard {
     /// `None` when no single request owns the input request.
     owner: Option<(Arc<CallAsks>, AskKind)>,
     outcome: AskOutcome,
+    is_over_limit: bool,
 }
 
 impl AskGuard {
@@ -342,6 +405,7 @@ impl AskGuard {
         AskGuard {
             owner: Some((Arc::clone(asks), kind)),
             outcome: AskOutcome::Refused(ElicitationRefusal::Withdrawn),
+            is_over_limit: false,
         }
     }
 
@@ -349,6 +413,7 @@ impl AskGuard {
         AskGuard {
             owner: None,
             outcome: AskOutcome::Refused(ElicitationRefusal::Withdrawn),
+            is_over_limit: false,
         }
     }
 }
@@ -364,6 +429,11 @@ impl Drop for AskGuard {
                 AskKind::Answer => &mut state.answered,
                 AskKind::Raised { send_seq } if send_seq == state.send_seq => {
                     state.open -= 1;
+                    if state.open == 0
+                        && let Some(started) = state.wait_started.take()
+                    {
+                        state.waited += started.elapsed();
+                    }
                     &mut state.raised
                 }
                 AskKind::Raised { .. } => return,
@@ -374,7 +444,7 @@ impl Drop for AskGuard {
                 refusals.push(refusal);
             }
         }
-        asks.ask_ended.notify_waiters();
+        asks.ask_changed.notify_waiters();
     }
 }
 
@@ -420,6 +490,11 @@ pub(crate) async fn bridge_elicit(
     params: ElicitRequestParams,
     mut ask: AskGuard,
 ) -> ElicitResult {
+    if ask.is_over_limit {
+        tracing::warn!(server = %server_name, "legacy elicitation round limit reached; declining");
+        ask.outcome = AskOutcome::Refused(ElicitationRefusal::Unshown);
+        return decline_result();
+    }
     let Some(fields) = wire_mode_and_fields(&params) else {
         tracing::warn!(
             server = %server_name,
@@ -1179,6 +1254,81 @@ mod tests {
         )
         .await;
         assert_eq!(expected(&[]), annotated(call).await);
+    }
+
+    /*
+    Purpose: This test counts overlapping input waits once and retains the original active budget.
+    Input: Two overlapping legacy requests and a tool that never returns.
+    Output: The tool times out after sixty active seconds, without a deadline reset or double credit.
+    */
+    #[tokio::test(start_paused = true)]
+    async fn overlapping_legacy_waits_do_not_extend_active_tool_budget_twice() {
+        let tracker = Arc::new(RequestTracker::default());
+        let call = Arc::new(tracker.begin_request());
+        call.begin_send();
+        let waiting_call = call.clone();
+        let task = tokio::spawn(async move {
+            waiting_call
+                .with_tool_timeout(
+                    Duration::from_secs(60),
+                    std::future::pending::<Result<(), rmcp::ServiceError>>(),
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(10)).await;
+        let first = tracker.begin_server_ask(ServiceId(0), None);
+        tokio::time::advance(Duration::from_secs(30)).await;
+        let second = tracker.begin_server_ask(ServiceId(0), None);
+        tokio::time::advance(Duration::from_secs(30)).await;
+        drop(first);
+        tokio::time::advance(Duration::from_secs(30)).await;
+        drop(second);
+        tokio::time::advance(Duration::from_secs(49)).await;
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(matches!(
+            task.await.unwrap(),
+            Err(rmcp::ServiceError::Timeout { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn legacy_input_admission_stops_at_the_existing_round_limit() {
+        let (inbox, bridge) = installed_bridge();
+        let tracker = Arc::new(RequestTracker::default());
+        let call = tracker.begin_request();
+        call.begin_send();
+        for _ in 0..rmcp::model::DEFAULT_MRTR_MAX_ROUNDS {
+            answer_one(
+                &inbox,
+                &bridge,
+                tracker.begin_server_ask(ServiceId(0), None),
+                accept_result(None),
+            )
+            .await;
+        }
+        let excess = bridge_elicit(
+            &bridge,
+            "srv",
+            url_params("excess"),
+            tracker.begin_server_ask(ServiceId(0), None),
+        )
+        .await;
+        assert_eq!(excess.action, ElicitationAction::Decline);
+        assert!(
+            inbox.inner.slot.lock().is_none(),
+            "no extra manual wait is admitted"
+        );
+        call.begin_send();
+        answer_one(
+            &inbox,
+            &bridge,
+            tracker.begin_server_ask(ServiceId(0), None),
+            accept_result(None),
+        )
+        .await;
     }
 
     #[test]

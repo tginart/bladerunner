@@ -1157,7 +1157,8 @@ fn strip_codex_unsupported_body_fields(body: &mut serde_json::Value) {
 /// `reasoning.effort: "max"`.
 ///
 /// async-openai only types through `xhigh`, so Max would also collapse on
-/// serialize without this post-serialize rewrite.
+/// serialize without this post-serialize rewrite. Preserve the configured summary
+/// policy when this rewrite creates or updates the reasoning object.
 ///
 /// - `None` → drop `reasoning` (off)
 /// - `Minimal` → `"low"` (Pi alias on Codex xhigh models)
@@ -1166,8 +1167,9 @@ fn strip_codex_unsupported_body_fields(body: &mut serde_json::Value) {
 fn patch_codex_reasoning_effort_wire(
     body: &mut serde_json::Value,
     effort: Option<xai_grok_sampling_types::ReasoningEffort>,
+    summary: Option<xai_grok_sampling_types::ReasoningSummary>,
 ) {
-    use xai_grok_sampling_types::ReasoningEffort as E;
+    use xai_grok_sampling_types::{ReasoningEffort as E, ReasoningSummary as S};
     let Some(obj) = body.as_object_mut() else {
         return;
     };
@@ -1193,8 +1195,18 @@ fn patch_codex_reasoning_effort_wire(
                 .or_insert_with(|| serde_json::json!({}));
             if let Some(r) = reasoning.as_object_mut() {
                 r.insert("effort".into(), serde_json::Value::String(wire.into()));
-                r.entry("summary")
-                    .or_insert_with(|| serde_json::Value::String("auto".into()));
+                match summary {
+                    Some(S::None) => {
+                        r.remove("summary");
+                    }
+                    Some(summary) => {
+                        r.insert("summary".into(), serde_json::json!(summary));
+                    }
+                    None => {
+                        r.entry("summary")
+                            .or_insert_with(|| serde_json::Value::String("auto".into()));
+                    }
+                }
             }
         }
     }
@@ -1204,9 +1216,10 @@ fn patch_codex_request_body(
     body: &mut serde_json::Value,
     request: &CreateResponseWrapper,
     reasoning_effort: Option<xai_grok_sampling_types::ReasoningEffort>,
+    reasoning_summary: Option<xai_grok_sampling_types::ReasoningSummary>,
 ) {
     strip_codex_unsupported_body_fields(body);
-    patch_codex_reasoning_effort_wire(body, reasoning_effort);
+    patch_codex_reasoning_effort_wire(body, reasoning_effort, reasoning_summary);
     // Codex's canonical request struct always serializes `tools`, including
     // an empty array. Some relays validate that fixed request shape.
     if body.get("tools").is_none() {
@@ -3214,7 +3227,12 @@ impl SamplingClient {
         // otherwise — which our error parser used to collapse to a generic 400.
         request_body["stream"] = serde_json::json!(true);
         if self.defaults.adapter.uses_openai_codex_dialect() {
-            patch_codex_request_body(&mut request_body, &request, self.defaults.reasoning_effort);
+            patch_codex_request_body(
+                &mut request_body,
+                &request,
+                self.defaults.reasoning_effort,
+                self.defaults.reasoning_summary,
+            );
         }
         // Fresh per attempt so signals never leak across retries; `None`
         // (check disabled) sends no header and does no peek work per event.
@@ -3865,7 +3883,12 @@ impl SamplingClient {
                 let mut body = serde_json::to_value(&wrapper.inner)
                     .expect("reasoning request is serializable");
                 if self.defaults.adapter.uses_openai_codex_dialect() {
-                    patch_codex_request_body(&mut body, &wrapper, self.defaults.reasoning_effort);
+                    patch_codex_request_body(
+                        &mut body,
+                        &wrapper,
+                        self.defaults.reasoning_effort,
+                        self.defaults.reasoning_summary,
+                    );
                 }
                 body.pointer("/reasoning/effort")
                     .and_then(serde_json::Value::as_str)
@@ -4291,7 +4314,11 @@ impl SamplingClient {
         let mut normal_body =
             serde_json::to_value(&wrapper.inner).map_err(SamplingError::Serialization)?;
         xai_grok_sampling_types::patch_reasoning_text_types(&mut normal_body);
-        patch_codex_reasoning_effort_wire(&mut normal_body, self.defaults.reasoning_effort);
+        patch_codex_reasoning_effort_wire(
+            &mut normal_body,
+            self.defaults.reasoning_effort,
+            self.defaults.reasoning_summary,
+        );
         if self
             .defaults
             .responses_compat()
@@ -4938,6 +4965,65 @@ mod tests {
         }
     }
 
+    /*
+    Purpose: This test checks summary policy after the complete Codex wire rewrite.
+    Input: Default and explicit summary settings with high, max, and disabled effort.
+    Output: Explicit omission survives serialization, while default summaries and effort mapping remain correct.
+    */
+    #[test]
+    fn codex_final_wire_preserves_summary_policy() {
+        use xai_grok_sampling_types::{ReasoningEffort as E, ReasoningSummary as S};
+        for summary in [
+            None,
+            Some(S::None),
+            Some(S::Auto),
+            Some(S::Concise),
+            Some(S::Detailed),
+        ] {
+            for effort in [E::High, E::Ultra, E::None] {
+                let client = SamplingClient::new(SamplerConfig {
+                    api_backend: ApiBackend::CodexResponses,
+                    reasoning_effort: Some(effort),
+                    reasoning_summary: summary,
+                    ..minimal_config()
+                })
+                .unwrap();
+                for typed_reasoning in [
+                    None,
+                    Some(rs::Reasoning {
+                        effort: Some(rs::ReasoningEffort::High),
+                        summary: None,
+                    }),
+                ] {
+                    let mut request = CreateResponseWrapper::default();
+                    request.inner.reasoning = typed_reasoning;
+                    client.apply_response_defaults(&mut request).unwrap();
+                    let mut body = serde_json::to_value(&request.inner).unwrap();
+                    patch_codex_request_body(
+                        &mut body,
+                        &request,
+                        client.defaults.reasoning_effort,
+                        client.defaults.reasoning_summary,
+                    );
+                    if effort == E::None {
+                        assert!(body.get("reasoning").is_none());
+                        continue;
+                    }
+                    let expected_effort = if effort == E::Ultra { "max" } else { "high" };
+                    assert_eq!(body["reasoning"]["effort"], expected_effort);
+                    if summary == Some(S::None) {
+                        assert!(body["reasoning"].get("summary").is_none());
+                    } else {
+                        assert_eq!(
+                            body["reasoning"]["summary"],
+                            serde_json::json!(summary.unwrap_or(S::Auto))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn minimal_config() -> SamplerConfig {
         SamplerConfig {
             selected_context_window: None,
@@ -5167,7 +5253,12 @@ mod tests {
                     client.apply_response_defaults(&mut wrapper).unwrap();
                     let mut wire = serde_json::to_value(&wrapper.inner).unwrap();
                     if backend == ApiBackend::CodexResponses {
-                        patch_codex_request_body(&mut wire, &wrapper, configured);
+                        patch_codex_request_body(
+                            &mut wire,
+                            &wrapper,
+                            configured,
+                            client.defaults.reasoning_summary,
+                        );
                     }
                     let expected = wire
                         .pointer("/reasoning/effort")
@@ -5915,7 +6006,12 @@ mod tests {
         client.apply_response_defaults(&mut wrapper).unwrap();
 
         let mut body = serde_json::to_value(&wrapper.inner).unwrap();
-        patch_codex_request_body(&mut body, &wrapper, client.defaults.reasoning_effort);
+        patch_codex_request_body(
+            &mut body,
+            &wrapper,
+            client.defaults.reasoning_effort,
+            client.defaults.reasoning_summary,
+        );
 
         assert_eq!(body["tool_choice"], "auto");
         assert_eq!(body["parallel_tool_calls"], true);
@@ -8048,13 +8144,13 @@ mod tests {
             "model": "gpt-5.6-sol",
             "reasoning": { "effort": "xhigh", "summary": "auto" }
         });
-        patch_codex_reasoning_effort_wire(&mut body, Some(E::Ultra));
+        patch_codex_reasoning_effort_wire(&mut body, Some(E::Ultra), None);
         assert_eq!(body["reasoning"]["effort"], "max");
-        patch_codex_reasoning_effort_wire(&mut body, Some(E::Max));
+        patch_codex_reasoning_effort_wire(&mut body, Some(E::Max), None);
         assert_eq!(body["reasoning"]["effort"], "max");
-        patch_codex_reasoning_effort_wire(&mut body, Some(E::Xhigh));
+        patch_codex_reasoning_effort_wire(&mut body, Some(E::Xhigh), None);
         assert_eq!(body["reasoning"]["effort"], "xhigh");
-        patch_codex_reasoning_effort_wire(&mut body, Some(E::None));
+        patch_codex_reasoning_effort_wire(&mut body, Some(E::None), None);
         assert!(body.get("reasoning").is_none());
     }
 

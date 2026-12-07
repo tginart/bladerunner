@@ -44,6 +44,7 @@ pub(crate) fn take_deferred_model_switch(
     if let Some(DeferredModelSwitch {
         model_id,
         mut effort,
+        context_window,
         prev_model_id,
     }) = stashed
     {
@@ -63,6 +64,7 @@ pub(crate) fn take_deferred_model_switch(
             switch: Some(DeferredModelSwitch {
                 model_id,
                 effort,
+                context_window,
                 prev_model_id,
             }),
             effort_error,
@@ -89,6 +91,7 @@ pub(crate) fn take_deferred_model_switch(
             switch: Some(DeferredModelSwitch {
                 model_id: current,
                 effort: Some(effort),
+                context_window: None,
                 prev_model_id: None,
             }),
             effort_error: None,
@@ -99,6 +102,34 @@ pub(crate) fn take_deferred_model_switch(
         },
     }
 }
+/// Purpose: Apply a deferred model and context choice through one acknowledged request.
+/// Input: The new agent, bound session and deferred model intent.
+/// Output: A model request with the optional context choice.
+pub(crate) fn deferred_model_switch_effect(
+    agent_id: AgentId,
+    session_id: acp::SessionId,
+    switch: DeferredModelSwitch,
+) -> Effect {
+    match switch.context_window {
+        Some(window) => Effect::SetContextWindow {
+            agent_id,
+            session_id,
+            model_id: switch.model_id,
+            effort: switch.effort,
+            window,
+            scope: crate::app::actions::ModelSwitchScope::Preferred,
+        },
+        None => Effect::SwitchModel {
+            agent_id,
+            session_id,
+            model_id: switch.model_id,
+            effort: switch.effort,
+            prev_model_id: switch.prev_model_id,
+            scope: crate::app::actions::ModelSwitchScope::Preferred,
+        },
+    }
+}
+
 /// Take the stashed deferred switch, resolve any CLI effort token against the
 /// session catalog, surface effort errors, and return the switch to apply.
 /// `prev_model_id` becomes the session's authoritative model when the
@@ -238,6 +269,7 @@ pub(in crate::app::dispatch) fn open_agent_type_mismatch_question(
     model_id: acp::ModelId,
     effort: Option<xai_grok_shell::sampling::types::ReasoningEffort>,
     model_name: &str,
+    context_window: Option<std::num::NonZeroU64>,
 ) -> Vec<Effect> {
     use crate::views::question_view::{LocalQuestionKind, QuestionViewState};
     use xai_grok_tools::implementations::grok_build::ask_user_question::{
@@ -279,7 +311,11 @@ pub(in crate::app::dispatch) fn open_agent_type_mismatch_question(
         vec![question],
         stashed,
     )
-    .with_local_kind(LocalQuestionKind::AgentTypeMismatch { model_id, effort })
+    .with_local_kind(LocalQuestionKind::AgentTypeMismatch {
+        model_id,
+        effort,
+        context_window,
+    })
     .with_no_freeform();
     agent.question_view = Some(state);
     agent.prompt.set_text("");
@@ -1183,14 +1219,11 @@ pub(in crate::app::dispatch) fn handle_session_created(
             nonce: 0,
         });
         if let Some(switch) = deferred {
-            effects.push(Effect::SwitchModel {
+            effects.push(deferred_model_switch_effect(
                 agent_id,
-                session_id: session_id_clone.clone(),
-                model_id: switch.model_id,
-                effort: switch.effort,
-                prev_model_id: switch.prev_model_id,
-                scope: crate::app::actions::ModelSwitchScope::Preferred,
-            });
+                session_id_clone.clone(),
+                switch,
+            ));
         }
         if std::mem::take(&mut agent.pending_extensions_fetch)
             && let Some(modal) = agent.extensions_modal.as_mut()
@@ -1288,14 +1321,11 @@ pub(in crate::app::dispatch) fn handle_worktree_session_created(
             nonce: 0,
         });
         if let Some(switch) = deferred {
-            effects.push(Effect::SwitchModel {
+            effects.push(deferred_model_switch_effect(
                 agent_id,
-                session_id: session_id_clone.clone(),
-                model_id: switch.model_id,
-                effort: switch.effort,
-                prev_model_id: switch.prev_model_id,
-                scope: crate::app::actions::ModelSwitchScope::Preferred,
-            });
+                session_id_clone.clone(),
+                switch,
+            ));
         }
         if std::mem::take(&mut agent.pending_extensions_fetch)
             && let Some(modal) = agent.extensions_modal.as_mut()
@@ -1567,13 +1597,19 @@ pub(in crate::app::dispatch) fn handle_switch_model_complete(
                     }]
                 }
             }
-            Err(SwitchModelError::IncompatibleAgent { .. }) => {
+            Err(SwitchModelError::IncompatibleAgent { context_window, .. }) => {
                 if let Some(ref prev) = prev_model_id {
                     agent.session.models.set_current(prev.clone(), None);
                 }
                 agent.active_modal = None;
                 let display_name = agent.session.models.display_name_for(&model_id);
-                return open_agent_type_mismatch_question(app, model_id, effort, &display_name);
+                return open_agent_type_mismatch_question(
+                    app,
+                    model_id,
+                    effort,
+                    &display_name,
+                    context_window,
+                );
             }
             Err(SwitchModelError::Other(msg)) => {
                 agent
@@ -1595,6 +1631,7 @@ pub(in crate::app::dispatch) fn dispatch_agent_type_mismatch_answered(
     start_new: bool,
     model_id: acp::ModelId,
     effort: Option<ReasoningEffort>,
+    context_window: Option<std::num::NonZeroU64>,
 ) -> Vec<Effect> {
     if start_new {
         let effects = dispatch_new_session_inner(app, Some(model_id.clone()));
@@ -1602,10 +1639,17 @@ pub(in crate::app::dispatch) fn dispatch_agent_type_mismatch_answered(
             && let Some(agent) = app.agents.get_mut(&new_aid)
         {
             agent.session.models.set_current(model_id.clone(), effort);
-            if effort.is_some() {
+            if let Some(window) = context_window {
+                agent
+                    .session
+                    .models
+                    .select_context_window(Some(window.get()));
+            }
+            if effort.is_some() || context_window.is_some() {
                 agent.session.deferred_model_switch = Some(DeferredModelSwitch {
                     model_id,
                     effort,
+                    context_window,
                     prev_model_id: None,
                 });
             }

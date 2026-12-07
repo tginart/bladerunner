@@ -134,7 +134,7 @@ impl ThemeKind {
             ThemeKind::Terminal,
         ];
 
-        if color_support::detect().has_truecolor() {
+        if color_support::detect_capabilities().has_truecolor() {
             ALL
         } else {
             NO_TRUECOLOR
@@ -513,7 +513,7 @@ impl Theme {
 
     /// Clamp a theme kind to what the terminal supports.
     pub(super) fn clamp_to_terminal(kind: ThemeKind) -> ThemeKind {
-        if kind.requires_truecolor() && !color_support::detect().has_truecolor() {
+        if kind.requires_truecolor() && !color_support::detect_capabilities().has_truecolor() {
             ThemeKind::GrokNight
         } else {
             kind

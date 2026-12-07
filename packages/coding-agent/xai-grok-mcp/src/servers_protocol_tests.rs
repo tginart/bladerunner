@@ -1739,3 +1739,198 @@ async fn completion_sender_does_not_override_disabled_liveness_watchers() {
     assert!(client.event_tx_clone().is_some());
     client.discard();
 }
+
+/*
+Purpose: This fixture exercises tool deadlines through the production legacy stdio request path.
+Input: JSON-RPC server commands and a real client handler with an interactive inbox.
+Output: Client wire messages, visible input jobs, and a cancellable tool call.
+*/
+struct LegacyTimeoutFixture {
+    client: Arc<McpClient>,
+    service: McpService,
+    inbox: crate::elicitation::ElicitationInbox,
+    commands: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+    received: tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl LegacyTimeoutFixture {
+    async fn new() -> Self {
+        let client = Arc::new(McpClient::stub("legacy-timeout"));
+        let inbox = crate::elicitation::ElicitationInbox::new();
+        client.set_elicitation_tx(Some(inbox.clone()));
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let (server_read, mut server_write) = tokio::io::split(server_io);
+        let (commands, mut messages) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+        let (received_tx, received) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            let mut lines = BufReader::new(server_read).lines();
+            loop {
+                let response = tokio::select! {
+                    line = lines.next_line() => {
+                        let Some(line) = line.unwrap() else { return };
+                        let message: serde_json::Value = serde_json::from_str(&line).unwrap();
+                        if message["method"] == "initialize" {
+                            serde_json::json!({
+                                "jsonrpc": "2.0", "id": message["id"],
+                                "result": {"protocolVersion": "2025-11-25", "capabilities": {},
+                                    "serverInfo": {"name": "fixture", "version": "1"}}
+                            })
+                        } else {
+                            received_tx.send(message).unwrap();
+                            continue;
+                        }
+                    },
+                    message = messages.recv() => match message { Some(value) => value, None => return },
+                };
+                let mut wire = serde_json::to_vec(&response).unwrap();
+                wire.push(b'\n');
+                server_write.write_all(&wire).await.unwrap();
+            }
+        });
+        let service = Arc::new(
+            client
+                .make_client_handler()
+                .serve(rmcp::transport::async_rw::AsyncRwTransport::<
+                    RoleClient,
+                    _,
+                    _,
+                >::new(client_read, client_write))
+                .await
+                .unwrap(),
+        );
+        Self {
+            client,
+            service,
+            inbox,
+            commands,
+            received,
+            server,
+        }
+    }
+
+    async fn receive(&mut self, method: &str) -> serde_json::Value {
+        loop {
+            let message = self.received.recv().await.expect("client wire message");
+            if message["method"] == method || message["id"] == method {
+                return message;
+            }
+        }
+    }
+
+    async fn start_call(
+        &mut self,
+    ) -> (
+        tokio::task::JoinHandle<Result<rmcp::model::CallToolResponse, ServiceError>>,
+        serde_json::Value,
+    ) {
+        let call = self.client.request_tracker.begin_request();
+        call.begin_send();
+        let service = self.service.clone();
+        let task = tokio::spawn(async move {
+            send_tool_call(
+                &service,
+                CallToolRequestParams::new("echo"),
+                std::time::Duration::from_secs(60),
+                &call,
+            )
+            .await
+        });
+        let request = self.receive("tools/call").await;
+        (task, request)
+    }
+
+    async fn ask_user(&mut self) -> crate::elicitation::ElicitationJob {
+        self.commands.send(serde_json::json!({
+            "jsonrpc": "2.0", "id": "manual-input", "method": "elicitation/create",
+            "params": {"mode": "form", "message": "Input", "requestedSchema": {"type": "object", "properties": {}}}
+        })).unwrap();
+        self.inbox.recv().await.expect("owned legacy input job")
+    }
+}
+
+impl Drop for LegacyTimeoutFixture {
+    fn drop(&mut self) {
+        self.service.cancellation_token().cancel();
+        self.server.abort();
+    }
+}
+
+/*
+Purpose: This test keeps a legacy tool alive throughout the separate user-response window.
+Input: Ten seconds of tool work and a two-minute user wait with a one-minute tool budget.
+Output: The user answer reaches the server and the tool completes without a timeout.
+*/
+#[tokio::test(start_paused = true)]
+async fn legacy_stdio_manual_wait_does_not_burn_tool_timeout() {
+    let mut fixture = LegacyTimeoutFixture::new().await;
+    let (task, request) = fixture.start_call().await;
+    tokio::time::advance(std::time::Duration::from_secs(10)).await;
+    let job = fixture.ask_user().await;
+    tokio::time::advance(std::time::Duration::from_secs(120)).await;
+    assert!(
+        !task.is_finished(),
+        "manual input must not consume active tool time"
+    );
+    job.response_tx
+        .send(crate::elicitation::accept_result(None))
+        .unwrap();
+    let response = fixture.receive("manual-input").await;
+    assert_eq!(response["result"]["action"], "accept");
+    fixture.commands.send(serde_json::json!({
+        "jsonrpc": "2.0", "id": request["id"], "result": {"content": [{"type": "text", "text": "done"}]}
+    })).unwrap();
+    assert!(matches!(
+        task.await.unwrap().unwrap(),
+        rmcp::model::CallToolResponse::Complete(_)
+    ));
+}
+
+/*
+Purpose: This test resumes the remaining active tool budget after the user answers.
+Input: Ten active seconds, a two-minute user wait, and a server that then stalls.
+Output: The original remaining fifty seconds expire and the client sends cancellation.
+*/
+#[tokio::test(start_paused = true)]
+async fn legacy_stdio_tool_timeout_resumes_remaining_budget_after_answer() {
+    let mut fixture = LegacyTimeoutFixture::new().await;
+    let (task, request) = fixture.start_call().await;
+    tokio::time::advance(std::time::Duration::from_secs(10)).await;
+    let job = fixture.ask_user().await;
+    tokio::time::advance(std::time::Duration::from_secs(120)).await;
+    assert!(!task.is_finished());
+    job.response_tx
+        .send(crate::elicitation::accept_result(None))
+        .unwrap();
+    fixture.receive("manual-input").await;
+    tokio::time::advance(std::time::Duration::from_secs(49)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !task.is_finished(),
+        "the remaining budget must survive the manual wait"
+    );
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(ServiceError::Timeout { .. })
+    ));
+    let cancel = fixture.receive("notifications/cancelled").await;
+    assert_eq!(cancel["params"]["requestId"], request["id"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn legacy_stdio_noneliciting_hung_tool_keeps_timeout_and_cancel() {
+    let mut fixture = LegacyTimeoutFixture::new().await;
+    let (task, request) = fixture.start_call().await;
+    tokio::time::advance(std::time::Duration::from_secs(59)).await;
+    tokio::task::yield_now().await;
+    assert!(!task.is_finished());
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(ServiceError::Timeout { .. })
+    ));
+    let cancel = fixture.receive("notifications/cancelled").await;
+    assert_eq!(cancel["params"]["requestId"], request["id"]);
+}

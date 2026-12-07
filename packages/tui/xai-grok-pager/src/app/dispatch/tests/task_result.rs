@@ -1428,6 +1428,8 @@ fn switch_model_incompatible_agent_shows_question_modal() {
             result: Err(SwitchModelError::IncompatibleAgent {
                 error: err,
                 prev_model_id: None,
+
+                context_window: None,
             }),
             prev_model_id: None,
             scope: crate::app::actions::ModelSwitchScope::Preferred,
@@ -1492,6 +1494,8 @@ fn incompatible_agent_rollback_restores_previous_model() {
             result: Err(SwitchModelError::IncompatibleAgent {
                 error: err,
                 prev_model_id: Some(prev_model.clone()),
+
+                context_window: None,
             }),
             prev_model_id: Some(prev_model.clone()),
             scope: crate::app::actions::ModelSwitchScope::Preferred,
@@ -1539,6 +1543,8 @@ fn incompatible_agent_closes_active_modal() {
             result: Err(SwitchModelError::IncompatibleAgent {
                 error: err,
                 prev_model_id: None,
+
+                context_window: None,
             }),
             prev_model_id: None,
             scope: crate::app::actions::ModelSwitchScope::Preferred,
