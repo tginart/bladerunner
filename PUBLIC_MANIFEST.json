@@ -10000,8 +10000,8 @@
     },
     {
       "path": "packages/tools/xai-grok-sandbox/tests/fixtures/sandbox_grants.toml",
-      "bytes": 1040,
-      "sha256": "83f9f3965bc74aba457187d1c57c02847874db6009fcd58ec56c611563b11d78",
+      "bytes": 1039,
+      "sha256": "d92519eb76da19caaad5ba0013cf814107631b080527219c9e58ab8af02c768a",
       "mode": "0644"
     },
     {
