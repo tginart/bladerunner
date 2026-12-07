@@ -1144,6 +1144,7 @@ impl AgentView {
                 .desired_height(inner_width, &prompt_style, true, max_prompt_height)
         };
         let overlay_content_w = inner_width.saturating_sub(QUESTION_VIEW_HPAD) as usize;
+        let blocking_card = self.blocking_card();
         let permission_view_h = if let Some(perm) = self.permission_queue.front() {
             crate::views::permission_view::permission_view_height(
                 perm,
@@ -1153,7 +1154,7 @@ impl AgentView {
         } else {
             0
         };
-        let elicitation_view_h = if permission_view_h == 0 {
+        let elicitation_view_h = if blocking_card == Some(BlockingCard::McpElicitation) {
             self.elicitation_view
                 .as_ref()
                 .map(|view| {
@@ -1167,7 +1168,7 @@ impl AgentView {
         } else {
             0
         };
-        let question_view_h = if permission_view_h == 0 && elicitation_view_h == 0 {
+        let question_view_h = if blocking_card == Some(BlockingCard::Question) {
             if let Some(ref mut qv) = self.question_view {
                 crate::views::question_view::question_view_height(
                     qv,
@@ -1180,21 +1181,16 @@ impl AgentView {
         } else {
             0
         };
-        let rewind_view_h =
-            if permission_view_h == 0 && question_view_h == 0 && elicitation_view_h == 0 {
-                if let Some(ref rw) = self.rewind_state {
-                    crate::views::rewind::rewind_overlay_height(&rw.phase, area.height)
-                } else {
-                    0
-                }
+        let rewind_view_h = if blocking_card.is_none() {
+            if let Some(ref rw) = self.rewind_state {
+                crate::views::rewind::rewind_overlay_height(&rw.phase, area.height)
             } else {
                 0
-            };
-        let cancel_turn_view_h = if permission_view_h == 0
-            && question_view_h == 0
-            && elicitation_view_h == 0
-            && rewind_view_h == 0
-        {
+            }
+        } else {
+            0
+        };
+        let cancel_turn_view_h = if blocking_card == Some(BlockingCard::CancelTurn) {
             if self.cancel_turn_view.is_some() {
                 modal::cancel_turn_panel_height(area.height)
             } else {

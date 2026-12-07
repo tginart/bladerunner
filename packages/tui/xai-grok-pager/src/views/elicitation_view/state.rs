@@ -41,8 +41,10 @@ pub struct ElicitationViewState {
     pub stage: ElicitationStage,
     pub focus: ElicitationFocus,
     pub action_focus: ElicitationActionFocus,
-    /// First visible body row; the renderer clamps it and keeps the cursor row in view.
+    /// First visible body row. Explicit scroll remains until the focused target changes.
     pub scroll: usize,
+    /// The last rendered focus target, so each target change requests one cursor reveal.
+    pub scroll_target: Option<(ElicitationFocus, usize, usize)>,
     /// The composer draft this card displaced, or `None` when an earlier card (permission/question/plan approval) already held the session draft.
     /// In that case the live composer was not ours to stash, and closing must not restore over whatever that card put back.
     pub stashed_prompt: Option<StashedPrompt>,
@@ -366,6 +368,7 @@ impl ElicitationViewState {
             focus,
             action_focus: ElicitationActionFocus::Accept,
             scroll: 0,
+            scroll_target: None,
             stashed_prompt,
         }
     }

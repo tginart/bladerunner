@@ -6494,3 +6494,103 @@ fn subagent_overlay_stop_reaches_the_coordinator_only_through_the_parent() {
         assert_eq!(body["result"]["cancelled"], serde_json::json!(true), "{body}");
     });
 }
+
+/// Purpose: Verify that an explicit MCP replacement also updates the actor's rebuild seed.
+/// Input: A client server replacement, then an empty client server list.
+/// Output: The actor rebuild and resident handle retain each acknowledged list.
+#[tokio::test(flavor = "current_thread")]
+async fn mcp_update_rpc_keeps_replacement_seed_for_agent_switches() {
+    use crate::session::agent_mcp::{RematerializeParams, rematerialize_live_for_agent_seat};
+    use acp::Agent as _;
+    use xai_grok_agent::config::{AgentDefinition, AgentScope, McpServerRef};
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let agent = build_minimal_agent_for_tests();
+            let root = tempfile::tempdir().unwrap();
+            let sid = acp::SessionId::new("client-seed-update");
+            let old = acp::McpServer::Stdio(acp::McpServerStdio::new(
+                "review-client",
+                "old-fixture-command",
+            ));
+            let replacement = acp::McpServer::Stdio(acp::McpServerStdio::new(
+                "review-client",
+                "new-fixture-command",
+            ));
+            let (mut handle, _tx, mut commands) = make_live_session_handle(&sid, None);
+            handle.info.cwd = root.path().to_string_lossy().into_owned();
+            handle.initial_client_mcp_servers = vec![old.clone()];
+            agent.insert_resident(&sid, handle);
+            let mut compat = agent.cfg.borrow().compat_resolved;
+            compat.claude.mcps = false;
+            compat.cursor.mcps = false;
+            agent.cfg.borrow_mut().compat_resolved = compat;
+            let actor_root = root.path().to_path_buf();
+            let (observed_tx, mut observed_rx) = tokio::sync::mpsc::unbounded_channel();
+            tokio::task::spawn_local(async move {
+                let mut actor_seed = vec![old];
+                let mut next_agent = AgentDefinition::default_grok_build();
+                next_agent.scope = AgentScope::User;
+                next_agent.mcp_servers = vec![McpServerRef::Named("review-client".into())];
+                while let Some(command) = commands.recv().await {
+                    if let SessionCommand::UpdateMcpServers {
+                        client_seed,
+                        mcp_servers,
+                        respond_to,
+                    } = command
+                    {
+                        if let Some(seed) = client_seed {
+                            actor_seed = seed;
+                        }
+                        let switched = rematerialize_live_for_agent_seat(
+                            &mcp_servers,
+                            &[McpServerRef::Named("review-client".into())],
+                            RematerializeParams {
+                                initial_client_mcp_servers: actor_seed.clone(),
+                                cwd: &actor_root,
+                                parent_cwd: None,
+                                plugin_registry: None,
+                                compat: &compat,
+                                definition: &next_agent,
+                            },
+                        );
+                        let _ = observed_tx.send((actor_seed.clone(), switched));
+                        let _ = respond_to.send(Ok(()));
+                    }
+                }
+            });
+            for requested in [vec![replacement], vec![]] {
+                let params = serde_json::json!({"sessionId": sid, "mcpServers": requested});
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    agent.ext_method(acp::ExtRequest::new(
+                        "x.ai/session/update_mcp_servers",
+                        std::sync::Arc::from(serde_json::value::to_raw_value(&params).unwrap()),
+                    )),
+                )
+                .await
+                .expect("the actor acknowledges the update")
+                .expect("the MCP update RPC succeeds");
+                let (seed, switched) = observed_rx.recv().await.expect("actor update observed");
+                let expected = serde_json::to_value(&requested).unwrap();
+                assert_eq!(serde_json::to_value(seed).unwrap(), expected);
+                let switched_client: Vec<_> = switched
+                    .into_iter()
+                    .filter(|server| {
+                        crate::session::mcp_servers::mcp_server_name(server) == "review-client"
+                    })
+                    .collect();
+                assert_eq!(
+                    serde_json::to_value(switched_client).unwrap(),
+                    expected,
+                    "agent switches must not restore the old client server"
+                );
+                let resident = agent.resident_handle(&sid).unwrap();
+                assert_eq!(
+                    serde_json::to_value(&resident.initial_client_mcp_servers).unwrap(),
+                    expected
+                );
+            }
+        })
+        .await;
+}

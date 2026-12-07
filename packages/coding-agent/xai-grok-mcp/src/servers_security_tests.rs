@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
@@ -249,6 +249,7 @@ struct OAuthFixture {
     metadata: AtomicUsize,
     refreshes: AtomicUsize,
     rejected_tokens: AtomicUsize,
+    metadata_available: AtomicBool,
 }
 
 /*
@@ -265,6 +266,9 @@ async fn oauth_fixture(
 ) -> Response {
     if uri.path() == "/.well-known/oauth-authorization-server" {
         state.metadata.fetch_add(1, Ordering::Relaxed);
+        if !state.metadata_available.load(Ordering::Relaxed) {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         return axum::Json(serde_json::json!({
             "issuer": state.origin,
             "authorization_endpoint": format!("{}/authorize", state.origin),
@@ -328,6 +332,7 @@ async fn serve_oauth() -> (String, Arc<OAuthFixture>, tokio::task::JoinHandle<()
         metadata: AtomicUsize::new(0),
         refreshes: AtomicUsize::new(0),
         rejected_tokens: AtomicUsize::new(0),
+        metadata_available: AtomicBool::new(true),
     });
     let app = axum::Router::new()
         .fallback(oauth_fixture)
@@ -396,6 +401,118 @@ async fn expired_disk_token_hydrates_metadata_then_refreshes() {
 #[tokio::test]
 async fn revoked_disk_token_hydrates_once_after_the_server_refuses_it() {
     assert_stored_token_recovers("revoked", false).await;
+}
+
+/*
+Purpose: This test recovers an unhydrated manager after another process replaces its token.
+Input: Failed metadata, a refused token, and a usable replacement without a refresh token.
+Output: Silent and forced recovery reset the transport without refresh or browser login.
+*/
+#[tokio::test]
+async fn deferred_recovery_accepts_a_replacement_token_without_refresh() {
+    for forced in [false, true] {
+        let (url, state, server) = serve_oauth().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = DiskCredentials(dir.path().join("credentials.json"));
+        store
+            .save(credentials_without_refresh("revoked"))
+            .await
+            .unwrap();
+        let Some(HttpOauthPrep::ManagerReady(manager)) =
+            stored_token_disk_gate("fixture", &url, store.clone()).await
+        else {
+            panic!("the usable disk token must defer metadata");
+        };
+        state.metadata_available.store(false, Ordering::Relaxed);
+        let client = McpClient::new_http_auth(
+            "fixture".into(),
+            HttpConfig {
+                url,
+                headers: Vec::new(),
+                bearer_token_file: None,
+            },
+            manager.clone(),
+            None,
+            None,
+            None,
+        );
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                client.ensure_initialized()
+            )
+            .await
+            .expect("failed discovery must remain bounded")
+            .is_err()
+        );
+        assert!(manager.lock().await.get_credentials().await.is_err());
+        state.metadata_available.store(true, Ordering::Relaxed);
+        store
+            .save(credentials_without_refresh("replacement"))
+            .await
+            .unwrap();
+        let recovered = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            if forced {
+                client.force_reauth(true).await
+            } else {
+                client.try_reauth_from_disk().await
+            }
+        })
+        .await
+        .expect("replacement recovery must not open a browser");
+        assert!(recovered, "forced={forced}");
+        client.ensure_initialized().await.unwrap();
+        assert_eq!(state.refreshes.load(Ordering::Relaxed), 0);
+        server.abort();
+    }
+}
+
+/*
+Purpose: This test rejects the same refused token after successful delayed metadata hydration.
+Input: A failed handshake and an unchanged disk token without a refresh token.
+Output: Silent recovery returns false and does not claim a fresh token.
+*/
+#[tokio::test]
+async fn deferred_recovery_does_not_reuse_the_unchanged_refused_token() {
+    let (url, state, server) = serve_oauth().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = DiskCredentials(dir.path().join("credentials.json"));
+    store
+        .save(credentials_without_refresh("revoked"))
+        .await
+        .unwrap();
+    let Some(HttpOauthPrep::ManagerReady(manager)) =
+        stored_token_disk_gate("fixture", &url, store).await
+    else {
+        panic!("the usable disk token must defer metadata");
+    };
+    state.metadata_available.store(false, Ordering::Relaxed);
+    let client = McpClient::new_http_auth(
+        "fixture".into(),
+        HttpConfig {
+            url,
+            headers: Vec::new(),
+            bearer_token_file: None,
+        },
+        manager,
+        None,
+        None,
+        None,
+    );
+    assert!(client.ensure_initialized().await.is_err());
+    state.metadata_available.store(true, Ordering::Relaxed);
+    assert!(!client.try_reauth_from_disk().await);
+    assert_eq!(state.refreshes.load(Ordering::Relaxed), 0);
+    server.abort();
+}
+
+fn credentials_without_refresh(token: &str) -> StoredCredentials {
+    let mut saved = serde_json::to_value(credentials(token, false)).unwrap();
+    saved["token_response"]
+        .as_object_mut()
+        .unwrap()
+        .remove("refresh_token");
+    serde_json::from_value(saved).unwrap()
 }
 
 #[tokio::test]
