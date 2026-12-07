@@ -15376,8 +15376,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/external_editor.rs",
-      "bytes": 33660,
-      "sha256": "478c953619517c17694fe8df66214ec85b6a73a9cf96b445425c917cde6806c5",
+      "bytes": 37799,
+      "sha256": "0210004e2d234b62a5edd4e77cba3fe3d7f454af2776546346fb9b31f0e19870",
       "mode": "0644"
     },
     {
