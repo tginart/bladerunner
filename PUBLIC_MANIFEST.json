@@ -10348,8 +10348,8 @@
     },
     {
       "path": "packages/tools/xai-grok-tools/src/computer/local/terminal.rs",
-      "bytes": 250274,
-      "sha256": "e5934c19ce6b987e472c6f093c16924a181360421a9aaaaa515d474c9081202a",
+      "bytes": 250270,
+      "sha256": "69dff3d60940224fd0278362bcf0b271705c7cde323d5e51628f457b5d7ad550",
       "mode": "0644"
     },
     {
