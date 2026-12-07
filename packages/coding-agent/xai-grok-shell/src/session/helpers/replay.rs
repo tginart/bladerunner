@@ -30,55 +30,59 @@ pub struct ReplayResult {
     pub last_compaction_prompt_index: Option<usize>,
 }
 
-/// Find the most recent `CompactionCheckpoint` in `updates.jsonl`.
-///
-/// Uses raw-line peeking: only lines containing `"compaction_checkpoint"`
-/// are parsed, skipping full typed deserialization.
+/// The latest active checkpoint and the usage before each completed compaction.
+#[derive(Default)]
+pub(crate) struct CompactionHistory {
+    pub(crate) latest_checkpoint: Option<CompactionCheckpointInfo>,
+    pub(crate) tokens_before: Vec<u64>,
+}
+
+/// Find the most recent surviving compaction checkpoint in the update log.
 pub fn find_latest_compaction_checkpoint(
     updates_path: &Path,
 ) -> io::Result<Option<CompactionCheckpointInfo>> {
-    use crate::session::storage::RawLinePeek;
+    Ok(read_compaction_history(updates_path)?.latest_checkpoint)
+}
 
-    let raw_contents = match std::fs::read_to_string(updates_path) {
-        Ok(s) if !s.is_empty() => s,
-        Ok(_) => return Ok(None),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+/// Purpose: Restore the active checkpoint and recover missing compaction statistics.
+/// Input: The path to the saved update log.
+/// Output: The active checkpoint and the usage before each successful compaction.
+/// Note: A rewind removes the checkpoint from context. Lifetime statistics retain the completion.
+pub(crate) fn read_compaction_history(updates_path: &Path) -> io::Result<CompactionHistory> {
+    use crate::session::storage::{
+        SessionUpdateEnvelope, completed_compaction_usage, filter_rewind_lines,
     };
 
-    if !raw_contents.contains("compaction_checkpoint") {
-        return Ok(None);
-    }
-
-    let mut latest: Option<CompactionCheckpointInfo> = None;
-
-    for line in raw_contents.lines() {
-        if line.trim().is_empty() || !line.contains("compaction_checkpoint") {
-            continue;
-        }
-
-        let Ok(env) = serde_json::from_str::<RawLinePeek<'_>>(line) else {
-            continue;
-        };
-
-        if env.method != Some("_x.ai/session/update") {
-            continue;
-        }
-
-        let Some(raw_params) = env.params else {
-            continue;
-        };
-
-        if let Ok(notification) = serde_json::from_str::<
-            crate::extensions::notification::SessionNotification,
-        >(raw_params.get())
-            && let XaiSessionUpdate::CompactionCheckpoint(info) = notification.update
-        {
-            latest = Some(*info);
-        }
-    }
-
-    Ok(latest)
+    let contents = match std::fs::read_to_string(updates_path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(error) => return Err(error),
+    };
+    let tokens_before = contents
+        .lines()
+        .filter_map(completed_compaction_usage)
+        .map(|(before, _)| before.unwrap_or(0))
+        .collect();
+    let latest_checkpoint = if contents.contains("compaction_checkpoint") {
+        filter_rewind_lines(contents.lines().collect())
+            .into_iter()
+            .rev()
+            .filter(|line| line.contains("compaction_checkpoint"))
+            .find_map(|line| {
+                if let Ok(SessionUpdate::Xai(notification)) = SessionUpdateEnvelope::from_str(line)
+                    && let XaiSessionUpdate::CompactionCheckpoint(checkpoint) = notification.update
+                {
+                    return Some(*checkpoint);
+                }
+                None
+            })
+    } else {
+        None
+    };
+    Ok(CompactionHistory {
+        latest_checkpoint,
+        tokens_before,
+    })
 }
 
 /// Replay `updates.jsonl` to reconstruct the conversation at `target_prompt_index`.

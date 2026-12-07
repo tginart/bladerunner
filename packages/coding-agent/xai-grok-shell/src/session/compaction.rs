@@ -653,18 +653,7 @@ impl SessionActor {
             span.record("error", e.to_string().as_str());
             return Err(e);
         }
-        use crate::extensions::notification::SessionUpdate as XaiSessionUpdate;
-        let tokens_after = self.chat_state_handle.get_total_tokens().await;
-        let span = tracing::Span::current();
-        span.record("post_tokens", tokens_after as i64);
-        span.record("success", true);
-        self.send_xai_notification(XaiSessionUpdate::AutoCompactCompleted {
-            tokens_before: Some(total_tokens),
-            tokens_after,
-            elapsed_ms: None,
-            summary_preview: None,
-        })
-        .await;
+        self.report_compaction_completed(total_tokens, None).await;
         Ok(())
     }
 
@@ -739,17 +728,35 @@ impl SessionActor {
             xai_grok_telemetry::events::CompactionTrigger::Manual,
         )
         .await?;
+        self.report_compaction_completed(tokens_before, None).await;
+        Ok(())
+    }
+
+    /// Purpose: Save the compaction count before the client can close the session.
+    /// Input: The previous context size and optional elapsed time.
+    /// Output: A completion notification with the new context size.
+    async fn report_compaction_completed(&self, tokens_before: u64, elapsed_ms: Option<i64>) {
         let tokens_after = self.chat_state_handle.get_total_tokens().await;
+        let signals = self.signals_handle();
+        signals.record_compaction(tokens_before);
+        if let Some(snapshot) = signals.snapshot().await {
+            let _ = self
+                .notifications
+                .persistence_tx
+                .send(PersistenceMsg::Signals(snapshot));
+        }
+        let span = tracing::Span::current();
+        span.record("post_tokens", tokens_after as i64);
+        span.record("success", true);
         self.send_xai_notification(
             crate::extensions::notification::SessionUpdate::AutoCompactCompleted {
                 tokens_before: Some(tokens_before),
                 tokens_after,
-                elapsed_ms: None,
+                elapsed_ms,
                 summary_preview: None,
             },
         )
         .await;
-        Ok(())
     }
     async fn emit_compact_cancelled(&self, auto_trigger: bool) -> Result<(), acp::Error> {
         if auto_trigger {
@@ -1051,7 +1058,6 @@ impl SessionActor {
         let (cancel, _cancel_scope) = self.compaction.cancel.enter();
         let tokens_before = self.chat_state_handle.get_total_tokens().await;
         tracing::Span::current().record("compaction_tokens_before", tokens_before as i64);
-        self.signals_handle().record_compaction(tokens_before);
         let trigger_str = match trigger {
             xai_grok_telemetry::events::CompactionTrigger::Manual => "manual",
             xai_grok_telemetry::events::CompactionTrigger::Auto => "auto",
@@ -2441,8 +2447,6 @@ impl SessionActor {
             tokens_before: trigger_info.tokens_used,
             percentage: trigger_info.percentage,
         });
-        self.signals_handle()
-            .record_compaction(trigger_info.tokens_used);
         self.send_xai_notification(XaiSessionUpdate::AutoCompactStarted {
             tokens_used: trigger_info.tokens_used,
             context_window: trigger_info.context_window,
@@ -2467,17 +2471,8 @@ impl SessionActor {
         let elapsed_ms = compact_start.elapsed().as_millis() as i64;
         match result {
             Ok(()) => {
-                let tokens_after = self.chat_state_handle.get_total_tokens().await;
-                let span = tracing::Span::current();
-                span.record("post_tokens", tokens_after as i64);
-                span.record("success", true);
-                self.send_xai_notification(XaiSessionUpdate::AutoCompactCompleted {
-                    tokens_before: Some(trigger_info.tokens_used),
-                    tokens_after,
-                    elapsed_ms: Some(elapsed_ms),
-                    summary_preview: None,
-                })
-                .await;
+                self.report_compaction_completed(trigger_info.tokens_used, Some(elapsed_ms))
+                    .await;
                 Ok(())
             }
             Err(e) => {
