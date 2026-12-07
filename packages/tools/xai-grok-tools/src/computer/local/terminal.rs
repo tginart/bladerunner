@@ -2853,7 +2853,7 @@ impl TerminalBackend for LocalTerminalBackend {
                     continue;
                 }
                 if let Some(note) = settlement.note {
-                    result.combined_output.push_str("\n");
+                    result.combined_output.push('\n');
                     result.combined_output.push_str(&note);
                 }
             }
