@@ -783,7 +783,7 @@ mod tests {
                 registry.find(ActionId::ToggleTasks).is_some(),
                 !mode.is_minimal()
             );
-            assert_eq!(registry.find(ActionId::EditPromptExternal).is_some(), true);
+            assert!(registry.find(ActionId::EditPromptExternal).is_some());
         }
     }
 

@@ -149,28 +149,28 @@ impl StatusLineState {
             return source_changed;
         }
         let mut changed = source_changed;
-        if self.task.as_ref().is_some_and(|task| task.is_finished()) {
-            if let Some(mut task) = self.task.take() {
-                let Poll::Ready(result) =
-                    Pin::new(&mut task).poll(&mut Context::from_waker(Waker::noop()))
-                else {
-                    self.task = Some(task);
-                    return changed;
-                };
-                let text = match result {
-                    Ok(RunOutcome::Output(text)) => text,
-                    Ok(RunOutcome::Failed { text, error }) => {
-                        tracing::warn!(%error, "status line: script failed");
-                        text
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "status line: task failed");
-                        "[status line: task failed]".to_owned()
-                    }
-                };
-                self.display = Some(Arc::new(StatusLineDisplay::Text(SanitizedText::new(&text))));
-                changed = true;
-            }
+        if self.task.as_ref().is_some_and(|task| task.is_finished())
+            && let Some(mut task) = self.task.take()
+        {
+            let Poll::Ready(result) =
+                Pin::new(&mut task).poll(&mut Context::from_waker(Waker::noop()))
+            else {
+                self.task = Some(task);
+                return changed;
+            };
+            let text = match result {
+                Ok(RunOutcome::Output(text)) => text,
+                Ok(RunOutcome::Failed { text, error }) => {
+                    tracing::warn!(%error, "status line: script failed");
+                    text
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "status line: task failed");
+                    "[status line: task failed]".to_owned()
+                }
+            };
+            self.display = Some(Arc::new(StatusLineDisplay::Text(SanitizedText::new(&text))));
+            changed = true;
         }
         if let Some(problem) = self.config.problem_to_paint() {
             self.display = Some(Arc::new(StatusLineDisplay::Text(SanitizedText::new(
@@ -203,39 +203,38 @@ impl StatusLineState {
                     .refresh_interval()
                     .is_some_and(|interval| age.is_some_and(|age| age >= interval));
                 let due = age.is_none() || age.is_some_and(|age| age >= EVENT_DEBOUNCE);
-                if self.task.is_none() && due && (self.dirty || refresh_due || age.is_none()) {
-                    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                        let mut context = context.clone();
-                        context.cost.total_duration_ms = self.attached_at.map_or(0, |at| {
-                            at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
-                        });
-                        context.turn =
-                            elapsed.map(|elapsed| xai_grok_status_line::StatusLineTurn {
-                                started_at_ms: chrono::Utc::now()
-                                    .timestamp_millis()
-                                    .saturating_sub(
-                                        elapsed.as_millis().min(i64::MAX as u128) as i64
-                                    ),
-                            });
-                        context.trigger = Some(if refresh_due && !self.dirty {
-                            StatusLineTrigger::RefreshInterval
-                        } else {
-                            StatusLineTrigger::State
-                        });
-                        let command = command.to_owned();
-                        let size = self.size.unwrap_or(RowSize::FALLBACK);
-                        self.task = Some(runtime.spawn(async move {
-                            command::run_status_command(
-                                &command,
-                                &context,
-                                size,
-                                command::COMMAND_TIMEOUT,
-                            )
-                            .await
-                        }));
-                        self.last_run = Some(now);
-                        self.dirty = false;
-                    }
+                if self.task.is_none()
+                    && due
+                    && (self.dirty || refresh_due || age.is_none())
+                    && let Ok(runtime) = tokio::runtime::Handle::try_current()
+                {
+                    let mut context = context.clone();
+                    context.cost.total_duration_ms = self.attached_at.map_or(0, |at| {
+                        at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+                    });
+                    context.turn = elapsed.map(|elapsed| xai_grok_status_line::StatusLineTurn {
+                        started_at_ms: chrono::Utc::now()
+                            .timestamp_millis()
+                            .saturating_sub(elapsed.as_millis().min(i64::MAX as u128) as i64),
+                    });
+                    context.trigger = Some(if refresh_due && !self.dirty {
+                        StatusLineTrigger::RefreshInterval
+                    } else {
+                        StatusLineTrigger::State
+                    });
+                    let command = command.to_owned();
+                    let size = self.size.unwrap_or(RowSize::FALLBACK);
+                    self.task = Some(runtime.spawn(async move {
+                        command::run_status_command(
+                            &command,
+                            &context,
+                            size,
+                            command::COMMAND_TIMEOUT,
+                        )
+                        .await
+                    }));
+                    self.last_run = Some(now);
+                    self.dirty = false;
                 }
             }
             None => {
@@ -257,8 +256,10 @@ impl AppView {
         });
         let (source, context, elapsed) = match agent {
             Some(agent) => {
-                let mut context = StatusLineContext::default();
-                context.cwd = agent.session.cwd.to_string_lossy().into_owned();
+                let mut context = StatusLineContext {
+                    cwd: agent.session.cwd.to_string_lossy().into_owned(),
+                    ..Default::default()
+                };
                 context.workspace.current_dir = context.cwd.clone();
                 context.session_id = agent.session.session_id.as_ref().map(|id| id.0.to_string());
                 context.session_name = agent.display_name.clone();
@@ -309,8 +310,10 @@ impl AppView {
 
 #[cfg(test)]
 pub(crate) fn test_context(cwd: &str) -> StatusLineContext {
-    let mut context = StatusLineContext::default();
-    context.cwd = cwd.to_owned();
+    let mut context = StatusLineContext {
+        cwd: cwd.to_owned(),
+        ..Default::default()
+    };
     context.workspace.current_dir = cwd.to_owned();
     context
 }
