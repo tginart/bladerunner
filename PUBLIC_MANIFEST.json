@@ -3310,14 +3310,14 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-mcp/src/servers.rs",
-      "bytes": 358294,
-      "sha256": "e76fdad9d7c8586ff103c9cb7eab526be73763e3f1443c0c74b0e36f021e1277",
+      "bytes": 356693,
+      "sha256": "3aef3f5e9290fe2867a022cd1ecda145f8f5b164ea30b6936576e2ba30b58b32",
       "mode": "0644"
     },
     {
       "path": "packages/coding-agent/xai-grok-mcp/src/servers_security_tests.rs",
-      "bytes": 22610,
-      "sha256": "493ac5253cf2804883e0010739fdda7ae961a1bd877d231dd0a0620f67aa6674",
+      "bytes": 26864,
+      "sha256": "d15bd6b6be58c894142533d16b7ea021c24deeacf3698cad8a7dcdab5b59a260",
       "mode": "0644"
     },
     {
