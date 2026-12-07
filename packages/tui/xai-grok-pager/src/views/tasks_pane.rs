@@ -12,7 +12,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::StatefulWidget;
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::time::{Instant, SystemTime};
 use unicode_width::UnicodeWidthStr;
@@ -318,13 +319,10 @@ pub enum TaskEntry {
         id: u64,
         subagent_id: String,
         child_session_id: String,
+        depth: usize,
         label: String,
         styled: Line<'static>,
         running: bool,
-        started_at: Instant,
-        /// Capitalized agent-type / persona label (e.g. `Explore`, `Plan`,
-        /// `Worker`). Used to order subagents by type within their group.
-        type_label: String,
     },
     Scheduled {
         id: u64,
@@ -446,7 +444,7 @@ impl TaskEntry {
         }
     }
 
-    fn from_subagent(info: &SubagentInfo) -> Self {
+    fn from_subagent(info: &SubagentInfo, depth: usize) -> Self {
         let theme = Theme::current();
 
         // Single consolidated label (persona > role > subagent_type > tag >
@@ -549,11 +547,10 @@ impl TaskEntry {
             id,
             subagent_id: info.subagent_id.to_string(),
             child_session_id: info.child_session_id.to_string(),
+            depth,
             label,
             styled,
             running: info.is_running(),
-            started_at: info.started_at,
-            type_label,
         }
     }
 
@@ -817,6 +814,13 @@ impl ListItem for TaskEntry {
             // Headers sit flush-left; their chevron occupies the same two
             // columns as an item's indent, so labels still line up.
             TaskEntry::Header { .. } => None,
+            TaskEntry::Agent { depth, .. } if *depth > 0 => {
+                let indent = "  ".repeat(*depth);
+                Some(Line::from(Span::styled(
+                    format!("{indent}↳ "),
+                    Style::default().fg(Theme::current().gray),
+                )))
+            }
             _ => Some(Line::from(Span::raw("  "))),
         }
     }
@@ -1027,15 +1031,6 @@ impl TasksPane {
             }
         }
 
-        for info in subagents.values() {
-            if info.workflow_run_id.is_some() {
-                continue;
-            }
-            if self.show_done || info.is_running() {
-                self.items.push(TaskEntry::from_subagent(info));
-            }
-        }
-
         // Add scheduled task items (always "running")
         for info in scheduled.values() {
             let linked = info.last_subagent_id.as_deref().and_then(|sid| {
@@ -1059,35 +1054,12 @@ impl TasksPane {
             }
         }
 
-        // Sort: group by type first (subagents → tasks → monitors →
-        // scheduled) so each kind is one contiguous block, then running
-        // before done within each group, then newest-first, then a stable
-        // id tiebreak. Monitors and scheduled/loops render under one shared
-        // "Watchers" header but keep distinct ranks (monitors first).
+        // Keep monitors and scheduled tasks together under Watchers, with monitors first.
         self.items.sort_by(|a, b| {
-            // 1. Group by type so each kind is one contiguous block:
-            //    subagents → tasks → monitors → scheduled.
             a.type_order()
                 .cmp(&b.type_order())
-                // 2. Running before done *within* each group.
                 .then_with(|| b.is_running().cmp(&a.is_running()))
-                // 3. Within a (group, run-state): subagents order by agent
-                //    type (alphabetical) then newest-first; tasks/monitors/
-                //    loops order newest-first. Avoids mixing SystemTime and
-                //    Instant across types.
                 .then_with(|| match (a, b) {
-                    (
-                        TaskEntry::Agent {
-                            type_label: ta,
-                            started_at: sa,
-                            ..
-                        },
-                        TaskEntry::Agent {
-                            type_label: tb,
-                            started_at: sb,
-                            ..
-                        },
-                    ) => ta.cmp(tb).then_with(|| sb.cmp(sa)),
                     (
                         TaskEntry::Scheduled { started_at: a, .. },
                         TaskEntry::Scheduled { started_at: b, .. },
@@ -1102,10 +1074,16 @@ impl TasksPane {
                     ) => b.cmp(a),
                     _ => std::cmp::Ordering::Equal,
                 })
-                // 4. Stable tiebreak so equal-timestamp rows don't reshuffle
-                //    frame-to-frame.
                 .then_with(|| a.stable_id().cmp(&b.stable_id()))
         });
+
+        let after_workflows = self
+            .items
+            .partition_point(|row| matches!(row, TaskEntry::Workflow { .. }));
+        self.items.splice(
+            after_workflows..after_workflows,
+            subagent_rows(subagents, self.show_done),
+        );
 
         // Auto-expand: forget the collapse state of any group that no longer
         // has items, so when items later return (e.g. a new subagent spawns
@@ -2038,6 +2016,56 @@ impl TasksPane {
     }
 }
 
+/// Purpose: Keep each worker below the subagent that spawned it.
+/// Input: The session roster and the completed-task filter.
+/// Output: Visible rows in tree order. An active worker keeps its ancestors visible.
+fn subagent_rows(subagents: &HashMap<String, SubagentInfo>, show_done: bool) -> Vec<TaskEntry> {
+    let mut children: HashMap<Option<&str>, Vec<&SubagentInfo>> = HashMap::new();
+    let mut visible = HashSet::new();
+    for info in subagents.values().filter(|s| show_done || s.is_running()) {
+        let mut next = Some(info);
+        while let Some(agent) = next {
+            if agent.workflow_run_id.is_some() || !visible.insert(agent.child_session_id.as_ref()) {
+                break;
+            }
+            next = agent
+                .spawner_session_id
+                .as_deref()
+                .and_then(|id| subagents.get(id))
+                .filter(|parent| parent.workflow_run_id.is_none());
+            let parent_id = next.map(|parent| parent.child_session_id.as_ref());
+            children.entry(parent_id).or_default().push(agent);
+        }
+    }
+
+    for siblings in children.values_mut() {
+        siblings.sort_by_cached_key(|&info| {
+            (
+                info.finished,
+                format_subagent_label(info).0,
+                Reverse(info.started_at),
+                info.child_session_id.as_ref(),
+            )
+        });
+    }
+
+    let mut rows = Vec::with_capacity(visible.len());
+    let mut stack: Vec<_> = children
+        .remove(&None)
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .map(|info| (info, 0))
+        .collect();
+    while let Some((info, depth)) = stack.pop() {
+        rows.push(TaskEntry::from_subagent(info, depth));
+        if let Some(workers) = children.remove(&Some(info.child_session_id.as_ref())) {
+            stack.extend(workers.into_iter().rev().map(|worker| (worker, depth + 1)));
+        }
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2049,6 +2077,7 @@ mod tests {
         SubagentInfo {
             subagent_id: Arc::from("sa-1"),
             child_session_id: Arc::from("cs-1"),
+            spawner_session_id: None,
             description: Arc::from("Find API endpoints"),
             subagent_type: Arc::from("explore"),
             persona: None,
@@ -2421,7 +2450,7 @@ mod tests {
 
         let mut info = make_info();
         info.child_session_id = "shared-id".into();
-        let agent = TaskEntry::from_subagent(&info);
+        let agent = TaskEntry::from_subagent(&info, 0);
 
         assert_ne!(
             bg.stable_id(),
@@ -3245,21 +3274,81 @@ mod tests {
         );
 
         // Ordered by agent type alphabetically: Explore before Plan.
-        let types: Vec<&str> = pane
-            .items
-            .iter()
-            .map(|e| match e {
-                TaskEntry::Agent { type_label, .. } => type_label.as_str(),
-                _ => panic!("expected Agent"),
-            })
-            .collect();
-        assert_eq!(types, vec!["Explore", "Plan"]);
+        assert!(pane.items[0].search_text().starts_with("Explore "));
+        assert!(pane.items[1].search_text().starts_with("Plan "));
+    }
+
+    #[test]
+    fn nested_workers_render_below_their_spawner() {
+        let mut subagents = HashMap::new();
+        let start = Instant::now();
+        for (i, (id, spawner, finished)) in [
+            ("Opus lead", None, true),
+            ("Review preflight", Some("Opus lead"), false),
+            ("Check parser", Some("Review preflight"), false),
+            ("Review ledger", Some("Opus lead"), false),
+            ("Independent", None, false),
+            ("Done", None, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut info = make_info();
+            info.started_at = start + std::time::Duration::from_millis(i as u64);
+            info.child_session_id = id.into();
+            info.subagent_id = id.into();
+            info.description = id.into();
+            info.spawner_session_id = spawner.map(Arc::from);
+            info.subagent_type = "worker".into();
+            info.finished = finished;
+            info.status = finished.then(|| "completed".into());
+            subagents.insert(id.to_string(), info);
+        }
+
+        let mut pane = TasksPane::new();
+        let tasks = BTreeMap::new();
+        let scheduled = HashMap::new();
+        pane.sync(&tasks, &subagents, &scheduled, None, &HashSet::new(), &[]);
+        let area = Rect::new(0, 0, 80, 7);
+        let mut buf = Buffer::empty(area);
+        pane.render(
+            area,
+            &mut buf,
+            false,
+            &LayoutConfig::default(),
+            &tasks,
+            &subagents,
+            &scheduled,
+        );
+        let label_x = TasksPane::content_area(area, &LayoutConfig::default()).x + 2;
+        for (y, expected) in [
+            "Subagents 5",
+            "Worker Independent",
+            "Worker Opus lead",
+            "↳ Worker Review ledger",
+            "↳ Worker Review preflight",
+            "  ↳ Worker Check parser",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let line: String = (label_x..area.right())
+                .map(|x| buf[(x, y as u16)].symbol())
+                .collect();
+            assert!(line.starts_with(expected), "row {y}: {line:?}");
+        }
+        let parser_id = TaskEntryId::Agent("Check parser".into());
+        assert!(
+            pane.view_button_rects
+                .iter()
+                .any(|(id, rect)| *id == parser_id && rect.y == 5)
+        );
     }
 
     #[test]
     fn entry_label_includes_type_badge() {
         let info = make_info();
-        let entry = TaskEntry::from_subagent(&info);
+        let entry = TaskEntry::from_subagent(&info, 0);
         let label = match &entry {
             TaskEntry::Agent { label, .. } => label.as_str(),
             _ => panic!("expected Agent variant"),
@@ -3275,7 +3364,7 @@ mod tests {
         let mut info = make_info();
         info.persona = Some("researcher".into());
         info.model = Some("grok-3".into());
-        let entry = TaskEntry::from_subagent(&info);
+        let entry = TaskEntry::from_subagent(&info, 0);
         let label = match &entry {
             TaskEntry::Agent { label, .. } => label.as_str(),
             _ => panic!("expected Agent variant"),
@@ -3293,7 +3382,7 @@ mod tests {
     #[test]
     fn entry_label_no_meta_when_empty() {
         let info = make_info();
-        let entry = TaskEntry::from_subagent(&info);
+        let entry = TaskEntry::from_subagent(&info, 0);
         let label = match &entry {
             TaskEntry::Agent { label, .. } => label.as_str(),
             _ => panic!("expected Agent variant"),
@@ -3305,7 +3394,7 @@ mod tests {
     fn subagent_activity_suffix_renders_while_running_only() {
         let mut info = make_info();
         info.activity_label = Some("Running: cargo build".into());
-        let entry = TaskEntry::from_subagent(&info);
+        let entry = TaskEntry::from_subagent(&info, 0);
         let (label, styled) = match &entry {
             TaskEntry::Agent { label, styled, .. } => (label, styled),
             _ => panic!("expected Agent variant"),
@@ -3320,7 +3409,7 @@ mod tests {
 
         // Finished rows drop the suffix even if a stale label lingers.
         info.finished = true;
-        let entry = TaskEntry::from_subagent(&info);
+        let entry = TaskEntry::from_subagent(&info, 0);
         let styled = match &entry {
             TaskEntry::Agent { styled, .. } => styled,
             _ => panic!("expected Agent variant"),
@@ -3340,7 +3429,7 @@ mod tests {
         let mut info = make_info();
         info.description = Arc::from(long_desc.as_str());
         info.activity_label = Some("Thinking".into());
-        let entry = TaskEntry::from_subagent(&info);
+        let entry = TaskEntry::from_subagent(&info, 0);
         let (label, styled) = match &entry {
             TaskEntry::Agent { label, styled, .. } => (label, styled),
             _ => panic!("expected Agent variant"),
@@ -3357,7 +3446,7 @@ mod tests {
 
         // Without an activity suffix the description renders uncapped.
         info.activity_label = None;
-        let entry = TaskEntry::from_subagent(&info);
+        let entry = TaskEntry::from_subagent(&info, 0);
         let styled = match &entry {
             TaskEntry::Agent { styled, .. } => styled,
             _ => panic!("expected Agent variant"),
