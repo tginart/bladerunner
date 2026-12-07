@@ -127,7 +127,7 @@ async fn persist_ack_waits_for_disk_flush_before_success_inner() {
                 mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
                 mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
                 delivery_tools: std::cell::RefCell::new(Vec::new()),
-                attach_non_interactive: std::cell::Cell::new(false),
+                attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
                 chat_state_handle,
                 unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
                 current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -252,7 +252,7 @@ async fn persist_ack_waits_for_disk_flush_before_success_inner() {
                 ),
                 goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
                 managed_mcp_handle: Default::default(),
-                initial_client_mcp_servers: vec![],
+                initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
                 tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
                 mcp_announced_servers: Mutex::new(HashMap::new()),
                 mcp_reminder_mode: McpReminderMode::Delta,
@@ -267,6 +267,8 @@ async fn persist_ack_waits_for_disk_flush_before_success_inner() {
                 prefix_carries_fallback_date: std::cell::Cell::new(false),
                 last_search_prompt_index: std::sync::atomic::AtomicI64::new(-1),
                 last_api_request_at: std::sync::atomic::AtomicI64::new(0),
+                turn_report: Default::default(),
+                turn_end_tx: Default::default(),
                 hook_registry: crate::session::SharedHookRegistry::new(None),
                 client_hooks: Default::default(),
                 hook_resolved_workspace_root: String::new(),
@@ -550,7 +552,7 @@ async fn first_turn_memory_injection_disabled_does_not_persist_to_chat_history()
                 mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
                 mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
                 delivery_tools: std::cell::RefCell::new(Vec::new()),
-                attach_non_interactive: std::cell::Cell::new(false),
+                attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
                 chat_state_handle,
                 unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
                 current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -678,7 +680,7 @@ async fn first_turn_memory_injection_disabled_does_not_persist_to_chat_history()
                 ),
                 goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
                 managed_mcp_handle: Default::default(),
-                initial_client_mcp_servers: vec![],
+                initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
                 tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
                 mcp_announced_servers: Mutex::new(HashMap::new()),
                 mcp_reminder_mode: McpReminderMode::Delta,
@@ -693,6 +695,8 @@ async fn first_turn_memory_injection_disabled_does_not_persist_to_chat_history()
                 prefix_carries_fallback_date: std::cell::Cell::new(false),
                 last_search_prompt_index: std::sync::atomic::AtomicI64::new(-1),
                 last_api_request_at: std::sync::atomic::AtomicI64::new(0),
+                turn_report: Default::default(),
+                turn_end_tx: Default::default(),
                 hook_registry: crate::session::SharedHookRegistry::new(None),
                 client_hooks: Default::default(),
                 hook_resolved_workspace_root: String::new(),
@@ -848,7 +852,7 @@ async fn cancel_running_task_teardown_clears_running_and_pending_work() {
                 mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
                 mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
                 delivery_tools: std::cell::RefCell::new(Vec::new()),
-                attach_non_interactive: std::cell::Cell::new(false),
+                attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
                 chat_state_handle: xai_chat_state::ChatStateHandle::noop(),
                 unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
                 current_prompt_id: std::sync::Arc::new(
@@ -990,7 +994,7 @@ async fn cancel_running_task_teardown_clears_running_and_pending_work() {
                 ),
                 goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
                 managed_mcp_handle: Default::default(),
-                initial_client_mcp_servers: vec![],
+                initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
                 tool_metadata_snapshot: Arc::new(
                     std::sync::Mutex::new(Default::default()),
                 ),
@@ -1009,6 +1013,8 @@ async fn cancel_running_task_teardown_clears_running_and_pending_work() {
                 prefix_carries_fallback_date: std::cell::Cell::new(false),
                 last_search_prompt_index: std::sync::atomic::AtomicI64::new(-1),
                 last_api_request_at: std::sync::atomic::AtomicI64::new(0),
+                turn_report: Default::default(),
+                turn_end_tx: Default::default(),
                 hook_registry: crate::session::SharedHookRegistry::new(None),
                 client_hooks: Default::default(),
                 hook_resolved_workspace_root: String::new(),
@@ -2364,7 +2370,7 @@ async fn cancel_propagates_to_sampler_handle_so_no_further_emission() {
                 mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
                 mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
                 delivery_tools: std::cell::RefCell::new(Vec::new()),
-                attach_non_interactive: std::cell::Cell::new(false),
+                attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
                 chat_state_handle: xai_chat_state::ChatStateHandle::noop(),
                 unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
                 current_prompt_id: std::sync::Arc::new(
@@ -2506,7 +2512,7 @@ async fn cancel_propagates_to_sampler_handle_so_no_further_emission() {
                 ),
                 goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
                 managed_mcp_handle: Default::default(),
-                initial_client_mcp_servers: vec![],
+                initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
                 tool_metadata_snapshot: Arc::new(
                     std::sync::Mutex::new(Default::default()),
                 ),
@@ -2525,6 +2531,8 @@ async fn cancel_propagates_to_sampler_handle_so_no_further_emission() {
                 prefix_carries_fallback_date: std::cell::Cell::new(false),
                 last_search_prompt_index: std::sync::atomic::AtomicI64::new(-1),
                 last_api_request_at: std::sync::atomic::AtomicI64::new(0),
+                turn_report: Default::default(),
+                turn_end_tx: Default::default(),
                 hook_registry: crate::session::SharedHookRegistry::new(None),
                 client_hooks: Default::default(),
                 hook_resolved_workspace_root: String::new(),
@@ -2886,6 +2894,9 @@ async fn queued_prompt_timeout_cancel_preserves_the_running_turn() {
 async fn send_now_without_owned_foreground_preserves_another_owner() {
     use xai_grok_tools::computer::local::LocalTerminalBackend;
     use xai_grok_tools::computer::types::{TaskKind, TerminalBackend, TerminalRunRequest};
+    use xai_grok_tools::implementations::grok_build::{
+        bash::BashTool, kill_task::KillTaskTool, task_output::TaskOutputTool,
+    };
     use xai_grok_tools::notification::ToolNotificationHandle;
     use xai_grok_tools::registry::types::{ToolConfig, ToolServerConfig};
     tokio::task::LocalSet::new()
@@ -2897,9 +2908,11 @@ async fn send_now_without_owned_foreground_preserves_another_owner() {
             let backend = Arc::new(LocalTerminalBackend::new());
             let agent = test_agent_from_config(
                 ToolServerConfig {
-                    tools: vec![ToolConfig::for_tool::<
-                        xai_grok_tools::implementations::grok_build::bash::BashTool,
-                    >()],
+                    tools: vec![
+                        ToolConfig::for_tool::<BashTool>(),
+                        ToolConfig::for_tool::<TaskOutputTool>(),
+                        ToolConfig::for_tool::<KillTaskTool>(),
+                    ],
                     behavior_preset: None,
                 },
                 xai_grok_agent::AgentDefinition::default_grok_build(),
@@ -2937,6 +2950,13 @@ async fn send_now_without_owned_foreground_preserves_another_owner() {
             })
             .await
             .unwrap();
+            let bridge = actor.agent.borrow().tool_bridge().clone();
+            assert_eq!(
+                bridge
+                    .background_foreground_commands(Some(actor.session_info.id.0.as_ref()))
+                    .await,
+                Some(Vec::new())
+            );
             let _ = actor
                 .cancel_running_task(crate::session::CancelOptions {
                     trigger: Some(crate::session::CancelTrigger::SendNow),

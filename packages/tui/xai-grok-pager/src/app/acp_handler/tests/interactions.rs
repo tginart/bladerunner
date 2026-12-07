@@ -225,6 +225,18 @@
     }
 
     #[test]
+    fn forced_confirmation_for_yolo_agent_stays_queued() {
+        let mut app = make_app_with_agent("sess-A");
+        app.agents.get_mut(&AgentId(0)).unwrap().session.yolo_mode = true;
+        let (mut msg, mut rx) = make_permission_message("sess-A");
+        let AcpClientMessage::RequestPermission(args) = &mut msg else { panic!("permission message") };
+        xai_grok_workspace::permission::ForcedConfirmation::new().attach(&mut args.request.tool_call);
+        assert!(handle(msg, &mut app));
+        assert_eq!(app.agents[&AgentId(0)].permission_queue.len(), 1);
+        assert!(matches!(rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+    }
+
+    #[test]
     fn permission_for_unknown_session_id_is_cancelled() {
         // No agent owns the session and the active agent already has a
         // session_id (so the race-window fallback does not fire). The
@@ -385,3 +397,445 @@
         assert_eq!(parsed["outcome"], "approved");
     }
 
+
+    #[test]
+    fn mcp_elicit_opens_elicitation_view_and_parks_response() {
+        let mut app = make_app_with_agent("sess-A");
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let raw = serde_json::value::to_raw_value(&serde_json::json!({
+            "sessionId": "sess-A",
+            "toolCallId": "mcp-elicit-1",
+            "serverName": "demo-mcp",
+            "message": "Need your email",
+            "mode": "form",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "email": { "type": "string", "format": "email" }
+                },
+                "required": ["email"]
+            }
+        }))
+        .unwrap();
+        let msg = AcpClientMessage::ExtMethod(xai_acp_lib::AcpArgs {
+            request: acp::ExtRequest::new("x.ai/mcp/elicit", raw.into()),
+            response_tx: tx,
+        });
+
+        let affected = handle(msg, &mut app);
+        assert!(affected, "active session elicitation should request redraw");
+        let agent = app.agents.get(&AgentId(0)).unwrap();
+        let ev = agent
+            .elicitation_view
+            .as_ref()
+            .expect("elicitation_view open");
+        assert_eq!(ev.server_name, "demo-mcp");
+        assert_eq!(ev.tool_call_id, "mcp-elicit-1");
+        assert!(
+            rx.try_recv().is_err(),
+            "response must wait for user Accept/Decline/Cancel"
+        );
+    }
+
+
+    #[test]
+    fn superseded_elicitation_is_cancelled_and_leaves_a_notice() {
+        let open = |app: &mut AppView, tool_call_id: &str| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let raw = serde_json::value::to_raw_value(&serde_json::json!({
+                "sessionId": "sess-A",
+                "toolCallId": tool_call_id,
+                "serverName": "airlock",
+                "message": "Create ticket?",
+                "mode": "form",
+                "requestedSchema": { "type": "object", "properties": { "title": { "type": "string" } } }
+            }))
+            .unwrap();
+            handle(
+                AcpClientMessage::ExtMethod(xai_acp_lib::AcpArgs {
+                    request: acp::ExtRequest::new("x.ai/mcp/elicit", raw.into()),
+                    response_tx: tx,
+                }),
+                app,
+            );
+            rx
+        };
+        let mut app = make_app_with_agent("sess-A");
+        let mut first = open(&mut app, "mcp-elicit-1");
+        let _second = open(&mut app, "mcp-elicit-2");
+
+        let answer = first
+            .try_recv()
+            .expect("the superseded request is answered")
+            .expect("not an error");
+        assert_eq!(
+            serde_json::json!({ "outcome": "cancel" }),
+            serde_json::from_str::<serde_json::Value>(answer.0.get()).unwrap()
+        );
+        let agent = test_agent(&app, AgentId(0));
+        assert_eq!(
+            Some("mcp-elicit-2"),
+            agent.elicitation_view.as_ref().map(|ev| ev.tool_call_id.as_str())
+        );
+        let notes: Vec<String> = (0..agent.scrollback.len())
+            .filter_map(|i| agent.scrollback.get(i))
+            .filter_map(|entry| entry.block.searchable_text())
+            .collect();
+        assert_eq!(
+            vec![
+                "Cancelled MCP “airlock” request for input to show a newer one.".to_owned()
+            ],
+            notes
+        );
+    }
+
+
+    #[test]
+    fn mcp_elicit_does_not_replace_url_waiting() {
+        let mut app = make_app_with_agent("sess-A");
+        let (tx1, mut rx1) = tokio::sync::oneshot::channel();
+        let raw1 = serde_json::value::to_raw_value(&serde_json::json!({
+            "sessionId": "sess-A",
+            "toolCallId": "mcp-elicit-url",
+            "serverName": "demo-mcp",
+            "message": "Open login",
+            "mode": "url",
+            "url": "https://example.com/login",
+            "elicitationId": "eid-1"
+        }))
+        .unwrap();
+        handle(
+            AcpClientMessage::ExtMethod(xai_acp_lib::AcpArgs {
+                request: acp::ExtRequest::new("x.ai/mcp/elicit", raw1.into()),
+                response_tx: tx1,
+            }),
+            &mut app,
+        );
+        {
+            let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+            let ev = agent.elicitation_view.as_mut().unwrap();
+            assert!(ev.send_response(
+                xai_grok_tools::mcp_elicitation::McpElicitExtResponse::Accept { content: None },
+            ));
+            ev.begin_url_waiting();
+        }
+        assert!(rx1.try_recv().is_ok(), "URL accept must send ACP immediately");
+
+        let (tx2, mut rx2) = tokio::sync::oneshot::channel();
+        let raw2 = serde_json::value::to_raw_value(&serde_json::json!({
+            "sessionId": "sess-A",
+            "toolCallId": "mcp-elicit-form",
+            "serverName": "demo-mcp",
+            "message": "Need email",
+            "mode": "form",
+            "requestedSchema": {
+                "type": "object",
+                "properties": { "email": { "type": "string" } }
+            }
+        }))
+        .unwrap();
+        handle(
+            AcpClientMessage::ExtMethod(xai_acp_lib::AcpArgs {
+                request: acp::ExtRequest::new("x.ai/mcp/elicit", raw2.into()),
+                response_tx: tx2,
+            }),
+            &mut app,
+        );
+
+        let agent = app.agents.get(&AgentId(0)).unwrap();
+        let ev = agent.elicitation_view.as_ref().unwrap();
+        assert!(ev.is_url_waiting());
+        assert_eq!(ev.elicitation_id(), Some("eid-1"));
+        assert!(agent.pending_elicitation.is_some());
+        assert!(
+            rx2.try_recv().is_err(),
+            "the next elicit must wait until Waiting chrome is dismissed"
+        );
+
+        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+        assert!(agent.dismiss_waiting_elicitation("eid-1", None));
+        let ev = agent.elicitation_view.as_ref().expect("parked form shown");
+        assert!(ev.form().is_some(), "promoted card is the parked form");
+        assert_eq!(ev.tool_call_id, "mcp-elicit-form");
+        assert!(rx2.try_recv().is_err());
+    }
+
+
+    #[test]
+    fn peer_resolved_elicitation_hands_draft_to_open_question() {
+        use crate::views::question_view::QuestionViewState;
+
+        let mut app = make_app_with_agent("sess-A");
+        {
+            let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+            agent.prompt.set_text("my precious draft");
+        }
+
+        // Elicitation opens first and stashes the session draft.
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let raw = serde_json::value::to_raw_value(&serde_json::json!({
+            "sessionId": "sess-A",
+            "toolCallId": "mcp-elicit-1",
+            "serverName": "demo-mcp",
+            "message": "Need your email",
+            "mode": "form",
+            "requestedSchema": {
+                "type": "object",
+                "properties": { "email": { "type": "string" } }
+            }
+        }))
+        .unwrap();
+        handle(
+            AcpClientMessage::ExtMethod(xai_acp_lib::AcpArgs {
+                request: acp::ExtRequest::new("x.ai/mcp/elicit", raw.into()),
+                response_tx: tx,
+            }),
+            &mut app,
+        );
+
+        // A question arrives on top and takes the (blank) composer.
+        {
+            let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+            assert_eq!(agent.prompt.text(), "", "elicitation displaced the draft");
+            let stashed = agent.prompt.stash();
+            agent.prompt.set_text("");
+            agent.question_view = Some(QuestionViewState::new("call-q".into(), vec![], stashed));
+        }
+
+        // A peer resolves the elicitation while the question is open.
+        handle_session_notification(&interaction_resolved_ext("sess-A", "mcp-elicit-1"), &mut app);
+        assert!(test_agent(&app, AgentId(0)).elicitation_view.is_none());
+        assert_eq!(
+            test_agent(&app, AgentId(0)).prompt.text(),
+            "",
+            "the question still owns the composer; the draft must not write through"
+        );
+
+        // The question closes: the handed-over draft comes back.
+        handle_session_notification(&interaction_resolved_ext("sess-A", "call-q"), &mut app);
+        assert_eq!(
+            test_agent(&app, AgentId(0)).prompt.text(),
+            "my precious draft",
+            "the question's close must restore the elicitation's session draft"
+        );
+    }
+
+
+    #[test]
+    fn elicitation_over_open_question_does_not_wipe_stashed_draft() {
+        use crate::views::question_view::QuestionViewState;
+
+        let mut app = make_app_with_agent("sess-A");
+        {
+            // A question card already displaced the user's draft: the real text lives in its stash and the live composer is blank
+            let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+            agent.prompt.set_text("my precious draft");
+            let stashed = agent.prompt.stash();
+            agent.prompt.set_text("");
+            agent.question_view =
+                Some(QuestionViewState::new("call-q".into(), vec![], stashed));
+        }
+
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let raw = serde_json::value::to_raw_value(&serde_json::json!({
+            "sessionId": "sess-A",
+            "toolCallId": "mcp-elicit-1",
+            "serverName": "demo-mcp",
+            "message": "Need your email",
+            "mode": "form",
+            "requestedSchema": {
+                "type": "object",
+                "properties": { "email": { "type": "string" } }
+            }
+        }))
+        .unwrap();
+        handle(
+            AcpClientMessage::ExtMethod(xai_acp_lib::AcpArgs {
+                request: acp::ExtRequest::new("x.ai/mcp/elicit", raw.into()),
+                response_tx: tx,
+            }),
+            &mut app,
+        );
+        {
+            let agent = app.agents.get(&AgentId(0)).unwrap();
+            let ev = agent.elicitation_view.as_ref().expect("elicitation open");
+            assert!(
+                ev.stashed_prompt.is_none(),
+                "the question already owns the draft; the elicitation must not stash the blank composer"
+            );
+        }
+
+        // The question resolves first and restores the draft…
+        handle_session_notification(&interaction_resolved_ext("sess-A", "call-q"), &mut app);
+        assert_eq!(
+            test_agent(&app, AgentId(0)).prompt.text(),
+            "my precious draft",
+            "question close must put the draft back"
+        );
+
+        // …then the elicitation resolves and must NOT clobber it.
+        handle_session_notification(&interaction_resolved_ext("sess-A", "mcp-elicit-1"), &mut app);
+        assert!(test_agent(&app, AgentId(0)).elicitation_view.is_none());
+        assert_eq!(
+            test_agent(&app, AgentId(0)).prompt.text(),
+            "my precious draft",
+            "elicitation close must not restore an empty stash over the draft"
+        );
+    }
+
+
+    #[test]
+    fn parked_elicit_is_dropped_when_peer_resolves_it() {
+        let mut app = make_app_with_agent("sess-A");
+        let (tx1, _rx1) = tokio::sync::oneshot::channel();
+        let raw1 = serde_json::value::to_raw_value(&serde_json::json!({
+            "sessionId": "sess-A",
+            "toolCallId": "mcp-elicit-url",
+            "serverName": "demo-mcp",
+            "message": "Open login",
+            "mode": "url",
+            "url": "https://example.com/login",
+            "elicitationId": "eid-1"
+        }))
+        .unwrap();
+        handle(
+            AcpClientMessage::ExtMethod(xai_acp_lib::AcpArgs {
+                request: acp::ExtRequest::new("x.ai/mcp/elicit", raw1.into()),
+                response_tx: tx1,
+            }),
+            &mut app,
+        );
+        {
+            let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+            let ev = agent.elicitation_view.as_mut().unwrap();
+            assert!(ev.send_response(
+                xai_grok_tools::mcp_elicitation::McpElicitExtResponse::Accept { content: None },
+            ));
+            ev.begin_url_waiting();
+        }
+
+        let (tx2, mut rx2) = tokio::sync::oneshot::channel();
+        let raw2 = serde_json::value::to_raw_value(&serde_json::json!({
+            "sessionId": "sess-A",
+            "toolCallId": "mcp-elicit-form",
+            "serverName": "demo-mcp",
+            "message": "Need email",
+            "mode": "form",
+            "requestedSchema": {
+                "type": "object",
+                "properties": { "email": { "type": "string" } }
+            }
+        }))
+        .unwrap();
+        handle(
+            AcpClientMessage::ExtMethod(xai_acp_lib::AcpArgs {
+                request: acp::ExtRequest::new("x.ai/mcp/elicit", raw2.into()),
+                response_tx: tx2,
+            }),
+            &mut app,
+        );
+        assert!(test_agent(&app, AgentId(0)).pending_elicitation.is_some());
+
+        let changed = handle_session_notification(
+            &interaction_resolved_ext("sess-A", "mcp-elicit-form"),
+            &mut app,
+        );
+        assert!(changed);
+        assert!(
+            test_agent(&app, AgentId(0)).pending_elicitation.is_none(),
+            "peer resolve must drop the parked form"
+        );
+        match rx2.try_recv() {
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {}
+            other => panic!("parked oneshot must be dropped, got {other:?}"),
+        }
+
+        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+        assert!(agent.dismiss_waiting_elicitation("eid-1", None));
+        assert!(
+            agent.elicitation_view.is_none(),
+            "must not promote a peer-resolved parked form"
+        );
+    }
+
+
+    #[test]
+    fn elicit_complete_requires_matching_server_name() {
+        let mut app = make_app_with_agent("sess-A");
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let raw = serde_json::value::to_raw_value(&serde_json::json!({
+            "sessionId": "sess-A",
+            "toolCallId": "mcp-elicit-url",
+            "serverName": "demo-mcp",
+            "message": "Open login",
+            "mode": "url",
+            "url": "https://example.com/login",
+            "elicitationId": "eid-1"
+        }))
+        .unwrap();
+        handle(
+            AcpClientMessage::ExtMethod(xai_acp_lib::AcpArgs {
+                request: acp::ExtRequest::new("x.ai/mcp/elicit", raw.into()),
+                response_tx: tx,
+            }),
+            &mut app,
+        );
+        {
+            let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+            let ev = agent.elicitation_view.as_mut().unwrap();
+            assert!(ev.send_response(
+                xai_grok_tools::mcp_elicitation::McpElicitExtResponse::Accept { content: None },
+            ));
+            ev.begin_url_waiting();
+        }
+
+        let complete = |server_name: &str| {
+            serde_json::value::to_raw_value(&serde_json::json!({
+                "sessionId": "sess-A",
+                "elicitationId": "eid-1",
+                "serverName": server_name,
+            }))
+            .unwrap()
+        };
+
+        // A different server guessing the id must not dismiss the card.
+        let (tx_bad, _rx_bad) = tokio::sync::oneshot::channel();
+        let changed = handle(
+            AcpClientMessage::ExtNotification(xai_acp_lib::AcpArgs {
+                request: acp::ExtNotification::new(
+                    "x.ai/mcp/elicit_complete",
+                    complete("evil-mcp").into(),
+                ),
+                response_tx: tx_bad,
+            }),
+            &mut app,
+        );
+        assert!(!changed);
+        assert!(
+            test_agent(&app, AgentId(0)).elicitation_view.is_some(),
+            "a mismatched serverName must not dismiss the waiting card"
+        );
+
+        // The emitting server's own complete dismisses it.
+        let (tx_ok, _rx_ok) = tokio::sync::oneshot::channel();
+        let changed = handle(
+            AcpClientMessage::ExtNotification(xai_acp_lib::AcpArgs {
+                request: acp::ExtNotification::new(
+                    "x.ai/mcp/elicit_complete",
+                    complete("demo-mcp").into(),
+                ),
+                response_tx: tx_ok,
+            }),
+            &mut app,
+        );
+        assert!(changed);
+        assert!(
+            test_agent(&app, AgentId(0)).elicitation_view.is_none(),
+            "the matching serverName must dismiss the waiting card"
+        );
+    }
+
+
+    fn test_agent(app: &crate::app::app_view::AppView, id: AgentId) -> &crate::app::agent_view::AgentView {
+        &app.agents[&id]
+    }

@@ -30,6 +30,7 @@ pub(crate) fn hook_spec_to_info(spec: &xai_grok_hooks::config::HookSpec) -> Hook
         HookEventName::SessionEnd => HookEvent::SessionEnd,
         HookEventName::Stop => HookEvent::Stop,
         HookEventName::StopFailure => HookEvent::StopFailure,
+        HookEventName::StopCancelled => HookEvent::StopCancelled,
         // Tool events
         HookEventName::PreToolUse => HookEvent::PreToolUse,
         HookEventName::PostToolUse => HookEvent::PostToolUse,
@@ -109,11 +110,12 @@ pub(crate) struct ClientHookDispatch<'a> {
 
 pub(crate) const ADVERTISED_BLOCKING_EVENTS: &[xai_grok_hooks::event::HookEventName] = &[
     xai_grok_hooks::event::HookEventName::PreToolUse,
+    xai_grok_hooks::event::HookEventName::PostToolUse,
     xai_grok_hooks::event::HookEventName::Stop,
     xai_grok_hooks::event::HookEventName::SubagentStop,
 ];
 
-pub(crate) const ADVERTISED_DECISIONS: &[&str] = &["deny", "block"];
+pub(crate) const ADVERTISED_DECISIONS: &[&str] = &["deny", "block", "ask", "defer"];
 
 pub(crate) const ADVERTISED_STOP_SIGNALS: &[&str] =
     &["continue", "stopReason", "additionalContext"];
@@ -123,7 +125,10 @@ pub(crate) const ADVERTISED_STOP_SIGNALS: &[&str] =
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ClientHookDecision {
     #[default]
+    #[serde(alias = "allow")]
     Continue,
+    Ask,
+    Defer,
     #[serde(alias = "block")]
     Deny,
     #[serde(other)]

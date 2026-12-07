@@ -831,7 +831,10 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
                 })
                 .collect();
             let is_tool_hook = event_name == "pre_tool_use" || event_name == "post_tool_use";
-            let is_stop_hook = event_name == "stop" || event_name == "stop_failure";
+            let is_stop_hook = matches!(
+                event_name.as_str(),
+                "stop" | "stop_failure" | "stop_cancelled"
+            );
             if is_tool_hook {
                 let phase = if event_name == "pre_tool_use" {
                     HookPhase::Pre

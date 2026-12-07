@@ -19,6 +19,8 @@ pub mod config_override;
 pub mod fs_atomic;
 pub mod global_hook_sources;
 mod loader;
+mod hook_policy;
+pub use hook_policy::managed_hooks_only;
 mod macos_managed;
 mod managed_cache;
 pub mod managed_text;

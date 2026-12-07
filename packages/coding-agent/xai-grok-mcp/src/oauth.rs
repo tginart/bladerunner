@@ -115,7 +115,7 @@ pub async fn authenticate_mcp_server_dedup(
                 if let Some(result) = snapshot {
                     if result.is_ok() {
                         let mut mgr = auth_manager.lock().await;
-                        let _ = mgr.initialize_from_store().await;
+                        let _ = hydrate_stored_credentials(&mut mgr).await;
                     }
                     return result;
                 }
@@ -180,7 +180,9 @@ async fn authenticate_with_fs_lock(
     // Snapshot the current access token before waiting for the lock.
     // After acquiring, we compare to detect if another process authed.
     let token_before = {
-        let mgr = auth_manager.lock().await;
+        let mut mgr = auth_manager.lock().await;
+        // A deferred manager must not mistake its first load for another process's new token.
+        let _ = hydrate_stored_credentials(&mut mgr).await;
         mgr.get_credentials()
             .await
             .ok()
@@ -246,7 +248,7 @@ async fn authenticate_with_fs_lock(
     // would be strictly worse than this unlocked best-effort read.
     {
         let mut mgr = auth_manager.lock().await;
-        if let Ok(true) = mgr.initialize_from_store().await {
+        if let Ok(true) = hydrate_stored_credentials(&mut mgr).await {
             let token_after = mgr
                 .get_credentials()
                 .await
@@ -594,6 +596,28 @@ fn start_oauth_callback_server(
     });
 
     (server, rx)
+}
+
+/*
+Purpose: This function hydrates credentials only from verified OAuth metadata.
+Input: A manager with a secure HTTP client and its configured credential store.
+Output: Whether stored credentials initialized the OAuth client.
+Note: A server without metadata keeps its existing tokenless connection behavior.
+*/
+pub(crate) async fn hydrate_stored_credentials(
+    manager: &mut AuthorizationManager,
+) -> Result<bool, crate::rmcp::transport::auth::AuthError> {
+    use crate::rmcp::transport::auth::{AuthError, AuthorizationMetadataSource};
+
+    if manager.get_credentials().await.is_err() {
+        let resolved = manager.resolve_metadata().await?;
+        // SDK 3.x can invent legacy endpoints. Their existence is not proof of OAuth support.
+        if resolved.source == AuthorizationMetadataSource::LegacyEndpointFallback {
+            return Err(AuthError::NoAuthorizationSupport);
+        }
+        manager.set_metadata(resolved.metadata);
+    }
+    manager.initialize_from_store().await
 }
 
 #[cfg(test)]

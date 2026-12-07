@@ -322,6 +322,14 @@ pub(crate) async fn spawn_session_actor(
             "max_turns must be greater than 0".to_string(),
         ));
     }
+    let mut mcp_servers = mcp_servers;
+    if !startup_hints.is_subagent {
+        crate::session::agent_mcp::apply_agent_mcp_overlay(
+            &mut mcp_servers,
+            &agent_definition,
+            tool_context.cwd.as_path(),
+        );
+    }
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     tracing::info!(
         "Session '{}' created with {} MCP servers",
@@ -950,13 +958,14 @@ pub(crate) async fn spawn_session_actor(
             };
             let wake_tx = cmd_tx.clone();
             let wake_peer = peer_id.clone();
-            let wake: PeerWakeFn = Arc::new(move |body: String, image_paths: Vec<std::path::PathBuf>| {
-                let _ = wake_tx.send(SessionCommand::Interject {
-                    text: body,
-                    id: Some(format!("agent-hub-{wake_peer}-{}", uuid::Uuid::now_v7())),
-                    images: crate::session::hub::load_wake_images(&image_paths),
+            let wake: PeerWakeFn =
+                Arc::new(move |body: String, image_paths: Vec<std::path::PathBuf>| {
+                    let _ = wake_tx.send(SessionCommand::Interject {
+                        text: body,
+                        id: Some(format!("agent-hub-{wake_peer}-{}", uuid::Uuid::now_v7())),
+                        images: crate::session::hub::load_wake_images(&image_paths),
+                    });
                 });
-            });
             bus_res.bus().register(peer_id, label, Some(wake));
         }
     }
@@ -1662,7 +1671,7 @@ pub(crate) async fn spawn_session_actor(
         deny_read_globs,
         mcp_state: mcp_state.clone(),
         mcp_strategy: std::cell::Cell::new(mcp_strategy),
-        initial_client_mcp_servers: initial_client_mcp_servers.clone(),
+        initial_client_mcp_servers: std::cell::RefCell::new(initial_client_mcp_servers.clone()),
         chat_state_handle,
         unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
         current_prompt_id: current_prompt_id.clone(),
@@ -1678,7 +1687,9 @@ pub(crate) async fn spawn_session_actor(
         file_state_tracker,
         rewind_pending_prompt: std::sync::Mutex::new(None),
         delivery_tools: std::cell::RefCell::new(startup_hints.delivery_tools.clone()),
-        attach_non_interactive: std::cell::Cell::new(startup_hints.non_interactive),
+        attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(
+            startup_hints.non_interactive,
+        )),
         startup_hints,
         forked_tool_override,
         compaction: super::compaction_config::CompactionConfig {
@@ -1830,6 +1841,8 @@ pub(crate) async fn spawn_session_actor(
         prefix_carries_fallback_date: std::cell::Cell::new(initial_prefix_carries_fallback_date),
         last_search_prompt_index: std::sync::atomic::AtomicI64::new(-1),
         last_api_request_at: std::sync::atomic::AtomicI64::new(0),
+        turn_report: Default::default(),
+        turn_end_tx: Default::default(),
         hook_registry: built_hook_registry,
         client_hooks: std::cell::RefCell::new(client_hooks),
         hook_resolved_workspace_root: resolved_workspace_root,
@@ -2187,6 +2200,7 @@ pub(crate) async fn spawn_session_actor(
             xai_grok_telemetry::session_ctx::log_event_dual(telemetry_enabled, ev);
         });
     }
+    let admitted_mcp_servers = session.mcp_state.lock().await.admitted_servers();
     tokio::task::spawn_local(async move {
         xai_grok_telemetry::session_ctx::with_session_ctx(
             telemetry_ctx,
@@ -2217,7 +2231,7 @@ pub(crate) async fn spawn_session_actor(
             chat_state_handle: chat_state_handle_for_handle,
             signals_handle,
             gateway_enabled,
-            mcp_servers,
+            mcp_servers: admitted_mcp_servers,
             initial_client_mcp_servers,
             display_cwd: None,
             feedback_manager: feedback_manager.clone(),
