@@ -558,9 +558,10 @@ fn survivor_objects_borrowed_from_the_candidate_do_not_authorize_removal() {
 }
 
 #[test]
-fn independent_survivor_alternates_do_not_block_safe_reclamation() {
+fn survivor_alternates_keep_when_path_independence_cannot_be_proved() {
     let fixture = Fixture::new("");
     let candidate = fixture.standalone("independent-candidate");
+    assert_eq!(verdict(&candidate, Some(&fixture.source)), Safety::Delete);
     let external = fixture.root.path().join("independent-objects");
     std::fs::create_dir_all(external.join("info")).unwrap();
     std::fs::write(
@@ -568,7 +569,10 @@ fn independent_survivor_alternates_do_not_block_safe_reclamation() {
         format!("{}\n", external.display()),
     )
     .unwrap();
-    assert_eq!(verdict(&candidate, Some(&fixture.source)), Safety::Delete);
+    assert_eq!(
+        verdict(&candidate, Some(&fixture.source)),
+        Safety::Keep(KeepReason::OnlyCopy)
+    );
 }
 
 #[cfg(unix)]

@@ -41,13 +41,15 @@ matching regular-file contents and permissions in the survivor. Symlinks, specia
 files, read errors, or a comparison beyond 100,000 entries, 8 MiB per file, or
 64 MiB of candidate file contents keep the worktree.
 
-The survivor's primary and recursive alternate object stores must resolve outside
-the candidate. A matching reference or object lookup is insufficient when it
-borrows objects that disappear with the candidate. Unresolved dependencies keep
-the candidate. A target with no readable repository also remains, even when its
-mount directory is empty or absent: recovery metadata elsewhere can still name
-a populated backing snapshot. Inspect or restore that backing storage before
-explicit removal.
+A survivor with any alternate object database cannot authorize automatic
+removal. Different canonical paths can name the same bind-mounted backing store,
+so a matching reference or object lookup cannot prove independence. Materialize
+the survivor's objects in its own primary store and remove its alternate
+configuration before retry. The primary store must resolve outside the candidate;
+unresolved storage also keeps the candidate. A target with no readable repository
+remains, even when its mount directory is empty or absent: recovery metadata
+elsewhere can still name a populated backing snapshot. Inspect or restore that
+backing storage before explicit removal.
 
 Recursive session cleanup and
 Linux orphan snapshot cleanup apply the same conservative gate. An orphan

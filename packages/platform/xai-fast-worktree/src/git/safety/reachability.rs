@@ -144,10 +144,10 @@ pub(super) fn find_missing_objects(
     probe_reachability(surviving_dir, command, revisions, KeepReason::OnlyCopy)
 }
 
-/// Purpose: Verify that a survivor does not borrow object storage from the candidate.
+/// Purpose: Reject borrowed object storage before a survivor can authorize candidate removal.
 /// Input: The candidate repository and its proposed survivor.
-/// Output: A keep reason for dependent storage or an unresolved object-store path.
-/// Note: The object database resolves relative and recursive alternate paths before this check.
+/// Output: A keep reason for alternate storage or an unresolved or dependent primary store.
+/// Note: Bind mount aliases can give the same backing store different canonical path names.
 fn find_dependent_object_store(
     repo: &gix::Repository,
     surviving: &gix::Repository,
@@ -167,16 +167,19 @@ fn find_dependent_object_store(
             return Some(KeepReason::CheckFailed);
         }
     };
-    for path in std::iter::once(store.path().to_path_buf()).chain(alternates) {
-        let resolved = match dunce::canonicalize(&path) {
-            Ok(path) => path,
-            Err(_) => return Some(KeepReason::CheckFailed),
-        };
-        if resolved.starts_with(&root) {
-            tracing::info!(git_dir = %surviving.git_dir().display(), object_store = %resolved.display(),
-                "surviving repository borrows objects from the cleanup candidate");
-            return Some(KeepReason::OnlyCopy);
-        }
+    if !alternates.is_empty() {
+        tracing::info!(git_dir = %surviving.git_dir().display(),
+            "cannot establish surviving object independence while alternates exist");
+        return Some(KeepReason::OnlyCopy);
+    }
+    let resolved = match dunce::canonicalize(store.path()) {
+        Ok(path) => path,
+        Err(_) => return Some(KeepReason::CheckFailed),
+    };
+    if resolved.starts_with(&root) {
+        tracing::info!(git_dir = %surviving.git_dir().display(), object_store = %resolved.display(),
+            "surviving repository borrows objects from the cleanup candidate");
+        return Some(KeepReason::OnlyCopy);
     }
     None
 }
