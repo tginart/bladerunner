@@ -338,6 +338,139 @@ fn standalone_reflog_only_commit_keeps_the_only_repository_copy() {
     );
 }
 
+/// Purpose: Keep the last recoverable fetched revision after a publisher replaces its branch.
+/// Input: Matching standalone repositories and one candidate-only remote-tracking reflog revision.
+/// Output: Cleanup keeps the candidate until a surviving branch retains an independent copy.
+#[test]
+fn standalone_remote_tracking_reflog_preserves_last_recovery_copy() {
+    let fixture = Fixture::new("");
+    let candidate = fixture.standalone("remote-log-candidate");
+    let publisher = fixture.standalone("publisher");
+    let baseline = run_git(&fixture.source, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        publisher.join("tracked.txt"),
+        "recover the old published revision\n",
+    )
+    .unwrap();
+    run_git(&publisher, &["commit", "-am", "published revision"]);
+    let discarded = run_git(&publisher, &["rev-parse", "HEAD"]);
+    run_git(&publisher, &["push", "origin", "HEAD:refs/heads/main"]);
+    run_git(&candidate, &["fetch", "origin"]);
+    assert_eq!(
+        run_git(&candidate, &["rev-parse", "refs/remotes/origin/main"]),
+        discarded
+    );
+    run_git(
+        &publisher,
+        &[
+            "push",
+            "--force",
+            "origin",
+            &format!("{baseline}:refs/heads/main"),
+        ],
+    );
+    run_git(&candidate, &["fetch", "origin"]);
+    // Neither the publisher nor its bare remote must serve as an accidental recovery copy.
+    std::fs::remove_dir_all(&publisher).unwrap();
+    let remote = fixture.root.path().join("remote.git");
+    run_git(&remote, &["reflog", "expire", "--expire=now", "--all"]);
+    run_git(&remote, &["gc", "--prune=now"]);
+    assert_eq!(run_git(&candidate, &["rev-parse", "HEAD"]), baseline);
+    assert_eq!(
+        run_git(
+            &candidate,
+            &["for-each-ref", "--format=%(refname) %(objectname)"]
+        ),
+        run_git(
+            &fixture.source,
+            &["for-each-ref", "--format=%(refname) %(objectname)"]
+        )
+    );
+    for repository in [&candidate, &fixture.source] {
+        assert!(run_git(repository, &["status", "--porcelain"]).is_empty());
+        assert_eq!(
+            std::fs::read(repository.join("tracked.txt")).unwrap(),
+            b"original\n"
+        );
+    }
+    let git_dir = candidate.join(".git");
+    for name in ["logs/HEAD", "logs/refs/heads/main", "FETCH_HEAD"] {
+        assert!(
+            !std::fs::read_to_string(git_dir.join(name))
+                .unwrap()
+                .contains(&discarded),
+            "{name} must not protect the old revision"
+        );
+    }
+    assert!(
+        std::fs::read_to_string(git_dir.join("logs/refs/remotes/origin/main"))
+            .unwrap()
+            .contains(&discarded)
+    );
+    let id = gix::ObjectId::from_hex(discarded.as_bytes()).unwrap();
+    assert!(
+        super::reachability::collect_reflog_tips(&git_dir, Ownership::Standalone)
+            .unwrap()
+            .contains(&id)
+    );
+    assert!(
+        !super::reachability::collect_reflog_tips(&git_dir, Ownership::Linked)
+            .unwrap()
+            .contains(&id)
+    );
+    for repository in [&fixture.source, &remote] {
+        assert!(
+            !probe_command(repository)
+                .args(["cat-file", "-e", &discarded])
+                .output()
+                .unwrap()
+                .status
+                .success(),
+            "the survivor and replaced publisher remote must lack the old object"
+        );
+    }
+    assert_eq!(
+        verdict(&candidate, Some(&fixture.source)),
+        Safety::Keep(KeepReason::OnlyCopy)
+    );
+    assert!(candidate.exists());
+    assert_eq!(
+        run_git(&candidate, &["show", &format!("{discarded}:tracked.txt")]),
+        "recover the old published revision"
+    );
+    // Advertise the recovery object only long enough to transfer an independent durable branch.
+    run_git(
+        &candidate,
+        &["update-ref", "refs/heads/export-recovery", &discarded],
+    );
+    run_git(
+        &fixture.source,
+        &[
+            "fetch",
+            candidate.to_str().unwrap(),
+            "refs/heads/export-recovery:refs/heads/recovery",
+        ],
+    );
+    run_git(
+        &candidate,
+        &["update-ref", "-d", "refs/heads/export-recovery"],
+    );
+    run_git(
+        &fixture.source,
+        &["reflog", "expire", "--expire=now", "--all"],
+    );
+    run_git(&fixture.source, &["gc", "--prune=now"]);
+    assert!(!fixture.source.join(".git/objects/info/alternates").exists());
+    assert_eq!(
+        run_git(
+            &fixture.source,
+            &["show", "refs/heads/recovery:tracked.txt"]
+        ),
+        "recover the old published revision"
+    );
+    assert_eq!(verdict(&candidate, Some(&fixture.source)), Safety::Delete);
+}
+
 #[test]
 fn recovery_pseudoref_objects_survive_linked_removal_and_prune() {
     for name in ["ORIG_HEAD", "REBASE_HEAD", "AUTO_MERGE", "FETCH_HEAD"] {
@@ -367,7 +500,7 @@ fn recovery_pseudoref_objects_survive_linked_removal_and_prune() {
         };
         std::fs::write(git_dir.join(name), record).unwrap();
         assert!(
-            super::reachability::collect_reflog_tips(&git_dir)
+            super::reachability::collect_reflog_tips(&git_dir, Ownership::Linked)
                 .unwrap()
                 .is_empty()
         );
@@ -534,7 +667,7 @@ fn equal_reference_tips_do_not_make_a_shallow_survivor_complete() {
         "true"
     );
     assert!(
-        super::reachability::collect_reflog_tips(&candidate.join(".git"))
+        super::reachability::collect_reflog_tips(&candidate.join(".git"), Ownership::Linked)
             .unwrap()
             .is_empty()
     );
