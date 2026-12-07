@@ -3689,8 +3689,8 @@ async fn child_sampling_config_workflow_fork_keeps_alternate_context_limits() {
 
 
 /// Purpose: Verify wire aliases retain the catalog identity used for live credential refresh.
-/// Input: A provider entry with base and effort aliases, then a rotated catalog key.
-/// Output: Both aliases select the provider key and retain its stable catalog identity.
+/// Input: A provider entry with high and low effort aliases, then a rotated catalog key.
+/// Output: Each alias selects its effort and retains the provider's stable catalog identity.
 #[test]
 fn wire_model_override_keeps_catalog_identity_for_credential_rotation() {
     use crate::agent::config::ModelVariant;
@@ -3698,23 +3698,104 @@ fn wire_model_override_keeps_catalog_identity_for_credential_rotation() {
     let mut ctx = ctx_with_toggle(HashMap::new());
     let mut entry = test_model_entry("wire-model");
     entry.info.base_url = "https://custom-provider.invalid/v1".into();
+    entry.info.supports_reasoning_effort = true;
     entry.info.reasoning_effort = Some(ReasoningEffort::High);
-    entry.info.variants = vec![ModelVariant {
-        effort: ReasoningEffort::High,
-        model_id: "wire-model-high".into(),
-    }];
+    entry.info.variants = vec![
+        ModelVariant {
+            effort: ReasoningEffort::High,
+            model_id: "wire-model-high".into(),
+        },
+        ModelVariant {
+            effort: ReasoningEffort::Low,
+            model_id: "wire-model-low".into(),
+        },
+    ];
     entry.api_key = Some("original-fixture-credential".into());
+    ctx.models_manager
+        .insert_test_entry("custom/provider", entry.clone());
     ctx.available_models.insert("custom/provider".into(), entry);
-    for alias in ["wire-model", "wire-model-high", "custom/provider"] {
-        let (config, selected_id) = resolve_model_override_to_config(alias, &ctx).unwrap();
+    for (alias, effort_override, expected_effort, expected_wire) in [
+        ("wire-model", None, ReasoningEffort::High, "wire-model-high"),
+        (
+            "wire-model-high",
+            None,
+            ReasoningEffort::High,
+            "wire-model-high",
+        ),
+        (
+            "wire-model-low",
+            None,
+            ReasoningEffort::Low,
+            "wire-model-low",
+        ),
+        (
+            "wire-model-low",
+            Some(ReasoningEffort::High),
+            ReasoningEffort::High,
+            "wire-model-high",
+        ),
+        (
+            "custom/provider",
+            None,
+            ReasoningEffort::High,
+            "wire-model-high",
+        ),
+    ] {
+        let (mut config, selected_id) = resolve_model_override_to_config(alias, &ctx).unwrap();
+        ctx.models_manager.apply_supported_effort(
+            &mut config,
+            selected_id.0.as_ref(),
+            effort_override,
+        );
         assert_eq!(selected_id.0.as_ref(), "custom/provider");
-        assert_eq!(config.model, "wire-model-high");
+        assert_eq!(config.model, expected_wire);
+        assert_eq!(config.reasoning_effort, Some(expected_effort));
         assert_eq!(config.base_url, "https://custom-provider.invalid/v1");
-        assert_eq!(config.api_key.as_deref(), Some("original-fixture-credential"));
-        ctx.available_models.get_mut("custom/provider").unwrap().api_key =
-            Some("rotated-fixture-credential".into());
-        assert_eq!(ctx.available_models.get(selected_id.0.as_ref()).unwrap().own_credential().as_deref(), Some("rotated-fixture-credential"));
-        ctx.available_models.get_mut("custom/provider").unwrap().api_key =
-            Some("original-fixture-credential".into());
+        assert_eq!(
+            config.api_key.as_deref(),
+            Some("original-fixture-credential")
+        );
+        ctx.available_models
+            .get_mut("custom/provider")
+            .unwrap()
+            .api_key = Some("rotated-fixture-credential".into());
+        assert_eq!(
+            ctx.available_models
+                .get(selected_id.0.as_ref())
+                .unwrap()
+                .own_credential()
+                .as_deref(),
+            Some("rotated-fixture-credential")
+        );
+        ctx.available_models
+            .get_mut("custom/provider")
+            .unwrap()
+            .api_key = Some("original-fixture-credential".into());
     }
+}
+
+/// Purpose: Keep an exact child catalog selection above another entry's variant alias.
+/// Input: A catalog key that also names a low variant on another provider.
+/// Output: The exact entry supplies the child wire model, effort, and credential.
+#[test]
+fn wire_model_override_prefers_exact_catalog_key() {
+    use crate::agent::config::ModelVariant;
+    use xai_grok_sampling_types::ReasoningEffort;
+    let mut ctx = ctx_with_toggle(HashMap::new());
+    let mut aliased = test_model_entry("other-wire");
+    aliased.info.variants = vec![ModelVariant {
+        effort: ReasoningEffort::Low,
+        model_id: "custom/provider".into(),
+    }];
+    ctx.available_models
+        .insert("other/provider".into(), aliased);
+    let mut exact = test_model_entry("exact-wire");
+    exact.info.reasoning_effort = Some(ReasoningEffort::High);
+    exact.api_key = Some("exact-key".into());
+    ctx.available_models.insert("custom/provider".into(), exact);
+    let (config, selected_id) = resolve_model_override_to_config("custom/provider", &ctx).unwrap();
+    assert_eq!(selected_id.0.as_ref(), "custom/provider");
+    assert_eq!(config.model, "exact-wire");
+    assert_eq!(config.reasoning_effort, Some(ReasoningEffort::High));
+    assert_eq!(config.api_key.as_deref(), Some("exact-key"));
 }
