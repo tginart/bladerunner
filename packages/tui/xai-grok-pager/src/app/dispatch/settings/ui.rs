@@ -1137,6 +1137,12 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
             set_yolo_mode_inner(app, kind.is_always_approve());
             // Restore canonical (meaningful for `Default`).
             app.current_ui.permission_mode = Some(kind.as_canonical().to_string());
+            if let ActiveView::Agent(id) = app.active_view
+                && let Some(agent) = app.agents.get_mut(&id)
+                && (agent.session.session_id.is_none() || agent.deferred_permission_mode.is_some())
+            {
+                agent.deferred_permission_mode = Some(kind.as_canonical());
+            }
             // Sync the per-session auto flag ONLY for a permission_mode rollback;
             // other rollback arms must not clobber it from the global canonical.
             sync_active_auto_flag(app);

@@ -3645,3 +3645,265 @@ mod welcome_workspace_mode {
         set_active_local_workspace(None).unwrap();
     }
 }
+
+#[test]
+fn initial_mode_replay_holds_all_prompts_until_permission_ack() {
+    use crate::app::actions::PermissionModeKind;
+    for mode in [
+        PermissionModeKind::Ask,
+        PermissionModeKind::Auto,
+        PermissionModeKind::AlwaysApprove,
+    ] {
+        let mut app = test_app_with_agent();
+        let id = AgentId(0);
+        app.auto_mode_gate = true;
+        app.agents.get_mut(&id).unwrap().session.session_id = None;
+        dispatch(Action::SetPermissionMode(mode), &mut app);
+        dispatch(Action::SendPrompt("first prompt".into()), &mut app);
+        let effects = dispatch(
+            Action::TaskComplete(TaskResult::SessionCreated {
+                agent_id: id,
+                session_id: "bound-session".into(),
+                models: None,
+                scheduler_background_loops: None,
+            }),
+            &mut app,
+        );
+        let (session_id, replay_generation) = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::ApplyInitialModes {
+                    session_id,
+                    replay_generation,
+                    ..
+                } => Some((session_id.clone(), *replay_generation)),
+                _ => None,
+            })
+            .expect("bound session must apply the staged choice");
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SendPrompt { .. }))
+        );
+        assert!(app.agents[&id].mode_replay_in_flight);
+        let later = dispatch(Action::SendPrompt("second prompt".into()), &mut app);
+        assert!(
+            !later
+                .iter()
+                .any(|effect| matches!(effect, Effect::SendPrompt { .. }))
+        );
+        let effects = dispatch(
+            Action::TaskComplete(TaskResult::InitialModesApplied {
+                agent_id: id,
+                session_id,
+                replay_generation,
+                mode: None,
+                permission_mode: Some(mode.as_canonical()),
+                result: Ok(()),
+            }),
+            &mut app,
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SendPrompt { .. }))
+        );
+        assert_eq!(app.agents[&id].deferred_permission_mode, None);
+    }
+}
+
+#[test]
+fn failed_or_stale_initial_mode_ack_never_releases_a_prompt() {
+    use crate::app::actions::PermissionModeKind;
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    app.agents.get_mut(&id).unwrap().session.session_id = None;
+    dispatch(Action::SetPermissionMode(PermissionModeKind::Ask), &mut app);
+    dispatch(Action::SendPrompt("first prompt".into()), &mut app);
+    dispatch(
+        Action::TaskComplete(TaskResult::SessionCreated {
+            agent_id: id,
+            session_id: "bound-session".into(),
+            models: None,
+            scheduler_background_loops: None,
+        }),
+        &mut app,
+    );
+    let generation = app.agents[&id].mode_replay_generation;
+    for (replay_generation, result) in [
+        (generation.wrapping_sub(1), Ok(())),
+        (generation, Err("transport failed".into())),
+    ] {
+        let effects = dispatch(
+            Action::TaskComplete(TaskResult::InitialModesApplied {
+                agent_id: id,
+                session_id: "bound-session".into(),
+                replay_generation,
+                mode: None,
+                permission_mode: Some("ask"),
+                result,
+            }),
+            &mut app,
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SendPrompt { .. }))
+        );
+        assert_eq!(app.agents[&id].deferred_permission_mode, Some("ask"));
+        assert_eq!(app.agents[&id].session.queue_len(), 1);
+    }
+}
+
+#[test]
+fn a_new_initial_permission_choice_replays_before_any_prompt() {
+    use crate::app::actions::PermissionModeKind;
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    app.auto_mode_gate = true;
+    app.agents.get_mut(&id).unwrap().session.session_id = None;
+    dispatch(Action::SetPermissionMode(PermissionModeKind::Ask), &mut app);
+    dispatch(Action::SendPrompt("first prompt".into()), &mut app);
+    dispatch(
+        Action::TaskComplete(TaskResult::SessionCreated {
+            agent_id: id,
+            session_id: "bound-session".into(),
+            models: None,
+            scheduler_background_loops: None,
+        }),
+        &mut app,
+    );
+    let generation = app.agents[&id].mode_replay_generation;
+    let preference = dispatch(
+        Action::SetPermissionMode(PermissionModeKind::Auto),
+        &mut app,
+    );
+    assert!(preference.iter().any(|effect| matches!(
+        effect,
+        Effect::PersistPermissionMode {
+            session_id: None,
+            persist: crate::app::actions::PermissionModePersist::BestEffort,
+            ..
+        }
+    )));
+    let replay = dispatch(
+        Action::TaskComplete(TaskResult::InitialModesApplied {
+            agent_id: id,
+            session_id: "bound-session".into(),
+            replay_generation: generation,
+            mode: None,
+            permission_mode: Some("ask"),
+            result: Ok(()),
+        }),
+        &mut app,
+    );
+    assert!(
+        !replay
+            .iter()
+            .any(|effect| matches!(effect, Effect::SendPrompt { .. }))
+    );
+    assert!(replay.iter().any(|effect| matches!(
+        effect,
+        Effect::ApplyInitialModes {
+            permission_mode: Some("auto"),
+            ..
+        }
+    )));
+}
+
+#[test]
+fn leaving_plan_during_initial_replay_uses_the_latest_acknowledged_mode() {
+    use xai_grok_tools::types::SessionMode;
+    for failed in [false, true] {
+        let mut app = test_app_with_agent();
+        let id = AgentId(0);
+        app.auto_mode_gate = true;
+        app.agents.get_mut(&id).unwrap().session.session_id = None;
+        dispatch(Action::CycleMode, &mut app);
+        dispatch(Action::SendPrompt("held prompt".into()), &mut app);
+        dispatch(
+            Action::TaskComplete(TaskResult::SessionCreated {
+                agent_id: id,
+                session_id: "bound-session".into(),
+                models: None,
+                scheduler_background_loops: None,
+            }),
+            &mut app,
+        );
+        let generation = app.agents[&id].mode_replay_generation;
+        if failed {
+            dispatch(
+                Action::TaskComplete(TaskResult::InitialModesApplied {
+                    agent_id: id,
+                    session_id: "bound-session".into(),
+                    replay_generation: generation,
+                    mode: Some(SessionMode::Plan),
+                    permission_mode: None,
+                    result: Err("transport failed".into()),
+                }),
+                &mut app,
+            );
+        }
+        let mut effects = dispatch(Action::CycleMode, &mut app);
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SetSessionMode { .. }))
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SendPrompt { .. }))
+        );
+        assert_eq!(
+            app.agents[&id].deferred_session_mode,
+            Some(SessionMode::Default)
+        );
+        if !failed {
+            effects = dispatch(
+                Action::TaskComplete(TaskResult::InitialModesApplied {
+                    agent_id: id,
+                    session_id: "bound-session".into(),
+                    replay_generation: generation,
+                    mode: Some(SessionMode::Plan),
+                    permission_mode: None,
+                    result: Ok(()),
+                }),
+                &mut app,
+            );
+        }
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                Effect::ApplyInitialModes {
+                    mode: Some(SessionMode::Default),
+                    permission_mode: Some("auto"),
+                    ..
+                }
+            )),
+            "latest choice must use the barrier: {effects:?}"
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SendPrompt { .. }))
+        );
+        let generation = app.agents[&id].mode_replay_generation;
+        let effects = dispatch(
+            Action::TaskComplete(TaskResult::InitialModesApplied {
+                agent_id: id,
+                session_id: "bound-session".into(),
+                replay_generation: generation,
+                mode: Some(SessionMode::Default),
+                permission_mode: Some("auto"),
+                result: Ok(()),
+            }),
+            &mut app,
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SendPrompt { .. }))
+        );
+    }
+}

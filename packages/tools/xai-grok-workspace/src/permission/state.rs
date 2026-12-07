@@ -20,8 +20,7 @@ pub struct PermissionState {
     /// literal-prefix [`Self::allowed_bash_commands`]; kept separate so a command
     /// grant that happens to contain shell metacharacters is never a wildcard.
     pub allowed_bash_globs: HashSet<String>,
-    /// Domains the user has approved for `web_fetch`
-    /// during this session.
+    /// Domains the user has approved for `web_fetch` in this project store.
     pub allowed_web_fetch_domains: HashSet<String>,
     /// Exact MCP tool names (e.g. `"grok_com_notion__notion-fetch"`)
     /// the user has granted "always allow" for. Lookup is exact.
@@ -30,6 +29,10 @@ pub struct PermissionState {
     /// for which the user has granted "always allow" to every tool. Lookup
     /// validates and parses the complete qualified ID before matching.
     pub allowed_mcp_servers: HashSet<String>,
+    /// Exact tool denies take precedence over tool and server grants.
+    pub disallowed_mcp_tools: HashSet<String>,
+    /// Exact host denies also cover subdomains, without broadening to parent hosts.
+    pub disallowed_web_fetch_domains: HashSet<String>,
     /// Version proving server-wide grants were minted from validated qualified IDs.
     /// Missing or malformed markers are legacy; future integer versions are preserved.
     #[serde(
@@ -65,6 +68,8 @@ impl Default for PermissionState {
             allowed_web_fetch_domains: HashSet::new(),
             allowed_mcp_tools: HashSet::new(),
             allowed_mcp_servers: HashSet::new(),
+            disallowed_mcp_tools: HashSet::new(),
+            disallowed_web_fetch_domains: HashSet::new(),
             validated_mcp_server_grants_version: VALIDATED_MCP_SERVER_GRANTS_VERSION,
         }
     }
@@ -97,6 +102,8 @@ impl PermissionState {
             allowed_web_fetch_domains,
             allowed_mcp_tools,
             allowed_mcp_servers,
+            disallowed_mcp_tools,
+            disallowed_web_fetch_domains,
             validated_mcp_server_grants_version: _,
         } = other;
         self.allow_bash_execute |= allow_bash_execute;
@@ -108,6 +115,9 @@ impl PermissionState {
             .extend(allowed_web_fetch_domains);
         self.allowed_mcp_tools.extend(allowed_mcp_tools);
         self.allowed_mcp_servers.extend(allowed_mcp_servers);
+        self.disallowed_mcp_tools.extend(disallowed_mcp_tools);
+        self.disallowed_web_fetch_domains
+            .extend(disallowed_web_fetch_domains);
     }
 }
 
@@ -134,29 +144,106 @@ fn state_file_path(dir: &std::path::Path, client_identifier: Option<&str>) -> st
     }
 }
 
+/// Purpose: Read the atomic snapshot and migrate legacy grants without a broader fallback.
+/// Input: The state path and the atomic migration writer.
+/// Output: The stored state, or None only when the state file does not exist.
 async fn try_load_state_with_writer<F>(path: &std::path::Path, writer: F) -> Option<PermissionState>
 where
     F: FnOnce(&std::path::Path, &str) -> std::io::Result<()> + Send + 'static,
 {
-    match tokio::fs::read_to_string(path).await {
-        Ok(s) => {
-            let mut state: PermissionState = toml::from_str(&s).unwrap_or_default();
+    let contents = match tokio::fs::read_to_string(path).await {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(?error, path = %path.display(), "permission state unreadable; saved grants are unavailable");
+            return Some(PermissionState::default());
+        }
+    };
+    let mut snapshot: PermissionState = match toml::from_str(&contents) {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::warn!(?error, path = %path.display(), "permission state invalid; saved grants are unavailable");
+            return Some(PermissionState::default());
+        }
+    };
+    if snapshot.validated_mcp_server_grants_version >= VALIDATED_MCP_SERVER_GRANTS_VERSION {
+        return Some(snapshot);
+    }
+    snapshot.allowed_mcp_servers.clear();
+    snapshot.validated_mcp_server_grants_version = VALIDATED_MCP_SERVER_GRANTS_VERSION;
+    let path = path.to_path_buf();
+    let result = tokio::task::spawn_blocking(move || {
+        with_state_file_lock(&path, || {
+            let contents = std::fs::read_to_string(&path)?;
+            let mut state: PermissionState = toml::from_str(&contents)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
             if state.validated_mcp_server_grants_version < VALIDATED_MCP_SERVER_GRANTS_VERSION {
                 state.allowed_mcp_servers.clear();
                 state.validated_mcp_server_grants_version = VALIDATED_MCP_SERVER_GRANTS_VERSION;
-                tracing::info!(path = %path.display(), "invalidated legacy MCP server grants");
-                if let Err(e) = persist_state_to_path_with_writer(path, &state, writer).await {
-                    tracing::warn!(?e, path = %path.display(), "failed writing permission state");
+                let contents = toml::to_string_pretty(&state).map_err(std::io::Error::other)?;
+                if let Err(error) = writer(&path, &contents) {
+                    tracing::warn!(?error, path = %path.display(), "failed writing migrated permission state");
                 }
             }
-            Some(state)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => {
-            tracing::warn!(?e, "failed reading permission state");
-            None
+            Ok(state)
+        })
+    }).await;
+    match result {
+        Ok(Ok(state)) => Some(state),
+        result => {
+            tracing::warn!(
+                ?result,
+                "permission migration unavailable; use the sanitized atomic snapshot"
+            );
+            Some(snapshot)
         }
     }
+}
+
+/// Purpose: This function holds one cross-process lock for a complete state transaction.
+/// Input: The state path and a synchronous read or write operation.
+/// Output: The operation result, or an error after a bounded lock wait.
+/// Note: The stable sidecar remains present across atomic state-file replacement.
+fn with_state_file_lock<T>(
+    path: &std::path::Path,
+    operation: impl FnOnce() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("permission path has no parent"))?;
+    xai_grok_config::create_dir_all_owner_only(directory)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).read(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let lock = options.open(path.with_extension("lock"))?;
+    if !lock.metadata()?.is_file() {
+        return Err(std::io::Error::other(
+            "permission lock is not a regular file",
+        ));
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "permission state lock timed out",
+                ));
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
+    operation()
 }
 
 async fn try_load_state(path: &std::path::Path) -> Option<PermissionState> {
@@ -210,35 +297,54 @@ async fn persist_state_to_dir(
     client_identifier: Option<&str>,
 ) {
     let path = state_file_path(dir, client_identifier);
-    let dir = dir.to_path_buf();
-    // Owner-only dir creation rides the writer's spawn_blocking: BLADERUNNER_HOME may
-    // sit on a slow filesystem, so no blocking fs work on the async worker.
-    let result = persist_state_to_path_with_writer(&path, state, move |path, contents| {
-        xai_grok_config::create_dir_all_owner_only(&dir)?;
-        xai_grok_config::fs_atomic::write_atomically(path, contents, None)
+    let result = persist_state_to_path_with_writer(&path, state, |path, contents| {
+        with_state_file_lock(path, || {
+            xai_grok_config::fs_atomic::write_atomically(path, contents, None)
+        })
     })
     .await;
-    if let Err(e) = result {
-        tracing::warn!(?e, path = %path.display(), "failed persisting permission state");
+    if let Err(error) = result {
+        tracing::warn!(?error, path = %path.display(), "failed persisting permission state");
     }
 }
 
-/// Merge-on-write: a concurrent session in the same project may have
-/// persisted new grants or denies since this actor loaded its snapshot at
-/// spawn. A whole-file replace would silently erase them (last-writer-wins);
-/// union the on-disk state back in before writing. Not a lock — the
-/// read-modify-write race window remains — but it turns "other session's
-/// grants always lost" into "lost only on a same-instant write".
+/// Purpose: This function merges saved decisions under a cross-process lock.
+/// Input: The target directory, current snapshot, and optional client identity.
+/// Output: An atomic file update, or a visible diagnostic on failure.
+/// Note: Concurrent stale snapshots cannot erase saved grants or denies.
 async fn persist_state_merging_to_dir(
     dir: &std::path::Path,
     state: &PermissionState,
     client_identifier: Option<&str>,
 ) {
+    let path = state_file_path(dir, client_identifier);
     let mut merged = state.clone();
-    if let Some(on_disk) = try_load_state(&state_file_path(dir, client_identifier)).await {
-        merged.merge_grants_from(on_disk);
+    let result = tokio::task::spawn_blocking(move || {
+        with_state_file_lock(&path, || {
+            match std::fs::read_to_string(&path) {
+                Ok(contents) => {
+                    let mut saved: PermissionState =
+                        toml::from_str(&contents).map_err(|error| {
+                            std::io::Error::new(std::io::ErrorKind::InvalidData, error)
+                        })?;
+                    if saved.validated_mcp_server_grants_version
+                        < VALIDATED_MCP_SERVER_GRANTS_VERSION
+                    {
+                        saved.allowed_mcp_servers.clear();
+                    }
+                    merged.merge_grants_from(saved);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            let contents = toml::to_string_pretty(&merged).map_err(std::io::Error::other)?;
+            xai_grok_config::fs_atomic::write_atomically(&path, &contents, None)
+        })
+    })
+    .await;
+    if !matches!(&result, Ok(Ok(()))) {
+        tracing::warn!(?result, "failed merging permission state");
     }
-    persist_state_to_dir(dir, &merged, client_identifier).await
 }
 
 /// Persist `state`, merging grants/denies already on disk (see
@@ -312,13 +418,21 @@ pub async fn cleanup_stale_permission_state(max_age: std::time::Duration) {
             if !file_name.starts_with("permission") || !file_name.ends_with(".toml") {
                 continue;
             }
-            if let Ok(metadata) = tokio::fs::metadata(&path).await
-                && let Ok(modified) = metadata.modified()
-                && let Ok(age) = modified.elapsed()
-                && age > max_age
-            {
-                tracing::debug!(path = %path.display(), "removing stale permission state");
-                let _ = tokio::fs::remove_file(&path).await;
+            let result = tokio::task::spawn_blocking(move || {
+                with_state_file_lock(&path, || {
+                    if let Ok(metadata) = std::fs::metadata(&path)
+                        && let Ok(modified) = metadata.modified()
+                        && let Ok(age) = modified.elapsed()
+                        && age > max_age
+                    {
+                        std::fs::remove_file(&path)?;
+                    }
+                    Ok(())
+                })
+            })
+            .await;
+            if !matches!(result, Ok(Ok(()))) {
+                tracing::warn!(?result, "failed removing stale permission state");
             }
         }
     }
@@ -844,6 +958,66 @@ allowed_mcp_servers = ["a"]
     }
 
     #[tokio::test]
+    async fn held_client_lock_preserves_denies_instead_of_shared_grants() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut shared = PermissionState::default();
+        shared.allowed_mcp_tools.insert("server__tool".into());
+        persist_state_to_dir(directory.path(), &shared, None).await;
+        let mut client = PermissionState::default();
+        client.disallowed_mcp_tools.insert("server__tool".into());
+        // Exercise migration as well as the current-format snapshot path.
+        client.validated_mcp_server_grants_version = 0;
+        let path = state_file_path(directory.path(), Some("desktop"));
+        std::fs::write(&path, toml::to_string(&client).unwrap()).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+
+        let loaded = tokio::time::timeout(
+            std::time::Duration::from_secs(7),
+            load_state_from_dir(directory.path(), Some("desktop")),
+        )
+        .await
+        .unwrap();
+        assert!(loaded.disallowed_mcp_tools.contains("server__tool"));
+        assert!(!loaded.allowed_mcp_tools.contains("server__tool"));
+        assert_eq!(
+            loaded.validated_mcp_server_grants_version,
+            VALIDATED_MCP_SERVER_GRANTS_VERSION
+        );
+        client.validated_mcp_server_grants_version = VALIDATED_MCP_SERVER_GRANTS_VERSION;
+        std::fs::write(&path, toml::to_string(&client).unwrap()).unwrap();
+        let current = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            load_state_from_dir(directory.path(), Some("desktop")),
+        )
+        .await
+        .unwrap();
+        assert!(current.disallowed_mcp_tools.contains("server__tool"));
+        assert!(!current.allowed_mcp_tools.contains("server__tool"));
+    }
+
+    #[tokio::test]
+    async fn malformed_client_state_does_not_inherit_shared_grants() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut shared = PermissionState::default();
+        shared.allowed_mcp_tools.insert("server__tool".into());
+        persist_state_to_dir(directory.path(), &shared, None).await;
+        std::fs::write(
+            state_file_path(directory.path(), Some("desktop")),
+            "invalid = [",
+        )
+        .unwrap();
+        let loaded = load_state_from_dir(directory.path(), Some("desktop")).await;
+        assert!(loaded.allowed_mcp_tools.is_empty());
+    }
+
+    #[tokio::test]
     async fn per_client_load_falls_back_to_shared() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -936,6 +1110,12 @@ allowed_mcp_servers = ["a"]
         session_a
             .allowed_web_fetch_domains
             .insert("docs.rs".to_string());
+        session_a
+            .disallowed_mcp_tools
+            .insert("server__delete".into());
+        session_a
+            .disallowed_web_fetch_domains
+            .insert("denied.test".into());
         persist_state_merging_to_dir(dir, &session_a, None).await;
 
         // Session B loaded before A persisted, so its snapshot lacks A's state.
@@ -950,12 +1130,16 @@ allowed_mcp_servers = ["a"]
         assert!(loaded.allowed_bash_commands.contains("npm test"));
         assert!(loaded.disallowed_bash_commands.contains("git push"));
         assert!(loaded.allowed_web_fetch_domains.contains("docs.rs"));
+        assert!(loaded.disallowed_mcp_tools.contains("server__delete"));
+        assert!(loaded.disallowed_web_fetch_domains.contains("denied.test"));
 
         // An explicit reset replaces instead of merging.
         persist_state_to_dir(dir, &PermissionState::default(), None).await;
         let reset = load_state_from_dir(dir, None).await;
         assert!(reset.allowed_bash_commands.is_empty());
         assert!(reset.disallowed_bash_commands.is_empty());
+        assert!(reset.disallowed_mcp_tools.is_empty());
+        assert!(reset.disallowed_web_fetch_domains.is_empty());
     }
 
     #[test]
@@ -968,6 +1152,8 @@ allowed_mcp_servers = ["a"]
         b.allowed_bash_commands.insert("npm test".to_string());
         b.disallowed_bash_commands.insert("rm -rf".to_string());
         b.allowed_mcp_tools.insert("linear__get_issue".to_string());
+        b.disallowed_mcp_tools.insert("linear__delete".into());
+        b.disallowed_web_fetch_domains.insert("example.test".into());
         b.allow_bash_execute = true;
         b.edit_policy = EditPolicy::Allow;
 
@@ -976,8 +1162,118 @@ allowed_mcp_servers = ["a"]
         assert!(a.allowed_bash_commands.contains("npm test"));
         assert!(a.disallowed_bash_commands.contains("rm -rf"));
         assert!(a.allowed_mcp_tools.contains("linear__get_issue"));
+        assert!(a.disallowed_mcp_tools.contains("linear__delete"));
+        assert!(a.disallowed_web_fetch_domains.contains("example.test"));
         assert!(a.allow_bash_execute);
         // Scalar policy keeps the in-memory session's value.
         assert_eq!(a.edit_policy, EditPolicy::Ask);
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_stale_writers_keep_every_saved_deny() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut tasks = Vec::new();
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(24));
+        for index in 0..24 {
+            let path = directory.path().to_path_buf();
+            let barrier = barrier.clone();
+            tasks.push(tokio::spawn(async move {
+                let mut state = PermissionState::default();
+                state
+                    .disallowed_mcp_tools
+                    .insert(format!("server__tool{index}"));
+                state
+                    .disallowed_web_fetch_domains
+                    .insert(format!("host{index}.test"));
+                barrier.wait().await;
+                persist_state_merging_to_dir(&path, &state, None).await;
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        let saved = load_state_from_dir(directory.path(), None).await;
+        assert_eq!(saved.disallowed_mcp_tools.len(), 24);
+        assert_eq!(saved.disallowed_web_fetch_domains.len(), 24);
+    }
+
+    #[test]
+    fn independent_state_lock_handles_exclude_each_other() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("permission.toml");
+        with_state_file_lock(&path, || {
+            let second = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path.with_extension("lock"))?;
+            assert!(matches!(
+                second.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            Ok(())
+        })
+        .unwrap();
+        with_state_file_lock(&path, || Ok(())).unwrap();
+    }
+    #[tokio::test]
+    async fn subprocess_state_writer() {
+        let Some(directory) = std::env::var_os("BLADERUNNER_TEST_PERMISSION_DIR") else {
+            return;
+        };
+        let index = std::env::var("BLADERUNNER_TEST_PERMISSION_INDEX").unwrap();
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::write(directory.join(format!("ready-{index}")), "ready").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !directory.join("start").exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "writer start deadline"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        let mut state = PermissionState::default();
+        state
+            .disallowed_mcp_tools
+            .insert(format!("server__tool{index}"));
+        state
+            .disallowed_web_fetch_domains
+            .insert(format!("host{index}.test"));
+        persist_state_merging_to_dir(&directory, &state, None).await;
+    }
+
+    #[test]
+    fn separate_processes_keep_each_saved_deny() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut children = Vec::new();
+        for index in 0..8 {
+            children.push(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "permission::state::tests::subprocess_state_writer",
+                        "--nocapture",
+                    ])
+                    .env("BLADERUNNER_TEST_PERMISSION_DIR", directory.path())
+                    .env("BLADERUNNER_TEST_PERMISSION_INDEX", index.to_string())
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !(0..8).all(|index| directory.path().join(format!("ready-{index}")).exists()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "all writer processes must start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        std::fs::write(directory.path().join("start"), "start").unwrap();
+        for mut child in children {
+            assert!(child.wait().unwrap().success());
+        }
+        let contents = std::fs::read_to_string(directory.path().join("permission.toml")).unwrap();
+        let saved: PermissionState = toml::from_str(&contents).unwrap();
+        assert_eq!(saved.disallowed_mcp_tools.len(), 8);
+        assert_eq!(saved.disallowed_web_fetch_domains.len(), 8);
     }
 }

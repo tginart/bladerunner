@@ -34,6 +34,7 @@ pub(crate) async fn handle(
     args: &acp::ExtRequest,
 ) -> Result<acp::ExtResponse, acp::Error> {
     match args.method.as_ref() {
+        "x.ai/session/permission_mode" => handle_session_permission_mode(agent, args).await,
         "x.ai/session/info" => handle_session_info(agent, args).await,
         "x.ai/session/close" => handle_session_close(agent, args).await,
         "x.ai/session/list" => handle_session_list(agent, args).await,
@@ -342,4 +343,122 @@ pub(crate) async fn handle_list_sessions(
     Ok(acp::ListSessionsResponse::new(sessions)
         .next_cursor(result.next_cursor)
         .meta(meta))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionPermissionModeRequest {
+    session_id: String,
+    permission_mode: String,
+}
+
+/// Purpose: This function applies one session's permission mode with an actor barrier.
+/// Input: The target session identity and canonical permission choice.
+/// Output: An acknowledgement after the actor applies the permission commands.
+/// Note: Managed locks and the auto-mode gate still control the effective mode.
+async fn handle_session_permission_mode(
+    agent: &MvpAgent,
+    args: &acp::ExtRequest,
+) -> Result<acp::ExtResponse, acp::Error> {
+    let request: SessionPermissionModeRequest = serde_json::from_str(args.params.get())
+        .map_err(|error| acp::Error::invalid_params().data(error.to_string()))?;
+    if !matches!(
+        request.permission_mode.as_str(),
+        "ask" | "default" | "always-approve" | "auto"
+    ) {
+        return Err(acp::Error::invalid_params().data("Unknown permission mode"));
+    }
+    let session_id = acp::SessionId::new(request.session_id);
+    let session = agent
+        .resident_handle(&session_id)
+        .ok_or_else(|| acp::Error::invalid_params().data("Session does not exist"))?;
+    let yolo = request.permission_mode == "always-approve";
+    let auto = request.permission_mode == "auto";
+    apply_permission_mode_to_actor(&session.cmd_tx, &request.permission_mode).await?;
+    let actual_yolo = session.permission_handle.is_yolo_mode();
+    let actual_auto = session.permission_handle.is_auto_mode();
+    agent.with_resident_mut(&session_id, |handle| handle.yolo_mode = actual_yolo);
+    if actual_yolo != yolo || actual_auto != auto {
+        return Err(acp::Error::invalid_request()
+            .data("The requested permission mode is disabled by policy"));
+    }
+    ExtMethodResult::success(serde_json::json!({ "permissionMode": request.permission_mode }))
+        .to_ext_response()
+        .map_err(|error| acp::Error::internal_error().data(error.to_string()))
+}
+
+/// Purpose: This function places permission commands and a barrier on one actor queue.
+/// Input: The target actor sender and canonical permission mode.
+/// Output: Success after the actor processes both permission commands.
+async fn apply_permission_mode_to_actor(
+    sender: &tokio::sync::mpsc::UnboundedSender<SessionCommand>,
+    permission_mode: &str,
+) -> Result<(), acp::Error> {
+    let unavailable =
+        || acp::Error::internal_error().data("Session permission actor is unavailable");
+    sender
+        .send(SessionCommand::SetYoloMode {
+            enabled: permission_mode == "always-approve",
+        })
+        .map_err(|_| unavailable())?;
+    sender
+        .send(SessionCommand::SetAutoMode {
+            enabled: permission_mode == "auto",
+        })
+        .map_err(|_| unavailable())?;
+    let (response, receiver) = tokio::sync::oneshot::channel();
+    sender
+        .send(SessionCommand::GetCurrentPromptMode {
+            responds_to: response,
+        })
+        .map_err(|_| unavailable())?;
+    tokio::time::timeout(std::time::Duration::from_secs(10), receiver)
+        .await
+        .map_err(|_| acp::Error::internal_error().data("Permission mode actor timed out"))?
+        .map_err(|_| unavailable())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod permission_replay_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn permission_replay_ack_waits_for_both_actor_commands() {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut apply =
+            tokio::spawn(async move { apply_permission_mode_to_actor(&sender, "ask").await });
+        assert!(matches!(
+            receiver.recv().await,
+            Some(SessionCommand::SetYoloMode { enabled: false })
+        ));
+        assert!(matches!(
+            receiver.recv().await,
+            Some(SessionCommand::SetAutoMode { enabled: false })
+        ));
+        let Some(SessionCommand::GetCurrentPromptMode { responds_to }) = receiver.recv().await
+        else {
+            panic!("actor barrier");
+        };
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(25), &mut apply)
+                .await
+                .is_err()
+        );
+        responds_to
+            .send(crate::session::plan_mode::PromptMode::Agent)
+            .unwrap();
+        apply.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn permission_replay_does_not_ack_a_missing_actor() {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        drop(receiver);
+        assert!(
+            apply_permission_mode_to_actor(&sender, "ask")
+                .await
+                .is_err()
+        );
+    }
 }
