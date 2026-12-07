@@ -98,6 +98,84 @@ fn form_accept_requires_email() {
     }
 }
 
+/*
+Purpose: This test permits omission after an optional enum choice or server default.
+Input: Optional single-select fields with no default and with each default option.
+Output: A full cycle returns to omission and retains ordinary field content.
+*/
+#[test]
+fn optional_single_select_can_clear_each_default_and_omit_the_answer() {
+    for default in [None, Some("red"), Some("green")] {
+        let mut req = form_req();
+        let mut choice = json!({"type": "string", "enum": ["red", "green"]});
+        if let Some(default) = default {
+            choice["default"] = json!(default);
+        }
+        req.mode = McpElicitModeFields::Form {
+            requested_schema: Some(json!({
+                "type": "object", "properties": {"choice": choice, "note": {"type": "string", "default": "keep this"}}
+            })),
+        };
+        let mut state = ElicitationViewState::from_request(req, None, None);
+        let cursor = state
+            .form()
+            .unwrap()
+            .fields
+            .iter()
+            .position(|f| f.spec.name == "choice")
+            .unwrap();
+        state.form_mut().unwrap().field_cursor = cursor;
+        let initial_steps = match default {
+            None => 0,
+            Some("red") => 2,
+            Some("green") => 1,
+            _ => unreachable!(),
+        };
+        for _ in 0..initial_steps {
+            state.toggle_bool_or_enum();
+        }
+        for expected in [None, Some("red"), Some("green"), None] {
+            let response = state.try_accept().expect("optional choice may be omitted");
+            let McpElicitExtResponse::Accept {
+                content: Some(content),
+            } = response
+            else {
+                panic!("form content")
+            };
+            assert_eq!(content.get("choice").and_then(|v| v.as_str()), expected);
+            assert_eq!(content["note"], "keep this");
+            if expected.is_none() {
+                assert!(render_to_text(&mut state, 80, 18).contains("(select)"));
+            }
+            state.toggle_bool_or_enum();
+        }
+    }
+}
+
+#[test]
+fn required_single_select_cycles_without_an_unset_answer() {
+    let mut req = form_req();
+    req.mode = McpElicitModeFields::Form {
+        requested_schema: Some(json!({
+            "type": "object", "properties": {"choice": {"type": "string", "enum": ["red", "green"]}},
+            "required": ["choice"]
+        })),
+    };
+    let mut state = ElicitationViewState::from_request(req, None, None);
+    assert!(state.try_accept().is_none());
+    for expected in ["red", "green", "red", "green"] {
+        state.toggle_bool_or_enum();
+        let McpElicitExtResponse::Accept {
+            content: Some(content),
+        } = state.try_accept().expect("required choice stays set")
+        else {
+            panic!("form content")
+        };
+        assert_eq!(content["choice"], expected);
+        assert!(state.current_field().unwrap().error.is_none());
+    }
+}
+
 #[test]
 fn title_includes_server() {
     let state = ElicitationViewState::from_request(form_req(), None, None);

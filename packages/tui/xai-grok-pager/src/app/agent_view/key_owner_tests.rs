@@ -1057,3 +1057,64 @@ fn cancel_turn_card_is_visible_when_it_owns_keys_over_elicitation() {
     );
     assert!(agent.elicitation_view.is_some());
 }
+
+/*
+Purpose: This test clears an optional server-default choice through the actual keyboard router.
+Input: Space, Enter, and arrow activation keys with the last enum option selected.
+Output: One activation omits the answer; the next activation selects the first option.
+*/
+#[test]
+fn elicitation_optional_choice_can_be_cleared_through_activation_keys() {
+    use crate::views::elicitation_view::ElicitationViewState;
+    use xai_grok_tools::mcp_elicitation::{
+        McpElicitExtRequest, McpElicitExtResponse, McpElicitModeFields,
+    };
+
+    for code in [
+        KeyCode::Char(' '),
+        KeyCode::Enter,
+        KeyCode::Right,
+        KeyCode::Left,
+    ] {
+        let mut agent = make_agent();
+        agent.active_pane = AgentPane::Prompt;
+        agent.elicitation_view = Some(ElicitationViewState::from_request(
+            McpElicitExtRequest {
+                session_id: "s".into(),
+                tool_call_id: "optional-choice".into(),
+                server_name: "fixture".into(),
+                message: "Optional answer".into(),
+                mode: McpElicitModeFields::Form {
+                    requested_schema: Some(serde_json::json!({
+                        "type": "object", "properties": {"choice": {"type": "string", "enum": ["red", "green"], "default": "green"}}
+                    })),
+                },
+            },
+            None,
+            None,
+        ));
+        assert_eq!(agent.key_owner(), KeyOwner::Card(BlockingCard::Elicitation));
+        press(&mut agent, code, KeyModifiers::NONE);
+        let answer = agent
+            .elicitation_view
+            .as_mut()
+            .unwrap()
+            .try_accept()
+            .unwrap();
+        assert!(
+            matches!(answer, McpElicitExtResponse::Accept { content: Some(content) } if content.as_object().unwrap().is_empty()),
+            "{code:?} must clear the default choice"
+        );
+        press(&mut agent, code, KeyModifiers::NONE);
+        let answer = agent
+            .elicitation_view
+            .as_mut()
+            .unwrap()
+            .try_accept()
+            .unwrap();
+        assert!(
+            matches!(answer, McpElicitExtResponse::Accept { content: Some(content) } if content["choice"] == "red"),
+            "{code:?} must still permit selecting a value"
+        );
+    }
+}
