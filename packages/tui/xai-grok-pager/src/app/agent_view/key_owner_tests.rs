@@ -1031,12 +1031,12 @@ fn cancel_turn_card_is_visible_when_it_owns_keys_over_elicitation() {
         &mut ScratchBuffer::new(),
         None,
         false,
-        super::BannerSlotParams::none(),
+        crate::app::agent_view::BannerSlotParams::none(),
         &crate::app::bundle::BundleState::default(),
         false,
         false,
         &mut Vec::new(),
-        super::render::AppRenderParams::default(),
+        crate::app::agent_view::AppRenderParams::default(),
     );
     let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
     assert!(text.contains("Continue to run"), "{text}");
