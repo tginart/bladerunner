@@ -134,6 +134,19 @@ impl CommandSandboxRouter {
         self.withdraw_locked(owner, &mut owners)
     }
 
+    /// Withdraw only the exact actor registration, including when a runtime Arc is reused later.
+    pub fn withdraw_registration(&self, owner: &str, registration: &OwnerRegistration) -> bool {
+        let mut owners = self.owners.write();
+        if !owners
+            .get(owner)
+            .is_some_and(|state| state.registration().matches(registration))
+        {
+            return false;
+        }
+        self.withdraw_locked(owner, &mut owners);
+        true
+    }
+
     fn withdraw_locked(
         &self,
         owner: &str,

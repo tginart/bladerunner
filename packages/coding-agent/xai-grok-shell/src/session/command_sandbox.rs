@@ -158,6 +158,13 @@ impl StartupRegistration {
         }
     }
 
+    pub(crate) fn registration(&self) -> OwnerRegistration {
+        self.registration
+            .as_ref()
+            .expect("startup has not committed")
+            .clone()
+    }
+
     pub(crate) fn commit(&mut self) {
         self.registration = None;
     }

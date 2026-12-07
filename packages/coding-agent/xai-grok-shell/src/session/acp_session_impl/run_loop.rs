@@ -82,18 +82,19 @@ async fn fire_session_end_hooks(session: &SessionActor, reason: &str) {
 ///
 /// `FeedbackManager::shutdown` short-circuits force_sync/drain when telemetry
 /// is off or the session is empty with nothing pending (empty open→exit).
-async fn finish_session_exit_feedback(session: &SessionActor) {
-    if let (Some(router), Some(runtime)) = (
-        &session.tool_context.sandbox_router,
-        &session.tool_context.command_sandbox,
-    ) {
+async fn finish_session_exit_feedback(
+    session: &SessionActor,
+    registration: Option<&xai_grok_workspace::command_sandbox::OwnerRegistration>,
+) {
+    if let (Some(router), Some(registration)) = (&session.tool_context.sandbox_router, registration)
+    {
         let owner = session.session_info.id.0.as_ref();
-        if let Some(registration) = router.withdraw_owner_for(owner, runtime) {
+        if router.withdraw_registration(owner, registration) {
             let backend = &session.rebuild_spec.terminal_backend;
             backend.kill_foreground_commands_by_owner(owner).await;
             backend.kill_all_background_tasks_by_owner(owner).await;
             backend.forget_owner_state(owner).await;
-            router.unbind_registration(owner, &registration).await;
+            router.unbind_registration(owner, registration).await;
         }
     }
 
@@ -208,6 +209,7 @@ pub(super) async fn run_session(
     codebase_indexes: std::sync::Arc<parking_lot::Mutex<CodebaseIndexManager>>,
     index_root: std::path::PathBuf,
     fs_watch_caps: fs_watch::FsWatchCapabilities,
+    sandbox_registration: Option<xai_grok_workspace::command_sandbox::OwnerRegistration>,
 ) {
     let _hub_presence = if session.startup_hints.is_subagent {
         None
@@ -531,7 +533,7 @@ pub(super) async fn run_session(
                         // alone no longer force-syncs — shutdown owns that).
                         shutdown_workflows(&session).await;
                         turn_end_queue.drain().await;
-                        finish_session_exit_feedback(&session).await;
+                        finish_session_exit_feedback(&session, sandbox_registration.as_ref()).await;
                         return;
                     };
                     // Flush any buffered turn deltas before `handle_completion`
@@ -621,7 +623,7 @@ pub(super) async fn run_session(
                                 "channel closed, session summary saved",
                             )
                             .await;
-                        finish_session_exit_feedback(&session).await;
+                        finish_session_exit_feedback(&session, sandbox_registration.as_ref()).await;
                         if let Some(notification) = replay_buffer.flush() {
                             session.emit_buffered(notification).await;
                         }
@@ -641,7 +643,7 @@ pub(super) async fn run_session(
                         }
                         shutdown_workflows(&session).await;
                         turn_end_queue.drain().await;
-                        finish_session_exit_feedback(&session).await;
+                        finish_session_exit_feedback(&session, sandbox_registration.as_ref()).await;
                         return;
                     };
 
@@ -2204,7 +2206,7 @@ pub(super) async fn run_session(
                                 .run_session_end_memory_pipeline("session summary saved")
                                 .await;
                             turn_end_queue.drain().await;
-                            finish_session_exit_feedback(&session).await;
+                            finish_session_exit_feedback(&session, sandbox_registration.as_ref()).await;
                             return;
                         }
                     }
