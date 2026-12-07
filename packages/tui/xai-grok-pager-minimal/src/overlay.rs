@@ -1378,4 +1378,74 @@ mod tests {
         assert!(text.contains("Open URL"), "{text}");
         assert!(text.contains("Decline"), "{text}");
     }
+    #[tokio::test]
+    async fn minimal_elicitation_edits_and_submits_a_required_text_field() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        use xai_grok_pager::views::elicitation_view::{ElicitationFocus, ElicitationViewState};
+        let mut agent =
+            minimal_api::test_agent_view(Some("minimal-elicit"), std::path::PathBuf::from("/tmp"));
+        agent.active_pane = xai_grok_pager::app::agent_view::AgentPane::Prompt;
+        agent.prompt.set_text("original composer draft");
+        let draft = agent.prompt.stash();
+        agent.prompt.set_text("");
+        let request = serde_json::from_value(serde_json::json!({
+            "sessionId":"minimal-elicit", "toolCallId":"required-field", "serverName":"minimal fixture",
+            "message":"MCP input request", "mode":"form", "requestedSchema": {
+                "type":"object", "required":["name"], "properties":{"name":{"type":"string","title":"Name"}}
+            }
+        })).unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        minimal_api::set_elicitation_view(
+            &mut agent,
+            Some(ElicitationViewState::from_request(
+                request,
+                Some(draft),
+                Some(tx),
+            )),
+        );
+        render_elicitation_card(&mut agent);
+        let registry = xai_grok_pager::actions::ActionRegistry::defaults();
+        for character in "bladeX".chars() {
+            agent.handle_input(
+                &Event::Key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE)),
+                &registry,
+            );
+        }
+        agent.handle_input(
+            &Event::Key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)),
+            &registry,
+        );
+        assert_eq!(
+            minimal_api::elicitation_view(&agent)
+                .unwrap()
+                .form()
+                .unwrap()
+                .fields
+                .first()
+                .unwrap()
+                .draft(),
+            "blade"
+        );
+        render_elicitation_card(&mut agent);
+        for _ in 0..2 {
+            agent.handle_input(
+                &Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
+                &registry,
+            );
+        }
+        assert_eq!(
+            minimal_api::elicitation_view(&agent).unwrap().focus,
+            ElicitationFocus::Actions
+        );
+        agent.handle_input(
+            &Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &registry,
+        );
+        let response = rx.await.unwrap().unwrap();
+        let body: serde_json::Value = serde_json::from_str(response.0.get()).unwrap();
+        assert_eq!(body["outcome"], "accept");
+        assert_eq!(body["content"]["name"], "blade");
+        assert!(minimal_api::elicitation_view(&agent).is_none());
+        assert_eq!(agent.prompt.text(), "original composer draft");
+    }
 }
