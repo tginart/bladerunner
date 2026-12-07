@@ -344,6 +344,7 @@ fn disk_entry_is_newer(
 /// `McpCredentialStore`. Each adapter instance is scoped to a single MCP server
 /// (keyed by name + URL); rmcp's `AuthorizationManager` calls load/save/clear
 /// transparently during token exchange and refresh.
+#[derive(Clone)]
 pub struct McpCredentialStoreAdapter {
     server_name: String,
     server_url: url::Url,
