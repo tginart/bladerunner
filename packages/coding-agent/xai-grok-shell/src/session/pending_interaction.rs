@@ -40,6 +40,8 @@ pub enum PendingKind {
     Question,
     /// `x.ai/exit_plan_mode` plan approval.
     PlanApproval,
+    /// MCP form or URL input request.
+    McpElicitation,
 }
 
 /// Whether a blocking plan-approval reverse-request is parked in `pending`.

@@ -13,13 +13,14 @@ use tokio::{
 };
 
 use rmcp::{
-    ClientHandler, ServiceExt,
+    ClientHandler,
     model::{
         CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation,
         PaginatedRequestParams,
     },
     service::{
-        ClientInitializeError, NotificationContext, RoleClient, RunningService, ServiceError,
+        ClientInitializeError, ClientLifecycleMode, ClientServiceExt, NotificationContext,
+        RequestContext, RoleClient, RunningService, ServiceError,
     },
     service::{RxJsonRpcMessage, TxJsonRpcMessage},
     transport::{
@@ -27,6 +28,9 @@ use rmcp::{
         streamable_http_client::StreamableHttpClientTransportConfig,
     },
 };
+
+#[cfg(test)]
+use rmcp::ServiceExt;
 
 use crate::call_result::mcp_output_from_call_result;
 use crate::oauth_config::McpOAuthConfig;
@@ -339,9 +343,46 @@ enum UnreachableRetry {
     },
 }
 
+/*
+Purpose: This shared list exposes the current admitted server configuration to session handles.
+Input: Configurations accepted by the session's MCP state.
+Output: Stable snapshots for a fork without stale agent-overlay credentials.
+*/
+#[derive(Clone)]
+pub struct AdmittedMcpServers(Arc<parking_lot::Mutex<Vec<acp::McpServer>>>);
+
+impl AdmittedMcpServers {
+    pub fn new(servers: Vec<acp::McpServer>) -> Self {
+        Self(Arc::new(parking_lot::Mutex::new(servers)))
+    }
+
+    /// Copy the list. Forks keep this copy; later seat switches do not rewrite it.
+    pub fn snapshot(&self) -> Vec<acp::McpServer> {
+        self.0.lock().clone()
+    }
+
+    pub fn replace(&self, servers: Vec<acp::McpServer>) {
+        *self.0.lock() = servers;
+    }
+}
+
+impl Default for AdmittedMcpServers {
+    fn default() -> Self {
+        Self::new(Vec::new())
+    }
+}
+
+impl From<Vec<acp::McpServer>> for AdmittedMcpServers {
+    fn from(servers: Vec<acp::McpServer>) -> Self {
+        Self::new(servers)
+    }
+}
+
 /// Consolidated MCP state behind a single lock. Generation counter detects stale inits.
 pub struct McpState {
     pub configs: Vec<acp::McpServer>,
+    admitted: AdmittedMcpServers,
+    liveness_watchers_enabled: bool,
     pub meta_config_map: McpMetaConfigMap,
     /// Clients owned by this session; cleared on config changes.
     pub owned_clients: HashMap<McpServerName, Arc<McpClient>>,
@@ -416,6 +457,7 @@ pub struct McpState {
     /// dropping `tools/list_changed`, `Ready`, and `HandshakeFailed`
     /// emits for them. Read access is via [`Self::client_event_tx`].
     client_event_tx: Option<tokio::sync::mpsc::UnboundedSender<McpClientEvent>>,
+    elicitation_job_tx: Option<crate::elicitation::ElicitationInbox>,
 }
 
 impl McpState {
@@ -425,6 +467,8 @@ impl McpState {
 
     pub fn new_with_meta(configs: Vec<acp::McpServer>, meta_config_map: McpMetaConfigMap) -> Self {
         Self {
+            admitted: AdmittedMcpServers::new(configs.clone()),
+            liveness_watchers_enabled: true,
             configs,
             meta_config_map,
             owned_clients: HashMap::new(),
@@ -442,6 +486,7 @@ impl McpState {
             disabled_tool_registrations: HashMap::new(),
             event_writer: xai_file_utils::events::EventWriter::noop(),
             client_event_tx: None,
+            elicitation_job_tx: None,
         }
     }
 
@@ -482,6 +527,33 @@ impl McpState {
     /// `client_event_tx` cannot be bypassed by a direct assignment.
     pub fn client_event_tx(&self) -> Option<tokio::sync::mpsc::UnboundedSender<McpClientEvent>> {
         self.client_event_tx.clone()
+    }
+
+    pub fn set_elicitation_tx(&mut self, tx: Option<crate::elicitation::ElicitationInbox>) {
+        for client in self.owned_clients.values() {
+            client.set_elicitation_tx(tx.clone());
+        }
+        self.elicitation_job_tx = tx;
+    }
+
+    pub fn elicitation_tx(&self) -> Option<crate::elicitation::ElicitationInbox> {
+        self.elicitation_job_tx.clone()
+    }
+
+    /// Keep event delivery active when the user disables transport polling.
+    pub fn set_liveness_watchers_enabled(&mut self, enabled: bool) {
+        self.liveness_watchers_enabled = enabled;
+        for client in self.owned_clients.values() {
+            client.set_liveness_watchers_enabled(enabled);
+        }
+    }
+
+    pub fn liveness_watchers_enabled(&self) -> bool {
+        self.liveness_watchers_enabled
+    }
+
+    pub fn admitted_servers(&self) -> AdmittedMcpServers {
+        self.admitted.clone()
     }
 
     pub fn set_event_writer(&mut self, writer: xai_file_utils::events::EventWriter) {
@@ -573,9 +645,13 @@ impl McpState {
         }
 
         // Clear owned clients only — shared (inherited) clients are untouched.
+        for client in self.owned_clients.values() {
+            client.discard();
+        }
         self.owned_clients.clear();
         self.mcp_tool_meta.clear();
         self.disabled_tool_registrations.clear();
+        self.admitted.replace(new_configs.clone());
         self.configs = new_configs;
         self.init_progress.cancel();
         self.auth_required.clear();
@@ -647,7 +723,9 @@ impl McpState {
         }
 
         for name in &removed {
-            self.owned_clients.remove(name);
+            if let Some(client) = self.owned_clients.remove(name) {
+                client.discard();
+            }
             self.auth_required.remove(name);
             self.unreachable_retry.remove(name);
             self.init_progress.mark_handshake_complete(name);
@@ -667,6 +745,7 @@ impl McpState {
             removed.len(),
         );
 
+        self.admitted.replace(new_configs.clone());
         self.configs = new_configs;
         self.init_progress.cancel();
         self.generation = self.generation.wrapping_add(1);
@@ -1032,7 +1111,7 @@ impl McpState {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
-            *client = Arc::new(McpClient::new_http(
+            let replacement = McpClient::new_http(
                 client_name.clone(),
                 HttpConfig {
                     bearer_token_file: client
@@ -1044,7 +1123,11 @@ impl McpState {
                 },
                 None,
                 self.meta_config_map.get(client_name.as_str()),
-            ));
+            );
+            replacement.set_event_tx(self.client_event_tx.clone());
+            replacement.set_elicitation_tx(self.elicitation_job_tx.clone());
+            replacement.set_liveness_watchers_enabled(self.liveness_watchers_enabled);
+            *client = Arc::new(replacement);
             tracing::info!(server = %client_name, "Refreshed managed MCP client with fresh token");
         }
     }
@@ -1294,7 +1377,9 @@ impl McpError {
     pub fn is_auth_rejection(&self) -> bool {
         match self {
             Self::AuthRequired { .. } => true,
-            Self::HandshakeFailed { source, .. } => is_auth_rejection_message(&source.to_string()),
+            Self::HandshakeFailed { source, .. } => {
+                init_error_is_auth_phase(source) || is_auth_rejection_message(&source.to_string())
+            }
             Self::ServiceError(e) => is_auth_rejection_message(&e.to_string()),
             Self::ClientError(s) => is_auth_rejection_message(s),
             Self::Timeout { .. } | Self::SpawnFailed { .. } | Self::Unreachable { .. } => false,
@@ -1349,6 +1434,24 @@ fn init_error_is_connect_phase(err: &ClientInitializeError) -> bool {
             .error
             .downcast_ref::<StreamableHttpError<reqwest::Error>>(),
         Some(StreamableHttpError::Client(e)) if e.is_connect()
+    )
+}
+
+/*
+Purpose: This function preserves typed OAuth failures across protocol negotiation.
+Input: A failed SDK client lifecycle request.
+Output: True when the transport requires authorization or reports an auth failure.
+*/
+fn init_error_is_auth_phase(error: &ClientInitializeError) -> bool {
+    use rmcp::transport::streamable_http_client::StreamableHttpError;
+    let ClientInitializeError::TransportError { error, .. } = error else {
+        return false;
+    };
+    matches!(
+        error
+            .error
+            .downcast_ref::<StreamableHttpError<reqwest::Error>>(),
+        Some(StreamableHttpError::Auth(_) | StreamableHttpError::AuthRequired(_))
     )
 }
 
@@ -1427,6 +1530,7 @@ pub fn is_auth_rejection_message(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
     // Auth wording has no numeric component, so plain substrings are safe.
     if l.contains("auth required")
+        || l.contains("oauth authorization required")
         || l.contains("authorizationrequired")
         || l.contains("authrequired")
         || l.contains("authentication")
@@ -1778,7 +1882,51 @@ fn should_recover_service_error(
         )
 }
 
+/// How long a tool call may stay parked on `requestState`-only `input_required` rounds while an out-of-band URL elicitation completes in the browser. Matches the crate's browser OAuth deadline ([`crate::oauth`]'s `BROWSER_AUTH_TIMEOUT`): both wait on the same kind of user journey through an external page.
+const MRTR_PENDING_STATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Poll backoff for `requestState`-only rounds: 250ms doubling to a 5s ceiling.
+fn mrtr_pending_poll_delay(pending_polls: u32) -> std::time::Duration {
+    std::time::Duration::from_millis((250u64.saturating_mul(1 << pending_polls.min(5))).min(5_000))
+}
+
+/*
+Purpose: This function bounds a tool's wait for an out-of-band URL interaction.
+Input: The tool name, first pending-state time, and prior poll count.
+Output: A bounded backoff wait, or an error after the pending-state deadline.
+*/
+async fn wait_for_mrtr_pending_state(
+    tool_name: &str,
+    pending_since: &mut Option<tokio::time::Instant>,
+    pending_polls: &mut u32,
+) -> Result<(), xai_tool_runtime::ToolError> {
+    let started = *pending_since.get_or_insert_with(tokio::time::Instant::now);
+    if started.elapsed() >= MRTR_PENDING_STATE_TIMEOUT {
+        return Err(xai_tool_runtime::ToolError::custom(
+            "process_manager",
+            format!(
+                "MCP tool '{tool_name}' still awaited an out-of-band interaction after {}s",
+                MRTR_PENDING_STATE_TIMEOUT.as_secs()
+            ),
+        ));
+    }
+    tokio::time::sleep(mrtr_pending_poll_delay(*pending_polls)).await;
+    *pending_polls = pending_polls.saturating_add(1);
+    Ok(())
+}
+
+fn tool_error_for_service_error(error: &ServiceError) -> xai_tool_runtime::ToolError {
+    xai_tool_runtime::ToolError::custom("process_manager", error.to_string())
+}
+
 impl McpErasedTool {
+    /*
+    Purpose: This function completes a tool call across protocol 2026-07-28 input rounds.
+    Input: The client, tool arguments, recovery flags, and event writer.
+    Output: A final tool result or a bounded transport, protocol, or input error.
+    Method: Apply a network timeout per round. Bound user input by count and URL state by time.
+    Note: The network timeout excludes the separate user-response wait.
+    */
     async fn try_call_tool(
         &self,
         client: &Arc<McpClient>,
@@ -1787,49 +1935,117 @@ impl McpErasedTool {
         is_timeout: &mut bool,
         ew: &xai_file_utils::events::EventWriter,
     ) -> Result<rmcp::model::CallToolResult, xai_tool_runtime::ToolError> {
-        let mcp_service = client
-            .ensure_initialized()
-            .await
-            .map_err(|e| xai_tool_runtime::ToolError::custom("process_manager", e.to_string()))?;
         let tool_timeout = client.tool_timeout_for(&self.tool.name);
         let timeout_duration = std::time::Duration::from_secs(tool_timeout);
         let mut params = CallToolRequestParams::new(self.tool.name.clone());
         params.arguments = raw.as_object().cloned();
 
-        let result = tokio::time::timeout(
-            timeout_duration,
-            call_tool_cancel_aware(&mcp_service, params.clone()),
-        )
-        .await;
-
-        match result {
-            Ok(Ok(call_result)) => Ok(call_result),
-            Ok(Err(service_err))
-                if should_recover_service_error(
-                    &service_err,
-                    client.is_http(),
-                    *reconnect_attempted,
-                ) =>
-            {
-                self.recover_and_retry(
+        let call = client.request_tracker.begin_request();
+        let mut input_rounds = 0usize;
+        let mut pending_polls = 0u32;
+        let mut pending_since: Option<tokio::time::Instant> = None;
+        loop {
+            let response = self
+                .call_tool_round(
                     client,
-                    params,
+                    &call,
+                    params.clone(),
                     timeout_duration,
                     tool_timeout,
-                    service_err,
                     reconnect_attempted,
                     is_timeout,
                     ew,
                 )
-                .await
+                .await?;
+            let input_required = match response {
+                rmcp::model::CallToolResponse::Complete(mut call_result) => {
+                    call.annotate(&self.tool.server_name, &mut call_result)
+                        .await;
+                    return Ok(call_result);
+                }
+                rmcp::model::CallToolResponse::InputRequired(input_required) => {
+                    call.note_input_required();
+                    input_required
+                }
+                // SEP-2663 tasks are never advertised by this client, so a conforming server
+                // cannot return one; `CallToolResponse` is also non_exhaustive.
+                _ => {
+                    return Err(xai_tool_runtime::ToolError::custom(
+                        "process_manager",
+                        format!(
+                            "MCP tool '{}' returned an unsupported response kind",
+                            self.tool.name
+                        ),
+                    ));
+                }
+            };
+
+            let has_input_requests = input_required
+                .input_requests
+                .as_ref()
+                .is_some_and(|requests| !requests.is_empty());
+            if has_input_requests {
+                input_rounds += 1;
+                if input_rounds > rmcp::model::DEFAULT_MRTR_MAX_ROUNDS {
+                    return Err(xai_tool_runtime::ToolError::custom(
+                        "process_manager",
+                        format!(
+                            "MCP tool '{}' kept requiring input beyond {} rounds",
+                            self.tool.name,
+                            rmcp::model::DEFAULT_MRTR_MAX_ROUNDS
+                        ),
+                    ));
+                }
+                pending_since = None;
+                pending_polls = 0;
+            } else {
+                wait_for_mrtr_pending_state(
+                    &self.tool.name,
+                    &mut pending_since,
+                    &mut pending_polls,
+                )
+                .await?;
             }
-            Ok(Err(e)) => Err(xai_tool_runtime::ToolError::custom(
-                "process_manager",
-                e.to_string(),
-            )),
-            Err(_) => {
+
+            let (input_responses, request_state) = self
+                .gather_input_responses(client, &call, input_required)
+                .await?;
+            params.input_responses = input_responses;
+            params.request_state = request_state;
+        }
+    }
+
+    /// One wire round of [`Self::try_call_tool`]: timeout, transport recovery, and error classification apply per round trip. The live session is re-resolved every round because recovery (and re-initialization after long elicitation waits) replaces the client's `RunningService` between rounds.
+    #[allow(clippy::too_many_arguments)]
+    async fn call_tool_round(
+        &self,
+        client: &Arc<McpClient>,
+        call: &crate::elicitation::RunningRequest,
+        params: CallToolRequestParams,
+        timeout_duration: std::time::Duration,
+        tool_timeout: u64,
+        reconnect_attempted: &mut bool,
+        is_timeout: &mut bool,
+        ew: &xai_file_utils::events::EventWriter,
+    ) -> Result<rmcp::model::CallToolResponse, xai_tool_runtime::ToolError> {
+        let mcp_service = client
+            .ensure_initialized()
+            .await
+            .map_err(|e| xai_tool_runtime::ToolError::custom("process_manager", e.to_string()))?;
+        let service_id = mcp_service.service().service_id;
+        call.begin_send();
+        match send_tool_call(
+            &mcp_service,
+            params.clone(),
+            Some(timeout_duration),
+            |request_id| call.bind_send(service_id, request_id),
+        )
+        .await
+        {
+            Ok(response) => Ok(response),
+            Err(ServiceError::Timeout { .. }) => {
                 *is_timeout = true;
-                // Reset for the next call but don't retry — a slow side-effecting tool must not run twice.
+                // Reset for the next call but don't retry: a slow side-effecting tool must not run twice
                 if client.is_http() && !*reconnect_attempted {
                     client.reset_transport().await;
                     *reconnect_attempted = true;
@@ -1842,15 +2058,97 @@ impl McpErasedTool {
                     ),
                 ))
             }
+            Err(service_err)
+                if should_recover_service_error(
+                    &service_err,
+                    client.is_http(),
+                    *reconnect_attempted,
+                ) =>
+            {
+                self.recover_and_retry(
+                    client,
+                    call,
+                    params,
+                    timeout_duration,
+                    tool_timeout,
+                    service_err,
+                    reconnect_attempted,
+                    is_timeout,
+                    ew,
+                )
+                .await
+            }
+            Err(e) => Err(tool_error_for_service_error(&e)),
         }
     }
 
-    /// On `recover()` failure surface the original error, else the retry error
-    /// (preserves the auth signal managed re-auth reads from the string).
+    /// Gather responses for an `input_required` round and hand back the opaque `requestState`
+    /// to echo verbatim on the retry.
+    async fn gather_input_responses(
+        &self,
+        client: &Arc<McpClient>,
+        call: &crate::elicitation::RunningRequest,
+        result: rmcp::model::InputRequiredResult,
+    ) -> Result<(Option<rmcp::model::InputResponses>, Option<String>), xai_tool_runtime::ToolError>
+    {
+        let input_requests = result.input_requests.unwrap_or_default();
+        if input_requests.is_empty() && result.request_state.is_none() {
+            return Err(xai_tool_runtime::ToolError::custom(
+                "process_manager",
+                format!(
+                    "MCP tool '{}' returned input_required with neither inputRequests nor requestState",
+                    self.tool.name
+                ),
+            ));
+        }
+
+        let mut responses = rmcp::model::InputResponses::new();
+        for (key, request) in input_requests {
+            match request {
+                rmcp::model::InputRequest::Elicitation(elicit) => {
+                    tracing::info!(
+                        server = %self.tool.server_name,
+                        tool = %self.tool.name,
+                        "MCP elicitation received in input_required round"
+                    );
+                    let elicit_result = client
+                        .bridge_elicit(elicit.params, call.begin_answer_ask())
+                        .await;
+                    let value = serde_json::to_value(elicit_result).map_err(|e| {
+                        xai_tool_runtime::ToolError::custom(
+                            "process_manager",
+                            format!("failed to serialize elicitation response: {e}"),
+                        )
+                    })?;
+                    responses.insert(key, value);
+                }
+                // Sampling and roots are never advertised in our client capabilities,
+                // so a conforming server cannot request them (spec: servers MUST NOT).
+                _ => {
+                    return Err(xai_tool_runtime::ToolError::custom(
+                        "process_manager",
+                        format!(
+                            "MCP server '{}' requested an unsupported input kind ('{key}'); \
+                             this client only supports elicitation",
+                            self.tool.server_name
+                        ),
+                    ));
+                }
+            }
+        }
+
+        Ok((
+            (!responses.is_empty()).then_some(responses),
+            result.request_state,
+        ))
+    }
+
+    /// On `recover()` failure surface the original error, else the retry error (preserves the auth signal managed re-auth reads from the string).
     #[allow(clippy::too_many_arguments)]
     async fn recover_and_retry(
         &self,
         client: &Arc<McpClient>,
+        call: &crate::elicitation::RunningRequest,
         params: CallToolRequestParams,
         timeout_duration: std::time::Duration,
         tool_timeout: u64,
@@ -1858,7 +2156,7 @@ impl McpErasedTool {
         reconnect_attempted: &mut bool,
         is_timeout: &mut bool,
         ew: &xai_file_utils::events::EventWriter,
-    ) -> Result<rmcp::model::CallToolResult, xai_tool_runtime::ToolError> {
+    ) -> Result<rmcp::model::CallToolResponse, xai_tool_runtime::ToolError> {
         *reconnect_attempted = true;
         tracing::warn!(
             server = self.tool.server_name.as_str(),
@@ -1886,24 +2184,18 @@ impl McpErasedTool {
                     success: false,
                     error: Some(e.to_string()),
                 });
-                return Err(xai_tool_runtime::ToolError::custom(
-                    "process_manager",
-                    original_err.to_string(),
-                ));
+                return Err(tool_error_for_service_error(&original_err));
             }
         };
-        match tokio::time::timeout(
-            timeout_duration,
-            call_tool_cancel_aware(&mcp_service, params),
-        )
+        let service_id = mcp_service.service().service_id;
+        call.begin_send();
+        match send_tool_call(&mcp_service, params, Some(timeout_duration), |request_id| {
+            call.bind_send(service_id, request_id)
+        })
         .await
         {
-            Ok(Ok(call_result)) => Ok(call_result),
-            Ok(Err(retry_err)) => Err(xai_tool_runtime::ToolError::custom(
-                "process_manager",
-                retry_err.to_string(),
-            )),
-            Err(_) => {
+            Ok(response) => Ok(response),
+            Err(ServiceError::Timeout { .. }) => {
                 *is_timeout = true;
                 Err(xai_tool_runtime::ToolError::custom(
                     "process_manager",
@@ -1913,6 +2205,7 @@ impl McpErasedTool {
                     ),
                 ))
             }
+            Err(retry_err) => Err(tool_error_for_service_error(&retry_err)),
         }
     }
 }
@@ -1926,6 +2219,7 @@ impl McpErasedTool {
 /// `CancelOnDrop` sends `notifications/cancelled` for the request id when an
 /// outer timeout or turn cancellation drops this future before a reply.
 /// A server that honors the notification can stop its unfinished work.
+#[cfg(test)]
 async fn call_tool_cancel_aware(
     service: &McpService,
     params: CallToolRequestParams,
@@ -1956,6 +2250,41 @@ async fn call_tool_cancel_aware(
 /// Sends `notifications/cancelled` for an in-flight request when its future is dropped before
 /// the reply arrived. Disarmed (`request_id = None`) once the request settles. Holds the service
 /// so a last-owner drop cannot end the rmcp loop before the notification is written.
+async fn send_tool_call(
+    service: &McpService,
+    params: CallToolRequestParams,
+    timeout: Option<std::time::Duration>,
+    on_sent: impl FnOnce(&rmcp::model::RequestId),
+) -> Result<rmcp::model::CallToolResponse, ServiceError> {
+    use rmcp::model::{CallToolRequest, CallToolResponse, ClientRequest, ServerResult};
+    use rmcp::service::PeerRequestOptions;
+
+    let handle = service
+        .peer()
+        .send_cancellable_request(
+            ClientRequest::CallToolRequest(CallToolRequest::new(params)),
+            timeout.map_or_else(
+                PeerRequestOptions::no_options,
+                PeerRequestOptions::with_timeout,
+            ),
+        )
+        .await?;
+    on_sent(&handle.id);
+    let mut guard = CancelOnDrop {
+        service: service.clone(),
+        request_id: Some(handle.id.clone()),
+    };
+    let response = handle.await_response().await;
+    // Settled either way; a cancel now would be noise.
+    guard.request_id = None;
+    match response? {
+        ServerResult::CallToolResult(result) => Ok(CallToolResponse::Complete(result)),
+        ServerResult::InputRequiredResult(result) => Ok(CallToolResponse::InputRequired(result)),
+        ServerResult::CreateTaskResult(result) => Ok(CallToolResponse::Task(result)),
+        _ => Err(ServiceError::UnexpectedResponse),
+    }
+}
+
 struct CancelOnDrop {
     service: McpService,
     request_id: Option<rmcp::model::RequestId>,
@@ -2765,6 +3094,11 @@ enum PendingTransport {
 /// through to the session-actor dispatcher.
 pub type McpService = Arc<RunningService<RoleClient, GrokClientHandler>>;
 
+enum ProbeVerdict {
+    Modern(Box<RunningService<RoleClient, GrokClientHandler>>),
+    Legacy { probe_error: String },
+}
+
 /// MCP client connection state machine.
 ///
 /// Single-flight handshake invariant: at most one task at a time may run
@@ -2869,6 +3203,10 @@ pub enum McpClientEvent {
     ToolsChanged { server: McpServerName },
     /// Server pushed `notifications/resources/list_changed`.
     ResourcesChanged { server: McpServerName },
+    ElicitationComplete {
+        server: McpServerName,
+        elicitation_id: String,
+    },
     /// Client transitioned to [`ClientState::Ready`]; dispatcher uses
     /// this to surface "ready" status without polling. Emitted from
     /// `ensure_initialized`; the dispatcher maps it to
@@ -2909,6 +3247,7 @@ pub enum McpClientEventKind {
     HandshakeFailed,
     ToolsChanged,
     ResourcesChanged,
+    ElicitationComplete,
     Ready,
     ConfigAdded,
     ConfigRemoved,
@@ -2927,6 +3266,7 @@ impl McpClientEvent {
             | Self::HandshakeFailed { server, .. }
             | Self::ToolsChanged { server }
             | Self::ResourcesChanged { server }
+            | Self::ElicitationComplete { server, .. }
             | Self::Ready { server }
             | Self::ConfigAdded { server }
             | Self::ConfigRemoved { server } => Some(server.as_str()),
@@ -3097,6 +3437,8 @@ pub struct McpClient {
     /// `.await`, and the handler's `emit` path is short and
     /// allocation-free.
     notify_tx: SharedEventTx,
+    elicitation_tx: crate::elicitation::SharedElicitationTx,
+    request_tracker: Arc<crate::elicitation::RequestTracker>,
     /// RAII handle for the per-client transport-liveness poller.
     ///
     /// `Some` after [`Self::arm_liveness_watcher`] succeeds; `None`
@@ -3112,6 +3454,7 @@ pub struct McpClient {
     /// internal `Arc` clone of this mutex (the same memory) so it
     /// can clear the slot before `break`.
     liveness_handle: Arc<parking_lot::Mutex<Option<crate::liveness::TransportLivenessHandle>>>,
+    liveness_watchers_enabled: std::sync::atomic::AtomicBool,
 }
 
 /// Shared sender slot type — the same Arc lives on the [`McpClient`]
@@ -3232,7 +3575,10 @@ impl McpClient {
             warn_budget: crate::mcp_http_client::WarnBudget::default(),
             reconnect,
             notify_tx: Arc::new(parking_lot::Mutex::new(None)),
+            elicitation_tx: Arc::new(parking_lot::Mutex::new(None)),
+            request_tracker: Arc::new(crate::elicitation::RequestTracker::default()),
             liveness_handle: Arc::new(parking_lot::Mutex::new(None)),
+            liveness_watchers_enabled: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -3739,14 +4085,15 @@ impl McpClient {
     /// clear error rather than blocking forever.
     pub async fn ensure_initialized(&self) -> Result<McpService, McpError> {
         // Bound how long a parked caller waits on `init_done` before
-        // surfacing an error. `try_handshake` is itself bounded by
-        // `startup_timeout_sec`, so anything beyond that plus a 1 s margin
-        // means the holder was dropped without restoring the transport
+        // surfacing an error. Include both negotiation phases and the
+        // possible OAuth refresh retry. An additional second lets the
+        // holder publish its result before a parked caller times out.
+        // A longer wait suggests cancellation without transport recovery
         // (cancellation under heavy contention) — wedging silently would
         // turn this into the exact "stuck client" failure mode the rest of
         // this rewrite is designed to eliminate.
         let inflight_wait =
-            std::time::Duration::from_secs(self.startup_timeout_sec.saturating_add(1));
+            std::time::Duration::from_secs(self.handshake_worst_case_secs().saturating_add(1));
 
         // Drive the loop body until we either return directly or break
         // out with an owned `PendingTransport`. We deliberately use a
@@ -3944,110 +4291,270 @@ impl McpClient {
         &self,
         pending: PendingTransport,
     ) -> Result<rmcp::service::RunningService<RoleClient, GrokClientHandler>, McpError> {
-        let timeout = std::time::Duration::from_secs(self.startup_timeout_sec);
-        let name = &self.server_name;
-
         match pending {
-            PendingTransport::Stdio(process) => {
-                let handler = self.make_client_handler();
-                tokio::time::timeout(timeout, handler.serve(*process))
-                    .await
-                    .map_err(|_| McpError::timeout(name, timeout))?
-                    .map_err(|e| McpError::HandshakeFailed {
-                        server: name.to_string(),
-                        source: Box::new(e),
-                    })
-            }
+            // Stdio stays on the legacy `initialize`-only handshake. Probing it is unsafe on two counts: a slow-starting server can answer the abandoned `server/discover` after rmcp has already sent
+            // `initialize` on the SAME byte stream, and rmcp rejects that late response as uncorrelated; and unlike the other transports the child process cannot be rebuilt here for a clean fallback.
+            // Modern-only stdio servers stay unsupported until rmcp tolerates late responses to abandoned requests.
+            PendingTransport::Stdio(process) => self.serve_legacy(*process).await,
             PendingTransport::Http(config) => {
-                let transport =
-                    Self::build_http_transport(&config, name, self.warn_budget.clone())?;
-                let handler = self.make_client_handler();
-                tokio::time::timeout(timeout, handler.serve(transport))
-                    .await
-                    .map_err(|_| McpError::timeout(name, timeout))?
-                    .map_err(|e| McpError::HandshakeFailed {
-                        server: name.to_string(),
-                        source: Box::new(e),
-                    })
+                // One reqwest client for both phases: the probe and the legacy transports stay separate rmcp sessions, but share the connection pool, so a responsive legacy server doesn't pay a second TCP+TLS setup.
+                let http_client =
+                    Self::build_http_client(&config, &self.server_name, self.warn_budget.clone())?;
+                self.probe_then_legacy(|| {
+                    StreamableHttpClientTransport::with_client(
+                        http_client.clone(),
+                        StreamableHttpClientTransportConfig::with_uri(config.url.as_str()),
+                    )
+                })
+                .await
             }
             PendingTransport::HttpAuth {
                 config,
                 auth_manager,
             } => {
-                let mut headers = reqwest::header::HeaderMap::new();
-                for (key, value) in &config.headers {
-                    if key.eq_ignore_ascii_case("Authorization") {
-                        continue;
-                    }
-                    if let (Ok(n), Ok(v)) = (
-                        reqwest::header::HeaderName::from_bytes(key.as_bytes()),
-                        value.parse::<reqwest::header::HeaderValue>(),
-                    ) {
-                        headers.insert(n, v);
-                    }
-                }
-                ensure_figma_user_agent(&mut headers, name, &config.url);
-                let http_client = with_extra_root_certificates(
-                    reqwest::Client::builder().default_headers(headers),
-                )
-                .build()
-                .map_err(|e| McpError::ClientError(format!("Failed to build HTTP client: {e}")))?;
-                // `AuthClient::new` wants an owned manager, but ours is shared
-                // (`Arc`) with the OAuth flow; the struct is non_exhaustive, so
-                // build with a throwaway manager and swap in the shared one.
-                let placeholder_manager =
-                    rmcp::transport::auth::AuthorizationManager::new(config.url.as_str())
-                        .await
-                        .map_err(|e| {
-                            McpError::ClientError(format!("Failed to build OAuth client: {e}"))
-                        })?;
-                let mut auth_client =
-                    rmcp::transport::auth::AuthClient::new(http_client, placeholder_manager);
-                auth_client.auth_manager = auth_manager.clone();
-                let mcp_http_client = crate::mcp_http_client::McpHttpClient::new(
-                    auth_client,
-                    name.as_str(),
-                    self.warn_budget.clone(),
-                )
-                .with_oauth_manager(auth_manager.clone());
-                let transport_config =
-                    StreamableHttpClientTransportConfig::with_uri(config.url.as_str());
-                let transport =
-                    StreamableHttpClientTransport::with_client(mcp_http_client, transport_config);
-                let handler = self.make_client_handler();
-                tokio::time::timeout(timeout, handler.serve(transport))
-                    .await
-                    .map_err(|_| McpError::timeout(name, timeout))?
-                    .map_err(|e| McpError::HandshakeFailed {
-                        server: name.to_string(),
-                        source: Box::new(e),
-                    })
+                let http_client = self.build_oauth_http_client(&config, &auth_manager).await?;
+                self.probe_then_legacy(|| {
+                    StreamableHttpClientTransport::with_client(
+                        http_client.clone(),
+                        StreamableHttpClientTransportConfig::with_uri(config.url.as_str()),
+                    )
+                })
+                .await
             }
             PendingTransport::Acp { server_id, invoker } => {
-                // Per-reverse-call backstop on `x.ai/mcp/sdk_call`: the larger of the
-                // startup and tool timeouts, so it never undercuts the real outer bound
-                // (the handshake `initialize` is bounded by the serve `timeout` below;
-                // tool calls by `tool_timeout_for` in `try_call_tool`). The bridge
-                // forwards raw JSON-RPC without the tool name, so per-TOOL overrides
-                // aren't applied here in v1; the HTTP path still honors them.
-                let invoke_timeout = std::time::Duration::from_secs(
-                    self.startup_timeout_sec.max(self.tool_timeout_sec),
-                );
-                let transport =
-                    crate::acp_transport::acp_bridge_transport(server_id, invoker, invoke_timeout);
-                let handler = self.make_client_handler();
-                tokio::time::timeout(timeout, handler.serve(transport))
+                self.probe_then_legacy(|| self.build_acp_transport(server_id.clone(), &invoker))
                     .await
-                    .map_err(|_| McpError::timeout(name, timeout))?
-                    .map_err(|e| McpError::HandshakeFailed {
-                        server: name.to_string(),
-                        source: Box::new(e),
-                    })
             }
         }
     }
 
-    fn make_client_info(server_name: &str) -> ClientConfig {
+    /// Probe for a modern server, then run the legacy handshake on a fresh transport when the probe says "legacy". Shared by every transport that can rebuild its transport (all but stdio).
+    /// When both phases fail, the probe's error is warned alongside the legacy error so diagnostics show the whole story, while [`McpError`] carries only the legacy error (the actionable one for a legacy-majority world).
+    async fn probe_then_legacy<T, E, A>(
+        &self,
+        mut make_transport: impl FnMut() -> T,
+    ) -> Result<rmcp::service::RunningService<RoleClient, GrokClientHandler>, McpError>
+    where
+        T: rmcp::transport::IntoTransport<RoleClient, E, A>,
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        let probe_failure = match self.probe_modern(make_transport()).await? {
+            ProbeVerdict::Modern(service) => return Ok(*service),
+            ProbeVerdict::Legacy { probe_error } => probe_error,
+        };
+        let result = self.serve_legacy(make_transport()).await;
+        if let Err(legacy_error) = &result {
+            tracing::warn!(
+                server = %self.server_name,
+                probe_error = %probe_failure,
+                %legacy_error,
+                "both handshake phases failed (surfacing the legacy error)"
+            );
+        }
+        result
+    }
+
+    /// Cap on the `server/discover` probe phase. Mirrors rmcp's private
+    /// `DEFAULT_AUTO_DISCOVER_TIMEOUT` so a server that swallows the probe
+    /// (never answers unknown methods) costs at most this much extra startup latency before the legacy handshake runs with its full budget.
+    pub(crate) const DISCOVER_PROBE_TIMEOUT_SECS: u64 = 10;
+
+    /// Timeout of the `server/discover` probe phase: [`Self::DISCOVER_PROBE_TIMEOUT_SECS`],
+    /// shrunk to the startup budget when that is shorter. Never skipped: 2026-07-28-era servers
+    /// reject every `tools/call` on a legacy session, so a short budget must still probe.
+    fn probe_timeout_secs(&self) -> u64 {
+        Self::DISCOVER_PROBE_TIMEOUT_SECS
+            .min(self.startup_timeout_sec)
+            .max(1)
+    }
+
+    /// Worst-case wall time of one [`Self::try_handshake`] attempt: the probe phase plus the legacy phase's full startup budget. Anything that waits on a handshake holder must use this bound, not `startup_timeout_sec` alone — a swallowed probe legitimately keeps the holder busy past the startup budget.
+    fn handshake_budget_secs(&self) -> u64 {
+        self.startup_timeout_sec
+            .saturating_add(self.probe_timeout_secs())
+    }
+
+    /// Worst case for [`Self::ensure_initialized`]: one attempt, or for an OAuth-capable client a failed attempt, a
+    /// token refresh, and a full retry.
+    fn handshake_worst_case_secs(&self) -> u64 {
+        if self.auth_manager.is_some() && self.http_config.is_some() {
+            self.handshake_budget_secs()
+                .saturating_mul(2)
+                .saturating_add(Self::OAUTH_REFRESH_RETRY_ALLOWANCE_SECS)
+        } else {
+            self.handshake_budget_secs()
+        }
+    }
+
+    /// Covers deferred metadata hydration, the SDK's 30-second OAuth request
+    /// deadline, and a scheduling margin between the two handshake attempts.
+    const OAUTH_REFRESH_RETRY_ALLOWANCE_SECS: u64 = 45;
+
+    /// Budget for the complete handshake plus the bounded tools/list phase.
+    pub fn discovery_timeout_secs(&self) -> u64 {
+        self.handshake_worst_case_secs()
+            .saturating_add(self.startup_timeout_sec)
+            .saturating_add(5)
+    }
+
+    /// Smallest whole-second deadline that holds both handshake phases (one second each).
+    pub const MIN_HANDSHAKE_DEADLINE_SECS: u64 = 2;
+
+    /// Largest `startup_timeout_sec` whose worst-case handshake
+    /// ([`Self::handshake_budget_secs`]) still fits inside `deadline_secs`.
+    /// For deadline-driven callers: deriving the override from this keeps the invariant that a hung handshake fails on its own before the outer deadline has to cancel it — a swallowed probe can no longer burn the legacy phase's window. Short deadlines split evenly between the probe and the legacy phase, since the probe timeout tracks the startup budget ([`Self::probe_timeout_secs`]).
+    /// Deadlines under [`Self::MIN_HANDSHAKE_DEADLINE_SECS`] cannot hold both phases; they get the minimum budget and the caller's outer deadline fires first.
+    pub fn max_startup_within_deadline(deadline_secs: u64) -> u64 {
+        let deadline_secs = deadline_secs.max(Self::MIN_HANDSHAKE_DEADLINE_SECS);
+        if deadline_secs >= Self::DISCOVER_PROBE_TIMEOUT_SECS.saturating_mul(2) {
+            deadline_secs - Self::DISCOVER_PROBE_TIMEOUT_SECS
+        } else {
+            deadline_secs / 2
+        }
+    }
+
+    /// Phase 1: probe `server/discover` so 2026-07-28 (SEP-2575 session-less +
+    /// [`ProbeVerdict::Legacy`] means "run the legacy handshake on a fresh transport". Every probe outcome showing the SERVER was reached maps there: immediate rejections (correlated JSON-RPC errors like method-not-found, the middleware 4xx shapes rmcp classifies itself, and non-JSON 5xx / SSE error events surfaced as transport errors) fall back at once, while servers that ACCEPT the probe but never answer it
+    /// Connect-phase failures are the exception: the probe never reached a server, so a legacy attempt against the same endpoint would only double the time-to-error on a blackholed host. Those surface as `Err` directly, through the same typed/message classification
+    async fn probe_modern<T, E, A>(&self, transport: T) -> Result<ProbeVerdict, McpError>
+    where
+        T: rmcp::transport::IntoTransport<RoleClient, E, A>,
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        let probe_timeout = std::time::Duration::from_secs(self.probe_timeout_secs());
+        let handler = self.make_client_handler();
+        let lifecycle = ClientLifecycleMode::Discover {
+            preferred_versions: vec![rmcp::model::ProtocolVersion::V_2026_07_28],
+        };
+        match tokio::time::timeout(
+            probe_timeout,
+            handler.serve_with_lifecycle(transport, lifecycle),
+        )
+        .await
+        {
+            Ok(Ok(service)) => Ok(ProbeVerdict::Modern(Box::new(service))),
+            Ok(Err(probe_error)) => {
+                if init_error_is_connect_phase(&probe_error)
+                    || init_error_is_auth_phase(&probe_error)
+                    || is_connect_failure_message(&probe_error.to_string())
+                    || is_auth_rejection_message(&error_chain_text(&probe_error))
+                {
+                    return Err(McpError::HandshakeFailed {
+                        server: self.server_name.to_string(),
+                        source: Box::new(probe_error),
+                    });
+                }
+                tracing::debug!(
+                    server = %self.server_name,
+                    %probe_error,
+                    "server/discover probe failed; falling back to the legacy initialize handshake"
+                );
+                Ok(ProbeVerdict::Legacy {
+                    probe_error: probe_error.to_string(),
+                })
+            }
+            Err(_) => {
+                tracing::debug!(
+                    server = %self.server_name,
+                    "server/discover probe timed out; falling back to the legacy initialize handshake"
+                );
+                Ok(ProbeVerdict::Legacy {
+                    probe_error: format!(
+                        "server/discover probe timed out after {}s",
+                        probe_timeout.as_secs()
+                    ),
+                })
+            }
+        }
+    }
+
+    /// Phase 2 (and the only phase for stdio): the legacy
+    /// `initialize` handshake, on its own fresh transport with the FULL startup budget — the probe phase never erodes it, so `startup_timeout_sec` keeps its pre-probe meaning for legacy servers. Its failure is surfaced directly (never wrapped in a fallback-specific error), so the auth and transport classifiers on [`McpError::HandshakeFailed`] see the same errors they saw before the probe existed.
+    /// The `initialize` names 2025-11-25 (pinned once, in [`Self::make_client_info`]) — the newest revision that HAS an initialize handshake. Never 2026-07-28: that revision removed the handshake, and version-strict servers reject it with `UnsupportedProtocolVersionException` instead of counter-offering.
+    async fn serve_legacy<T, E, A>(
+        &self,
+        transport: T,
+    ) -> Result<rmcp::service::RunningService<RoleClient, GrokClientHandler>, McpError>
+    where
+        T: rmcp::transport::IntoTransport<RoleClient, E, A>,
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        let timeout = std::time::Duration::from_secs(self.startup_timeout_sec);
+        let handler = self.make_client_handler();
+        tokio::time::timeout(
+            timeout,
+            handler.serve_with_lifecycle(transport, ClientLifecycleMode::Initialize),
+        )
+        .await
+        .map_err(|_| McpError::timeout(&self.server_name, timeout))?
+        .map_err(|e| McpError::HandshakeFailed {
+            server: self.server_name.to_string(),
+            source: Box::new(e),
+        })
+    }
+
+    fn build_acp_transport(
+        &self,
+        server_id: String,
+        invoker: &Arc<dyn crate::acp_transport::AcpReverseInvoker>,
+    ) -> crate::acp_transport::AcpBridgeTransport {
+        // Per-reverse-call backstop on `x.ai/mcp/sdk_call`: the larger of the startup and tool timeouts
+        // It never undercuts the real outer bound: the handshake is bounded per phase in `try_handshake`
+        let invoke_timeout =
+            std::time::Duration::from_secs(self.startup_timeout_sec.max(self.tool_timeout_sec));
+        crate::acp_transport::acp_bridge_transport(server_id, Arc::clone(invoker), invoke_timeout)
+    }
+
+    async fn build_oauth_http_client(
+        &self,
+        config: &HttpConfig,
+        auth_manager: &Arc<tokio::sync::Mutex<rmcp::transport::auth::AuthorizationManager>>,
+    ) -> Result<
+        crate::mcp_http_client::McpHttpClient<rmcp::transport::auth::AuthClient<reqwest::Client>>,
+        McpError,
+    > {
+        let name = &self.server_name;
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (key, value) in &config.headers {
+            if key.eq_ignore_ascii_case("Authorization") {
+                continue;
+            }
+            if let (Ok(n), Ok(v)) = (
+                reqwest::header::HeaderName::from_bytes(key.as_bytes()),
+                value.parse::<reqwest::header::HeaderValue>(),
+            ) {
+                headers.insert(n, v);
+            }
+        }
+        ensure_figma_user_agent(&mut headers, name, &config.url);
+        let http_client =
+            with_extra_root_certificates(reqwest::Client::builder().default_headers(headers))
+                .build()
+                .map_err(|e| McpError::ClientError(format!("Failed to build HTTP client: {e}")))?;
+        // `AuthClient::new` wants an owned manager, but ours is shared
+        // (`Arc`) with the OAuth flow; the struct is non_exhaustive, so
+        // build with a throwaway manager and swap in the shared one.
+        let placeholder_manager =
+            rmcp::transport::auth::AuthorizationManager::new(config.url.as_str())
+                .await
+                .map_err(|e| McpError::ClientError(format!("Failed to build OAuth client: {e}")))?;
+        let mut auth_client =
+            rmcp::transport::auth::AuthClient::new(http_client, placeholder_manager);
+        auth_client.auth_manager = auth_manager.clone();
+        let mcp_http_client = crate::mcp_http_client::McpHttpClient::new(
+            auth_client,
+            name.as_str(),
+            self.warn_budget.clone(),
+        )
+        .with_oauth_manager(auth_manager.clone());
+        Ok(mcp_http_client)
+    }
+
+    fn make_client_info(server_name: &str, advertise_elicitation: bool) -> ClientConfig {
+        use rmcp::model::{
+            ElicitationCapability, FormElicitationCapability, UrlElicitationCapability,
+        };
+
         let mut extensions = rmcp::model::ExtensionCapabilities::new();
         extensions.insert(
             "io.modelcontextprotocol/ui".to_string(),
@@ -4058,6 +4565,13 @@ impl McpClient {
         );
         let mut capabilities = ClientCapabilities::default();
         capabilities.extensions = Some(extensions);
+        if advertise_elicitation {
+            capabilities.elicitation = Some(
+                ElicitationCapability::new()
+                    .with_form(FormElicitationCapability::new().with_schema_validation(true))
+                    .with_url(UrlElicitationCapability::new()),
+            );
+        }
         ClientConfig::new(
             capabilities,
             Implementation::new(
@@ -4065,23 +4579,24 @@ impl McpClient {
                 xai_grok_version::VERSION.to_string(),
             ),
         )
-        // rmcp's default `ProtocolVersion` tracks its LATEST; pin explicitly
-        // so the advertised protocol only changes deliberately, never as a
-        // side effect of an rmcp bump.
-        .with_protocol_version(rmcp::model::ProtocolVersion::V_2025_06_18)
+        // The newest initialize-era revision — the single pin `serve_legacy`'s handshake names. Never pin 2026-07-28 here: that revision removed the initialize handshake, and version-strict servers reject an `initialize` that names it. 2026-07-28 is only negotiated via `server/discover` (see `probe_modern`). The explicit setter must remain so a future rmcp bump cannot silently move the wire.
+        .with_protocol_version(rmcp::model::ProtocolVersion::V_2025_11_25)
     }
 
-    /// Build the [`GrokClientHandler`] that drives `client.serve(...)`.
+    /// Build the [`GrokClientHandler`] that drives `client.serve_with_lifecycle(...)`.
     ///
-    /// The handler holds a **clone of `Arc<Mutex<Option<Sender>>>`**,
-    /// not a snapshot — so any subsequent call to
-    /// [`Self::set_event_tx`] is observed by the live rmcp service
-    /// loop on its next notification.
+    /// The handler holds a **clone of `Arc<Mutex<Option<Sender>>>`**, not a snapshot, so a later [`Self::set_event_tx`] reaches the live handler.
     fn make_client_handler(&self) -> GrokClientHandler {
         GrokClientHandler {
-            info: Self::make_client_info(&self.server_name),
+            info: Self::make_client_info(
+                &self.server_name,
+                !self.is_acp() && self.elicitation_tx.lock().is_some(),
+            ),
             server_name: self.server_name.clone(),
             notify_tx: Arc::clone(&self.notify_tx),
+            elicitation_tx: Arc::clone(&self.elicitation_tx),
+            request_tracker: Arc::clone(&self.request_tracker),
+            service_id: self.request_tracker.next_service_id(),
         }
     }
 
@@ -4094,6 +4609,33 @@ impl McpClient {
     /// session-wide on the next event.
     pub fn set_event_tx(&self, tx: Option<tokio::sync::mpsc::UnboundedSender<McpClientEvent>>) {
         *self.notify_tx.lock() = tx;
+    }
+
+    pub fn discard(&self) {
+        self.set_liveness_handle(None);
+        self.set_event_tx(None);
+        self.set_elicitation_tx(None);
+    }
+
+    pub fn set_elicitation_tx(&self, tx: Option<crate::elicitation::ElicitationInbox>) {
+        *self.elicitation_tx.lock() = tx;
+    }
+
+    /// Hold the returned guard while sending this server a request that is not an agent tool call.
+    pub fn begin_outbound_request(&self) -> crate::elicitation::OutboundRequest {
+        crate::elicitation::OutboundRequest::new(&self.request_tracker)
+    }
+
+    /// Bridge one elicitation request from an MRTR `input_required` round to the HITL UI.
+    /// Same inbox path as the server-initiated `elicitation/create` handler, so both protocol
+    /// generations share the coordinator, wire format, and card rendering.
+    pub(crate) async fn bridge_elicit(
+        &self,
+        params: rmcp::model::ElicitRequestParams,
+        ask: crate::elicitation::AskGuard,
+    ) -> rmcp::model::ElicitResult {
+        crate::elicitation::bridge_elicit(&self.elicitation_tx, &self.server_name, params, ask)
+            .await
     }
 
     /// Snapshot the current event sender, if any.
@@ -4116,6 +4658,15 @@ impl McpClient {
     /// slot from inside the task before exiting.
     pub fn set_liveness_handle(&self, handle: Option<crate::liveness::TransportLivenessHandle>) {
         *self.liveness_handle.lock() = handle;
+    }
+
+    /// Disable transport polling without removing the URL-completion event sender.
+    pub fn set_liveness_watchers_enabled(&self, enabled: bool) {
+        self.liveness_watchers_enabled
+            .store(enabled, std::sync::atomic::Ordering::Release);
+        if !enabled {
+            self.set_liveness_handle(None);
+        }
     }
 
     /// Arm the per-client transport-liveness watcher.
@@ -4150,7 +4701,11 @@ impl McpClient {
         self: &Arc<Self>,
         poll_interval: std::time::Duration,
     ) -> bool {
-        if self.is_acp() {
+        if self.is_acp()
+            || !self
+                .liveness_watchers_enabled
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
             return false;
         }
         let Some(event_tx) = self.event_tx_clone() else {
@@ -4160,7 +4715,11 @@ impl McpClient {
             return false;
         }
         let mut slot = self.liveness_handle.lock();
-        if slot.is_some() {
+        if slot.is_some()
+            || !self
+                .liveness_watchers_enabled
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
             return false;
         }
         let handle = crate::liveness::spawn_transport_liveness(
@@ -4174,14 +4733,11 @@ impl McpClient {
         true
     }
 
-    fn build_http_transport(
+    fn build_http_client(
         config: &HttpConfig,
         server_name: &str,
         warn_budget: crate::mcp_http_client::WarnBudget,
-    ) -> Result<
-        StreamableHttpClientTransport<crate::mcp_http_client::McpHttpClient<reqwest::Client>>,
-        McpError,
-    > {
+    ) -> Result<crate::mcp_http_client::McpHttpClient<reqwest::Client>, McpError> {
         let mut headers = reqwest::header::HeaderMap::new();
         for (key, value) in &config.headers {
             if config.bearer_token_file.is_some() && key.eq_ignore_ascii_case("authorization") {
@@ -4207,11 +4763,7 @@ impl McpClient {
         let mcp_http_client =
             crate::mcp_http_client::McpHttpClient::new(client, server_name, warn_budget)
                 .with_bearer_token_file(config.bearer_token_file.clone());
-        let transport_config = StreamableHttpClientTransportConfig::with_uri(config.url.as_str());
-        Ok(StreamableHttpClientTransport::with_client(
-            mcp_http_client,
-            transport_config,
-        ))
+        Ok(mcp_http_client)
     }
 
     /// Cheap, non-blocking liveness predicate.
@@ -4486,6 +5038,7 @@ impl McpClient {
         tool_name: &str,
         arguments: serde_json::Value,
     ) -> Result<rmcp::model::CallToolResult, McpError> {
+        let _request = self.begin_outbound_request();
         let mcp_service = self.ensure_initialized().await?;
         let result = mcp_service
             .call_tool({
@@ -5006,27 +5559,23 @@ impl McpClient {
 /// notification handler or the service loop tears down.
 #[derive(Debug)]
 pub struct GrokClientHandler {
-    /// Static `ClientConfig` returned by [`Self::get_info`]; built once
-    /// at handshake time and stored to avoid re-allocating per call.
+    /// Static [`ClientConfig`] returned by [`Self::get_info`]; built once at handshake time and stored to avoid re-allocating per call.
     info: ClientConfig,
-    /// MCP server name this handler is bound to. Cloned into emitted
-    /// events so the dispatcher can route per-server.
+    /// MCP server name this handler is bound to.
+    /// Cloned into emitted events so the dispatcher can route per-server.
     server_name: McpServerName,
-    /// **Shared** event sink — the same Arc lives on the owning
-    /// [`McpClient`]. Mutating the slot via [`McpClient::set_event_tx`]
-    /// is observed here on the next read, so wiring the sender
-    /// post-handshake is supported without restarting the rmcp
-    /// service loop.
+    /// **Shared** event sink: the same Arc lives on the owning [`McpClient`].
+    /// Mutating the slot via [`McpClient::set_event_tx`] is observed here on the next read.
+    /// So wiring the sender post-handshake works without restarting the rmcp service loop.
     notify_tx: SharedEventTx,
+    elicitation_tx: crate::elicitation::SharedElicitationTx,
+    request_tracker: Arc<crate::elicitation::RequestTracker>,
+    service_id: crate::elicitation::ServiceId,
 }
 
 impl GrokClientHandler {
-    /// Best-effort event emit. Reads the shared `notify_tx` slot on
-    /// every call (so the handler picks up any post-handshake wiring
-    /// done by [`McpClient::set_event_tx`]). Drops the send error: if
-    /// the receiver is gone, the consumer has shut down and there's
-    /// nothing useful to do here. Splitting this out keeps the trait
-    /// methods short.
+    /// Best-effort event emit.
+    /// Splitting this out keeps the trait methods short.
     fn emit(&self, ev: McpClientEvent) {
         let sender = self.notify_tx.lock().clone();
         if let Some(tx) = sender {
@@ -5036,13 +5585,8 @@ impl GrokClientHandler {
 }
 
 impl ClientHandler for GrokClientHandler {
-    // NOTE: `async fn` here is sugar for the trait's
-    // `-> impl Future<Output = ()> + Send + '_`. We INTENTIONALLY do
-    // not use `#[async_trait]` — rmcp 2.1's `ClientHandler` declares
-    // its notification methods as return-position `impl Future`, and
-    // async_trait would produce a different (incompatible) signature.
-    // See the [`GrokClientHandler`] doc-comment for the full RPIT
-    // contract.
+    // NOTE: `async fn` here is sugar for the trait's `-> impl Future<Output = ()> + Send + '_`
+    // We INTENTIONALLY do not use `#[async_trait]` rmcp 2.1's `ClientHandler` declares its notification methods as return-position `impl Future` async_trait would produce a different (incompatible) signature.
     async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
         self.emit(McpClientEvent::ToolsChanged {
             server: self.server_name.clone(),
@@ -5052,6 +5596,86 @@ impl ClientHandler for GrokClientHandler {
     async fn on_resource_list_changed(&self, _context: NotificationContext<RoleClient>) {
         self.emit(McpClientEvent::ResourcesChanged {
             server: self.server_name.clone(),
+        });
+    }
+
+    async fn create_elicitation(
+        &self,
+        request: rmcp::model::ElicitRequestParams,
+        context: RequestContext<RoleClient>,
+    ) -> Result<rmcp::model::ElicitResult, rmcp::ErrorData> {
+        tracing::info!(
+            server = %self.server_name,
+            "MCP elicitation/create received"
+        );
+        // `context.ct` fires when the server cancels this request (`notifications/cancelled`)
+        // Dropping the bridge future closes the job's response channel, which the shell coordinator observes to tear down the HITL card
+        // Otherwise the popup would outlive the abandoned request and answer into the void
+        let bridged = crate::elicitation::bridge_elicit(
+            &self.elicitation_tx,
+            &self.server_name,
+            request,
+            self.request_tracker.begin_server_ask(
+                self.service_id,
+                context
+                    .extensions
+                    .get::<rmcp::service::InboundStreamOrigin>(),
+            ),
+        );
+        tokio::select! {
+            result = bridged => Ok(result),
+            _ = context.ct.cancelled() => {
+                tracing::info!(
+                    server = %self.server_name,
+                    "elicitation/create cancelled by server; abandoning HITL bridge"
+                );
+                Ok(crate::elicitation::cancel_result())
+            }
+        }
+    }
+
+    // rmcp 3.x dropped the typed URL-elicitation completion handler; the notification (either the 2026-07-28 `notifications/elicitation/response` or the 2025-11-25 `notifications/elicitation/complete` spelling) now arrives through the custom-notification catch-all.
+    async fn on_custom_notification(
+        &self,
+        notification: rmcp::model::CustomNotification,
+        _context: NotificationContext<RoleClient>,
+    ) {
+        if notification.method != "notifications/elicitation/response"
+            && notification.method != "notifications/elicitation/complete"
+        {
+            tracing::debug!(
+                server = %self.server_name,
+                method = %notification.method,
+                "ignoring unknown MCP notification"
+            );
+            return;
+        }
+        let Some(elicitation_id) = notification
+            .params
+            .as_ref()
+            .and_then(|p| p.get("elicitationId"))
+            .and_then(|v| v.as_str())
+        else {
+            tracing::warn!(
+                server = %self.server_name,
+                method = %notification.method,
+                "elicitation completion notification without elicitationId; dropping"
+            );
+            return;
+        };
+        if !xai_grok_tools::mcp_elicitation::chars_within(
+            elicitation_id,
+            xai_grok_tools::mcp_elicitation::MAX_ELICIT_ID_CHARS,
+        ) {
+            tracing::warn!(
+                server = %self.server_name,
+                "oversized elicitation_id on complete; dropping"
+            );
+            return;
+        }
+        self.emit(McpClientEvent::ElicitationComplete {
+            server: self.server_name.clone(),
+            elicitation_id: elicitation_id.to_string(),
         });
     }
 
@@ -7047,6 +7671,7 @@ mod tests {
         let err = tool
             .recover_and_retry(
                 &client,
+                &client.request_tracker.begin_request(),
                 params,
                 std::time::Duration::from_secs(1),
                 1,
@@ -7566,6 +8191,10 @@ mod tests {
                 None,
             )),
         );
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        state.set_client_event_tx(Some(tx));
+        state.set_elicitation_tx(Some(crate::elicitation::ElicitationInbox::new()));
+        state.set_liveness_watchers_enabled(false);
         let before = Arc::clone(state.owned_clients.get("managed").unwrap());
 
         let fresh: HashMap<String, String> =
@@ -7580,6 +8209,21 @@ mod tests {
             "changed headers must install a fresh client"
         );
         assert!(after.http_headers_match(&fresh));
+        assert!(after.event_tx_clone().is_some());
+        assert!(after.elicitation_tx.lock().is_some());
+        assert!(
+            !after
+                .liveness_watchers_enabled
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        assert!(
+            after
+                .make_client_handler()
+                .info
+                .capabilities
+                .elicitation
+                .is_some()
+        );
     }
 
     // ── reset_transport tests ────────────────────────────────────────
@@ -7804,9 +8448,12 @@ mod tests {
                 }
             });
             let handler = GrokClientHandler {
-                info: McpClient::make_client_info("dead"),
+                info: McpClient::make_client_info("dead", false),
                 server_name: "dead".to_string(),
                 notify_tx: Arc::new(parking_lot::Mutex::new(None)),
+                elicitation_tx: Arc::new(parking_lot::Mutex::new(None)),
+                request_tracker: Arc::new(crate::elicitation::RequestTracker::default()),
+                service_id: crate::elicitation::RequestTracker::default().next_service_id(),
             };
             let transport = rmcp::transport::async_rw::AsyncRwTransport::<RoleClient, _, _>::new(
                 client_read,
@@ -8528,9 +9175,12 @@ mod tests {
     async fn client_handler_routes_tools_changed() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<McpClientEvent>();
         let handler = GrokClientHandler {
-            info: McpClient::make_client_info("test"),
+            info: McpClient::make_client_info("test", false),
             server_name: "test".to_string(),
             notify_tx: Arc::new(parking_lot::Mutex::new(Some(tx))),
+            elicitation_tx: Arc::new(parking_lot::Mutex::new(None)),
+            request_tracker: Arc::new(crate::elicitation::RequestTracker::default()),
+            service_id: crate::elicitation::RequestTracker::default().next_service_id(),
         };
         handler.emit(McpClientEvent::ToolsChanged {
             server: handler.server_name.clone(),
@@ -8548,9 +9198,12 @@ mod tests {
     #[tokio::test]
     async fn client_handler_no_dispatcher_is_silent() {
         let handler = GrokClientHandler {
-            info: McpClient::make_client_info("test"),
+            info: McpClient::make_client_info("test", false),
             server_name: "test".to_string(),
             notify_tx: Arc::new(parking_lot::Mutex::new(None)),
+            elicitation_tx: Arc::new(parking_lot::Mutex::new(None)),
+            request_tracker: Arc::new(crate::elicitation::RequestTracker::default()),
+            service_id: crate::elicitation::RequestTracker::default().next_service_id(),
         };
         handler.emit(McpClientEvent::ToolsChanged {
             server: "test".to_string(),
@@ -8561,11 +9214,14 @@ mod tests {
     /// Contract: get_info returns a clone of the stored ClientConfig.
     #[tokio::test]
     async fn client_handler_get_info_round_trips() {
-        let info = McpClient::make_client_info("test-srv");
+        let info = McpClient::make_client_info("test-srv", false);
         let handler = GrokClientHandler {
             info: info.clone(),
             server_name: "test-srv".to_string(),
             notify_tx: Arc::new(parking_lot::Mutex::new(None)),
+            elicitation_tx: Arc::new(parking_lot::Mutex::new(None)),
+            request_tracker: Arc::new(crate::elicitation::RequestTracker::default()),
+            service_id: crate::elicitation::RequestTracker::default().next_service_id(),
         };
         let got = handler.get_info();
         // ClientConfig doesn't derive PartialEq; check the visible
@@ -8768,9 +9424,12 @@ mod cancellation_port_tests {
             }
         });
         let handler = GrokClientHandler {
-            info: McpClient::make_client_info("recording"),
+            info: McpClient::make_client_info("recording", false),
             server_name: "recording".to_string(),
             notify_tx: Arc::new(parking_lot::Mutex::new(None)),
+            elicitation_tx: Arc::new(parking_lot::Mutex::new(None)),
+            request_tracker: Arc::new(crate::elicitation::RequestTracker::default()),
+            service_id: crate::elicitation::RequestTracker::default().next_service_id(),
         };
         let transport = rmcp::transport::async_rw::AsyncRwTransport::<RoleClient, _, _>::new(
             client_read,
@@ -8940,3 +9599,7 @@ mod cancellation_port_tests {
 #[cfg(test)]
 #[path = "servers_token_tests.rs"]
 mod token_tests;
+
+#[cfg(test)]
+#[path = "servers_protocol_tests.rs"]
+mod protocol_tests;
