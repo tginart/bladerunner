@@ -348,8 +348,17 @@ pub(crate) fn apply_prompt_text(app: &mut AppView, agent_id: AgentId, text: Stri
     // Attachment files remain owned by the widget. The editor may move their
     // visible markers, but removal must not silently delete an attachment.
     let mut draft = agent.prompt.stash();
+    let mut attachments: Vec<_> = draft
+        .chip_elements
+        .iter()
+        .filter(|chip| {
+            chip.kind == crate::views::prompt_widget::KIND_FILE_REF
+                || chip.kind == crate::views::prompt_widget::KIND_IMAGE
+        })
+        .cloned()
+        .collect();
     let mut ranges = Vec::new();
-    for chip in &draft.chip_elements {
+    for chip in &mut attachments {
         let Some(label) = draft.text.get(chip.range.clone()) else {
             agent.prompt.restore(draft);
             report_prompt_failure(
@@ -374,12 +383,13 @@ pub(crate) fn apply_prompt_text(app: &mut AppView, agent_id: AgentId, text: Stri
             return;
         };
         let range = start..start + label.len();
+        chip.range = range.clone();
         ranges.push(range);
     }
-    for (chip, range) in draft.chip_elements.iter_mut().zip(ranges) {
-        chip.range = range;
-    }
-    draft.chip_elements.sort_by_key(|chip| chip.range.start);
+    // Pasted text is already materialized in the draft. Editor changes make it
+    // ordinary text; only attachment markers need immutable chip ownership.
+    attachments.sort_by_key(|chip| chip.range.start);
+    draft.chip_elements = attachments;
     draft.text = text.clone();
     draft.cursor = text.len();
     agent.prompt.restore(draft);
@@ -722,6 +732,103 @@ mod tests {
         apply_prompt_text(&mut app, id, "only @src/main.rs remains".into());
         assert_eq!(app.agents[&id].prompt.text(), edited);
         assert_eq!(app.agents[&id].prompt.textarea.elements().len(), 2);
+    }
+
+    /// Purpose: Permit edits inside real paste chips while keeping file and image attachments.
+    /// Input: A fullscreen four-line paste or a compact two-line paste, plus attachment markers.
+    /// Output: Failed marker edits restore every chip; successful edits retain attachment ownership.
+    #[test]
+    fn editor_edits_paste_chips_and_retains_attachment_ownership() {
+        use crate::views::prompt_widget::{KIND_FILE_REF, KIND_IMAGE, KIND_PASTE};
+        for (compact, paste) in [
+            (false, "first\nsecond\nthird\nfourth"),
+            (true, "first\nsecond"),
+        ] {
+            let (mut app, _) = app_with_prompt_request();
+            let id = AgentId(0);
+            let staged =
+                std::env::temp_dir().join(format!("editor-image-{}", uuid::Uuid::new_v4()));
+            std::fs::write(&staged, b"fixture").unwrap();
+            let agent = app.agents.get_mut(&id).unwrap();
+            agent.prompt.set_text("");
+            agent.prompt.set_compact(compact);
+            agent.prompt.handle_paste(paste);
+            assert!(
+                agent
+                    .prompt
+                    .textarea
+                    .elements()
+                    .iter()
+                    .any(|chip| chip.kind == KIND_PASTE)
+            );
+            agent.prompt.textarea.insert_str(" ");
+            agent
+                .prompt
+                .textarea
+                .insert_element("@src/main.rs", KIND_FILE_REF, None);
+            agent.prompt.textarea.insert_str(" ");
+            let mut image = super::super::agent_view::test_fixtures::test_pasted_image();
+            image.dimensions = Some((8, 8));
+            image.staged_temp_path = Some(staged.clone());
+            agent.prompt.insert_image(image).unwrap();
+            let original = agent.prompt.text().to_owned();
+            // A removed image marker must keep the original paste chip as well.
+            apply_prompt_text(
+                &mut app,
+                id,
+                format!("{} @src/main.rs", paste.replace("second", "edited")),
+            );
+            let agent = &app.agents[&id];
+            assert_eq!(agent.prompt.text(), original);
+            assert_eq!(agent.prompt.textarea.elements().len(), 3);
+            assert!(
+                agent
+                    .prompt
+                    .textarea
+                    .elements()
+                    .iter()
+                    .any(|chip| chip.kind == KIND_PASTE)
+            );
+            assert!(staged.exists());
+            let edited = format!(
+                "editor introduction\n{}",
+                original.replace("second", "revised second line")
+            );
+            let file = PromptEditorFile::create(&original).unwrap();
+            std::fs::write(file.path(), &edited).unwrap();
+            let prepared = PreparedEditorRequest::PromptDraft {
+                launch: EditorLaunch {
+                    argv: vec!["editor".to_owned()],
+                    path: file.path().to_path_buf(),
+                },
+                agent_id: id,
+                original_text: original,
+                file,
+            };
+            finish(&mut app, prepared, Ok(success_status()));
+            let agent = &app.agents[&id];
+            assert_eq!(agent.prompt.text(), edited);
+            let chips = agent.prompt.textarea.elements();
+            assert_eq!(chips.len(), 2);
+            assert!(chips.iter().any(|chip| chip.kind == KIND_FILE_REF));
+            assert!(chips.iter().any(|chip| chip.kind == KIND_IMAGE));
+            assert!(chips.iter().all(|chip| chip.kind != KIND_PASTE));
+            for chip in chips {
+                let label = &edited[chip.range.clone()];
+                assert!(label == "@src/main.rs" || label.starts_with("[Image #"));
+            }
+            assert_eq!(agent.prompt.images.len(), 1);
+            assert_eq!(
+                agent.prompt.images[0].staged_temp_path.as_ref(),
+                Some(&staged)
+            );
+            assert!(staged.exists());
+            app.agents.get_mut(&id).unwrap().prompt.set_text("");
+            assert!(
+                !staged.exists(),
+                "the widget retains ownership until the draft is cleared"
+            );
+        }
     }
 
     #[cfg(unix)]

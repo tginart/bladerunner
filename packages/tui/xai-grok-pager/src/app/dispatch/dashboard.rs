@@ -1633,6 +1633,7 @@ pub(super) fn apply_pending_dispatch_config(
             model_id: m.id.clone(),
             effort: Some(e),
             // Effort-only push; no display change to roll back.
+            context_window: None,
             prev_model_id: None,
         });
     }

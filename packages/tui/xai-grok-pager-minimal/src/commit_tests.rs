@@ -1251,3 +1251,72 @@ fn collapsed_thinking_commit_fits_desired_height() {
         assert_committed_fits_entry("thinking_collapsed", &entry, width);
     }
 }
+
+/// Purpose: Restore manual fullscreen folds after the actual minimal commit display policy.
+/// Input: Pinned expanded and collapsed thinking entries, with either minimal reasoning policy.
+/// Output: The original pins return after one or several minimal commit passes.
+#[test]
+fn minimal_commit_preserves_manual_thinking_choices_for_fullscreen_return() {
+    for collapse in [false, true] {
+        let mut state = ScrollbackState::new();
+        let mut appearance = AppearanceConfig::default();
+        appearance.scrollback.scroll.respect_manual_folds = true;
+        appearance.minimal_collapse_thinking = collapse;
+        state.set_appearance(appearance.clone());
+        let expanded = state.push_block(RenderBlock::thinking("manually expanded"));
+        let collapsed = state.push_block(RenderBlock::thinking("manually collapsed"));
+        for (id, mode) in [
+            (expanded, DisplayMode::Expanded),
+            (collapsed, DisplayMode::Collapsed),
+        ] {
+            let entry = state.get_by_id_mut(id).unwrap();
+            entry.set_display_mode(mode);
+            entry.display_mode_pinned = true;
+        }
+        state.suspend_thinking_fold_policy();
+        let appearance = committed_appearance(&appearance);
+        assert_eq!(
+            commit_leading_run(&mut state, false, |sb, index| {
+                let entry = sb.get_mut(index).unwrap();
+                entry.set_display_mode(minimal_commit_display_mode(&entry.block, &appearance));
+                true
+            }),
+            2
+        );
+        let minimal_mode = if collapse {
+            DisplayMode::Collapsed
+        } else {
+            DisplayMode::Expanded
+        };
+        assert_eq!(
+            state.get_by_id(expanded).unwrap().display_mode(),
+            minimal_mode
+        );
+        assert_eq!(
+            state.get_by_id(collapsed).unwrap().display_mode(),
+            minimal_mode
+        );
+        // A repeated minimal reseed must not snapshot the already stamped modes.
+        state.suspend_thinking_fold_policy();
+        state.reapply_thinking_fold_policy();
+        assert_eq!(
+            state.get_by_id(expanded).unwrap().display_mode(),
+            DisplayMode::Expanded
+        );
+        assert_eq!(
+            state.get_by_id(collapsed).unwrap().display_mode(),
+            DisplayMode::Collapsed
+        );
+        assert!(state.get_by_id(expanded).unwrap().display_mode_pinned);
+        assert!(state.get_by_id(collapsed).unwrap().display_mode_pinned);
+        assert!(minimal_api::is_committed(
+            &state,
+            state.get_by_id(expanded).unwrap()
+        ));
+        state.reapply_thinking_fold_policy();
+        assert_eq!(
+            state.get_by_id(expanded).unwrap().display_mode(),
+            DisplayMode::Expanded
+        );
+    }
+}
