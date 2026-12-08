@@ -1096,10 +1096,7 @@ impl AgentView {
             },
             show_accent_line: false,
             show_borders: true,
-            title: self
-                .display_name
-                .as_deref()
-                .map(|s| crate::views::session_title::sanitize_display_text(s).into_owned()),
+            title: self.prompt_caption(),
             image_preview: true,
         };
         let next = crate::views::session_title::rename_source_title_raw(self)

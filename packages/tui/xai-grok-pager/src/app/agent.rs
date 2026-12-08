@@ -905,6 +905,7 @@ impl AgentSession {
     ///
     /// Called when `PromptResponse` is received.
     pub fn finish_turn(&mut self, scrollback: &mut ScrollbackState) {
+        scrollback.note_pin_reserve_turn_finished();
         self.tracker.finish_turn(scrollback);
         self.state = AgentState::Idle;
         self.rate_limited = false;

@@ -612,6 +612,7 @@ pub struct ScreenModeRelaunch {
 }
 /// Root view component — owns all application state.
 pub struct AppView {
+    pub(crate) status_line: super::status_line::StatusLineState,
     /// Taken by whichever path reaches a usable session (or interactive idle) first.
     pub pending_startup: Option<xai_grok_telemetry::startup::PendingStartup>,
     /// Which view is currently active.
@@ -1200,6 +1201,8 @@ pub struct AppView {
     /// other screen mode. Driven by `/minimal` and `/fullscreen`. Captures the
     /// session id at action time so a later teardown cannot drop `--resume`.
     pub relaunch: Option<ScreenModeRelaunch>,
+    pub(crate) pending_screen_mode_switch: Option<super::ScreenMode>,
+    pub(crate) mouse_capture_before_minimal: Option<bool>,
     /// Whether importable `.claude/` settings were detected at startup.
     pub has_claude_import: bool,
     /// When set, the welcome screen renders an interactive import modal instead of normal content.
@@ -1541,6 +1544,7 @@ impl AppView {
             models,
             registry: ActionRegistry::defaults(),
             settings_registry: Arc::new(crate::settings::SettingsRegistry::defaults()),
+            status_line: Default::default(),
             current_ui: xai_grok_shell::agent::config::UiConfig::default(),
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             cwd_has_git_ancestor: std::env::current_dir()
@@ -1715,6 +1719,8 @@ impl AppView {
             foreign_resume_launch: None,
             quit_for_update: false,
             relaunch: None,
+            pending_screen_mode_switch: None,
+            mouse_capture_before_minimal: None,
             has_claude_import: false,
             import_claude_modal: None,
             welcome_doc_viewer: None,
@@ -2879,11 +2885,13 @@ impl AppView {
                 },
             ),
             ActiveView::Agent(id) => {
-                let overlay_active = self
-                    .dashboard
-                    .as_ref()
-                    .is_some_and(|d| d.attached_agent == Some(id));
-                if !overlay_active
+                let overlay_active = !self.screen_mode.is_minimal()
+                    && self
+                        .dashboard
+                        .as_ref()
+                        .is_some_and(|d| d.attached_agent == Some(id));
+                if !self.screen_mode.is_minimal()
+                    && !overlay_active
                     && let Event::Key(key) = ev
                     && key.kind != KeyEventKind::Release
                 {
@@ -3015,30 +3023,30 @@ impl AppView {
                         }
                     }
                 }
-                if let Some(columns) = self.n_shot_columns.as_mut()
+                if !self.screen_mode.is_minimal()
+                    && let Some(columns) = self.n_shot_columns.as_mut()
                     && matches!(self.active_view, ActiveView::Agent(id) if Some(id) == columns.parent)
+                    && let Event::Key(key) = ev
                 {
-                    if let Event::Key(key) = ev {
-                        if key.kind == KeyEventKind::Release {
-                            return InputOutcome::Unchanged;
-                        }
-                        return match key.code {
-                            KeyCode::Left | KeyCode::Char('h') => {
-                                columns.focus = columns.focus.saturating_sub(1);
-                                InputOutcome::Changed
-                            }
-                            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => {
-                                columns.focus += 1;
-                                InputOutcome::Changed
-                            }
-                            KeyCode::Enter => InputOutcome::Action(Action::NShotColumnsAttach),
-                            KeyCode::Esc | KeyCode::Char('q') => {
-                                self.n_shot_columns = None;
-                                InputOutcome::Changed
-                            }
-                            _ => InputOutcome::Unchanged,
-                        };
+                    if key.kind == KeyEventKind::Release {
+                        return InputOutcome::Unchanged;
                     }
+                    return match key.code {
+                        KeyCode::Left | KeyCode::Char('h') => {
+                            columns.focus = columns.focus.saturating_sub(1);
+                            InputOutcome::Changed
+                        }
+                        KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => {
+                            columns.focus += 1;
+                            InputOutcome::Changed
+                        }
+                        KeyCode::Enter => InputOutcome::Action(Action::NShotColumnsAttach),
+                        KeyCode::Esc | KeyCode::Char('q') => {
+                            self.n_shot_columns = None;
+                            InputOutcome::Changed
+                        }
+                        _ => InputOutcome::Unchanged,
+                    };
                 }
                 if let Some(modal) = self.import_claude_modal.as_mut() {
                     use crate::views::import_claude_modal::ImportClaudeModalOutcome;
@@ -4783,6 +4791,9 @@ impl AppView {
         crate::memory_release::run_deferred_release();
     }
     fn draw_inner(&mut self, terminal: &mut PagerTerminal) {
+        super::mode_switch::restore_suspended_surfaces(self);
+        self.tick_status_line();
+        self.set_status_line_width(terminal.size().map(|size| size.width).unwrap_or(80));
         self.resync_announcement_slash_gate_on_divergence();
         if self.screen_mode.is_minimal() {
             if let Some(hooks) = crate::minimal_hook::hooks() {
@@ -4874,6 +4885,7 @@ impl AppView {
         };
         #[cfg(not(feature = "codex-live"))]
         let _live_visualizer_state: Option<()> = None;
+        let status_line_frame = self.status_line_frame();
         let Self {
             active_view,
             agents,
@@ -4899,7 +4911,30 @@ impl AppView {
         let fps_frame_started = fps_overlay.as_ref().map(|_| std::time::Instant::now());
         let terminal_ctx = crate::terminal::terminal_context();
         crate::render::draw::draw_frame(terminal, cursor, terminal_ctx, |f, link_spans| {
-            let full_area = f.area();
+            let mut full_area = f.area();
+            if !matches!(
+                status_line_frame,
+                crate::views::status_line::StatusLineFrame::Off
+            ) && full_area.height > 1
+            {
+                let row = ratatui::layout::Rect {
+                    y: full_area.bottom() - 1,
+                    height: 1,
+                    ..full_area
+                };
+                full_area.height -= 1;
+                if let crate::views::status_line::StatusLineFrame::On { display, padding } =
+                    &status_line_frame
+                {
+                    link_spans.extend(crate::views::status_line::render_status_line(
+                        f.buffer_mut(),
+                        row,
+                        display,
+                        *padding,
+                        &crate::theme::Theme::current(),
+                    ));
+                }
+            }
             let tracing_height = 0u16;
             #[allow(unused_variables)]
             let (tracing_area, view_area) =
@@ -5785,7 +5820,7 @@ impl AppView {
     /// when a pending action expires (to clear the "press again" hint),
     /// or when new tracing entries arrive via the channel.
     pub fn tick(&mut self) -> bool {
-        let mut needs_redraw = false;
+        let mut needs_redraw = self.tick_status_line();
         needs_redraw |= self.minimal_state.needs_frames();
         needs_redraw |= self.poll_clipboard_focus_tip();
         #[cfg(feature = "codex-live")]
@@ -6176,10 +6211,15 @@ impl AppView {
         }) {
             return TickDemand::Fast;
         }
-        match self.active_view {
+        let status_demand = if self.status_line.needs_ticks() {
+            TickDemand::Slow
+        } else {
+            TickDemand::None
+        };
+        let view_demand = match self.active_view {
             ActiveView::Agent(id) => {
                 let Some(agent) = self.agents.get(&id) else {
-                    return TickDemand::None;
+                    return status_demand;
                 };
                 let fast = agent.scrollback.needs_animation()
                     || agent.todo.list_state.needs_tick()
@@ -6292,7 +6332,8 @@ impl AppView {
                 }
             }
             ActiveView::Welcome => TickDemand::Slow,
-        }
+        };
+        view_demand.max(status_demand)
     }
     /// Update the terminal tab title and OSC 9;4 progress bar.
     ///
@@ -6453,6 +6494,7 @@ pub(crate) mod tests {
             models: ModelState::default(),
             registry: ActionRegistry::defaults(),
             settings_registry: std::sync::Arc::new(crate::settings::SettingsRegistry::defaults()),
+            status_line: Default::default(),
             current_ui: xai_grok_shell::agent::config::UiConfig::default(),
             cwd: std::path::PathBuf::from("/tmp"),
             cwd_has_git_ancestor: false,
@@ -6623,6 +6665,8 @@ pub(crate) mod tests {
             foreign_resume_launch: None,
             quit_for_update: false,
             relaunch: None,
+            pending_screen_mode_switch: None,
+            mouse_capture_before_minimal: None,
             has_claude_import: false,
             import_claude_modal: None,
             welcome_doc_viewer: None,

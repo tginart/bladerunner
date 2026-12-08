@@ -100,6 +100,10 @@ impl AgentView {
         registry: &ActionRegistry,
         prompt_paging: bool,
     ) -> InputOutcome {
+        let stash_undo_armed = self
+            .prompt_stash
+            .as_mut()
+            .is_some_and(|entry| std::mem::take(&mut entry.undo_armed));
         // Dismiss transient toasts on any keypress so error messages don't
         // linger while the user is already typing. Sticky status banners
         // (`sticky_toast`) are unaffected; ephemeral tips intentionally
@@ -644,12 +648,24 @@ impl AgentView {
                         // Drain images BEFORE set_text("") wipes the chip elements.
                         let images = self.prompt.drain_images();
                         self.prompt.set_text("");
+                        self.note_draft_consumed();
                         return InputOutcome::Action(Action::SendPromptNow { text, images });
                     }
                     if turn_running && let Some(outcome) = self.try_send_now_queued_from_prompt() {
                         return outcome;
                     }
                     return InputOutcome::Changed;
+                }
+                ActionId::EditPromptExternal => {
+                    if self.external_prompt_editor_access(self.is_minimal_mode())
+                        == super::ExternalPromptEditorAccess::OwnedElsewhere
+                    {
+                        return InputOutcome::Changed;
+                    }
+                    return InputOutcome::Action(Action::EditPromptExternal);
+                }
+                ActionId::StashPrompt => {
+                    return self.handle_stash_prompt_key();
                 }
                 ActionId::ToggleMultiline => {
                     return InputOutcome::Action(Action::SetMultilineMode(!self.multiline_mode));
@@ -719,6 +735,9 @@ impl AgentView {
         // 3. Let the widget handle text editing (chars, paste, cursor, undo, newline).
         // (Skip if already handled by file search intercept above.)
         if !self.prompt.file_search_visible() {
+            if stash_undo_armed && let Some(outcome) = self.pop_stash_on_undo_key(key) {
+                return outcome;
+            }
             // The undo tip advertises ctrl+z; an undo keypress while it is on
             // screen is the user acting on it. Captured before the widget runs
             // so a bare ctrl+z (no tip up, or the tip disabled) emits nothing.
@@ -1023,6 +1042,7 @@ impl AgentView {
                 } else {
                     self.prompt.set_text(&text);
                 }
+                self.reclaim_stash_recalled_into_composer();
                 // Move cursor to end of text.
                 let len = self.prompt.textarea.text().len();
                 self.prompt.textarea.set_cursor(len);
@@ -1081,6 +1101,7 @@ impl AgentView {
         // All other keys, browse mode: an edit detaches — close the panel,
         // keep the populated text, and apply the key as a normal edit.
         if browse {
+            self.reclaim_stash_recalled_into_composer();
             self.prompt.history_search.deactivate();
             self.prompt.textarea.input(*key);
             // The populated text may be a slash command — refresh completion.

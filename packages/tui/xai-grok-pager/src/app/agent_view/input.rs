@@ -27,7 +27,6 @@ use std::time::Instant;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExternalPromptEditorAccess {
     Ready,
-    Attachments,
     PastePending,
     OwnedElsewhere,
 }
@@ -57,11 +56,9 @@ impl AgentView {
             || self.file_browser_is_open()
             || self.pr_column_focused()
             || self.btw_focused
-            || !self.permission_queue.is_empty()
-            || self.question_view.is_some()
+            || self.blocking_card().is_some()
             || self.plan_approval_view.is_some()
             || self.casual_commenting_range.is_some()
-            || self.cancel_turn_view.is_some()
             || self.rewind_state.is_some()
             || self.inline_edit.is_some()
             || self.jump_state.is_some()
@@ -70,8 +67,6 @@ impl AgentView {
             ExternalPromptEditorAccess::OwnedElsewhere
         } else if self.paste_probe_in_flight > 0 || self.deferred_send.is_some() {
             ExternalPromptEditorAccess::PastePending
-        } else if !self.prompt.textarea.elements().is_empty() || !self.prompt.images.is_empty() {
-            ExternalPromptEditorAccess::Attachments
         } else {
             ExternalPromptEditorAccess::Ready
         }

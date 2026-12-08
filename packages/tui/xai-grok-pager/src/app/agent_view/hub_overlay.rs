@@ -88,7 +88,15 @@ impl AgentView {
             None => Some(self),
             Some(id) => self.subagent_views.get_mut(id).map(|view| &mut **view),
         };
-        let Some(browser) = view.and_then(|view| view.hub_browser.as_mut()) else {
+        let Some(browser) = view.and_then(|view| {
+            if view.hub_browser.is_some() {
+                view.hub_browser.as_mut()
+            } else {
+                view.suspended_for_minimal
+                    .as_mut()
+                    .and_then(|saved| saved.hub.as_mut())
+            }
+        }) else {
             return false;
         };
         let Some(marks) = browser.finish_refresh(generation, result) else {

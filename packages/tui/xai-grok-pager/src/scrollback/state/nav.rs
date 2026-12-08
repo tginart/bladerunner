@@ -582,6 +582,8 @@ impl ScrollbackState {
     /// Use this when you've already positioned the viewport (e.g., after
     /// `scroll_to_entry_top`) but want new content to auto-scroll.
     pub fn enable_follow(&mut self) {
+        self.pin_reserve_prompt_id = None;
+        self.pin_reserve_after_turn = false;
         self.follow_mode = true;
     }
 
@@ -592,6 +594,8 @@ impl ScrollbackState {
     /// Use after `scroll_to_entry_top` to keep the entry at the viewport top
     /// until new content arrives.
     pub fn enable_follow_with_preserve(&mut self) {
+        self.pin_reserve_prompt_id = None;
+        self.pin_reserve_after_turn = false;
         self.follow_mode = true;
         self.follow_preserve_scroll = true;
     }
@@ -606,6 +610,13 @@ impl ScrollbackState {
     ///
     /// Always selects `prompt_idx` when present.
     pub fn follow_new_turn(&mut self, prompt_idx: Option<usize>, page_flip: bool) {
+        self.pin_reserve_after_turn = false;
+        let prompt_id = if page_flip {
+            prompt_idx.and_then(|index| self.entries.get_index(index).map(|(id, _)| *id))
+        } else {
+            None
+        };
+        self.pin_reserve_prompt_id = None;
         if page_flip {
             if let Some(idx) = prompt_idx {
                 self.scroll_to_entry_top(idx);
@@ -614,8 +625,16 @@ impl ScrollbackState {
         } else if prompt_idx.is_none() {
             self.enable_follow_with_preserve();
         }
+        self.pin_reserve_prompt_id = prompt_id;
         if let Some(idx) = prompt_idx {
             self.set_selected(Some(idx));
+        }
+    }
+
+    /// Keep a completed turn's prompt pose through final height and marker updates.
+    pub(crate) fn note_pin_reserve_turn_finished(&mut self) {
+        if self.follow_mode && self.follow_preserve_scroll && self.pin_reserve_prompt_id.is_some() {
+            self.pin_reserve_after_turn = true;
         }
     }
 
@@ -1189,8 +1208,11 @@ impl ScrollbackState {
         // No explicit invalidation needed — any user interaction (scroll,
         // fold, turn nav) sets follow_mode=false, making this unreachable.
         if self.follow_preserve_scroll {
+            if let Some(target) = self.pin_reserve_target() {
+                self.scroll_offset = target;
+            }
             let max_offset = self.max_scroll_offset();
-            if max_offset > self.scroll_offset {
+            if max_offset > self.scroll_offset && !self.pin_reserve_after_turn {
                 // Content overflowed past the viewport. Start following.
                 self.follow_preserve_scroll = false;
                 self.scroll_offset = max_offset;
@@ -1553,6 +1575,74 @@ mod tests {
     }
 
     #[test]
+    fn page_flip_reserve_survives_resize_and_fold_above_prompt() {
+        let mut h = ScrollTestHarness::new(80, 20);
+        h.push_prompt("old prompt");
+        h.push_agent(&"old response ".repeat(80));
+        h.send_prompt("new question");
+        let prompt = h.state.len() - 1;
+        h.width = 42;
+        h.height = 30;
+        h.frame();
+        h.assert_entry_at_top(prompt, "resize must preserve the page-flip pose");
+        h.select(1);
+        h.toggle_fold();
+        h.frame();
+        h.assert_entry_at_top(prompt, "fold geometry must preserve the prompt pose");
+        // A deliberate scroll disables follow and keeps its own anchor.
+        h.state.set_scroll_offset(0);
+        assert!(!h.is_follow());
+        let offset = h.scroll_offset();
+        h.push_agent("new response");
+        assert_eq!(
+            h.scroll_offset(),
+            offset,
+            "new content must preserve deliberate scroll"
+        );
+    }
+
+    #[test]
+    fn page_flip_reserve_keeps_finish_markers_and_releases_on_explicit_bottom() {
+        let mut h = ScrollTestHarness::new(80, 8);
+        h.push_prompt("old");
+        h.push_agent("old answer");
+        h.send_prompt("new prompt");
+        let prompt = h.state.len() - 1;
+        h.state.note_pin_reserve_turn_finished();
+        h.push_agent(&"finish marker\n".repeat(14));
+        h.assert_entry_at_top(prompt, "finish-time growth must keep the prompt pose");
+        h.state.goto_bottom();
+        h.frame();
+        assert!(!h.is_preserve());
+        assert_eq!(h.scroll_offset(), h.state.max_scroll_offset());
+    }
+
+    #[test]
+    fn page_flip_pin_does_not_override_a_later_slash_result_pose() {
+        let mut h = ScrollTestHarness::new(80, 20);
+        h.push_prompt("old");
+        h.send_prompt("new prompt");
+        let old_prompt_pose = h.scroll_offset();
+        h.push_agent("earlier output\nsecond output row\nthird output row");
+        h.push_agent("slash result");
+        let result = h.state.len() - 1;
+        let result_pose = h.state.entry_top_scroll_offset(result).unwrap();
+        assert_ne!(
+            result_pose, old_prompt_pose,
+            "the result must select a new pose"
+        );
+        h.state.scroll_to_entry_top(result);
+        h.state.enable_follow_with_preserve();
+        h.frame();
+        assert_eq!(
+            h.scroll_offset(),
+            result_pose,
+            "the result keeps its content-area pose below the sticky header"
+        );
+        assert!(h.state.pin_reserve_prompt_id.is_none());
+    }
+
+    #[test]
     fn test_page_flip_prompt_stays_at_top() {
         let mut h = ScrollTestHarness::new(80, 20);
         h.push_prompt("old prompt");
@@ -1624,10 +1714,22 @@ mod tests {
     /// ABOVE it demotes to a collapsed background task — a many-row height
     /// SHRINK via `mark_height_dirty` that strands `scroll_offset` past the
     /// end of the transcript. Pins that the re-clamp in
-    /// `follow_scroll_to_bottom` consumes the wedged pin and appended rows
-    /// paint without a keypress.
+    /// The stable prompt pin moves with the shrink and appended rows paint without a keypress.
     #[test]
-    fn page_flip_pin_reclamps_after_shrink_past_end() {
+    fn page_flip_unbound_pin_reclamps_after_its_content_disappears() {
+        let mut state = ScrollbackState::new();
+        state.total_height = 10;
+        state.viewport_height = 8;
+        state.scroll_offset = 20;
+        state.follow_mode = true;
+        state.follow_preserve_scroll = true;
+        state.follow_scroll_to_bottom();
+        assert_eq!(state.scroll_offset, 2);
+        assert!(!state.follow_preserve_scroll);
+    }
+
+    #[test]
+    fn page_flip_pin_tracks_prompt_after_shrink_above_it() {
         let mut h = ScrollTestHarness::new(80, 10);
         for i in 0..20 {
             h.push_agent(&format!("history {i}"));
@@ -1659,16 +1761,15 @@ mod tests {
         }
         h.state.mark_height_dirty(tall_id);
         h.frame();
-        assert!(
-            h.state.scroll_offset <= h.max_offset(),
-            "shrink under the pin must re-clamp the wedged offset ({} <= {})",
-            h.state.scroll_offset,
-            h.max_offset(),
+        h.assert_entry_at_top(
+            h.state.len() - 1,
+            "the stable prompt pose must move with the shrink",
         );
         assert!(
-            !h.is_preserve(),
-            "the wedged pin's referent is gone — it must be consumed"
+            h.state.scroll_offset < h.state.total_height,
+            "the pin must remain on real content"
         );
+        assert!(h.is_preserve());
 
         // Rows appended after the demotion must paint live, without any
         // keypress: the paint window has to include them.

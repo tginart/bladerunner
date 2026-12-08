@@ -36,7 +36,7 @@ fn mode_ctrl_g_action(screen_mode: crate::app::ScreenMode) -> ActionDef {
             hint_key_display: None,
             requires_confirmation: false,
             long_help: Some(
-                "Opens the current prompt draft in $VISUAL or $EDITOR, falling back to vi when neither is set.\nSaving and closing the editor returns the updated text to the composer; it does not send the prompt.\nAvailable in minimal mode for ordinary attachment-free drafts.",
+                "Opens the current prompt draft in $VISUAL or $EDITOR, falling back to vi when neither is set.\nSaving and closing the editor returns the updated text to the composer; it does not send the prompt.\nAttachment markers remain part of the draft.",
             ),
         }
     } else {
@@ -80,6 +80,21 @@ pub(super) fn default_actions(
     };
 
     let mut actions = vec![
+        ActionDef {
+            id: ActionId::StashPrompt,
+            label: "stash draft",
+            description: "Stash or restore the composer draft",
+            default_key: key!('s', CONTROL),
+            alt_keys: vec![key!('s', ALT)],
+            category: Category::Input,
+            context: When::PromptFocused,
+            hint_priority: None,
+            hint_key_display: None,
+            requires_confirmation: false,
+            long_help: Some(
+                "Set the draft aside. On an empty composer, restore it. A chord stash also returns after the next prompt is sent.",
+            ),
+        },
         // ── Navigation (scrollback) ─────────────────────────────────
         ActionDef {
             id: ActionId::SelectNext,
@@ -1276,5 +1291,20 @@ pub(super) fn default_actions(
         });
     }
 
+    if !screen_mode.is_minimal() {
+        actions.push(ActionDef {
+            id: ActionId::EditPromptExternal,
+            label: "edit prompt",
+            description: "Edit the composer in an external editor",
+            default_key: key!('e', ALT),
+            alt_keys: vec![],
+            category: Category::Input,
+            context: When::PromptFocused,
+            hint_priority: None,
+            hint_key_display: None,
+            requires_confirmation: false,
+            long_help: Some("Open $VISUAL or $EDITOR. Keep attachment markers to preserve their files. Save and close to return to the draft."),
+        });
+    }
     actions
 }
