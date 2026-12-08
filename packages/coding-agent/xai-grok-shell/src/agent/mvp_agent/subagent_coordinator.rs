@@ -555,6 +555,13 @@ impl MvpAgent {
             .as_ref()
             .and_then(|ps| ps.resolved_tool_overrides.load_full().map(|o| (*o).clone()));
         Some(crate::agent::subagent::SubagentSpawnContext {
+            command_sandbox: parent_handle.as_ref().and_then(|handle| {
+                handle
+                    .tool_context
+                    .command_sandbox
+                    .clone()
+                    .zip(handle.tool_context.sandbox_router.clone())
+            }),
             lsp: parent_lsp,
             process_scope: parent_process_scope,
             client_hooks: Default::default(),

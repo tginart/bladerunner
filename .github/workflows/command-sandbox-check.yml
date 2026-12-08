@@ -1,0 +1,61 @@
+name: Command sandbox regression checks
+
+on:
+  pull_request:
+    paths:
+      - 'packages/tools/xai-grok-sandbox/**'
+      - 'packages/tools/xai-grok-egress-proxy/**'
+      - 'packages/tools/xai-grok-tools/**'
+      - 'packages/tools/xai-grok-workspace/**'
+      - 'packages/coding-agent/xai-grok-config/**'
+      - 'packages/coding-agent/xai-grok-shell/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/command-sandbox-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: command-sandbox-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_BUILD_JOBS: '4'
+  CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+
+jobs:
+  sandbox:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libasound2-dev
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: dotslash
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: command-sandbox-${{ runner.os }}
+      - name: Policy and proxy regressions
+        run: |
+          cargo test -p xai-grok-sandbox --lib --locked
+          cargo test -p xai-grok-egress-proxy --lib --locked
+      - name: Owner routing and platform boundary regressions
+        run: |
+          cargo test -p xai-grok-workspace --lib command_sandbox --locked
+          cargo test -p xai-grok-tools --lib sandbox_launch --locked
+          cargo test -p xai-grok-tools --lib sandbox_owners_keep_independent_persistent_shell_state --locked
+          cargo test -p xai-grok-tools --lib forgetting_owner_state --locked
+          cargo test -p xai-grok-tools --lib backgrounded_spawns_are_reported_exited --locked
+      - name: Compile the integrated shell
+        run: cargo check -p xai-grok-shell --all-targets --locked

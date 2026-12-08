@@ -376,6 +376,7 @@ pub(super) fn test_summary(session_id: &str, cwd: &str, title: &str) -> Summary 
         previous_cwd: None,
         pending_cwd_switch_reminder: None,
         cwd_switch_bookkeeping_generation: 0,
+        command_sandbox: false,
         session_summary: title.to_string(),
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),

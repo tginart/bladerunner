@@ -26,6 +26,8 @@
 //! sandbox.apply(workspace).expect("sandbox apply failed");
 //! sandbox.install();
 //! ```
+// Manual command-sandbox adaptation from Grok Build source2bdd1d6. No product mode selects it yet.
+pub mod command;
 mod allow_path;
 pub mod child_net;
 mod deny;

@@ -1226,6 +1226,9 @@ pub struct WorktreeConfigSection {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SandboxSettingsConfig {
+    /// Explicit local opt-in for per-command kernel and egress enforcement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commands: Option<bool>,
     /// "off", "workspace", "devbox", "read-only", "strict", or custom name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,

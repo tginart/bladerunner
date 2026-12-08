@@ -268,6 +268,37 @@ async fn load_state_from_dir(
         .unwrap_or_default()
 }
 
+/// Purpose: Read deny decisions without migration, locks, or malformed-file fallback.
+/// Input: The project directory and optional client identity.
+/// Output: The atomic snapshot, or an error that callers must treat as a refusal.
+pub(super) async fn load_state_strict(
+    cwd: &AbsPathBuf,
+    client_identifier: Option<&str>,
+) -> std::io::Result<PermissionState> {
+    let dir = state_dir_for_cwd(cwd);
+    let path = state_file_path(&dir, client_identifier);
+    let contents = match tokio::fs::read_to_string(path).await {
+        Ok(contents) => contents,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound && client_identifier.is_some() =>
+        {
+            match tokio::fs::read_to_string(state_file_path(&dir, None)).await {
+                Ok(contents) => contents,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(PermissionState::default());
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(PermissionState::default());
+        }
+        Err(error) => return Err(error),
+    };
+    toml::from_str(&contents)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
+
 pub(crate) async fn load_state_from_disk(
     cwd: &AbsPathBuf,
     client_identifier: Option<&str>,

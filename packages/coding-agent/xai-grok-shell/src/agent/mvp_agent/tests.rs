@@ -6623,6 +6623,42 @@ async fn effort_alias_keeps_catalog_compaction_threshold_and_route() {
     response.unwrap();
 }
 
+/*
+Purpose: Check that a missing owner cannot select an unwrapped terminal constructor.
+Input: Actual terminal extension requests for an unknown session and a temporary marker.
+Output: Both attached APIs reject the request before any child can create the marker.
+*/
+#[cfg(unix)]
+#[tokio::test]
+async fn terminal_create_unknown_owner_never_starts_a_child() {
+    let temp = tempfile::tempdir().unwrap();
+    let marker = temp.path().join("must-not-exist");
+    let agent = build_minimal_agent_for_tests();
+    let command = format!("printf fixture > '{}'", marker.display());
+    for (method, params) in [
+        (
+            "x.ai/terminal/create",
+            serde_json::json!({"sessionId":"unknown-owner", "command":"/bin/sh", "args":["-c",command]}),
+        ),
+        (
+            "x.ai/terminal/pty/create",
+            serde_json::json!({"sessionId":"unknown-owner", "shell":"/bin/sh", "cwd":temp.path()}),
+        ),
+    ] {
+        let request = acp::ExtRequest::new(
+            method,
+            serde_json::value::to_raw_value(&params).unwrap().into(),
+        );
+        assert!(
+            crate::extensions::terminal::handle(&agent, &request)
+                .await
+                .is_err(),
+            "{method}"
+        );
+        assert!(!marker.exists());
+    }
+}
+
 /// Purpose: Verify that an explicit MCP replacement also updates the actor's rebuild seed.
 /// Input: A client server replacement, then an empty client server list.
 /// Output: The actor rebuild and resident handle retain each acknowledged list.

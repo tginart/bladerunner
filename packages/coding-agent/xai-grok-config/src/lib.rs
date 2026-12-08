@@ -149,3 +149,6 @@ mod env_alias_tests {
         assert_eq!(env_names("XAI_API_KEY"), ("XAI_API_KEY", None));
     }
 }
+
+/// Pure command-sandbox policy types. Product activation remains an explicit integration step.
+pub mod sandbox_mode;

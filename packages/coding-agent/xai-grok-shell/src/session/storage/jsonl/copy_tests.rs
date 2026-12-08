@@ -1659,6 +1659,7 @@ async fn copy_session_data_inherits_source_summary_fields() {
     // Set the profile on disk so the assertion is independent of the
     // process-global configured profile.
     let mut src_summary = adapter.read_summary_sync(&source_info).unwrap();
+    src_summary.command_sandbox = true;
     src_summary.sandbox_profile = Some("workspace".to_string());
     adapter
         .write_summary_sync(&source_info, &src_summary)
@@ -1674,6 +1675,7 @@ async fn copy_session_data_inherits_source_summary_fields() {
         .unwrap();
 
     let loaded = adapter.load_summary(&target_info).await.unwrap();
+    assert!(loaded.command_sandbox);
     assert_eq!(loaded.head_commit.as_deref(), Some("abc123"));
     assert_eq!(loaded.head_branch.as_deref(), Some("feature-branch"));
     assert_eq!(loaded.sandbox_profile.as_deref(), Some("workspace"));
@@ -2296,4 +2298,17 @@ async fn fork_asset_copy_rejects_target_assets_symlink_without_touching_external
             & 0o777,
         0o750
     );
+}
+
+#[tokio::test]
+async fn unpinned_source_copy_cannot_clear_a_pinned_destination() {
+    let temp = TempDir::new().unwrap();
+    let adapter = JsonlStorageAdapter::with_root(temp.path().to_path_buf());
+    let source = Info { id: acp::SessionId::new("unpinned-source"), cwd: "/source".into() };
+    let destination = Info { id: acp::SessionId::new("pinned-destination"), cwd: "/destination".into() };
+    adapter.init_session(&source, default_model_id()).await.unwrap();
+    adapter.init_session(&destination, default_model_id()).await.unwrap();
+    adapter.command_sandbox_mode(&destination, true).await.unwrap();
+    adapter.copy_session_data(&source, &destination, CopySessionOptions::default()).await.unwrap();
+    assert!(adapter.load_summary(&destination).await.unwrap().command_sandbox);
 }

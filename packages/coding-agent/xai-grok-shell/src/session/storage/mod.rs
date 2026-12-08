@@ -1226,6 +1226,16 @@ pub trait StorageAdapter: Send + Sync {
     /// Initialize a new session or load existing one
     /// Returns the Summary (creates if needed, loads if exists)
     async fn init_session(&self, info: &Info, model_id: acp::ModelId) -> io::Result<Summary>;
+    /// A storage backend must preserve the monotonic pin before it can support command enforcement.
+    async fn command_sandbox_mode(&self, info: &Info, requested: bool) -> io::Result<bool> {
+        let summary = self.load_summary(info).await?;
+        if requested || summary.command_sandbox {
+            return Err(io::Error::other(
+                "storage backend cannot pin command sandbox mode",
+            ));
+        }
+        Ok(false)
+    }
 
     /// Set the session title unconditionally (manual `/rename`); last write
     /// wins. Also marks the title manual (`Summary::title_is_manual`) so
