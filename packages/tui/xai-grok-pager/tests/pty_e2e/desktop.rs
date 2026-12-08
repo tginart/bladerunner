@@ -437,7 +437,7 @@ async fn desktop_pointer_moves_and_resizes_windows_chat_and_file_tiles() {
     let folder = project.path().join("PointerFolder");
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(folder.join("hello.txt"), "FILE_TILE_OPENED").unwrap();
-    let mut h = PtyHarness::spawn_with_content_in_dir(
+    let mut h = PtyHarness::spawn_with_content_env_in_dir(
         &pager_binary().unwrap(),
         44,
         120,
@@ -448,6 +448,7 @@ async fn desktop_pointer_moves_and_resizes_windows_chat_and_file_tiles() {
             "--session-id",
             &uuid::Uuid::new_v4().to_string(),
         ],
+        &[("CODEX_SHELL", "1")],
         Some(project.path()),
     )
     .unwrap();
@@ -497,9 +498,10 @@ async fn desktop_pointer_moves_and_resizes_windows_chat_and_file_tiles() {
         )
     };
     let (r, c) = pos(&h, "⠿ Terminal");
+    let before_refocus = h.raw_output().len();
     h.inject_keys(
         format!(
-            "{}{}",
+            "\x1b[O\x1b[I{}{}",
             sgr_mouse(0, r, c + 2, 'M'),
             sgr_mouse(32, r + 1, c + 6, 'M')
         )
@@ -510,6 +512,12 @@ async fn desktop_pointer_moves_and_resizes_windows_chat_and_file_tiles() {
         locate_screen_text(&p.screen_contents(), "⠿ Terminal") == Some((r + 1, c + 4))
     })
     .unwrap();
+    // xterm.js removes its held-button motion listener on the first click-only
+    // mode set, even if all-motion mode is restored in the same write.
+    let refocus = &h.raw_output()[before_refocus..];
+    let set_mode = |mode: &[u8]| refocus.windows(mode.len()).any(|bytes| bytes == mode);
+    assert!(set_mode(b"\x1b[?1003h"));
+    assert!(!set_mode(b"\x1b[?1000h"));
     h.inject_keys(sgr_mouse(35, r + 2, c + 8, 'M').as_bytes())
         .unwrap();
     h.wait_until(

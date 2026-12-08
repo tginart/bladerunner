@@ -521,7 +521,7 @@ fn restore_after_child(
     use ratatui::backend::Backend as _;
     // Editors and pagers (vim, less) turn off mouse tracking and bracketed
     // paste at exit; nothing else turns them back on.
-    crate::app::reassert_terminal_input_modes();
+    crate::app::reassert_terminal_input_modes(crate::app::InputModeRestore::ChildExit);
     if let Some((_x, y)) = moved_cursor
         && screen_mode.is_minimal()
     {
@@ -3529,7 +3529,7 @@ async fn drain_and_process(
             Event::FocusGained => {
                 // Heal input modes that something else turned off while the
                 // pane was away, so the wheel reaches the pager again.
-                crate::app::reassert_terminal_input_modes();
+                crate::app::reassert_terminal_input_modes(crate::app::InputModeRestore::Refocus);
                 // Force a full repaint on refocus to heal out-of-band stranded rows.
                 // Sets needs_draw (not had_non_resize_change); the draw site honors force_repaint
                 // ahead of the resize debounce, clearing even a coalesced same-size resize.
