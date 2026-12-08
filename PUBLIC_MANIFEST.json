@@ -5830,14 +5830,14 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/session/command_sandbox.rs",
-      "bytes": 6356,
-      "sha256": "a697ed4a91414b83b790a90b57617df12ba4ca4c8d2865a8be24dd0a73f07e28",
+      "bytes": 6406,
+      "sha256": "a11aaf8feecf59a20283cee45665c9ed14a1a1681d04b15435e6bdb6fe2c1015",
       "mode": "0644"
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/session/command_sandbox_tests.rs",
-      "bytes": 9065,
-      "sha256": "a23c439a60fdcc182a4a1469bda8bf6af748c3589106b9931dd2f90e385dccfb",
+      "bytes": 10730,
+      "sha256": "19bace65290663cf3bdb1dac2be2223d7c3312c20d128b586eb39037877271d2",
       "mode": "0644"
     },
     {
@@ -9802,14 +9802,14 @@
     },
     {
       "path": "packages/tools/xai-grok-sandbox/src/command/grant_store.rs",
-      "bytes": 37902,
-      "sha256": "db212ad6df8373c2a67eedd4feb5694e3c57f103e2508c5520fd4aee08bec817",
+      "bytes": 38751,
+      "sha256": "6a023e76a93e7e9184789a65df5a514ab19a88e9f0c6380643e61bb8dc0ae204",
       "mode": "0644"
     },
     {
       "path": "packages/tools/xai-grok-sandbox/src/command/grant_store_tests.rs",
-      "bytes": 67197,
-      "sha256": "9540bc8b00382274612de26b463c1bcb81c4ded4ab1b2f83ccef17e7c63eb039",
+      "bytes": 69192,
+      "sha256": "50dc935cfbabc1cc9a217bd33fea1d28c8ddf34d862671471e5b3fd079464db7",
       "mode": "0644"
     },
     {
@@ -12250,8 +12250,8 @@
     },
     {
       "path": "packages/tools/xai-grok-workspace/src/command_sandbox/mod.rs",
-      "bytes": 44394,
-      "sha256": "975ccb6f8c278ca72099aff93c7a4f1ab8f4c288dd826c0de0ccccd8ebb503cb",
+      "bytes": 45571,
+      "sha256": "293039afaaf11cdb3723fc17a9f988d24730256b2eefcfabe62dcabb34f4e8fd",
       "mode": "0644"
     },
     {
@@ -12286,8 +12286,8 @@
     },
     {
       "path": "packages/tools/xai-grok-workspace/src/command_sandbox/tests.rs",
-      "bytes": 56988,
-      "sha256": "6db680f1f783e53157ca8772926c2c2959d3a534629a0b643451b9c844bb0337",
+      "bytes": 64189,
+      "sha256": "41a011829eb089f5c8ab5ca9c45a4a4e19725db4399429a4b76311bcae3f3dca",
       "mode": "0644"
     },
     {
