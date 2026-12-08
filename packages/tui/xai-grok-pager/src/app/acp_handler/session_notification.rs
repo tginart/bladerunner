@@ -1204,6 +1204,8 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
             if meta.is_replay || agent.session.loading_replay {
                 false
             } else {
+                // A short tool call must not join two responses in the live window.
+                agent.turn_speed.reset_live();
                 if let (Some(usage), Some(tokens_per_sec)) = (usage.as_ref(), tokens_per_sec) {
                     agent
                         .turn_speed
