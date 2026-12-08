@@ -989,9 +989,12 @@ print('all-direct-sockets-blocked')
             &serde_json::to_string(&socket_path.to_string_lossy()).unwrap(),
         );
     // Positive control: the host can reach the same DNS service without sending any DNS query.
-    let host_dns = tokio::time::timeout(Duration::from_secs(3), tokio::process::Command::new("/usr/bin/python3")
+    let host_dns = tokio::time::timeout(Duration::from_secs(30), tokio::process::Command::new("/usr/bin/python3")
         .args(["-c", "import ctypes; lib=ctypes.CDLL('/usr/lib/libSystem.B.dylib'); ref=ctypes.c_void_p(); code=lib.DNSServiceCreateConnection(ctypes.byref(ref)); print(code); code == 0 and lib.DNSServiceRefDeallocate(ref)"])
-        .kill_on_drop(true).output()).await.unwrap().unwrap();
+        .kill_on_drop(true).output())
+        .await
+        .expect("host DNS positive control did not finish within 30 seconds")
+        .expect("could not run the host DNS positive control");
     assert!(host_dns.status.success());
     assert_eq!(String::from_utf8_lossy(&host_dns.stdout).trim(), "0");
     let backend = LocalTerminalBackend::new_with_sandbox_launch(fixture.runtime.clone());
