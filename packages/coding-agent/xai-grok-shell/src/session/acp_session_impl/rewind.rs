@@ -9,6 +9,18 @@ impl SessionActor {
         state.rewindable = false;
     }
 
+    /*
+    Purpose: This method closes the rewind window only for output from the active prompt.
+    Input: The prompt identity attached to a background hook report.
+    Output: A successor prompt keeps its rewind window.
+    */
+    pub(super) async fn close_rewind_window_for_prompt(&self, prompt_id: &str) {
+        let mut state = self.state.lock().await;
+        if state.running_prompt_id() == Some(prompt_id) {
+            state.rewindable = false;
+        }
+    }
+
     /// Returns the `prompt_index → num_file_snapshots` map from the on-disk
     /// snapshot index (independent of the chat-state prompt index). The bridge
     /// joins these onto the server's rewind points.
