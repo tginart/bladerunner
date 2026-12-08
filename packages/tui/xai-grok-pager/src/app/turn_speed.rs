@@ -1,8 +1,8 @@
 //! Purpose: This module measures the output speed of the model for one turn.
 //!
 //! The meter gives two values. The live value is a moving average of the
-//! stream, for the turn status row. The turn value is the average of the full
-//! turn, for the "Worked for" marker.
+//! stream, for the turn status row. The turn value is the average of the model
+//! decode phases, for the "Worked for" marker. Both values exclude tool time.
 //!
 //! Note: The live value is an estimate. The stream carries text, not token
 //! counts, so the meter converts characters to tokens with `CHARS_PER_TOKEN`.
@@ -87,6 +87,14 @@ impl TurnSpeedMeter {
             (self.turn_decode_s > 0.0).then(|| self.turn_output_tokens as f64 / self.turn_decode_s);
         self.reset();
         tokens_per_sec
+    }
+
+    /// Purpose: This function clears the live samples at a response boundary.
+    /// Output: The next response starts a new clock. The turn totals stay intact.
+    pub(crate) fn reset_live(&mut self) {
+        self.samples.clear();
+        self.anchor = None;
+        self.shown = None;
     }
 
     /// Clear all the measurements at a turn boundary.
@@ -198,6 +206,33 @@ mod tests {
         meter.record_stream_chars(4_000, t0 + ms(600));
         assert_eq!(meter.live_tokens_per_sec(t0 + ms(600)), first);
         assert_ne!(meter.live_tokens_per_sec(t0 + ms(1_000)), first);
+    }
+
+    #[test]
+    fn live_value_excludes_a_short_tool_pause_between_responses() {
+        let t0 = Instant::now();
+        let mut meter = TurnSpeedMeter::default();
+        meter.record_stream_chars(40, t0);
+        meter.record_stream_chars(200, t0 + ms(500));
+        assert_eq!(meter.live_tokens_per_sec(t0 + ms(500)), Some(100.0));
+
+        meter.reset_live();
+        // Clear the held value too, even within DISPLAY_HOLD.
+        assert_eq!(meter.live_tokens_per_sec(t0 + ms(600)), None);
+        // A 250ms tool pause must not join two responses in the live window.
+        meter.record_stream_chars(400, t0 + ms(750));
+        meter.record_stream_chars(200, t0 + ms(1_250));
+        assert_eq!(meter.live_tokens_per_sec(t0 + ms(1_250)), Some(100.0));
+    }
+
+    #[test]
+    fn live_reset_preserves_the_turn_average() {
+        let mut meter = TurnSpeedMeter::default();
+        meter.record_response(100, 100.0);
+        meter.reset_live();
+        meter.record_response(300, 50.0);
+        let tps = meter.take_turn_tokens_per_sec().unwrap();
+        assert!((tps - 400.0 / 7.0).abs() < 1e-6, "got {tps}");
     }
 
     #[test]
