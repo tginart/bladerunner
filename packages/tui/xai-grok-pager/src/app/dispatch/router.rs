@@ -1693,6 +1693,10 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         }
         Action::OpenPullRequest(target) => super::pull_request::open(app, target),
         Action::PullRequestControl(control) => super::pull_request::control(app, control),
+        Action::ToggleDesktop => {
+            with_active_agent(app, |agent| agent.toggle_desktop());
+            vec![]
+        }
         Action::OpenFileBrowser => {
             with_active_agent(app, |agent| agent.open_file_browser());
             vec![]

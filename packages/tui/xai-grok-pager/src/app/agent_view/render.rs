@@ -898,6 +898,80 @@ impl AgentView {
         Option<(u16, u16)>,
         Option<crate::terminal::overlay::PostFlush>,
     ) {
+        if self.active_subagent.is_none()
+            && self.browser_area_available()
+            && self.desktop.as_ref().is_some_and(|desktop| desktop.visible)
+        {
+            let mut desktop = self.desktop.take().expect("visible desktop");
+            let mut output = (None, None);
+            let first_link = link_spans_out.len();
+            desktop.draw(area, buf, |body, buf| {
+                output = self.draw_conversation(
+                    body,
+                    buf,
+                    registry,
+                    scratch,
+                    pending_hint,
+                    overlay_focused,
+                    banner,
+                    bundle_state,
+                    in_dashboard_overlay,
+                    overlay_can_cycle,
+                    link_spans_out,
+                    app_params,
+                );
+            });
+            if !desktop.chat_has_focus() || output.0.is_some_and(|(x, y)| !desktop.chat_at(x, y)) {
+                output.0 = None;
+            }
+            if desktop.chat_overlapped() {
+                output.1 = None;
+                let mut offset = 0;
+                link_spans_out.retain(|link| {
+                    let keep = offset < first_link
+                        || (link.col_start..link.col_end).all(|col| desktop.chat_at(col, link.row));
+                    offset += 1;
+                    keep
+                });
+            }
+            self.desktop = Some(desktop);
+            return output;
+        }
+        self.draw_conversation(
+            area,
+            buf,
+            registry,
+            scratch,
+            pending_hint,
+            overlay_focused,
+            banner,
+            bundle_state,
+            in_dashboard_overlay,
+            overlay_can_cycle,
+            link_spans_out,
+            app_params,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_conversation(
+        &mut self,
+        area: Rect,
+        buf: &mut Buffer,
+        registry: &ActionRegistry,
+        scratch: &mut ScratchBuffer,
+        pending_hint: Option<PendingHint>,
+        overlay_focused: bool,
+        banner: super::BannerSlotParams<'_>,
+        bundle_state: &crate::app::bundle::BundleState,
+        in_dashboard_overlay: bool,
+        overlay_can_cycle: bool,
+        link_spans_out: &mut Vec<xai_ratatui_inline::LinkSpan>,
+        app_params: AppRenderParams<'_>,
+    ) -> (
+        Option<(u16, u16)>,
+        Option<crate::terminal::overlay::PostFlush>,
+    ) {
         let AppRenderParams {
             voice_available,
             voice_listening,

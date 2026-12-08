@@ -1610,6 +1610,38 @@ fn drain_writer_thread_before_teardown(
     drop(terminal);
     writer_thread.join()
 }
+pub(super) enum InputModeRestore {
+    ChildExit,
+    Refocus,
+}
+
+/// Purpose: Restore terminal input modes after a child exits or the pane regains focus.
+/// Input: The reason for the restore and the current mouse capture setting.
+/// Output: Terminal control sequences on stderr.
+pub(super) fn reassert_terminal_input_modes(reason: InputModeRestore) {
+    let is_mouse_capture_on = MOUSE_CAPTURE_ENABLED.load(Ordering::Acquire);
+    xai_grok_shell::util::with_locked_stderr(|stderr| {
+        if is_mouse_capture_on {
+            if cfg!(unix)
+                && matches!(reason, InputModeRestore::Refocus)
+                && (std::env::var_os("CODEX_SHELL").is_some()
+                    || crate::terminal::terminal_context().brand.is_xtermjs_embed())
+            {
+                // Switching through click-only mode (1000) removes xterm.js's
+                // document-level drag listener if the refocus click is still held.
+                let _ = stderr.write_all(b"\x1b[?1003h\x1b[?1006h");
+            } else {
+                let _ = execute!(stderr, event::EnableMouseCapture);
+            }
+        }
+        let _ = execute!(
+            stderr,
+            event::EnableFocusChange,
+            event::EnableBracketedPaste
+        );
+    });
+}
+
 /// Inline teardown escape sequences in the canonical order, shared by
 /// `restore_terminal` and `set_panic_hook` so the on-wire byte order is
 /// defined exactly once.
@@ -1620,32 +1652,6 @@ fn drain_writer_thread_before_teardown(
 /// (zellij/tmux) stop buffering before the resets arrive. Does NOT call
 /// `disable_raw_mode`. Callers should drain queued writer-thread frames
 /// first when possible; the panic hook can't (would deadlock).
-/*
-Purpose: This function sends the enable sequences for the terminal input modes again.
-Input: None. The function reads MOUSE_CAPTURE_ENABLED.
-Output: None. The function writes to stderr.
-Method:
-    1. If mouse capture is on, send EnableMouseCapture.
-    2. Send EnableFocusChange and EnableBracketedPaste.
-Note: Each sequence sets a mode, so a second send is a no-op when the mode is
-    already on. Something outside the pager can turn a mode off, for example a
-    `$EDITOR` child that resets mouse tracking at exit. Without mouse tracking,
-    a terminal such as Apple Terminal scrolls its own view on the wheel.
-*/
-pub(crate) fn reassert_terminal_input_modes() {
-    let is_mouse_capture_on = MOUSE_CAPTURE_ENABLED.load(Ordering::Acquire);
-    xai_grok_shell::util::with_locked_stderr(|stderr| {
-        if is_mouse_capture_on {
-            let _ = execute!(stderr, event::EnableMouseCapture);
-        }
-        let _ = execute!(
-            stderr,
-            event::EnableFocusChange,
-            event::EnableBracketedPaste
-        );
-    });
-}
-
 fn emit_terminal_teardown_sequences(mode: ScreenMode, inline_cursor_row: Option<u16>) {
     xai_grok_shell::util::with_locked_stderr(|stderr| {
         let _ = stderr.write_all(crate::notifications::progress::OSC_CLEAR.as_bytes());

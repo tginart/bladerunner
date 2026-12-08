@@ -189,6 +189,8 @@ pub struct CancelOptions {
     pub user_initiated: bool,
 }
 pub enum SessionCommand {
+    /// Tell the owning agent how to inspect and arrange its local terminal desktop.
+    DesktopOpened(uuid::Uuid),
     Initialize {
         system_prompt: String,
     },

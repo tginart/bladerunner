@@ -38,6 +38,7 @@ impl AgentView {
     ) -> Vec<crate::app::actions::Effect> {
         let mut effects = vec![];
         if self.session.session_id.as_ref() != Some(&session_id) {
+            self.desktop = None;
             self.file_browser = None;
             self.pull_request = None;
             self.session_binding_epoch = self.session_binding_epoch.wrapping_add(1);
@@ -61,6 +62,7 @@ impl AgentView {
     pub(crate) fn unbind_session_id(&mut self) -> Vec<crate::app::actions::Effect> {
         let mut effects = vec![];
         if self.session.session_id.take().is_some() {
+            self.desktop = None;
             self.file_browser = None;
             self.pull_request = None;
             self.session_binding_epoch = self.session_binding_epoch.wrapping_add(1);
@@ -192,6 +194,7 @@ impl AgentView {
             hub_browser: None,
             hub_post_history: Vec::new(),
             hub_bot_children: Default::default(),
+            desktop: None,
             file_browser: None,
             turn_start_ms: None,
             turn_start_ms_prompt: None,

@@ -45,6 +45,22 @@ pub(crate) async fn handle(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResul
         return handle_internal(agent, args, method).await;
     }
     match args.method.as_ref() {
+        "x.ai/session/desktop_opened" => {
+            #[derive(Deserialize)]
+            struct DesktopOpened {
+                session_id: acp::SessionId,
+                connection: uuid::Uuid,
+            }
+            let request: DesktopOpened = parse_params(args)?;
+            let handle = agent
+                .resident_handle(&request.session_id)
+                .ok_or_else(|| acp::Error::invalid_params().data("unknown session id"))?;
+            handle
+                .cmd_tx
+                .send(SessionCommand::DesktopOpened(request.connection))
+                .map_err(|_| acp::Error::internal_error().data("session closed"))?;
+            to_raw_response(&serde_json::json!({"connected":true}))
+        }
         "x.ai/session/rename" => handle_session_rename(agent, args).await,
         "x.ai/session/delete" => handle_session_delete(agent, args).await,
         "x.ai/session/update_mcp_servers" => handle_update_mcp_servers(agent, args).await,

@@ -13,6 +13,70 @@ use crate::views::agent::AgentViewLayout;
 use crate::views::file_browser::{BrowserAction, FileBrowserState};
 
 impl AgentView {
+    /// Open the session's desktop, or return to its conversation.
+    pub(crate) fn toggle_desktop(&mut self) {
+        if self.is_minimal_mode() {
+            self.show_toast("Use /fullscreen to open Desktop");
+            return;
+        }
+        if let Some(desktop) = &mut self.desktop {
+            desktop.toggle();
+            return;
+        }
+        let Some(id) = self.session.session_id.as_ref() else {
+            self.show_toast("Desktop needs a connected session");
+            return;
+        };
+        match crate::views::desktop::Desktop::open(
+            &id.0,
+            &self.session.cwd,
+            xai_grok_config::grok_home().join("desktop"),
+        ) {
+            Ok(desktop) => {
+                #[cfg(unix)]
+                {
+                    let params =
+                        serde_json::json!({"session_id":id,"connection":desktop.connection()});
+                    let params = serde_json::value::to_raw_value(&params)
+                        .expect("serializable desktop connection");
+                    let request = agent_client_protocol::ExtRequest::new(
+                        "x.ai/session/desktop_opened",
+                        params.into(),
+                    );
+                    let tx = self.session.acp_tx.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = xai_acp_lib::acp_send(request, &tx).await {
+                            tracing::warn!(%error,"could not notify session about desktop controls");
+                        }
+                    });
+                }
+                self.desktop = Some(desktop);
+            }
+            Err(error) => self.show_toast(&format!("Could not open Desktop: {error}")),
+        }
+    }
+
+    pub(crate) fn desktop_input(&mut self, event: &Event) -> Option<InputOutcome> {
+        use crate::views::desktop::Response;
+        if !self.browser_area_available() {
+            return None;
+        }
+        let desktop = self.desktop.as_mut().filter(|d| d.visible)?;
+        match desktop.input(event) {
+            Response::Chat => None,
+            Response::Consumed => Some(InputOutcome::Changed),
+            Response::Unchanged => Some(InputOutcome::Unchanged),
+            Response::Draft(text) => {
+                self.prompt.insert_replacing_selection(&text);
+                self.set_active_pane(AgentPane::Prompt, true);
+                Some(InputOutcome::Changed)
+            }
+            Response::Investigate(text) => Some(InputOutcome::Action(
+                crate::app::actions::Action::SubmitFollowUp(text),
+            )),
+        }
+    }
+
     /*
     Purpose: Open the browser for this session and retain a live editor.
     Input: The current session directory and screen mode.
@@ -114,6 +178,7 @@ impl AgentView {
     }
 
     pub(crate) fn poll_file_browser(&mut self) -> bool {
+        let desktop_changed = self.desktop.as_mut().is_some_and(|d| d.poll());
         if self
             .file_browser
             .as_ref()
@@ -125,6 +190,7 @@ impl AgentView {
         self.file_browser
             .as_mut()
             .is_some_and(FileBrowserState::poll)
+            || desktop_changed
     }
 
     pub(crate) fn poll_copilot(&mut self, foreground: bool) -> bool {
@@ -139,9 +205,11 @@ impl AgentView {
     }
 
     pub(crate) fn file_browser_needs_tick(&self) -> bool {
-        self.file_browser
-            .as_ref()
-            .is_some_and(|browser| browser.needs_tick() || browser.root() != self.session.cwd)
+        self.desktop.as_ref().is_some_and(|d| d.needs_tick())
+            || self
+                .file_browser
+                .as_ref()
+                .is_some_and(|browser| browser.needs_tick() || browser.root() != self.session.cwd)
     }
 
     /*

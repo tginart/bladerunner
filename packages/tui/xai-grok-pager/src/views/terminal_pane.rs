@@ -70,6 +70,27 @@ impl EventListener for Listener {
     }
 }
 
+#[derive(Default)]
+struct CommandStatus(Option<u32>);
+
+impl alacritty_terminal::vte::Perform for CommandStatus {
+    fn osc_dispatch(&mut self, params: &[&[u8]], _: bool) {
+        if let [b"133" | b"633", b"D", raw, ..] = params
+            && let Ok(text) = std::str::from_utf8(raw)
+            && let Ok(code) = text.parse::<u32>()
+            && code != 0
+        {
+            self.0 = Some(code);
+        }
+    }
+}
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ReportedFailure {
+    pub revision: u64,
+    pub output: String,
+}
+
 struct Size {
     cols: u16,
     rows: u16,
@@ -103,6 +124,9 @@ pub(crate) struct TerminalPane {
     input: Sender<Vec<u8>>,
     output: Receiver<io::Result<Vec<u8>>>,
     size: Arc<AtomicU32>,
+    output_closed: bool,
+    status_parser: Option<alacritty_terminal::vte::Parser>,
+    pub(crate) failure: ReportedFailure,
     pub(crate) exit_code: Option<u32>,
     pub(crate) error: Option<String>,
 }
@@ -179,6 +203,9 @@ impl TerminalPane {
             input,
             output,
             size,
+            output_closed: false,
+            status_parser: None,
+            failure: Default::default(),
             exit_code: None,
             error: None,
         };
@@ -206,11 +233,25 @@ impl TerminalPane {
     pub(crate) fn poll(&mut self) -> bool {
         let mut changed = false;
         for _ in 0..OUTPUT_QUEUE_SIZE {
-            let Ok(chunk) = self.output.try_recv() else {
-                break;
+            let chunk = match self.output.try_recv() {
+                Ok(chunk) => chunk,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.output_closed = true;
+                    break;
+                }
             };
             match chunk {
-                Ok(bytes) => self.parser.advance(&mut self.terminal, &bytes),
+                Ok(bytes) => {
+                    self.parser.advance(&mut self.terminal, &bytes);
+                    if let Some(parser) = &mut self.status_parser {
+                        let mut status = CommandStatus::default();
+                        parser.advance(&mut status, &bytes);
+                        if let Some(code) = status.0 {
+                            self.note_failure(code);
+                        }
+                    }
+                }
                 Err(error) => self.error = Some(error.to_string()),
             }
             changed = true;
@@ -228,6 +269,50 @@ impl TerminalPane {
             }
         }
         changed
+    }
+
+    pub(crate) fn observe_command_status(&mut self) {
+        self.status_parser = Some(Default::default());
+    }
+
+    fn note_failure(&mut self, code: u32) {
+        let snapshot = self.snapshot();
+        let start = snapshot.ceil_char_boundary(snapshot.len().saturating_sub(16 * 1024));
+        self.failure.output = format!("Exit status {code}\n{}", &snapshot[start..]);
+        self.failure.revision = self.failure.revision.saturating_add(1);
+    }
+
+    pub(crate) fn cursor(&self) -> Option<(u16, u16)> {
+        let point = self.terminal.grid().cursor.point;
+        (self.terminal.mode().contains(TermMode::SHOW_CURSOR) && point.line.0 >= 0)
+            .then_some((point.column.0 as u16, point.line.0 as u16))
+    }
+
+    pub(crate) fn finished_output(&self) -> bool {
+        self.exit_code.is_some() && self.output_closed
+    }
+
+    /// Return the visible characters in the child terminal for the session chat.
+    pub(crate) fn snapshot(&self) -> String {
+        let mut lines = Vec::new();
+        for y in 0..self.terminal.screen_lines() {
+            let mut line = String::new();
+            for x in 0..self.terminal.columns() {
+                let cell = &self.terminal.grid()[Line(y as i32)][Column(x)];
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                line.push(cell.c);
+                if let Some(extra) = cell.zerowidth() {
+                    line.extend(extra);
+                }
+            }
+            lines.push(line.trim_end().to_owned());
+        }
+        lines.join("\n").trim_end().to_owned()
     }
 
     pub(crate) fn is_running(&self) -> bool {
@@ -353,6 +438,12 @@ impl TerminalPane {
 
 impl Drop for TerminalPane {
     fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl TerminalPane {
+    pub(crate) fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
             if let Some(group) = self.group.take()
                 && let Err(error) = group.kill()

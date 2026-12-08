@@ -2742,7 +2742,7 @@ impl acp::Agent for MvpAgent {
                 crate::extensions::session_admin::handle(self, &args).await
             }
             "x.ai/session/rename" | "x.ai/session/delete"
-            | "x.ai/session/update_mcp_servers" | "x.ai/session/fork"
+            | "x.ai/session/update_mcp_servers" | "x.ai/session/desktop_opened" | "x.ai/session/fork"
             | "x.ai/internal/reload_all_mcp_servers"
             | "x.ai/internal/reload_project_mcp_servers" | "x.ai/internal/reload_skills"
             | "x.ai/internal/reload_workflows" | "x.ai/internal/reload_models"

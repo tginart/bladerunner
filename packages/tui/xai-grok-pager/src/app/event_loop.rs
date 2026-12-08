@@ -521,7 +521,7 @@ fn restore_after_child(
     use ratatui::backend::Backend as _;
     // Editors and pagers (vim, less) turn off mouse tracking and bracketed
     // paste at exit; nothing else turns them back on.
-    crate::app::reassert_terminal_input_modes();
+    crate::app::reassert_terminal_input_modes(crate::app::InputModeRestore::ChildExit);
     if let Some((_x, y)) = moved_cursor
         && screen_mode.is_minimal()
     {
@@ -766,6 +766,9 @@ pub(crate) async fn run(
         connection.models,
         connection.available_commands,
     );
+    app.desktop_parent = args
+        .desktop_parent_window
+        .map(crate::views::desktop::ChildLink::new);
     app.pending_startup = Some(pending_startup);
     app.tracing_rx = Some(tracing_handle.rx);
     // Startup terminal height for the auto-compact derivation; kept fresh by
@@ -3526,7 +3529,7 @@ async fn drain_and_process(
             Event::FocusGained => {
                 // Heal input modes that something else turned off while the
                 // pane was away, so the wheel reaches the pager again.
-                crate::app::reassert_terminal_input_modes();
+                crate::app::reassert_terminal_input_modes(crate::app::InputModeRestore::Refocus);
                 // Force a full repaint on refocus to heal out-of-band stranded rows.
                 // Sets needs_draw (not had_non_resize_change); the draw site honors force_repaint
                 // ahead of the resize debounce, clearing even a coalesced same-size resize.
@@ -3611,6 +3614,10 @@ async fn drain_and_process(
             }
             Event::FocusLost => {
                 app.notification_service.focus_tracker.on_focus_lost();
+                if matches!(app.desktop_input(ev), Some(InputOutcome::Changed)) {
+                    needs_draw = true;
+                    had_non_resize_change = true;
+                }
                 // The /gboom game latches held keys until their release; a
                 // release can be lost while unfocused, so stop all movement.
                 if app.gboom_active() {
