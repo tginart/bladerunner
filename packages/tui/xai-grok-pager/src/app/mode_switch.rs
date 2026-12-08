@@ -170,13 +170,13 @@ pub(crate) fn reseed_screen_mode(app: &mut AppView, mode: ScreenMode) {
 fn reseed_agent_screen_mode(agent: &mut AgentView, mode: ScreenMode) {
     if mode.is_minimal() {
         suspend_surfaces(agent);
-        agent.scrollback.suspend_thinking_fold_policy();
+        agent.scrollback.suspend_fullscreen_fold_policy();
     }
     agent.prompt.set_screen_mode(mode);
     clear_mode_hover(agent);
     if !mode.is_minimal() {
         restore_agent_surface(agent);
-        agent.scrollback.reapply_thinking_fold_policy();
+        agent.scrollback.restore_fullscreen_fold_policy();
     }
     for child in agent.subagent_views.values_mut() {
         reseed_agent_screen_mode(child, mode);
@@ -567,6 +567,53 @@ mod tests {
             agent.scrollback.get_by_id(thought).unwrap().display_mode(),
             DisplayMode::Collapsed
         );
+    }
+
+    /// Purpose: Keep user-expanded Read and Search entries across repeated screen-mode transitions.
+    /// Input: Pinned tool entries and the collapsed modes assigned by minimal rendering.
+    /// Output: Each fullscreen return restores the expansion and retains the manual pin.
+    #[test]
+    fn mode_round_trip_restores_pinned_tool_folds() {
+        use crate::scrollback::blocks::tool::{ReadToolCallBlock, ToolCallBlock};
+        let _guard = crate::theme::cache::pin_theme();
+        mark_theme_resolved();
+        let mut app = crate::app::app_view::tests::test_app_with_agent();
+        let agent_id = *app.agents.keys().next().unwrap();
+        let agent = app.agents.get_mut(&agent_id).unwrap();
+        let mut appearance = crate::appearance::AppearanceConfig::default();
+        appearance.scrollback.scroll.respect_manual_folds = true;
+        agent.scrollback.set_appearance(appearance);
+        let read = agent
+            .scrollback
+            .push_block(RenderBlock::ToolCall(ToolCallBlock::Read(
+                ReadToolCallBlock::new("read.rs").with_content("read body".to_owned(), 1),
+            )));
+        let search = agent
+            .scrollback
+            .push_block(RenderBlock::search("needle", 0, Vec::new()));
+        for index in 0..2 {
+            agent.scrollback.set_selected(Some(index));
+            agent.scrollback.expand_selected();
+        }
+        for _ in 0..2 {
+            reseed_screen_mode(&mut app, ScreenMode::Minimal);
+            for id in [read, search] {
+                app.agents
+                    .get_mut(&agent_id)
+                    .unwrap()
+                    .scrollback
+                    .get_by_id_mut(id)
+                    .unwrap()
+                    .set_display_mode(DisplayMode::Collapsed);
+            }
+            reseed_screen_mode(&mut app, ScreenMode::Minimal);
+            reseed_screen_mode(&mut app, ScreenMode::Fullscreen);
+            for id in [read, search] {
+                let entry = app.agents[&agent_id].scrollback.get_by_id(id).unwrap();
+                assert_eq!(entry.display_mode(), DisplayMode::Expanded);
+                assert!(entry.display_mode_pinned);
+            }
+        }
     }
 
     #[test]

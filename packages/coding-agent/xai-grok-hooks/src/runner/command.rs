@@ -612,7 +612,25 @@ fn parse_post_tool_use_result(
     hook_name: &str,
     elapsed: Duration,
 ) -> (HookRunnerResult, Duration) {
-    if exit_code != 0 && exit_code != GATE_EXIT_CODE {
+    if exit_code == GATE_EXIT_CODE {
+        let block_reason = Some(
+            super::bounded_context(Some(stderr.trim().to_owned()))
+                .unwrap_or_else(|| format!("Feedback from hook '{hook_name}'")),
+        );
+        // Valid stdout may add context, but it cannot suppress authoritative stderr feedback.
+        let additional_context = serde_json::from_str::<super::PostToolUseHookJson>(stdout.trim())
+            .ok()
+            .and_then(|json| super::post_tool_use_json_to_outcome(json, hook_name).ok())
+            .and_then(|outcome| outcome.additional_context);
+        return (
+            HookRunnerResult::PostToolUse(crate::result::PostToolUseHookOutcome {
+                block_reason,
+                additional_context,
+            }),
+            elapsed,
+        );
+    }
+    if exit_code != 0 {
         return (
             HookRunnerResult::Failed(append_stderr_line(
                 &format!("exit code {exit_code}"),
@@ -621,7 +639,7 @@ fn parse_post_tool_use_result(
             elapsed,
         );
     }
-    let mut outcome = if !stdout.trim_start().starts_with('{') {
+    let outcome = if !stdout.trim_start().starts_with('{') {
         crate::result::PostToolUseHookOutcome::default()
     } else {
         match serde_json::from_str::<super::PostToolUseHookJson>(stdout.trim())
@@ -632,12 +650,6 @@ fn parse_post_tool_use_result(
             Err(error) => return (HookRunnerResult::Failed(error), elapsed),
         }
     };
-    if exit_code == GATE_EXIT_CODE {
-        outcome.block_reason = Some(
-            super::bounded_context(Some(stderr.trim().to_owned()))
-                .unwrap_or_else(|| format!("Feedback from hook '{hook_name}'")),
-        );
-    }
     (HookRunnerResult::PostToolUse(outcome), elapsed)
 }
 
@@ -1783,6 +1795,39 @@ mod outcome_tests {
         assert_eq!(outcome.additional_context.as_deref(), Some("context"));
         let (result, _) = parse_post_tool_use_result(output, "crash", 1, "guard", Duration::ZERO);
         assert!(matches!(result, HookRunnerResult::Failed(_)));
+    }
+
+    /*
+    Purpose: This test preserves exit-2 feedback when stdout is incomplete or invalid.
+    Input: JSON-looking reports that fail syntax or the PostToolUse response contract.
+    Output: Stderr remains feedback. A successful hook still reports malformed JSON as a failure.
+    */
+    #[test]
+    fn post_tool_exit_two_feedback_survives_malformed_stdout() {
+        for output in [
+            "{partial report",
+            r#"{"decision":"block","reason":42}"#,
+            r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"wrong event"}}"#,
+        ] {
+            let (result, _) = parse_post_tool_use_result(
+                output,
+                "first failed check\nsecond failed check",
+                GATE_EXIT_CODE,
+                "guard",
+                Duration::ZERO,
+            );
+            let HookRunnerResult::PostToolUse(outcome) = result else {
+                panic!("exit-2 diagnostics must survive unrelated stdout");
+            };
+            assert_eq!(
+                outcome.block_reason.as_deref(),
+                Some("first failed check\nsecond failed check")
+            );
+            assert!(outcome.additional_context.is_none());
+            let (successful_status, _) =
+                parse_post_tool_use_result(output, "", 0, "guard", Duration::ZERO);
+            assert!(matches!(successful_status, HookRunnerResult::Failed(_)));
+        }
     }
 
     /// Purpose: Preserve actionable stderr lines within the model feedback limit.

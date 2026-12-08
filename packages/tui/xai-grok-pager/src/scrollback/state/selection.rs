@@ -604,41 +604,35 @@ impl ScrollbackState {
         }
     }
 
-    /// Purpose: Save manual thinking choices before minimal mode replaces the display modes.
-    /// Input: The current transcript with optional pinned thinking entries.
+    /// Purpose: Save manual fold choices before minimal mode replaces the display modes.
+    /// Input: The current transcript with optional pinned entries.
     /// Output: One snapshot that repeated minimal reseeds cannot replace.
-    pub fn suspend_thinking_fold_policy(&mut self) {
-        if self.suspended_thinking_modes.is_some() {
+    pub fn suspend_fullscreen_fold_policy(&mut self) {
+        if self.suspended_display_modes.is_some() {
             return;
         }
-        self.suspended_thinking_modes = Some(
+        self.suspended_display_modes = Some(
             self.entries
                 .iter()
-                .filter(|(_, entry)| {
-                    entry.display_mode_pinned && matches!(entry.block, RenderBlock::Thinking(_))
-                })
+                .filter(|(_, entry)| entry.display_mode_pinned)
                 .map(|(id, entry)| (*id, entry.display_mode))
                 .collect(),
         );
     }
 
-    /// Purpose: Restore manual thinking choices and then apply the configured fold policy.
+    /// Purpose: Restore manual fold choices and then apply the configured thinking policy.
     /// Input: The current transcript and the optional pre-minimal snapshot.
     /// Output: Restored display modes with valid layout caches and tool-group choices.
-    pub fn reapply_thinking_fold_policy(&mut self) {
+    pub fn restore_fullscreen_fold_policy(&mut self) {
         let target_mode = self.thinking_display_mode;
         let respect_manual_folds = self.appearance.scrollback.scroll.respect_manual_folds;
         let mut changed_ids = Vec::new();
-        if let Some(saved) = self.suspended_thinking_modes.take() {
+        if let Some(saved) = self.suspended_display_modes.take() {
             for (id, mode) in saved {
                 let Some(entry) = self.entries.get_mut(&id) else {
                     continue;
                 };
-                if respect_manual_folds
-                    && entry.display_mode_pinned
-                    && matches!(entry.block, RenderBlock::Thinking(_))
-                    && entry.display_mode != mode
-                {
+                if respect_manual_folds && entry.display_mode_pinned && entry.display_mode != mode {
                     entry.set_display_mode(mode);
                     changed_ids.push(id);
                 }
@@ -663,8 +657,7 @@ impl ScrollbackState {
         for &id in &changed_ids {
             self.dirty_heights.insert(id);
         }
-        // Do not clear `expanded_groups`: those keys are user-expanded tool-call
-        // groups and were never stamped by minimal.
+        // Entry restoration must keep the user's expanded tool groups.
         for id in &changed_ids {
             if let Some(idx) = self.entries.get_index_of(id) {
                 self.rekey_verb_group_expansion(idx);

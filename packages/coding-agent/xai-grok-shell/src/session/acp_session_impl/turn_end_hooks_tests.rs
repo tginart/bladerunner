@@ -198,3 +198,171 @@ async fn inherited_child_interrupt_is_reported_only_by_the_parent() {
         })
         .await;
 }
+
+/*
+Purpose: This test keeps a delayed terminal hook from consuming a successor's rewind window.
+Input: A real file-backed hook blocked until a new unanswered prompt becomes active.
+Output: The old report is delivered. Cancellation returns the successor input through the rewind path.
+*/
+#[tokio::test(flavor = "current_thread")]
+async fn delayed_terminal_hook_preserves_successor_rewind_and_returns_its_input() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let directory = tempfile::tempdir().unwrap();
+            let started = directory.path().join("hook-started");
+            let release = directory.path().join("hook-release");
+            let script = format!(
+                "printf started > '{}'; while [ ! -f '{}' ]; do sleep 0.01; done",
+                started.display(),
+                release.display(),
+            );
+            let (mut actor, mut events) = fixture().await;
+            let actor_config = Arc::get_mut(&mut actor).unwrap();
+            actor_config.events = crate::session::events::EventTracker::new(directory.path());
+            actor_config.hook_resolved_workspace_root =
+                directory.path().to_string_lossy().into_owned();
+            let mut registry = xai_grok_hooks::discovery::HookRegistry::default();
+            registry.append_specs(vec![xai_grok_hooks::config::HookSpec {
+                name: "test/delayed-terminal".into(),
+                event: event::HookEventName::StopCancelled,
+                handler_type: xai_grok_hooks::config::HandlerType::Command,
+                configured_matcher: None,
+                matcher: None,
+                enabled: true,
+                command: Some(std::path::PathBuf::from(&script)),
+                command_raw: Some(script),
+                url: None,
+                url_raw: None,
+                timeout_ms: 5000,
+                source_dir: directory.path().to_path_buf(),
+                extra_env: std::collections::HashMap::new(),
+                layer: xai_grok_hooks::config::HookProvenance::File,
+            }]);
+            *actor.hook_registry.borrow_mut() = Some(Arc::new(registry));
+            let queue = TurnEndQueue::spawn(actor.clone());
+            actor.turn_report.start_next_turn();
+            assert_eq!(
+                actor.report_turn_end("old-prompt", cancelled()),
+                ReportOutcome::Queued
+            );
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !started.exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the real terminal hook must start before the successor");
+
+            actor.turn_report.start_next_turn();
+            *actor.current_prompt_id.lock().unwrap() = Some("new-prompt".into());
+            let task = tokio::task::spawn_local(std::future::pending::<()>());
+            let (respond_to, response) = tokio::sync::oneshot::channel();
+            {
+                let mut state = actor.state.lock().await;
+                state.running_task = Some(super::super::turn_task::AgentTask {
+                    prompt_id: "new-prompt".into(),
+                    handle: task.abort_handle(),
+                });
+                state.rewindable = true;
+                state.pending_inputs.push_back(InputItem {
+                    prompt_id: "new-prompt".into(),
+                    prompt_blocks: vec![],
+                    prompt_mode: PromptMode::Agent,
+                    trace_gcs_config: None,
+                    artifact_tracker: None,
+                    client_identifier: None,
+                    screen_mode: None,
+                    verbatim: false,
+                    json_schema: None,
+                    origin: crate::session::PromptOrigin::User,
+                    task_wake_fallback: None,
+                    tool_overrides_update: None,
+                    respond_to,
+                    persist_ack: None,
+                    parsed_prompt_tx: None,
+                    queue_meta: None,
+                    send_now: false,
+                });
+            }
+            std::fs::write(&release, "continue").unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if let xai_acp_lib::AcpClientMessage::ExtNotification(args) =
+                        events.recv().await.unwrap()
+                        && args.request.method.as_ref() == "x.ai/session_notification"
+                    {
+                        let notification: XaiSessionNotification =
+                            serde_json::from_str(args.request.params.get()).unwrap();
+                        if let XaiSessionUpdate::HookExecution {
+                            prompt_id, runs, ..
+                        } = notification.update
+                        {
+                            assert_eq!(prompt_id.as_deref(), Some("old-prompt"));
+                            assert_eq!(runs.len(), 1);
+                            break;
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("the delayed hook must still reach the client");
+            assert!(
+                actor.state.lock().await.rewindable,
+                "old output must not close the successor window"
+            );
+            actor
+                .cancel_running_task(crate::session::CancelOptions {
+                    expected_prompt_id: Some("new-prompt".into()),
+                    rewind_if_no_output: true,
+                    user_initiated: true,
+                    trigger: Some(crate::session::CancelTrigger::CtrlC),
+                    ..Default::default()
+                })
+                .await;
+            let reply = response.await.unwrap().unwrap();
+            assert!(matches!(
+                reply.completion_kind,
+                PromptCompletionKind::Rewound
+            ));
+            assert!(task.await.unwrap_err().is_cancelled());
+            queue.drain().await;
+        })
+        .await;
+}
+
+/*
+Purpose: This test retains first-output rewind behavior for a hook owned by the active prompt.
+Input: A healthy hook report with the active prompt identity.
+Output: The active prompt can no longer use the no-output rewind path.
+*/
+#[tokio::test(flavor = "current_thread")]
+async fn current_prompt_hook_execution_closes_its_rewind_window() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _events) = fixture().await;
+            let task = tokio::task::spawn_local(std::future::pending::<()>());
+            {
+                let mut state = actor.state.lock().await;
+                state.running_task = Some(super::super::turn_task::AgentTask {
+                    prompt_id: "active".into(),
+                    handle: task.abort_handle(),
+                });
+                state.rewindable = true;
+            }
+            actor
+                .send_hook_execution(
+                    "stop_cancelled",
+                    None,
+                    Some("active"),
+                    &[xai_grok_hooks::result::HookRunResult::Success {
+                        hook_name: "active-hook".into(),
+                        elapsed: std::time::Duration::ZERO,
+                        http_info: None,
+                    }],
+                )
+                .await;
+            assert!(!actor.state.lock().await.rewindable);
+            task.abort();
+        })
+        .await;
+}

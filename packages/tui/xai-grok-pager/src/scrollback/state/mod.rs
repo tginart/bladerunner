@@ -177,8 +177,8 @@ pub struct ScrollbackState {
     /// Defaults to `Collapsed` (auto-collapse on finish).
     /// Toggled by `expand_all_thinking()` (Ctrl+E) between `Expanded` and `Collapsed`.
     thinking_display_mode: DisplayMode,
-    /// Manual thinking choices saved before minimal rendering stamps entry display modes.
-    suspended_thinking_modes: Option<Vec<(EntryId, DisplayMode)>>,
+    /// Manual fold choices saved before minimal rendering stamps entry display modes.
+    suspended_display_modes: Option<Vec<(EntryId, DisplayMode)>>,
 
     // Animation
     /// Frame tick counter for animations (increments each render tick).
@@ -273,7 +273,7 @@ impl ScrollbackState {
             layout_cache: None,
             structural_scroll_anchor: None,
             thinking_display_mode: DisplayMode::Collapsed,
-            suspended_thinking_modes: None,
+            suspended_display_modes: None,
             tick: 0,
             appearance: AppearanceConfig::default(),
             batch_depth: 0,
