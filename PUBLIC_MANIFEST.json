@@ -9802,14 +9802,14 @@
     },
     {
       "path": "packages/tools/xai-grok-sandbox/src/command/grant_store.rs",
-      "bytes": 38751,
-      "sha256": "6a023e76a93e7e9184789a65df5a514ab19a88e9f0c6380643e61bb8dc0ae204",
+      "bytes": 39509,
+      "sha256": "36a0e58321a57ac519aa28505bfde1a24ac8cab9b7e99d5ae5a3bc3c77c77a0f",
       "mode": "0644"
     },
     {
       "path": "packages/tools/xai-grok-sandbox/src/command/grant_store_tests.rs",
-      "bytes": 69192,
-      "sha256": "50dc935cfbabc1cc9a217bd33fea1d28c8ddf34d862671471e5b3fd079464db7",
+      "bytes": 70983,
+      "sha256": "77032c78d676591474fd243afcda69d40772587d14a7ccf14cc81ac27a7dacc6",
       "mode": "0644"
     },
     {
@@ -12250,8 +12250,8 @@
     },
     {
       "path": "packages/tools/xai-grok-workspace/src/command_sandbox/mod.rs",
-      "bytes": 45571,
-      "sha256": "293039afaaf11cdb3723fc17a9f988d24730256b2eefcfabe62dcabb34f4e8fd",
+      "bytes": 45551,
+      "sha256": "bb87f72bc059f7da13590d49988ee4b4fa24832b25276477feac81fa3115b6b7",
       "mode": "0644"
     },
     {
