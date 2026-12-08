@@ -766,6 +766,9 @@ pub(crate) async fn run(
         connection.models,
         connection.available_commands,
     );
+    app.desktop_parent = args
+        .desktop_parent_window
+        .map(crate::views::desktop::ChildLink::new);
     app.pending_startup = Some(pending_startup);
     app.tracing_rx = Some(tracing_handle.rx);
     // Startup terminal height for the auto-compact derivation; kept fresh by
@@ -3611,6 +3614,10 @@ async fn drain_and_process(
             }
             Event::FocusLost => {
                 app.notification_service.focus_tracker.on_focus_lost();
+                if matches!(app.desktop_input(ev), Some(InputOutcome::Changed)) {
+                    needs_draw = true;
+                    had_non_resize_change = true;
+                }
                 // The /gboom game latches held keys until their release; a
                 // release can be lost while unfocused, so stop all movement.
                 if app.gboom_active() {

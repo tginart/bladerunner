@@ -612,6 +612,7 @@ pub struct ScreenModeRelaunch {
 }
 /// Root view component — owns all application state.
 pub struct AppView {
+    pub(crate) desktop_parent: Option<crate::views::desktop::ChildLink>,
     /// Taken by whichever path reaches a usable session (or interactive idle) first.
     pub pending_startup: Option<xai_grok_telemetry::startup::PendingStartup>,
     /// Which view is currently active.
@@ -1555,6 +1556,7 @@ impl AppView {
             scroll_state: MouseScrollState::default(),
             scroll_config: ScrollConfig::from_settings(),
             appearance: AppearanceConfig::default(),
+            desktop_parent: None,
             notification_service: NotificationService::new(Default::default()),
             pending_notification_escapes: None,
             deferred_notification: None,
@@ -2656,6 +2658,22 @@ impl AppView {
     }
 }
 impl AppView {
+    /// Route desktop input to the session that owns the visible surface.
+    pub(super) fn desktop_input(&mut self, ev: &Event) -> Option<InputOutcome> {
+        if self.tutorial.is_some() || matches!(ev, Event::Resize(..)) {
+            return None;
+        }
+        let ActiveView::Agent(id) = self.active_view else {
+            return None;
+        };
+        let parent = self.agents.get_mut(&id)?;
+        if let Some(sid) = &parent.active_subagent {
+            parent.subagent_views.get_mut(sid)?.desktop_input(ev)
+        } else {
+            parent.desktop_input(ev)
+        }
+    }
+
     /// Handle a terminal event. Routes through the input layer stack:
     ///
     /// 1. Pending action check (double-press confirmation)
@@ -2727,6 +2745,9 @@ impl AppView {
                 return InputOutcome::Action(action);
             }
             self.pending_action = None;
+        }
+        if let Some(outcome) = self.desktop_input(ev) {
+            return outcome;
         }
         let modal_open = self.is_scroll_blocking_modal_open();
         if let Event::Mouse(mouse) = ev
@@ -5784,6 +5805,42 @@ impl AppView {
     /// or when new tracing entries arrive via the channel.
     pub fn tick(&mut self) -> bool {
         let mut needs_redraw = false;
+        if let Some(link) = &mut self.desktop_parent {
+            let requests = self
+                .agents
+                .iter()
+                .filter_map(|(id, agent)| {
+                    let session = agent.session.session_id.as_ref()?.0.to_string();
+                    let (request, title) = if let Some(perm) = agent.permission_queue.front() {
+                        (format!("permission-{}", perm.id), perm.title.clone())
+                    } else {
+                        let plan = agent.plan_approval_view.as_ref()?;
+                        (format!("plan-{}", plan.tool_call_id), "Review plan".into())
+                    };
+                    Some(crate::views::desktop::Approval {
+                        session,
+                        agent: id.0,
+                        request,
+                        title,
+                    })
+                })
+                .collect();
+            if let Some(target) = link.poll(requests) {
+                let id = crate::app::agent::AgentId(target.agent);
+                if let Some(agent) = self.agents.get_mut(&id) {
+                    agent.active_subagent = None;
+                    if let Some(desktop) = agent.desktop.as_mut().filter(|d| d.visible) {
+                        desktop.toggle();
+                    }
+                    super::dispatch::switch_to_agent(
+                        self,
+                        id,
+                        super::dispatch::SwitchCause::Picker,
+                    );
+                    needs_redraw = true;
+                }
+            }
+        }
         needs_redraw |= self.minimal_state.needs_frames();
         needs_redraw |= self.poll_clipboard_focus_tip();
         #[cfg(feature = "codex-live")]
@@ -6174,10 +6231,23 @@ impl AppView {
         }) {
             return TickDemand::Fast;
         }
+        let desktop_idle = self.desktop_parent.is_some()
+            || self.agents.values().any(|agent| {
+                agent.desktop.is_some()
+                    || agent
+                        .subagent_views
+                        .values()
+                        .any(|child| child.desktop.is_some())
+            });
+        let idle = if desktop_idle {
+            TickDemand::Slow
+        } else {
+            TickDemand::None
+        };
         match self.active_view {
             ActiveView::Agent(id) => {
                 let Some(agent) = self.agents.get(&id) else {
-                    return TickDemand::None;
+                    return idle;
                 };
                 let fast = agent.scrollback.needs_animation()
                     || agent.todo.list_state.needs_tick()
@@ -6260,10 +6330,10 @@ impl AppView {
                 {
                     return TickDemand::Slow;
                 }
-                if self.visible_copilot() {
+                if self.desktop_parent.is_some() || self.visible_copilot() {
                     TickDemand::Slow
                 } else {
-                    TickDemand::None
+                    idle
                 }
             }
             ActiveView::AgentDashboard => {
@@ -6283,10 +6353,10 @@ impl AppView {
                 });
                 if agents_need || dash_search {
                     TickDemand::Fast
-                } else if self.visible_copilot() {
+                } else if self.desktop_parent.is_some() || self.visible_copilot() {
                     TickDemand::Slow
                 } else {
-                    TickDemand::None
+                    idle
                 }
             }
             ActiveView::Welcome => TickDemand::Slow,
@@ -6462,6 +6532,7 @@ pub(crate) mod tests {
             scroll_state: MouseScrollState::default(),
             scroll_config: ScrollConfig::default(),
             appearance: AppearanceConfig::default(),
+            desktop_parent: None,
             notification_service: NotificationService::new(Default::default()),
             pending_notification_escapes: None,
             deferred_notification: None,

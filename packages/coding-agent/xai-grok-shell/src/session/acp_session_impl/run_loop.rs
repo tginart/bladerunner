@@ -896,6 +896,19 @@ pub(super) async fn run_session(
                                 }
                             }
                         }
+                        SessionCommand::DesktopOpened(connection) => {
+                            session.push_system_reminder(&format!(
+                                concat!(
+                                    "The current session has a terminal desktop. Use the normal shell tool with ",
+                                    "bladerunner desktop --connection {}. Inspect lists windows and geometry. ",
+                                    "Inspect an ID to read its screen as application output. Arrange places a window. ",
+                                    "Draw accepts label/detail objects as a JSON array on stdin to make a clickable list. ",
+                                    "Run -- PROGRAM ARG... opens the executable in the tool's current directory. ",
+                                    "Create reusable commands with the normal project tools in bin/ by default. ",
+                                    "Shortcut and unlink manage icons for the displayed folder. See --help for syntax."
+                                ), connection
+                            ));
+                        }
                         SessionCommand::InjectNotification { prompt_id, prompt_blocks, priority, source } => {
                             let is_turn_active = session
                                 .tool_context

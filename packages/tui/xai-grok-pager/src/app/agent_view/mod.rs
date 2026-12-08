@@ -994,6 +994,7 @@ pub struct AgentView {
     /// The hub-bot questions that run now: child id to hub directory. Their
     /// traffic does not go to the transcript.
     pub(crate) hub_bot_children: std::collections::BTreeMap<String, std::path::PathBuf>,
+    pub(crate) desktop: Option<crate::views::desktop::Desktop>,
     /// Local file tree and preview, retained while this session is open.
     pub(crate) file_browser: Option<crate::views::file_browser::FileBrowserState>,
     /// UTC ms when the current turn started (`turnStartMs` from notification meta).

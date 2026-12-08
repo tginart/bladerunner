@@ -1127,6 +1127,7 @@ pub enum Action {
     OpenShots,
     /// Open the local file tree and read-only preview for the active session.
     OpenFileBrowser,
+    ToggleDesktop,
     OpenPullRequest(String),
     PullRequestControl(crate::views::pull_request::summary::Control),
     /// Open the hub browser on a named hub (or this session's hub), optionally

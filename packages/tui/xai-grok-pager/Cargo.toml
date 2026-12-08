@@ -18,9 +18,9 @@ xai-prompt-queue = { workspace = true }
 xai-grok-pager-render = { path = "../xai-grok-pager-render" }
 
 # Rendering
-ratatui = { workspace = true, features = ["crossterm", "unstable-widget-ref"] }
+ratatui = { workspace = true, features = ["crossterm", "unstable-widget-ref", "serde"] }
 xai-grok-announcements = { workspace = true }
-crossterm = { workspace = true, features = ["event-stream", "bracketed-paste"] }
+crossterm = { workspace = true, features = ["event-stream", "bracketed-paste", "serde"] }
 textwrap = { workspace = true }
 regex = { workspace = true }
 unicode-width = { workspace = true }

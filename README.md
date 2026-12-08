@@ -85,6 +85,12 @@ request retry budget, so total recovery time includes both layers.
 starts a fresh retry budget after a pause. Authentication, configuration, and
 invalid-request errors pause the goal immediately.
 
+## Terminal desktop
+
+Type `/desktop` in a fullscreen session to open floating terminal apps, browse
+a folder, and chat with the session agent. See the [desktop guide](docs/desktop.md)
+for window controls, dock settings, and reconnect behavior.
+
 ## Review a GitHub pull request
 
 In a fullscreen session, type `/pr`, `/pr 42`, or `/pr <GitHub PR URL>` to

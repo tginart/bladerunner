@@ -78,6 +78,7 @@ use std::time::Instant;
 fn test_app() -> AppView {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     AppView {
+        desktop_parent: None,
         pending_startup: None,
         active_view: ActiveView::Welcome,
         auth_return_view: None,

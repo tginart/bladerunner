@@ -46,6 +46,7 @@ pub(crate) use billing::{
     UPSELL_ACTION_DISMISS, UPSELL_ACTION_SWITCH_MODEL, UPSELL_URL_PAYG, UPSELL_URL_UPGRADE,
     is_credit_limit_error,
 };
+pub(crate) use ctx::{SwitchCause, switch_to_agent};
 #[cfg(feature = "codex-live")]
 pub(crate) use live::stop_live_on_teardown;
 #[cfg(feature = "codex-live")]
@@ -70,8 +71,6 @@ pub(crate) use turn::{reconcile_overdue_cancels, reconcile_overdue_turn_ends};
 
 // Test-only consumers (cfg(test) mods elsewhere in the crate); a plain
 // re-export trips -D unused-imports in the lib build.
-#[cfg(test)]
-pub(crate) use ctx::{SwitchCause, switch_to_agent};
 #[cfg(test)]
 pub(crate) use settings::ui::{ROLLBACK_NO_ARM_TOAST, build_pager_snapshot};
 #[cfg(test)]
