@@ -1273,7 +1273,7 @@ fn minimal_commit_preserves_manual_thinking_choices_for_fullscreen_return() {
             entry.set_display_mode(mode);
             entry.display_mode_pinned = true;
         }
-        state.suspend_thinking_fold_policy();
+        state.suspend_fullscreen_fold_policy();
         let appearance = committed_appearance(&appearance);
         assert_eq!(
             commit_leading_run(&mut state, false, |sb, index| {
@@ -1297,8 +1297,8 @@ fn minimal_commit_preserves_manual_thinking_choices_for_fullscreen_return() {
             minimal_mode
         );
         // A repeated minimal reseed must not snapshot the already stamped modes.
-        state.suspend_thinking_fold_policy();
-        state.reapply_thinking_fold_policy();
+        state.suspend_fullscreen_fold_policy();
+        state.restore_fullscreen_fold_policy();
         assert_eq!(
             state.get_by_id(expanded).unwrap().display_mode(),
             DisplayMode::Expanded
@@ -1313,10 +1313,69 @@ fn minimal_commit_preserves_manual_thinking_choices_for_fullscreen_return() {
             &state,
             state.get_by_id(expanded).unwrap()
         ));
-        state.reapply_thinking_fold_policy();
+        state.restore_fullscreen_fold_policy();
         assert_eq!(
             state.get_by_id(expanded).unwrap().display_mode(),
             DisplayMode::Expanded
         );
+    }
+}
+
+/// Purpose: Restore manual tool folds after minimal commits overwrite successful Read and Search modes.
+/// Input: Completed tools expanded through the manual fold API, with either manual-fold policy.
+/// Output: Pinned expansions return; unpinned entries retain the minimal display policy.
+#[test]
+fn minimal_commit_preserves_manual_tool_folds_for_fullscreen_return() {
+    use xai_grok_pager::scrollback::blocks::tool::{ReadToolCallBlock, ToolCallBlock};
+    for respect_manual in [false, true] {
+        let mut state = ScrollbackState::new();
+        let mut appearance = AppearanceConfig::default();
+        appearance.scrollback.scroll.respect_manual_folds = respect_manual;
+        state.set_appearance(appearance.clone());
+        let read = state.push_block(RenderBlock::ToolCall(ToolCallBlock::Read(
+            ReadToolCallBlock::new("read.rs").with_content("read body".to_owned(), 1),
+        )));
+        let search = state.push_block(RenderBlock::search("needle", 0, Vec::new()));
+        for index in 0..2 {
+            state.set_selected(Some(index));
+            state.expand_selected();
+        }
+        for id in [read, search] {
+            let entry = state.get_by_id(id).unwrap();
+            assert_eq!(entry.display_mode(), DisplayMode::Expanded);
+            assert_eq!(entry.display_mode_pinned, respect_manual);
+        }
+        state.suspend_fullscreen_fold_policy();
+        let appearance = committed_appearance(&appearance);
+        assert_eq!(
+            commit_leading_run(&mut state, false, |sb, index| {
+                let entry = sb.get_mut(index).unwrap();
+                entry.set_display_mode(minimal_commit_display_mode(&entry.block, &appearance));
+                true
+            }),
+            2
+        );
+        for id in [read, search] {
+            assert_eq!(
+                state.get_by_id(id).unwrap().display_mode(),
+                DisplayMode::Collapsed
+            );
+            assert!(minimal_api::is_committed(
+                &state,
+                state.get_by_id(id).unwrap()
+            ));
+        }
+        state.suspend_fullscreen_fold_policy();
+        state.restore_fullscreen_fold_policy();
+        let expected = if respect_manual {
+            DisplayMode::Expanded
+        } else {
+            DisplayMode::Collapsed
+        };
+        for id in [read, search] {
+            let entry = state.get_by_id(id).unwrap();
+            assert_eq!(entry.display_mode(), expected);
+            assert_eq!(entry.display_mode_pinned, respect_manual);
+        }
     }
 }
