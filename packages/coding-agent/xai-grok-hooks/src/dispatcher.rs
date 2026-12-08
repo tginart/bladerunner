@@ -744,6 +744,13 @@ mod tests {
             r#"echo '{"decision":"block","reason":"must not apply"}'; exit 1"#,
         );
         crash.event = HookEventName::PostToolUse;
+        let mut stderr_feedback = make_command_spec(
+            "stderr-feedback",
+            None,
+            true,
+            r#"printf '{partial test report'; printf 'repair the failed check\nretry the assertion' >&2; exit 2"#,
+        );
+        stderr_feedback.event = HookEventName::PostToolUse;
         let mut envelope = pre_tool_use_envelope("run_terminal_cmd");
         envelope.hook_event_name = HookEventName::PostToolUse;
         envelope.payload = HookPayload::PostToolUse {
@@ -758,7 +765,7 @@ mod tests {
             subagent_type: None,
         };
         let result = dispatch_post_tool_use(
-            &registry_from_specs(vec![success, crash]),
+            &registry_from_specs(vec![success, crash, stderr_feedback]),
             &envelope,
             &run_ctx(),
         )
@@ -769,7 +776,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.text.as_str())
                 .collect::<Vec<_>>(),
-            ["correct it"]
+            ["correct it", "repair the failed check\nretry the assertion"]
         );
         assert_eq!(
             result
