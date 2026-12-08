@@ -86,6 +86,15 @@ struct Call {
     cancel: CancellationToken,
 }
 
+/// Purpose: Keep grant rows and persisted-deny knowledge in one authorization snapshot.
+/// Input: A grant store refresh. Unknown deny state withholds every allow scope.
+/// Output: The rows and deny-state flag used by command and proxy decisions.
+#[derive(Default)]
+struct GrantRows {
+    persisted_denies_known: bool,
+    rows: Vec<(Option<String>, Grant)>,
+}
+
 /// Purpose: Own the command boundary, grants, and proxy for a workspace.
 /// Input: Explicit activation and owner-specific permission adapters.
 /// Output: A shared launch hook. No missing backend or proxy permits a bare command.
@@ -100,7 +109,7 @@ pub struct CommandSandbox {
     backend: Box<dyn SandboxBackend>,
     clock: Arc<dyn Clock>,
     store: tokio::sync::Mutex<GrantStore>,
-    rows: RwLock<Vec<(Option<String>, Grant)>>,
+    rows: RwLock<GrantRows>,
     owners: RwLock<HashMap<String, Arc<dyn SandboxPermissionPrompter>>>,
     owner_profiles: RwLock<HashMap<String, Result<SandboxProfile, String>>>,
     calls: Mutex<HashMap<CallId, Call>>,
@@ -368,7 +377,7 @@ impl CommandSandbox {
             backend,
             clock,
             store: tokio::sync::Mutex::new(store),
-            rows: RwLock::new(Vec::new()),
+            rows: RwLock::new(GrantRows::default()),
             owners: RwLock::new(HashMap::new()),
             owner_profiles: RwLock::new(HashMap::new()),
             calls: Mutex::new(HashMap::new()),
@@ -429,7 +438,7 @@ impl CommandSandbox {
 
     /// Purpose: Refresh persisted grants without a filesystem permission query.
     /// Input: The current workspace and global stores, plus owner-specific session grants.
-    /// Output: A live grant snapshot for the next command or proxy authorization.
+    /// Output: A grant snapshot with persisted-deny knowledge for the next authorization.
     async fn refresh_grant_rows(&self) {
         let mut store = self.store.lock().await;
         store.reload_if_changed().await;
@@ -444,7 +453,10 @@ impl CommandSandbox {
                 .into_iter()
                 .map(|(owner, row)| (Some(owner), row)),
         );
-        *self.rows.write() = rows;
+        *self.rows.write() = GrantRows {
+            persisted_denies_known: store.persisted_denies_known(),
+            rows,
+        };
     }
 
     /// Purpose: Refresh grant rows and each owner's filesystem policy before a command launch.
@@ -485,11 +497,14 @@ impl CommandSandbox {
         }
     }
 
+    /// Purpose: Select owner-specific live rows without allows when persisted denies are unknown.
+    /// Input: The owner, call rows, and the last grant snapshot.
+    /// Output: Known denies and only those allows whose persisted deny state is known.
     fn live_rows(&self, owner: Option<&str>, once: &[Grant]) -> Vec<Grant> {
         let now = self.clock.now_unix();
-        let mut rows: Vec<Grant> = self
+        let snapshot = self.rows.read();
+        let mut rows: Vec<Grant> = snapshot
             .rows
-            .read()
             .iter()
             .filter(|(session, row)| {
                 row.is_live(now) && (session.is_none() || session.as_deref() == owner)
@@ -497,6 +512,9 @@ impl CommandSandbox {
             .map(|(_, row)| row.clone())
             .collect();
         rows.extend(once.iter().filter(|row| row.is_live(now)).cloned());
+        if !snapshot.persisted_denies_known {
+            rows.retain(|row| row.decision == GrantDecision::Deny);
+        }
         rows
     }
 
@@ -622,6 +640,9 @@ impl CommandSandbox {
             return false;
         }
         self.refresh_rows().await;
+        if !self.rows.read().persisted_denies_known {
+            return false;
+        }
         let once = self
             .calls
             .lock()
@@ -694,6 +715,9 @@ impl CommandSandbox {
         };
         let mut store = self.store.lock().await;
         store.reload_if_changed().await;
+        if decision == GrantDecision::Allow && !store.persisted_denies_known() {
+            return false;
+        }
         if store.check_subject(&subject).is_err() {
             return false;
         }
@@ -1094,6 +1118,9 @@ impl Decider for NetworkDecider {
         else {
             return Decision::Deny;
         };
+        if !runtime.rows.read().persisted_denies_known {
+            return Decision::Deny;
+        }
         if !runtime.network_permitted(&id, origin).await {
             return Decision::Deny;
         }

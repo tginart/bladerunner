@@ -1819,6 +1819,56 @@ async fn an_unreadable_file_withholds_every_shared_allow_until_it_loads() {
     );
 }
 
+/// Purpose: Withhold session allows while either persisted deny state is unknown.
+/// Input: Live session allow and deny rows, plus an incomplete local configuration fixture.
+/// Output: Denies remain available. Recovery restores the retained session allow.
+#[tokio::test]
+async fn unknown_persisted_denies_withhold_session_allows_until_recovery() {
+    let home = Home::new("session-withhold");
+    let mut store = home.open(Arc::new(FixedClock::at(T0))).await;
+    let allow = grant(
+        "0192c1a0-0000-7000-8000-0000000000a2",
+        write_root("/opt/fixture/elsewhere/allowed"),
+        GrantScope::Session,
+        Expiry::Never,
+    );
+    let mut deny = grant(
+        "0192c1a0-0000-7000-8000-0000000000a3",
+        write_root("/opt/fixture/elsewhere/denied"),
+        GrantScope::Session,
+        Expiry::Never,
+    );
+    deny.decision = GrantDecision::Deny;
+    store.add_session("owner", allow.clone()).unwrap();
+    store.add_session("owner", deny.clone()).unwrap();
+    for path in [
+        store.workspace_file().to_owned(),
+        store.global_file().to_owned(),
+    ] {
+        assert!(store.persisted_denies_known());
+        assert_eq!(store.live_session_rows().len(), 2);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "grant = [").unwrap();
+        assert!(store.reload_if_changed().await);
+        assert!(!store.persisted_denies_known());
+        assert!(store.live_allows().is_empty());
+        assert_eq!(
+            store.live_session_rows(),
+            vec![("owner".into(), deny.clone())]
+        );
+        assert_eq!(
+            store.live().len(),
+            2,
+            "withheld rows remain available for recovery"
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert!(store.reload_if_changed().await);
+        assert!(store.persisted_denies_known());
+        assert_eq!(store.live_session_rows().len(), 2);
+        assert_eq!(store.live_allows(), vec![allow.clone()]);
+    }
+}
+
 /// A reader never waits on the lock a commit holds across its file I/O: with that lock taken
 /// elsewhere (a write stalled on a slow disk, its caller gone), every listing returns at once
 /// with the rows last committed.

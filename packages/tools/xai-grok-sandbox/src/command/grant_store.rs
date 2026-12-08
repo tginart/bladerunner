@@ -325,11 +325,24 @@ impl GrantStore {
     /// drops the deny rows that cut a kept allow, so a policy built from it would leave that
     /// overlap open. A policy for one call is built from [`allows_not_denied`] over
     /// [`GrantStore::live_shared`] and that call's own session's rows
-    /// ([`GrantStore::live_session_rows`]), never from this.
+    /// ([`GrantStore::live_session_rows`]), never from this. Unknown persisted denies withhold
+    /// every allow in this listing until both files recover.
     pub fn live_allows(&self) -> Vec<Grant> {
+        if !self.persisted_denies_known() {
+            return Vec::new();
+        }
         let mut rows = allows_not_denied(&self.live());
         rows.retain(|g| g.decision == GrantDecision::Allow);
         rows
+    }
+
+    /// Purpose: Report whether both persisted files have known deny rows.
+    /// Input: The last committed workspace and global file states.
+    /// Output: False while either file cannot be read or parsed. Reload performs the I/O.
+    pub fn persisted_denies_known(&self) -> bool {
+        let workspace_known = lock_value(&self.workspace.commit.rows).is_some();
+        let global_known = lock_value(&self.global.commit.rows).is_some();
+        workspace_known && global_known
     }
 
     /// Unexpired workspace and global rows of every decision: what every hub session in the
@@ -346,13 +359,15 @@ impl GrantStore {
         live
     }
 
-    /// Unexpired session rows, each with the hub session that gave it: a "for this
-    /// conversation" row applies to that session's calls only.
+    /// Unexpired session rows, each with its owner. Unknown persisted denies withhold allows
+    /// without deleting them, so recovery can restore them after all deny rows are known.
     pub fn live_session_rows(&self) -> Vec<(String, Grant)> {
         let now = self.clock.now_unix();
+        let denies_known = self.persisted_denies_known();
         self.session
             .iter()
             .filter(|row| row.grant.is_live(now))
+            .filter(|row| denies_known || row.grant.decision == GrantDecision::Deny)
             .map(|row| (row.session_id.clone(), row.grant.clone()))
             .collect()
     }

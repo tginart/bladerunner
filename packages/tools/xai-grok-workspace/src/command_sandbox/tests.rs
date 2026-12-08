@@ -192,6 +192,186 @@ async fn persisted_network_grant_changes_apply_on_each_authorization() {
     runtime.exited(&id);
 }
 
+/// Purpose: Withhold each grant scope while persisted deny state is unknown.
+/// Input: Four allow scopes, a retained session deny, and incomplete local configuration fixtures.
+/// Output: New authorizations deny, known denies remain, and recovery restores eligible allows.
+#[tokio::test]
+async fn unknown_persisted_denies_withhold_all_scopes_and_recover() {
+    let fixture = Fixture::new().await;
+    let runtime = &fixture.runtime;
+    let id = CallId::tool("unknown-deny-state");
+    runtime.started(&id, Some("owner"), "policy check");
+    runtime.calls.lock().get_mut(&id).unwrap().running = true;
+    let tag = CommandTag::for_call(&id);
+    let origin = WebsiteOrigin::parse("https://allowed.example").unwrap();
+    let decider = NetworkDecider(Arc::downgrade(runtime));
+    let grant = |scope| Grant {
+        id: GrantId::new(uuid::Uuid::now_v7().to_string()),
+        subject: GrantSubject::NetHost {
+            host: HostPattern::new("allowed.example"),
+            port: Some(443),
+        },
+        scope,
+        expires: Expiry::Never,
+        decision: GrantDecision::Allow,
+        granted_at: fixture.clock.now_unix(),
+        granted_by: "policy-test".into(),
+        via: None,
+    };
+    let paths = {
+        let mut store = runtime.store.lock().await;
+        store
+            .add(grant(GrantScope::Workspace {
+                root: runtime.root.real().to_owned(),
+            }))
+            .await
+            .unwrap();
+        store.add(grant(GrantScope::Global)).await.unwrap();
+        store
+            .add_session("owner", grant(GrantScope::Session))
+            .unwrap();
+        let mut deny = grant(GrantScope::Session);
+        deny.subject = GrantSubject::NetHost {
+            host: HostPattern::new("blocked.example"),
+            port: None,
+        };
+        deny.decision = GrantDecision::Deny;
+        store.add_session("owner", deny).unwrap();
+        [
+            store.workspace_file().to_owned(),
+            store.global_file().to_owned(),
+        ]
+    };
+    runtime
+        .calls
+        .lock()
+        .get_mut(&id)
+        .unwrap()
+        .once
+        .push(grant(GrantScope::Call));
+    for path in paths {
+        assert_eq!(decider.decide(&origin, Some(&tag)).await, Decision::Allow);
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::write(&path, "grant = [").unwrap();
+        assert_eq!(decider.decide(&origin, Some(&tag)).await, Decision::Deny);
+        let once = runtime.calls.lock().get(&id).unwrap().once.clone();
+        let rows = runtime.live_rows(Some("owner"), &once);
+        assert!(!rows.is_empty(), "known denies must remain effective");
+        assert!(rows.iter().all(|row| row.decision == GrantDecision::Deny));
+        std::fs::write(&path, saved).unwrap();
+        assert_eq!(decider.decide(&origin, Some(&tag)).await, Decision::Allow);
+        assert_eq!(
+            runtime
+                .live_rows(Some("owner"), &once)
+                .iter()
+                .filter(|row| row.decision == GrantDecision::Allow)
+                .count(),
+            4
+        );
+    }
+    runtime.exited(&id);
+}
+
+/// Purpose: Test an approval answer that arrives after persisted deny state becomes unknown.
+/// Input: The isolated grant-file path and requested allow scope.
+/// Output: An explicit answer after the local configuration fixture becomes incomplete.
+struct UnknownStateApproval {
+    path: PathBuf,
+    scope: GrantScope,
+    requests: AtomicUsize,
+}
+
+#[async_trait]
+impl SandboxPermissionPrompter for UnknownStateApproval {
+    async fn filesystem_permissions(
+        &self,
+    ) -> Result<Option<crate::permission::types::PermissionConfig>, String> {
+        Ok(None)
+    }
+
+    async fn permits_network(&self, _: permission::SandboxNetworkPreflight) -> bool {
+        true
+    }
+
+    async fn request(&self, _: SandboxPermissionRequest) -> SandboxPermissionDecision {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        std::fs::write(&self.path, "grant = [").unwrap();
+        SandboxPermissionDecision::Allow {
+            scope: self.scope.clone(),
+            expires: Expiry::Never,
+        }
+    }
+}
+
+/// Purpose: Refuse new allows if a persisted deny file becomes unknown before approval commits.
+/// Input: Call, session, workspace, and global answers, followed by local configuration recovery.
+/// Output: No scope gains authority while unknown. A fresh approval succeeds after recovery.
+#[tokio::test]
+async fn approval_cannot_add_allows_while_persisted_denies_are_unknown() {
+    for scope in [
+        GrantScope::Call,
+        GrantScope::Session,
+        GrantScope::Global,
+        GrantScope::Workspace {
+            root: PathBuf::from("/unused-policy-fixture"),
+        },
+    ] {
+        let fixture = Fixture::new().await;
+        let runtime = &fixture.runtime;
+        let id = CallId::tool("unknown-approval-state");
+        runtime.started(&id, Some("owner"), "policy check");
+        runtime.calls.lock().get_mut(&id).unwrap().running = true;
+        let path = runtime.store.lock().await.global_file().to_owned();
+        let answers = Arc::new(UnknownStateApproval {
+            path: path.clone(),
+            scope: scope.clone(),
+            requests: AtomicUsize::new(0),
+        });
+        runtime.bind_owner("owner".into(), answers.clone());
+        let origin = WebsiteOrigin::parse("https://allowed.example").unwrap();
+        let violation = || xai_grok_sandbox::command::Violation {
+            blocked: xai_grok_sandbox::command::Blocked::Net {
+                host: Some("allowed.example".into()),
+                port: Some(443),
+            },
+            proposed: Some(GrantSubject::NetHost {
+                host: HostPattern::new("allowed.example"),
+                port: Some(443),
+            }),
+            disposition: xai_grok_sandbox::command::Disposition::Grantable,
+            partial_output: None,
+            replay: xai_grok_sandbox::command::Replay::Resume {
+                hold_id: "policy-test".into(),
+            },
+            exit_code: None,
+            stderr_snippet: String::new(),
+        };
+        assert!(!runtime.ask(&id, 0, violation(), true, Some(&origin)).await);
+        assert_eq!(answers.requests.load(Ordering::SeqCst), 1);
+        assert!(runtime.calls.lock().get(&id).unwrap().once.is_empty());
+        assert!(runtime.store.lock().await.live().is_empty());
+        assert!(!runtime.ask(&id, 0, violation(), true, Some(&origin)).await);
+        assert_eq!(
+            answers.requests.load(Ordering::SeqCst),
+            1,
+            "unknown state raises no new approval"
+        );
+        std::fs::remove_file(path).unwrap();
+        runtime.bind_owner(
+            "owner".into(),
+            Arc::new(Answers {
+                calls: AtomicUsize::new(0),
+                answer: SandboxPermissionDecision::Allow {
+                    scope,
+                    expires: Expiry::Never,
+                },
+            }),
+        );
+        assert!(runtime.ask(&id, 0, violation(), true, Some(&origin)).await);
+        runtime.exited(&id);
+    }
+}
+
 /// Purpose: Keep inherited relative read denies effective in both registered workspaces.
 /// Input: Literal, glob, absolute, home-relative, and child-only deny entries.
 /// Output: Parent and child counterparts stay denied without wider unrelated denies.
