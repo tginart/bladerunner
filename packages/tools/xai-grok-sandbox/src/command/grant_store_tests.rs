@@ -1819,6 +1819,52 @@ async fn an_unreadable_file_withholds_every_shared_allow_until_it_loads() {
     );
 }
 
+/// Purpose: Keep deny knowledge paired with the rows captured before a file recovers.
+/// Input: An unknown workspace view, a global allow, and a later recovered workspace deny.
+/// Output: The older view stays unknown. The new known view includes the recovered deny.
+#[tokio::test]
+async fn shared_snapshot_keeps_readability_paired_with_captured_rows() {
+    let home = Home::new("shared-snapshot");
+    let mut store = home.open(Arc::new(FixedClock::at(T0))).await;
+    let allow = grant(
+        "0192c1a0-0000-7000-8000-0000000000a4",
+        write_root("/opt/fixture/elsewhere/allowed"),
+        GrantScope::Global,
+        Expiry::Never,
+    );
+    let mut deny = grant(
+        "0192c1a0-0000-7000-8000-0000000000a5",
+        write_root("/opt/fixture/elsewhere/allowed"),
+        GrantScope::Workspace {
+            root: home.ws.clone(),
+        },
+        Expiry::Never,
+    );
+    deny.decision = GrantDecision::Deny;
+    store.add(allow).await.unwrap();
+    store.add(deny.clone()).await.unwrap();
+    let saved = lock_value(&store.workspace.commit.rows).take().unwrap();
+    let (older_rows, older_known) = store.live_shared_snapshot();
+    *lock_value(&store.workspace.commit.rows) = Some(saved);
+    assert!(store.persisted_denies_known(), "the file has recovered");
+    assert!(
+        !older_known,
+        "the older rows must not acquire the new file state"
+    );
+    assert!(
+        older_rows.is_empty(),
+        "unknown views withhold the global allow"
+    );
+    let (current_rows, current_known) = store.live_shared_snapshot();
+    assert!(current_known);
+    assert!(current_rows.iter().any(|row| row.id == deny.id));
+    assert!(
+        allows_not_denied(&current_rows)
+            .iter()
+            .all(|row| row.decision == GrantDecision::Deny)
+    );
+}
+
 /// Purpose: Withhold session allows while either persisted deny state is unknown.
 /// Input: Live session allow and deny rows, plus an incomplete local configuration fixture.
 /// Output: Denies remain available. Recovery restores the retained session allow.

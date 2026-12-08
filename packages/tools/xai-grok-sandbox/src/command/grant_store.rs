@@ -328,10 +328,20 @@ impl GrantStore {
     /// ([`GrantStore::live_session_rows`]), never from this. Unknown persisted denies withhold
     /// every allow in this listing until both files recover.
     pub fn live_allows(&self) -> Vec<Grant> {
-        if !self.persisted_denies_known() {
+        let (shared, denies_known) = self.live_shared_snapshot();
+        if !denies_known {
             return Vec::new();
         }
-        let mut rows = allows_not_denied(&self.live());
+        let now = self.clock.now_unix();
+        let mut live: Vec<Grant> = self
+            .session
+            .iter()
+            .map(|row| &row.grant)
+            .filter(|row| row.is_live(now))
+            .cloned()
+            .collect();
+        live.extend(shared);
+        let mut rows = allows_not_denied(&live);
         rows.retain(|g| g.decision == GrantDecision::Allow);
         rows
     }
@@ -339,6 +349,7 @@ impl GrantStore {
     /// Purpose: Report whether both persisted files have known deny rows.
     /// Input: The last committed workspace and global file states.
     /// Output: False while either file cannot be read or parsed. Reload performs the I/O.
+    /// Note: Use live_shared_snapshot when a decision needs the matching rows and deny knowledge.
     pub fn persisted_denies_known(&self) -> bool {
         let workspace_known = lock_value(&self.workspace.commit.rows).is_some();
         let global_known = lock_value(&self.global.commit.rows).is_some();
@@ -349,6 +360,13 @@ impl GrantStore {
     /// folder shares. While either file cannot be read, the deny rows it holds are unknown and
     /// could cover an allow in the other, so only deny rows are shared until it loads.
     pub fn live_shared(&self) -> Vec<Grant> {
+        self.live_shared_snapshot().0
+    }
+
+    /// Purpose: Capture shared rows and deny knowledge from the same file views.
+    /// Input: The last committed workspace and global row sets.
+    /// Output: Shared rows and whether both captured row sets are known.
+    pub fn live_shared_snapshot(&self) -> (Vec<Grant>, bool) {
         let now = self.clock.now_unix();
         let (workspace, global) = (self.workspace.live(now), self.global.live(now));
         let readable = workspace.is_some() && global.is_some();
@@ -356,7 +374,7 @@ impl GrantStore {
         if !readable {
             live.retain(|g| g.decision == GrantDecision::Deny);
         }
-        live
+        (live, readable)
     }
 
     /// Unexpired session rows, each with its owner. Unknown persisted denies withhold allows

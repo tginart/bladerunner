@@ -442,11 +442,8 @@ impl CommandSandbox {
     async fn refresh_grant_rows(&self) {
         let mut store = self.store.lock().await;
         store.reload_if_changed().await;
-        let mut rows: Vec<_> = store
-            .live_shared()
-            .into_iter()
-            .map(|row| (None, row))
-            .collect();
+        let (shared, persisted_denies_known) = store.live_shared_snapshot();
+        let mut rows: Vec<_> = shared.into_iter().map(|row| (None, row)).collect();
         rows.extend(
             store
                 .live_session_rows()
@@ -454,7 +451,7 @@ impl CommandSandbox {
                 .map(|(owner, row)| (Some(owner), row)),
         );
         *self.rows.write() = GrantRows {
-            persisted_denies_known: store.persisted_denies_known(),
+            persisted_denies_known,
             rows,
         };
     }
