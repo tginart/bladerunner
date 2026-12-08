@@ -200,6 +200,10 @@ mod hook_dispatch;
 use hook_dispatch::*;
 #[path = "acp_session_impl/stop_gate.rs"]
 mod stop_gate;
+#[path = "acp_session_impl/turn_end_hooks.rs"]
+mod turn_end_hooks;
+#[path = "acp_session_impl/turn_report_slot.rs"]
+mod turn_report_slot;
 pub use stop_gate::MAX_STOP_HOOK_CONTINUATIONS_PER_TURN;
 #[path = "acp_session_impl/image_strip.rs"]
 mod image_strip;
@@ -580,6 +584,17 @@ mod managed_gateway_error_tests {
         );
     }
 }
+/*
+Purpose: This value carries a hook confirmation request and model context past argument validation.
+Input: The final file and client pre-tool hook decisions.
+Output: Confirmation metadata and context for the prepared call.
+*/
+#[derive(Default)]
+struct PreToolUseGate {
+    hook_ask: Option<xai_grok_workspace::permission::HookAsk>,
+    additional_context: Vec<xai_grok_hooks::dispatcher::AdditionalContext>,
+}
+
 /// Data carried from prepare_tool_call → dispatch_tool → finalize.
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedToolCall {
@@ -605,6 +620,7 @@ pub(crate) struct PreparedToolCall {
     /// Bounded model feedback about schema-guided MCP argument repair.
     coercion_note: Option<String>,
     effective_lock_args: serde_json::Value,
+    hook_additional_context: Vec<xai_grok_hooks::dispatcher::AdditionalContext>,
 }
 impl PreparedToolCall {
     /// The tool name hooks see: the resolved dispatch target, else the wire name.
@@ -996,6 +1012,9 @@ pub(crate) struct SessionActor {
     /// Loaded at session startup; can be updated mid-session via `/plugins reload`.
     /// `None` when no plugin registry was supplied at spawn time.
     /// Shared with the session handle so future children inherit current hooks.
+    pub(crate) turn_report: turn_report_slot::TurnReportSlot,
+    pub(crate) turn_end_tx:
+        std::cell::RefCell<Option<tokio::sync::mpsc::UnboundedSender<turn_end_hooks::QueueItem>>>,
     pub(crate) hook_registry: crate::session::SharedHookRegistry,
     /// Client hooks from `session/new` `_meta["x.ai/hooks"]`; gated in
     /// [`crate::session::acp_session::hooks`]. `RefCell` so `load_session` reconnect can

@@ -68,7 +68,9 @@ fn classify(outcome: ReverseOutcome) -> (ClientHookResponse, ClientHookGateOutco
                             );
                             ClientHookGateOutcome::UnknownDecision
                         }
-                        ClientHookDecision::Continue => ClientHookGateOutcome::Proceeded,
+                        ClientHookDecision::Continue
+                        | ClientHookDecision::Ask
+                        | ClientHookDecision::Defer => ClientHookGateOutcome::Proceeded,
                     };
                     (resp, label)
                 }
@@ -154,7 +156,8 @@ impl SessionActor {
     /// uses), while client hooks are checked per event.
     pub(super) fn hook_event_active(&self, event: HookEventName) -> bool {
         self.hook_registry.borrow().is_some()
-            || self.client_hooks.borrow().contains_key(&event.canonical())
+            || (!xai_grok_config::managed_hooks_only()
+                && self.client_hooks.borrow().contains_key(&event.canonical()))
     }
 
     /// Build the envelope for an observe-only event, fire observe client hooks for it, and
@@ -217,10 +220,12 @@ impl SessionActor {
             };
         // Dedupe callback ids registered in multiple groups: one dispatch each.
         let mut seen = std::collections::HashSet::new();
+        let managed_only = xai_grok_config::managed_hooks_only();
         groups
             .iter()
             .filter(move |group| {
-                xai_grok_hooks::matcher::matcher_allows(group.matcher.as_ref(), tool_name)
+                !managed_only
+                    && xai_grok_hooks::matcher::matcher_allows(group.matcher.as_ref(), tool_name)
             })
             .flat_map(move |group| {
                 let timeout = group.timeout.unwrap_or(default_timeout);
@@ -264,7 +269,7 @@ impl SessionActor {
         call: &ToolCallResponse,
         tool_call_id: &acp::ToolCallId,
         envelope: &HookEventEnvelope,
-    ) -> Result<Option<ToolLoop>, acp::Error> {
+    ) -> Result<Result<super::PreToolUseGate, ToolLoop>, acp::Error> {
         // Clone the matched groups so we don't hold the `client_hooks` borrow across the
         // dispatch awaits below.
         let Some(groups) = self
@@ -273,7 +278,7 @@ impl SessionActor {
             .get(&HookEventName::PreToolUse)
             .cloned()
         else {
-            return Ok(None);
+            return Ok(Ok(super::PreToolUseGate::default()));
         };
         // Match on the resolved target (in the envelope) so a client deny matcher
         // keyed on the real MCP tool gates a meta-dispatch call, matching the
@@ -283,6 +288,7 @@ impl SessionActor {
             .match_value()
             .unwrap_or(call.function.name.as_str());
 
+        let mut gate = super::PreToolUseGate::default();
         let mut pending = self.client_gate_responses(&groups, Some(tool_name), envelope);
         while let Some((callback_id, response, _elapsed)) = pending.next().await {
             if response.decision == ClientHookDecision::Deny {
@@ -290,8 +296,8 @@ impl SessionActor {
                     .system_message
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| "blocked by client hook".to_string());
-                return Ok(Some(
-                    self.deny_tool(
+                return Ok(Err(self
+                    .deny_tool(
                         &call.id,
                         tool_call_id,
                         tool_name.to_owned(),
@@ -300,11 +306,89 @@ impl SessionActor {
                         format!("client:{callback_id}"),
                         reason,
                     )
-                    .await?,
-                ));
+                    .await?));
+            }
+            if response.decision == ClientHookDecision::Ask {
+                gate.hook_ask = Some(xai_grok_workspace::permission::HookAsk {
+                    hook_name: format!("client:{callback_id}"),
+                    reason: response.system_message.map(|text| {
+                        xai_grok_hooks::event::clip_text(
+                            &text,
+                            xai_grok_hooks::event::MAX_HOOK_FEEDBACK_CHARS,
+                        )
+                    }),
+                });
+            }
+            if matches!(
+                response.decision,
+                ClientHookDecision::Continue | ClientHookDecision::Ask
+            ) && let Some(text) = response
+                .additional_context
+                .filter(|text| !text.trim().is_empty())
+            {
+                gate.additional_context
+                    .push(xai_grok_hooks::dispatcher::AdditionalContext {
+                        hook_name: format!("client:{callback_id}"),
+                        text: xai_grok_hooks::event::clip_text(
+                            &text,
+                            xai_grok_hooks::event::MAX_HOOK_FEEDBACK_CHARS,
+                        ),
+                    });
             }
         }
-        Ok(None)
+        Ok(Ok(gate))
+    }
+
+    /*
+    Purpose: This method collects completed-tool feedback from registered client callbacks.
+    Input: The same PostToolUse envelope that file hooks receive.
+    Output: Bounded feedback and context, without a duplicate observe notification.
+    */
+    pub(super) async fn run_post_tool_use_client_hooks(
+        &self,
+        envelope: &HookEventEnvelope,
+    ) -> xai_grok_hooks::dispatcher::PostToolUseResult {
+        let mut out = xai_grok_hooks::dispatcher::PostToolUseResult::default();
+        let Some(groups) = self
+            .client_hooks
+            .borrow()
+            .get(&HookEventName::PostToolUse)
+            .cloned()
+        else {
+            return out;
+        };
+        let mut pending =
+            self.client_gate_responses(&groups, envelope.payload.match_value(), envelope);
+        while let Some((callback_id, response, elapsed)) = pending.next().await {
+            let name = format!("client:{callback_id}");
+            let cap = |value: Option<String>| {
+                value.filter(|text| !text.trim().is_empty()).map(|text| {
+                    xai_grok_hooks::event::clip_text(
+                        &text,
+                        xai_grok_hooks::event::MAX_HOOK_FEEDBACK_CHARS,
+                    )
+                })
+            };
+            out.absorb(
+                &name,
+                xai_grok_hooks::result::PostToolUseHookOutcome {
+                    block_reason: if response.decision == ClientHookDecision::Deny {
+                        cap(response.system_message)
+                            .or_else(|| Some("Feedback from client hook".into()))
+                    } else {
+                        None
+                    },
+                    additional_context: cap(response.additional_context),
+                },
+            );
+            out.results
+                .push(xai_grok_hooks::result::HookRunResult::Success {
+                    hook_name: name,
+                    elapsed,
+                    http_info: None,
+                });
+        }
+        out
     }
 
     /// Run the client `Stop`/`SubagentStop` gate for a turn-end envelope.
@@ -411,6 +495,9 @@ impl SessionActor {
     /// Fire-and-forget (no decision is consumed); independent of file hooks, so it
     /// runs even when no on-disk hook registry exists. No-op when nothing is registered.
     pub(super) fn notify_client_hooks(&self, envelope: &HookEventEnvelope) {
+        if xai_grok_config::managed_hooks_only() {
+            return;
+        }
         let hooks = self.client_hooks.borrow();
         let Some(groups) = hooks.get(&envelope.hook_event_name.canonical()) else {
             return;

@@ -273,6 +273,15 @@ impl SessionActor {
                 }
             }
             HooksAction::Enable { hook_name } => {
+                if xai_grok_config::managed_hooks_only() && !self.is_managed_policy_hook(&hook_name)
+                {
+                    return ActionOutcome {
+                        status: OutcomeStatus::ValidationError,
+                        message: "Only managed-policy hooks can be enabled under allow_managed_hooks_only.".into(),
+                        requires_reload: false,
+                        requires_restart: false,
+                    };
+                }
                 match xai_grok_hooks::trust::enable_hook(&hook_name) {
                     Ok(true) => ActionOutcome {
                         status: OutcomeStatus::Success,
@@ -298,6 +307,19 @@ impl SessionActor {
                 hook_names,
                 disable,
             } => {
+                if !disable
+                    && xai_grok_config::managed_hooks_only()
+                    && hook_names
+                        .iter()
+                        .any(|name| !self.is_managed_policy_hook(name))
+                {
+                    return ActionOutcome {
+                        status: OutcomeStatus::ValidationError,
+                        message: "Only managed-policy hooks can be enabled under allow_managed_hooks_only.".into(),
+                        requires_reload: false,
+                        requires_restart: false,
+                    };
+                }
                 let mut toggled = 0usize;
                 let mut managed_skipped = 0usize;
                 for name in &hook_names {

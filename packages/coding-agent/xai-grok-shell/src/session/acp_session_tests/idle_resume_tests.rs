@@ -308,6 +308,8 @@ async fn test_e2e_idle_resume_refreshes_model_metadata() {
                 prefix_carries_fallback_date: std::cell::Cell::new(false),
                 last_search_prompt_index: std::sync::atomic::AtomicI64::new(-1),
                 last_api_request_at: std::sync::atomic::AtomicI64::new(0),
+                turn_report: Default::default(),
+                turn_end_tx: Default::default(),
                 hook_registry: crate::session::SharedHookRegistry::new(None),
                 client_hooks: Default::default(),
                 hook_resolved_workspace_root: String::new(),

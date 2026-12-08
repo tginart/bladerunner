@@ -669,6 +669,10 @@ impl SessionActor {
                 tool_call_id.clone(),
                 duration_ms,
             );
+            deferred_followups.extend(hook_context_items(
+                &prepared.hook_additional_context,
+                "PreToolUse context",
+            ));
             let mut post_tool_use_result: Option<serde_json::Value> = None;
             // Shared preview for WASM post_tool_use (success result JSON or error text).
             // Assigned in both Ok/Err arms below before the wasm dispatch reads it.
@@ -781,23 +785,30 @@ impl SessionActor {
                 let (tool_result_val, tool_result_truncated) =
                     xai_grok_hooks::event::truncate_payload(tool_result_value);
                 let hook_tool_name = prepared.hook_tool_name();
-                self.dispatch_hook(
-                    xai_grok_hooks::event::HookEventName::PostToolUse,
-                    xai_grok_hooks::event::HookPayload::PostToolUse {
-                        tool_name: hook_tool_name.to_owned(),
-                        tool_use_id: prepared.call_id.clone(),
-                        tool_input: tool_input_value,
-                        tool_result: tool_result_val,
-                        tool_input_truncated,
-                        tool_result_truncated,
-                        duration_ms: None,
-                        is_backgrounded: false,
-                        subagent_type: self.subagent_type_label(),
-                    },
-                    None,
-                    Some(hook_tool_name),
-                )
-                .await;
+                let outcome = self
+                    .dispatch_post_tool_use_feedback(
+                        xai_grok_hooks::event::HookPayload::PostToolUse {
+                            tool_name: hook_tool_name.to_owned(),
+                            tool_use_id: prepared.call_id.clone(),
+                            tool_input: tool_input_value,
+                            tool_result: tool_result_val,
+                            tool_input_truncated,
+                            tool_result_truncated,
+                            duration_ms: None,
+                            is_backgrounded: false,
+                            subagent_type: self.subagent_type_label(),
+                        },
+                        hook_tool_name,
+                    )
+                    .await;
+                deferred_followups.extend(hook_context_items(
+                    &outcome.feedback,
+                    "PostToolUse feedback",
+                ));
+                deferred_followups.extend(hook_context_items(
+                    &outcome.additional_context,
+                    "PostToolUse context",
+                ));
             }
             // WASM post_tool_use observe: after shell/HTTP hooks, always fail-open.
             // Runs for both success and failure (success flag on the envelope).
@@ -922,7 +933,8 @@ impl SessionActor {
         resolved_tool_name: &str,
         tool_input: &mut ToolInput,
         raw_input: &mut serde_json::Value,
-    ) -> Result<Result<(), ToolLoop>, acp::Error> {
+    ) -> Result<Result<PreToolUseGate, ToolLoop>, acp::Error> {
+        let mut gate = PreToolUseGate::default();
         if self.hook_event_active(xai_grok_hooks::event::HookEventName::PreToolUse) {
             let (hook_tool_input, hook_tool_input_truncated) =
                 xai_grok_hooks::event::truncate_payload(match tool_input {
@@ -948,30 +960,37 @@ impl SessionActor {
                         .await;
                 self.send_hook_execution(
                     "pre_tool_use",
-                    Some(&resolved_tool_name),
+                    Some(resolved_tool_name),
                     None,
                     &pre_result.results,
                 )
                 .await;
                 self.emit_hook_executed_telemetry(
                     "pre_tool_use",
-                    Some(&resolved_tool_name),
+                    Some(resolved_tool_name),
                     &pre_result.results,
                 )
                 .await;
                 if let xai_grok_hooks::result::HookDecision::Deny { reason, hook_name } =
-                    pre_result.decision
+                    &pre_result.decision
                 {
                     return Ok(Err(self
                         .deny_tool(
                             &call.id,
-                            &tool_call_id,
+                            tool_call_id,
                             resolved_tool_name.to_owned(),
-                            hook_name,
-                            reason,
+                            hook_name.clone(),
+                            reason.clone(),
                         )
                         .await?));
                 }
+                if let xai_grok_hooks::result::HookDecision::Ask { hook_name, reason } =
+                    pre_result.decision
+                {
+                    gate.hook_ask =
+                        Some(xai_grok_workspace::permission::HookAsk { hook_name, reason });
+                }
+                gate.additional_context = pre_result.additional_context;
                 if let Some(updated) = pre_result.updated_input {
                     let bridge = self.agent.borrow().tool_bridge().clone();
                     let candidate = match tool_input {
@@ -1022,7 +1041,7 @@ impl SessionActor {
                     ToolInput::UseTool(input) => input.tool_input.clone(),
                     _ => raw_input.clone(),
                 });
-            if let Some(denied) = self
+            match self
                 .run_pre_tool_use_client_hook(
                     call,
                     tool_call_id,
@@ -1040,7 +1059,14 @@ impl SessionActor {
                 )
                 .await?
             {
-                return Ok(Err(denied));
+                Err(denied) => return Ok(Err(denied)),
+                Ok(client_gate) => {
+                    if client_gate.hook_ask.is_some() {
+                        gate.hook_ask = client_gate.hook_ask;
+                    }
+                    gate.additional_context
+                        .extend(client_gate.additional_context);
+                }
             }
         }
         // WASM extensions always run after shell/HTTP hooks (even when no hooks
@@ -1073,13 +1099,13 @@ impl SessionActor {
                 crate::session::wasm_tools::emit_wasm_extension_blocked(
                     self.telemetry_enabled,
                     &extension,
-                    &resolved_tool_name,
+                    resolved_tool_name,
                     crate::session::wasm_tools::deny_category_from_reason(&reason),
                 );
                 return Ok(Err(self
                     .deny_tool(
                         &call.id,
-                        &tool_call_id,
+                        tool_call_id,
                         resolved_tool_name.to_owned(),
                         format!("wasm:{extension}"),
                         reason,
@@ -1087,7 +1113,7 @@ impl SessionActor {
                     .await?));
             }
         }
-        Ok(Ok(()))
+        Ok(Ok(gate))
     }
     /// Phase 1: pre-flight (MCP, args, hooks, permission, ExitPlanMode).
     pub(crate) async fn prepare_tool_call(
@@ -1239,7 +1265,7 @@ impl SessionActor {
         let resolved_tool_name = dispatch_target_name
             .clone()
             .unwrap_or_else(|| call.function.name.clone());
-        match self
+        let mut gate = match self
             .apply_pre_tool_argument_gate(
                 &call,
                 &tool_call_id,
@@ -1249,9 +1275,9 @@ impl SessionActor {
             )
             .await?
         {
-            Ok(()) => {}
+            Ok(gate) => gate,
             Err(blocked) => return Ok(Err(blocked)),
-        }
+        };
         let bridge = self.agent.borrow().tool_bridge().clone();
         let toolset = bridge.toolset();
         let before_coercion = raw_input.clone();
@@ -1296,7 +1322,12 @@ impl SessionActor {
                 )
                 .await?
             {
-                Ok(()) => {}
+                Ok(mut rechecked) => {
+                    if rechecked.hook_ask.is_none() {
+                        rechecked.hook_ask = gate.hook_ask.take();
+                    }
+                    gate = rechecked;
+                }
                 Err(blocked) => return Ok(Err(blocked)),
             }
             if coerced != raw_input {
@@ -1329,9 +1360,11 @@ impl SessionActor {
             None
         };
         let plan_file_auto_approve = if let AccessKind::Edit(ref path) = access_kind {
-            self.plan_mode
-                .lock()
-                .should_auto_approve_edit(std::path::Path::new(path))
+            gate.hook_ask.is_none()
+                && self
+                    .plan_mode
+                    .lock()
+                    .should_auto_approve_edit(std::path::Path::new(path))
         } else {
             false
         };
@@ -1437,13 +1470,14 @@ impl SessionActor {
                     xai_grok_tools::implementations::grok_build::agent_hub::store::InputReason::Permission,
                 );
                 self.permissions
-                    .request_with_path_context_resolved(
+                    .request_with_hook_ask_resolved(
                         access_kind.clone(),
                         tool_call_update,
                         path_context,
                         Some(self.session_info.id.0.to_string()),
                         None,
                         None,
+                        gate.hook_ask,
                     )
                     .await
             };
@@ -1725,6 +1759,7 @@ impl SessionActor {
             dispatch_target_name,
             is_read_only,
             coercion_note,
+            hook_additional_context: gate.additional_context,
             effective_lock_args: match &tool_input {
                 ToolInput::UseTool(input) => input.tool_input.clone(),
                 ToolInput::MCPTool(input) => input.tool_input.clone(),
@@ -3839,4 +3874,30 @@ mod invented_tool_title_tests {
         let bad_args = xai_tool_runtime::ToolError::invalid_arguments("missing field `path`");
         assert_eq!(invented_tool_title(&bad_args, "read_file"), None);
     }
+}
+
+/*
+Purpose: This function converts bounded hook text into separate model followups.
+Input: Hook-attributed text and its feedback category.
+Output: Synthetic context items placed after the completed tool-result batch.
+*/
+fn hook_context_items(
+    entries: &[xai_grok_hooks::dispatcher::AdditionalContext],
+    category: &str,
+) -> Vec<ConversationItem> {
+    entries
+        .iter()
+        .map(|entry| {
+            let tag = xai_grok_tools::reminders::DEFAULT_REMINDER_TAG;
+            let text = format!(
+                "{category} from hook '{}':\n{}",
+                entry.hook_name, entry.text
+            )
+            .replace(&format!("</{tag}"), &format!("<\\/{tag}"))
+            .replace(&format!("<{tag}"), &format!("<\\{tag}"));
+            ConversationItem::system_reminder(xai_grok_tools::reminders::wrap_reminder_with_tag(
+                &text, tag,
+            ))
+        })
+        .collect()
 }

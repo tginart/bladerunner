@@ -311,7 +311,13 @@ pub(super) fn set_yolo_mode_inner(app: &mut AppView, new: bool) {
         // even on idempotent re-dispatch. Prefers `AllowOnce`; falls
         // back to `Cancelled` (never `AllowAlways`).
         agent.last_permission_click = None;
-        for perm in agent.permission_queue.drain(..) {
+        for perm in std::mem::take(&mut agent.permission_queue) {
+            if xai_grok_workspace::permission::ForcedConfirmation::is_required(
+                &perm.request.request.tool_call,
+            ) {
+                agent.permission_queue.push_back(perm);
+                continue;
+            }
             if let Some(allow) = perm
                 .options
                 .iter()
@@ -334,7 +340,7 @@ pub(super) fn set_yolo_mode_inner(app: &mut AppView, new: bool) {
                     .ok();
             }
         }
-        super::permissions::restore_permission_stashes(agent);
+        super::permissions::resolve_permission_queue_transition(agent);
     }
 
     // Telemetry + tracing guarded on real state change only.

@@ -4,7 +4,17 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookDecision {
     Allow,
-    Deny { reason: String, hook_name: String },
+    Ask {
+        hook_name: String,
+        reason: Option<String>,
+    },
+    Defer {
+        hook_name: String,
+    },
+    Deny {
+        reason: String,
+        hook_name: String,
+    },
 }
 
 /// Parsed output of one `Stop`/`SubagentStop` gate hook. The dispatcher
@@ -69,4 +79,15 @@ pub enum HookRunResult {
         elapsed: Duration,
         http_info: Option<HttpInfo>,
     },
+}
+
+/*
+Purpose: This value carries model feedback after a completed tool call.
+Input: A healthy PostToolUse hook's block reason and additional context.
+Output: Bounded feedback that leaves the original tool result intact.
+*/
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PostToolUseHookOutcome {
+    pub block_reason: Option<String>,
+    pub additional_context: Option<String>,
 }
