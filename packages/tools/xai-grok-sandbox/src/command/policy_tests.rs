@@ -202,7 +202,7 @@ fn workspace_tmp_session_command_dir_and_verified_caches_are_the_default_write_r
     assert!(policy.write_roots.contains(&f.tmp));
     assert!(policy.write_roots.contains(&commands));
     assert!(!policy.write_roots.contains(&own_session));
-    assert!(policy.write_roots.contains(&f.home.join(".npm/_cacache")));
+    assert!(policy.write_roots.contains(&f.home.join(".npm/_logs")));
     assert!(
         !policy.write_roots.contains(&f.home.join(".npm")),
         "a cache tree is the family's, not a default root"
@@ -337,8 +337,7 @@ fn a_grok_home_unspellable_as_a_glob_keeps_the_session_command_directory() {
     }
 }
 
-/// Only the checksum-verified caches — and the lock and log files no
-/// toolchain executes — are writable by default; the unpacked-source and executable subpaths of
+/// Only coordination files and logs are writable by default; content-bearing subpaths of
 /// the same trees are not, and a write there proposes the one `build_caches` grant.
 #[test]
 fn verified_caches_are_writable_by_default_and_the_unpacked_ones_are_not() {
@@ -349,15 +348,16 @@ fn verified_caches_are_writable_by_default_and_the_unpacked_ones_are_not() {
         // cargo's lock files sit directly under ~/.cargo (seen on macOS)
         ".cargo/.package-cache",
         ".cargo/.global-cache-journal",
-        ".npm/_cacache/index-v5/00/x",
         ".npm/_logs/2026-09-22T10_00_00_000Z-debug-0.log",
-        ".cache/pip/http/0/x",
-        ".cache/pip/http-v2/0/x",
-        "Library/Caches/pip/http-v2/0/x",
     ] {
         assert!(write(f.home.join(rel)), "{rel} is a verified cache");
     }
     for rel in [
+        ".npm/_cacache/index-v5/00/x",
+        ".cache/pip/http/0/x",
+        ".cache/pip/http-v2/0/x",
+        "Library/Caches/pip/http/0/x",
+        "Library/Caches/pip/http-v2/0/x",
         // cached archives unpacked without their checksum, and the checksums themselves
         ".cargo/registry/cache/index.crates.io-1949cf8c6b5b557f/serde-1.0.0.crate",
         ".cargo/registry/index/index.crates.io-1949cf8c6b5b557f/.cache/se/rd/serde",
@@ -369,7 +369,7 @@ fn verified_caches_are_writable_by_default_and_the_unpacked_ones_are_not() {
         "Library/Caches/pip/wheels/ab/x.whl",
     ] {
         let path = f.home.join(rel);
-        assert!(!write(path.clone()), "{rel} is not verified on read");
+        assert!(!write(path.clone()), "{rel} requires cache approval");
         assert!(
             policy.in_build_caches(&path),
             "{rel} takes the build_caches grant"
@@ -400,6 +400,57 @@ fn verified_caches_are_writable_by_default_and_the_unpacked_ones_are_not() {
         !policy.in_build_caches(&f.home.join("notes.txt")),
         "the family is the curated trees, not the home"
     );
+}
+
+/// Purpose: Keep pip HTTP response caches outside the default writable roots.
+/// Input: Linux and macOS HTTP cache paths, before and after explicit cache approval.
+/// Output: Only the approved policy permits writes to those paths.
+#[test]
+fn pip_http_caches_require_explicit_build_cache_approval() {
+    let fixture = Fixture::new("pip-http-approval");
+    let policy = fixture.build(&[], None);
+    let approved = policy
+        .clone()
+        .with_grant(&grant(GrantSubject::BuildCaches))
+        .unwrap();
+    for relative in [
+        ".cache/pip/http/item",
+        ".cache/pip/http-v2/item",
+        "Library/Caches/pip/http/item",
+        "Library/Caches/pip/http-v2/item",
+    ] {
+        let path = fixture.home.join(relative);
+        let write = Blocked::FsWrite { path: path.clone() };
+        assert!(!policy.would_allow(&write), "{relative}");
+        assert!(policy.in_build_caches(&path), "{relative}");
+        assert!(approved.would_allow(&write), "{relative}");
+    }
+}
+
+/// Purpose: Keep npm content and index caches outside the default writable roots.
+/// Input: Two cache paths, before and after explicit cache approval.
+/// Output: Only the approved policy permits cache writes. Log writes remain available by default.
+#[test]
+fn npm_content_cache_requires_explicit_build_cache_approval() {
+    let fixture = Fixture::new("npm-cache-approval");
+    let policy = fixture.build(&[], None);
+    let approved = policy
+        .clone()
+        .with_grant(&grant(GrantSubject::BuildCaches))
+        .unwrap();
+    for relative in [
+        ".npm/_cacache/content-v2/item",
+        ".npm/_cacache/index-v5/item",
+    ] {
+        let path = fixture.home.join(relative);
+        let write = Blocked::FsWrite { path: path.clone() };
+        assert!(!policy.would_allow(&write), "{relative}");
+        assert!(policy.in_build_caches(&path), "{relative}");
+        assert!(approved.would_allow(&write), "{relative}");
+    }
+    assert!(policy.would_allow(&Blocked::FsWrite {
+        path: fixture.home.join(".npm/_logs/log.txt"),
+    }));
 }
 
 /// One `build_caches` grant widens to every tree of the family; the floor entries inside
@@ -1321,7 +1372,7 @@ fn a_symlinked_cache_path_is_left_out_of_the_policy() {
         "{:?}",
         policy.build_cache_trees
     );
-    assert!(policy.write_roots.contains(&f.home.join(".npm/_cacache")));
+    assert!(policy.write_roots.contains(&f.home.join(".npm/_logs")));
     assert!(policy.build_cache_trees.contains(&f.home.join(".npm")));
 }
 

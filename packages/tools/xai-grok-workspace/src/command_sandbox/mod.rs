@@ -427,7 +427,10 @@ impl CommandSandbox {
         self.refresh_rows().await;
     }
 
-    async fn refresh_rows(&self) {
+    /// Purpose: Refresh persisted grants without a filesystem permission query.
+    /// Input: The current workspace and global stores, plus owner-specific session grants.
+    /// Output: A live grant snapshot for the next command or proxy authorization.
+    async fn refresh_grant_rows(&self) {
         let mut store = self.store.lock().await;
         store.reload_if_changed().await;
         let mut rows: Vec<_> = store
@@ -442,7 +445,13 @@ impl CommandSandbox {
                 .map(|(owner, row)| (Some(owner), row)),
         );
         *self.rows.write() = rows;
-        drop(store);
+    }
+
+    /// Purpose: Refresh grant rows and each owner's filesystem policy before a command launch.
+    /// Input: The live grant stores and registered permission adapters.
+    /// Output: Current grant rows and owner profiles, including refused policy queries.
+    async fn refresh_rows(&self) {
+        self.refresh_grant_rows().await;
         let owners: Vec<_> = self
             .owners
             .read()
@@ -990,7 +999,9 @@ impl SandboxLaunch for CommandSandbox {
     }
 }
 
-/// Keep each parent deny and its corresponding path below the registered child root.
+/// Purpose: Preserve parent read denies at both registered workspace roots.
+/// Input: The child deny list, parent deny list, and the two canonical roots.
+/// Output: Absolute parent and child paths. Home-relative and external paths retain their scope.
 fn inherit_paths(
     child: &mut Vec<PathBuf>,
     parent: &[PathBuf],
@@ -998,8 +1009,13 @@ fn inherit_paths(
     child_root: &Path,
 ) {
     for path in parent {
-        child.push(path.clone());
-        if let Ok(relative) = path.strip_prefix(parent_root) {
+        let anchored = if path.is_absolute() || path.starts_with("~") {
+            path.clone()
+        } else {
+            parent_root.join(path)
+        };
+        child.push(anchored.clone());
+        if let Ok(relative) = anchored.strip_prefix(parent_root) {
             child.push(child_root.join(relative));
         }
     }
@@ -1058,6 +1074,9 @@ struct NetworkDecider(Weak<CommandSandbox>);
 
 #[async_trait]
 impl Decider for NetworkDecider {
+    /// Purpose: Authorize a proxy request with current grants and its owner's policy.
+    /// Input: The requested origin and authenticated call tag.
+    /// Output: Allow, deny, or a request for an explicit decision.
     async fn decide(&self, origin: &WebsiteOrigin, tag: Option<&CommandTag>) -> Decision {
         let Some(runtime) = self.0.upgrade() else {
             return Decision::Deny;
@@ -1065,6 +1084,7 @@ impl Decider for NetworkDecider {
         let Some(id) = tag.and_then(CommandTag::call_id) else {
             return Decision::Deny;
         };
+        runtime.refresh_grant_rows().await;
         let Some((owner, once)) = runtime
             .calls
             .lock()

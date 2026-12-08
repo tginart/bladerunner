@@ -113,6 +113,153 @@ fn quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\"'\"'"))
 }
 
+/// Purpose: Apply persisted network decisions to each new authorization of an active call.
+/// Input: Workspace and global grant edits, a session allow, and a call allow.
+/// Output: Revocations apply immediately. Denies override allows, and expiry remains effective.
+#[tokio::test]
+async fn persisted_network_grant_changes_apply_on_each_authorization() {
+    let fixture = Fixture::new().await;
+    let runtime = &fixture.runtime;
+    let id = CallId::tool("grant-policy");
+    runtime.started(&id, Some("owner"), "policy check");
+    runtime.calls.lock().get_mut(&id).unwrap().running = true;
+    let tag = CommandTag::for_call(&id);
+    let origin = WebsiteOrigin::parse("https://allowed.example").unwrap();
+    let decider = NetworkDecider(Arc::downgrade(runtime));
+    let mut editor = GrantStore::open_in(
+        &runtime.grok_home,
+        runtime.root.real(),
+        Vec::new(),
+        runtime.user_home.as_deref(),
+        fixture.clock.clone(),
+    )
+    .await;
+    let grant = |scope, decision| Grant {
+        id: GrantId::new(uuid::Uuid::now_v7().to_string()),
+        subject: GrantSubject::NetHost {
+            host: HostPattern::new("allowed.example"),
+            port: Some(443),
+        },
+        scope,
+        expires: Expiry::Never,
+        decision,
+        granted_at: fixture.clock.now_unix(),
+        granted_by: "policy-test".into(),
+        via: None,
+    };
+    assert_eq!(decider.decide(&origin, Some(&tag)).await, Decision::Ask);
+    for scope in [
+        GrantScope::Workspace {
+            root: runtime.root.real().to_owned(),
+        },
+        GrantScope::Global,
+    ] {
+        let row = editor
+            .add(grant(scope, GrantDecision::Allow))
+            .await
+            .unwrap();
+        assert_eq!(decider.decide(&origin, Some(&tag)).await, Decision::Allow);
+        editor.revoke(&row).await.unwrap();
+        assert_eq!(decider.decide(&origin, Some(&tag)).await, Decision::Ask);
+    }
+
+    runtime
+        .store
+        .lock()
+        .await
+        .add_session("owner", grant(GrantScope::Session, GrantDecision::Allow))
+        .unwrap();
+    assert_eq!(decider.decide(&origin, Some(&tag)).await, Decision::Allow);
+    runtime
+        .calls
+        .lock()
+        .get_mut(&id)
+        .unwrap()
+        .once
+        .push(grant(GrantScope::Call, GrantDecision::Allow));
+    let denied = editor
+        .add(grant(GrantScope::Global, GrantDecision::Deny))
+        .await
+        .unwrap();
+    assert_eq!(decider.decide(&origin, Some(&tag)).await, Decision::Deny);
+    editor.revoke(&denied).await.unwrap();
+    assert_eq!(decider.decide(&origin, Some(&tag)).await, Decision::Allow);
+    runtime.store.lock().await.clear_session("owner");
+    assert_eq!(decider.decide(&origin, Some(&tag)).await, Decision::Allow);
+    runtime.calls.lock().get_mut(&id).unwrap().once[0].expires = Expiry::Ttl { seconds: 1 };
+    fixture.clock.advance(2);
+    assert_eq!(decider.decide(&origin, Some(&tag)).await, Decision::Ask);
+    runtime.exited(&id);
+}
+
+/// Purpose: Keep inherited relative read denies effective in both registered workspaces.
+/// Input: Literal, glob, absolute, home-relative, and child-only deny entries.
+/// Output: Parent and child counterparts stay denied without wider unrelated denies.
+#[test]
+fn inherited_relative_read_denies_cover_parent_and_child_roots() {
+    use xai_grok_sandbox::command::Blocked;
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("parent");
+    let child = temp.path().join("child");
+    let home = temp.path().join("home");
+    for root in [&parent, &child, &home] {
+        std::fs::create_dir(root).unwrap();
+    }
+    let parent = xai_grok_sandbox::command::canonical_path(&parent);
+    let child = xai_grok_sandbox::command::canonical_path(&child);
+    let external = temp.path().join("shared-deny");
+    let parent_denies = vec![
+        PathBuf::from(".private"),
+        PathBuf::from("records/**"),
+        parent.join("pinned-only"),
+        PathBuf::from("~/.user-private"),
+        external.clone(),
+    ];
+    let mut denies = vec![PathBuf::from("child-only")];
+    inherit_paths(&mut denies, &parent_denies, &parent, &child);
+    let profile = SandboxProfile {
+        name: "policy-test".into(),
+        read_only: vec![],
+        read_write: vec![parent.clone(), child.clone()],
+        deny: denies,
+        write_deny: vec![],
+        default_read: true,
+        restrict_network: false,
+    };
+    let policy = SandboxPolicy::build(PolicyInputs {
+        workspace_root: &ServedRoot::pin(&child),
+        profile: &profile,
+        grants: &[],
+        proxy: None,
+        tmp_dirs: &[],
+        control_socket_dir: &temp.path().join("control"),
+        grok_home: &home.join("state"),
+        user_home: Some(&home),
+        git_env: &GitConfigEnv::default(),
+    })
+    .unwrap();
+    for root in [&parent, &child] {
+        for relative in [".private", "records/item.txt", "pinned-only/item.txt"] {
+            assert!(!policy.would_allow(&Blocked::FsRead {
+                path: root.join(relative),
+            }));
+        }
+        assert!(policy.would_allow(&Blocked::FsRead {
+            path: root.join("notes.txt"),
+        }));
+    }
+    for path in [
+        external,
+        home.join(".user-private"),
+        child.join("child-only"),
+    ] {
+        assert!(!policy.would_allow(&Blocked::FsRead { path }));
+    }
+    assert!(policy.would_allow(&Blocked::FsRead {
+        path: parent.join("child-only"),
+    }));
+}
+
 #[tokio::test]
 async fn real_seatbelt_filesystem_allow_reruns_once_and_protects_product_settings() {
     let fixture = Fixture::new().await;

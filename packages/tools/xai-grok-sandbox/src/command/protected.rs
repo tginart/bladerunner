@@ -161,8 +161,14 @@ pub fn is_ungrantable(root: &Path, floor: &[Protected]) -> bool {
 /// Subpaths of the workspace root that stay read-only even though the root is writable: the
 /// editors' and agents' own config trees. The git entries are derived from the repository's
 /// layout by [`git_config::git_entries_in`].
-pub const WORKSPACE_PROTECTED_SUBPATHS: &[&str] =
-    &[".bladerunner", ".grok", ".cursor", ".claude", ".vscode", ".idea"];
+pub const WORKSPACE_PROTECTED_SUBPATHS: &[&str] = &[
+    ".bladerunner",
+    ".grok",
+    ".cursor",
+    ".claude",
+    ".vscode",
+    ".idea",
+];
 
 /// The entries of a git directory that run or reconfigure code on the user's next git action:
 /// `hooks/`, `config` and `config.worktree` (`core.hooksPath`, `core.fsmonitor`, filters; the
@@ -287,32 +293,21 @@ pub const HOME_PROTECTED_TOOL_TREES: &[&str] = &[
     ".docker/cli-plugins",
 ];
 
-/// Home-relative build caches writable by default: cargo's lock files, which sit directly under
-/// `~/.cargo` (cargo cannot run without them); npm's log directory, whose denial would print an
-/// `EPERM` the decoder reads as the violation on every npm run; and two caches whose content is
-/// checked on every read against a digest: npm's integrity-addressed `_cacache` and pip's HTTP
-/// caches. That digest comes from a lockfile or from index metadata cached beside the content.
-/// Not here, so in [`BUILD_CACHE_TREES`]' grant: cargo's `.crate` archives (a cached archive is
-/// unpacked without its checksum), cargo's index (the checksums themselves), Go's download cache
-/// (a cached zip is checked by its stored hash, not rehashed) and pip's `wheels` and `selfcheck`
-/// (built wheels install unverified).
+/// Home-relative coordination files and logs writable by default: cargo's locks and npm's logs.
+/// Content-bearing package caches require the [`BUILD_CACHE_TREES`] grant, including npm's
+/// `_cacache` and pip's HTTP caches. Their content and metadata require the same approval.
 pub const VERIFIED_BUILD_CACHES: &[&str] = &[
     ".cargo/.package-cache",
     ".cargo/.package-cache-mutate",
     ".cargo/.global-cache",
     ".cargo/.global-cache-journal",
-    ".npm/_cacache",
     ".npm/_logs",
-    ".cache/pip/http",
-    ".cache/pip/http-v2",
-    "Library/Caches/pip/http",
-    "Library/Caches/pip/http-v2",
 ];
 
 /// Home-relative build-cache trees a [`crate::command::GrantSubject::BuildCaches`] grant makes
 /// writable, as one family: what the toolchain unpacks, runs or trusts without re-verifying —
-/// cargo's registry (archives, index, unpacked sources) and git checkouts, npm's `_npx`,
-/// pre-commit's environments and pip's wheels under `~/.cache`, Go's module tree and download
+/// cargo's registry and git checkouts, npm's content cache and `_npx`, pre-commit's environments,
+/// pip's HTTP caches and wheels, Go's module tree and download
 /// cache, pnpm's store (linked into projects unverified), Gradle's and Maven's jars. A poisoned
 /// file in one runs in the user's *unsandboxed* toolchain on the next build, so the first write
 /// into a tree — outside its [`VERIFIED_BUILD_CACHES`] — is one card for the workspace. No tree
