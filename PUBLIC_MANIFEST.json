@@ -9856,14 +9856,14 @@
     },
     {
       "path": "packages/tools/xai-grok-sandbox/src/command/policy_tests.rs",
-      "bytes": 91061,
-      "sha256": "358d4cb1ae3521165e62df423a2e67a2f324bf8fd44b46e5088081d6b9a24dd4",
+      "bytes": 93074,
+      "sha256": "272377336b97b31c21a8c9dbd6457988af12b45a474ed816952ff2c2efbeac3f",
       "mode": "0644"
     },
     {
       "path": "packages/tools/xai-grok-sandbox/src/command/protected.rs",
-      "bytes": 59373,
-      "sha256": "a5b172782d6f5450ccafe8dbcf1006b6f88b520ceaf89b24046854c4b8a804aa",
+      "bytes": 58705,
+      "sha256": "613c3c80502422b46a0bee7b65aa7f48211ef739a6c91bd5d5b4b64a44ef71d5",
       "mode": "0644"
     },
     {
@@ -12250,8 +12250,8 @@
     },
     {
       "path": "packages/tools/xai-grok-workspace/src/command_sandbox/mod.rs",
-      "bytes": 43213,
-      "sha256": "6c38515ab1bb35f469ae46aaed0d8bd6505c8e28c210843eb8e904a51415321f",
+      "bytes": 44394,
+      "sha256": "975ccb6f8c278ca72099aff93c7a4f1ab8f4c288dd826c0de0ccccd8ebb503cb",
       "mode": "0644"
     },
     {
@@ -12286,8 +12286,8 @@
     },
     {
       "path": "packages/tools/xai-grok-workspace/src/command_sandbox/tests.rs",
-      "bytes": 51504,
-      "sha256": "08fb57bca6b30b4f708ba5d4a07c0f5e8937106b879c5b9f3da319217e975808",
+      "bytes": 56988,
+      "sha256": "6db680f1f783e53157ca8772926c2c2959d3a534629a0b643451b9c844bb0337",
       "mode": "0644"
     },
     {
