@@ -135,10 +135,47 @@ async fn saved_child_pin_opens_an_independent_boundary_and_startup_rollback_is_e
             let _ = respond_to.send(Ok(true));
         }
     });
-    let (runtime, router) = open_child(&persistence, &cwd, None, None, None)
-        .await
-        .unwrap()
-        .unwrap();
+    let (runtime, router) = tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway, _messages) = tokio::sync::mpsc::unbounded_channel();
+            let (permissions, _events) = xai_grok_workspace::permission::spawn_permission_manager(
+                acp::SessionId::new("empty-policy-parent"),
+                xai_acp_lib::AcpAgentGatewaySender::new(gateway),
+                cwd.clone(),
+                xai_grok_workspace::permission::types::ClientType::Generic,
+                Some(Default::default()),
+                Vec::new(),
+                Vec::new(),
+                false,
+                None,
+            );
+            assert!(
+                permissions
+                    .sandbox_filesystem_permissions()
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "the real initialized manager must publish an empty inherited policy"
+            );
+            let unavailable = xai_grok_workspace::permission::PermissionHandle::AllowAll;
+            let refused = open_child(&persistence, &cwd, None, None, Some(&unavailable)).await;
+            let failure = match refused {
+                Err(failure) => failure,
+                Ok(_) => panic!("a permission lookup error must refuse the pinned child"),
+            };
+            assert!(
+                serde_json::to_string(&failure)
+                    .unwrap()
+                    .contains("permission manager is unavailable")
+            );
+            open_child(&persistence, &cwd, None, None, Some(&permissions))
+                .await
+                .expect(
+                    "an initialized empty parent policy must permit an independent child boundary",
+                )
+                .unwrap()
+        })
+        .await;
     assert_eq!(
         runtime.workspace_root(),
         xai_grok_sandbox::command::canonical_path(cwd.as_path())

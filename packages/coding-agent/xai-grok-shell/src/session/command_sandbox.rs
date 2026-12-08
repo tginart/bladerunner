@@ -81,6 +81,7 @@ async fn read_effective_mode(
 Purpose: This function opens a child's own pinned boundary even when its parent is unconfined.
 Input: The copied child persistence, saved or authorized cwd, optional host worktree, and confined parent.
 Output: A boundary at the saved cwd. A model cwd cannot expand a confined parent's root.
+Note: An initialized empty parent policy contributes no rules. Permission lookup errors refuse startup.
 */
 pub(crate) async fn open_child(
     persistence: &PersistenceHandle,
@@ -106,7 +107,7 @@ pub(crate) async fn open_child(
                 .sandbox_filesystem_permissions()
                 .await
                 .map_err(error)?
-                .ok_or_else(|| error("inherited filesystem permissions are unavailable"))?
+                .unwrap_or_default()
                 .rules
         }
         None => Vec::new(),
