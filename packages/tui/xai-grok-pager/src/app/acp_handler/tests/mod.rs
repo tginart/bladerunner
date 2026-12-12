@@ -76,6 +76,7 @@ pub(super) fn make_subagent_info(child_sid: &str) -> SubagentInfo {
     SubagentInfo {
         subagent_id: Arc::from(format!("sa-{child_sid}")),
         child_session_id: Arc::from(child_sid),
+        spawner_session_id: None,
         description: Arc::from("test"),
         subagent_type: Arc::from("general-purpose"),
         persona: None,
@@ -1311,6 +1312,7 @@ pub(super) fn test_subagent_spawned(
     XaiSessionUpdate::SubagentSpawned {
         subagent_id: child_sid.into(),
         parent_session_id: parent_sid.into(),
+        spawner_session_id: None,
         parent_prompt_id: None,
         child_session_id: child_sid.into(),
         subagent_type: "explore".into(),

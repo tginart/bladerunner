@@ -144,11 +144,11 @@ Alias: `/title`. `/rename --auto` clears a manual title and re-enables auto-titl
 /undo
 ```
 
-When you run `/rewind` or `/undo` (or press **Esc Esc** within 800ms while idle with an empty prompt and conversation messages), Bladerunner:
+Run `/rewind` or `/undo` to choose an earlier turn.
 
-1. Shows a list of rewind points (one per user prompt)
-2. Lets you select which point to rewind to
-3. Truncates the conversation history to that point
+1. Bladerunner lists one rewind point per user prompt.
+2. Select a rewind point.
+3. Bladerunner truncates the conversation history to that point.
 
 When **Confirm before rewind** is on (default in `/settings`), every pick asks for confirmation (Yes / Yes, and don't ask again / No). **Yes, and don't ask again** turns that setting off. With the setting off, picks run immediately.
 

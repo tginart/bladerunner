@@ -219,7 +219,7 @@ Hook 输入包含 `stopHookActive` 和 `lastAssistantMessage`。当 agent 因本
 
 `Stop` 和 `SubagentStop` hooks 默认超时 600 秒（与 Claude Code 一致），因为门闸常会跑构建或测试套件；超时的 hook 为 fail-open，因此 agent 仍会停止。其他事件保持 5 秒默认值。当门闸需要更长时间时，请显式设置 `timeout`：`{ "type": "command", "command": "bin/verify.sh", "timeout": 1200 }`。
 
-门闸仅对真正完成的回合运行。被中断（Esc / Ctrl+C）、被拒绝以及达到 max-turns 的回合会完全跳过 Stop hooks；因 API 错误结束的回合则触发 `StopFailure`。会话结束时也会触发一次单独的 Stop（`reason: "channel_closed"` 或 `"shutdown"`）；其决策输出会被解析但忽略，因为已没有可继续的回合。对 Stop 触发做计数或门控的脚本应检查 `reason == "end_turn"`，以免会话结束触发影响结果。
+门闸仅对真正完成的回合运行。被中断（Ctrl+C）、被拒绝以及达到 max-turns 的回合会完全跳过 Stop hooks；因 API 错误结束的回合则触发 `StopFailure`。会话结束时也会触发一次单独的 Stop（`reason: "channel_closed"` 或 `"shutdown"`）；其决策输出会被解析但忽略，因为已没有可继续的回合。对 Stop 触发做计数或门控的脚本应检查 `reason == "end_turn"`，以免会话结束触发影响结果。
 
 `StopFailure` 仅为观察用（用于记录失败或发送告警；输出与退出码被忽略）。其输入携带 `error`（matcher 所测试的分类类型，采用 Claude Code 的词汇：`rate_limit`、`authentication_failed`、`invalid_request`、`server_error`、`max_output_tokens`，或运行时无法区分时的 `unknown`；容量错误并入 `rate_limit`，且没有 `billing_error` 信号）、`errorDetails`（原始错误详情，若可用），以及 `lastAssistantMessage`（对话中显示的渲染错误文本；对此事件它是错误字符串，而非 assistant 输出）。
 

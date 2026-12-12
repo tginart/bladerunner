@@ -13,7 +13,7 @@ use super::common::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
 async fn esc_esc_clears_idle_prompt_and_records_history() {
-    let content = ContentController::start().await.expect("start content");
+    let content = start_mock_model().await;
     content.set_response(format!("{MOCK_RESPONSE_SENTINEL} done."));
 
     let mut harness = spawn_esc_double_press_pager(&content);
