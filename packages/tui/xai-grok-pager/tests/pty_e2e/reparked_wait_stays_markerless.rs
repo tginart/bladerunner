@@ -7,7 +7,7 @@ use super::common::*;
 
 /// Running-turn keybar hint; absent while the parked look is active.
 #[cfg(unix)]
-const CANCEL_HINT: &str = "Esc:cancel";
+const CANCEL_HINT: &str = "Ctrl+c:cancel";
 
 /// Between-parks sentinel: collapsed execute blocks render "Run
 /// <description>", not the command's stdout.
@@ -22,7 +22,7 @@ const FINAL: &str = "REPARK_FINAL_ANSWER";
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored (see Cargo.toml)"]
 async fn reparked_wait_stays_markerless() {
-    let content = ContentController::start().await.expect("start content");
+    let content = start_mock_model().await;
     // Gates the background command both waits block on (released at the end).
     let park_flag = content.home().join("repark_flag");
     // Gates the id-extraction hold: created once the wait scripts are enqueued.
