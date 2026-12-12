@@ -34,6 +34,49 @@ fn acp_envelope_with_meta(session_update_json: &str, meta_json: &str) -> String 
     )
 }
 
+#[test]
+fn restore_context_uses_the_latest_surviving_usage_or_compaction() {
+    let first = acp_envelope_with_meta(
+        r#"{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"first"}}"#,
+        r#"{"totalTokens":80000}"#,
+    );
+    let second = first.replace("first", "second");
+    let compact = xai_envelope(r#"{"sessionUpdate":"auto_compact_completed","tokens_after":3500}"#);
+    let failed = xai_envelope(r#"{"sessionUpdate":"auto_compact_failed","error":"cancelled"}"#);
+    let next = acp_envelope_with_meta(
+        r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"next"}}"#,
+        r#"{"totalTokens":4800}"#,
+    );
+    let rewind = xai_envelope(
+        r#"{"sessionUpdate":"rewind_marker","target_prompt_index":1,"created_at":"2024-01-01"}"#,
+    );
+    let large = acp_envelope(&format!(
+        r#"{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{}"}}}}"#,
+        "猫".repeat(24_000),
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(UPDATES_FILE);
+    let mut log = String::new();
+    for (line, expected) in [
+        (&first, 80000),
+        (&failed, 80000),
+        (&second, 80000),
+        (&compact, 3500),
+        (&large, 3500),
+        (&next, 4800),
+        (&rewind, 80000),
+    ] {
+        log.push_str(line);
+        log.push('\n');
+        std::fs::write(&path, &log).unwrap();
+        assert_eq!(prepare_replay_lines(&log, None).last_tokens, expected);
+        assert_eq!(
+            super::read_last_context_tokens(&path).unwrap(),
+            Some(expected)
+        );
+    }
+}
+
 /// A session with no `updates.jsonl` streams nothing, so the emission gate
 /// reports `Empty` and forwards no updates.
 #[test]

@@ -456,6 +456,13 @@ pub fn cleanup_orphaned_overlay_snapshots() -> crate::api::CleanupReport {
                 continue;
             }
 
+            // An unmounted upper layer can hold the only copy of user changes.
+            // Without its lower tree, the gate cannot prove those bytes survive.
+            if !crate::api::automatic_removal_is_safe(&snapshot_path) {
+                report.kept_unsafe += 1;
+                continue;
+            }
+
             // Try to read metadata for additional cleanup (unmount stale target).
             if let Ok(content) = std::fs::read_to_string(&meta_path)
                 && let Ok(meta) = serde_json::from_str::<OverlayMetadata>(&content)
@@ -485,7 +492,8 @@ pub fn cleanup_orphaned_overlay_snapshots() -> crate::api::CleanupReport {
                         "failed to delete orphaned btrfs snapshot"
                     );
                     report.errors += 1;
-                    // Still clean up metadata + work dir below
+                    // Preserve metadata so a later cleanup can retry safely.
+                    continue;
                 } else {
                     report.btrfs_deleted += 1;
                 }

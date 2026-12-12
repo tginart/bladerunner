@@ -288,6 +288,7 @@ fn review_streams_are_consumed_without_entering_the_main_transcript() {
         update: xai_grok_shell::extensions::notification::SessionUpdate::SubagentSpawned {
             subagent_id: request.child_id.clone(),
             parent_session_id: request.session_id.clone(),
+            spawner_session_id: None,
             parent_prompt_id: None,
             child_session_id: request.child_id.clone(),
             subagent_type: xai_grok_shell::extensions::review_chat::AGENT_NAME.into(),

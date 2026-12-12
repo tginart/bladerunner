@@ -42,12 +42,13 @@ use std::time::Duration;
 use xai_grok_extension_api::{
     BeforeAgentStartIn, BeforeAgentStartOut, CORE_ABI_VERSION, Capability, ContractError,
     EXPORT_ABI_VERSION, EXPORT_COMMAND_COUNT, EXPORT_DESCRIBE_COMMAND, EXPORT_DESCRIBE_TOOL,
-    EXPORT_INVOKE_COMMAND, EXPORT_INVOKE_TOOL, EXPORT_ON_BEFORE_AGENT_START, EXPORT_ON_BEFORE_MODEL,
-    EXPORT_ON_POST_TOOL_USE, EXPORT_ON_PRE_COMPACT, EXPORT_ON_PRE_TOOL_USE, EXPORT_ON_SESSION_END,
-    EXPORT_ON_SESSION_START, EXPORT_ON_STOP, EXPORT_TOOL_COUNT, ExtensionSpec, GateFailMode,
-    GuestStringError, MAX_INJECT_BYTES, MAX_TOOL_PAYLOAD_BYTES, PostToolIn, PreCompactIn, PreToolIn,
-    StopIn, StopOut, WasmCommandDescriptor, WasmToolDescriptor, is_valid_guest_tool_name,
-    is_valid_tool_schema_json, read_guest_utf8_from_memory, timeouts, truncate_utf8,
+    EXPORT_INVOKE_COMMAND, EXPORT_INVOKE_TOOL, EXPORT_ON_BEFORE_AGENT_START,
+    EXPORT_ON_BEFORE_MODEL, EXPORT_ON_POST_TOOL_USE, EXPORT_ON_PRE_COMPACT, EXPORT_ON_PRE_TOOL_USE,
+    EXPORT_ON_SESSION_END, EXPORT_ON_SESSION_START, EXPORT_ON_STOP, EXPORT_TOOL_COUNT,
+    ExtensionSpec, GateFailMode, GuestStringError, MAX_INJECT_BYTES, MAX_TOOL_PAYLOAD_BYTES,
+    PostToolIn, PreCompactIn, PreToolIn, StopIn, StopOut, WasmCommandDescriptor,
+    WasmToolDescriptor, is_valid_guest_tool_name, is_valid_tool_schema_json,
+    read_guest_utf8_from_memory, timeouts, truncate_utf8,
 };
 
 /// Errors from loading or calling a guest.
@@ -179,6 +180,8 @@ impl Default for HostCtx {
             // 256 pages * 64KiB = 16MiB max linear memory (rustc guests often need >1MiB).
             limits: wasmtime::StoreLimitsBuilder::new()
                 .memory_size(256 * 64 * 1024)
+                // Bound reference storage as well as linear memory to prevent host exhaustion.
+                .table_elements(65_536)
                 .instances(1)
                 .memories(1)
                 .tables(4)
@@ -2665,6 +2668,133 @@ mod tests {
         assert!(matches!(err, RuntimeError::AbiMismatch { got: 99 }));
     }
 
+    /*
+    Purpose: This test keeps ambient host access outside the guest ABI.
+    Input: Trusted modules that import file, socket, or process functions.
+    Output: The loader refuses each module because the import is unknown.
+    */
+    #[test]
+    fn reject_ambient_host_imports() {
+        for (module, name) in [
+            ("wasi_snapshot_preview1", "path_open"),
+            ("wasi_snapshot_preview1", "sock_accept"),
+            ("env", "system"),
+        ] {
+            let wat = format!(
+                r#"(module
+                    (import "{module}" "{name}" (func))
+                    (func (export "hyper_ext_abi_version") (result i32) i32.const 1)
+                    (func (export "hyper_ext_on_session_start") (result i32) i32.const 0)
+                )"#
+            );
+            let bytes = wat_to_wasm(&wat).unwrap();
+            match WasmGuest::from_bytes(name.into(), &bytes) {
+                Err(RuntimeError::Module(error)) => {
+                    assert!(error.contains("unknown import"), "{error}");
+                    assert!(error.contains(module), "{error}");
+                    assert!(error.contains(name), "{error}");
+                }
+                Err(error) => panic!("expected unknown import {module}::{name}, got {error}"),
+                Ok(_) => panic!("guest obtained ambient import {module}::{name}"),
+            }
+        }
+    }
+
+    /*
+    Purpose: This test preserves the host limits on initial guest resources.
+    Input: Valid modules that exceed a memory, table count, or table element limit.
+    Output: The loader refuses each module before a guest worker starts.
+    */
+    #[test]
+    fn reject_initial_resources_above_host_limits() {
+        for resources in [
+            "(memory 257)",
+            "(table 65537 funcref)",
+            "(table 1 funcref) (table 1 funcref) (table 1 funcref) \
+             (table 1 funcref) (table 1 funcref)",
+        ] {
+            let wat = format!(
+                r#"(module
+                    {resources}
+                    (func (export "hyper_ext_abi_version") (result i32) i32.const 1)
+                    (func (export "hyper_ext_on_session_start") (result i32) i32.const 0)
+                )"#
+            );
+            let bytes = wat_to_wasm(&wat).unwrap();
+            assert!(matches!(
+                WasmGuest::from_bytes("resources".into(), &bytes),
+                Err(RuntimeError::Module(_))
+            ));
+        }
+    }
+
+    /*
+    Purpose: This test checks the resource limiter after the loader accepts a guest.
+    Input: A guest that tries to grow one memory beyond the 16 MiB host limit.
+    Output: The grow fails, and the same guest remains available for another call.
+    */
+    #[tokio::test]
+    async fn guest_memory_growth_stays_within_host_limit() {
+        let wat = r#"(module
+            (memory (export "memory") 1)
+            (func (export "hyper_ext_abi_version") (result i32) i32.const 1)
+            (func (export "hyper_ext_on_session_start") (result i32)
+                (if (i32.ne (memory.grow (i32.const 256)) (i32.const -1))
+                    (then unreachable))
+                i32.const 0)
+        )"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_wasm(&dir, "memory-growth.wasm", wat);
+        let mut rt = ExtensionRuntime::new();
+        rt.load(&trusted_spec("memory-growth", path, vec![]))
+            .unwrap();
+
+        for _ in 0..2 {
+            let results = rt.dispatch_session_start().await;
+            assert!(matches!(&results[0], GuestCallResult::Ok { code: 0, .. }));
+        }
+        rt.shutdown_async().await;
+    }
+
+    /*
+    Purpose: This test bounds reference storage while the guest remains available.
+    Input: A guest with a table at the 65,536 element limit that attempts growth.
+    Output: The table loads, each grow fails, and two guest calls succeed.
+    */
+    #[tokio::test]
+    async fn guest_table_growth_stays_within_host_limit() {
+        let wat = r#"(module
+            (table 65536 funcref)
+            (func (export "hyper_ext_abi_version") (result i32) i32.const 1)
+            (func (export "hyper_ext_on_session_start") (result i32)
+                (if (i32.ne (table.grow (ref.null func) (i32.const 1)) (i32.const -1))
+                    (then unreachable))
+                (if (i32.ne (table.size) (i32.const 65536))
+                    (then unreachable))
+                i32.const 0)
+        )"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_wasm(&dir, "table-growth.wasm", wat);
+        let mut rt = ExtensionRuntime::new();
+        rt.load(&trusted_spec("table-growth", path, vec![]))
+            .unwrap();
+
+        for _ in 0..2 {
+            let results = rt.dispatch_session_start().await;
+            assert!(matches!(&results[0], GuestCallResult::Ok { code: 0, .. }));
+        }
+        rt.shutdown_async().await;
+    }
+
+    #[test]
+    fn reject_oversized_module_before_compile() {
+        let bytes = vec![0; 8 * 1024 * 1024 + 1];
+        assert!(matches!(
+            WasmGuest::from_bytes("oversized".into(), &bytes),
+            Err(RuntimeError::Module(error)) if error.contains("wasm module too large")
+        ));
+    }
+
     #[tokio::test]
     async fn trap_on_session_start_is_fail_open_result() {
         let dir = tempfile::tempdir().unwrap();
@@ -3105,11 +3235,7 @@ mod tests {
             .await;
         assert_eq!(fail.len(), 1);
         match &fail[0] {
-            GuestCallResult::Ok {
-                code: 0,
-                logs,
-                ..
-            } => {
+            GuestCallResult::Ok { code: 0, logs, .. } => {
                 assert!(
                     logs.iter().any(|l| l.message.contains("post-fail")),
                     "expected guest log on failure path, logs={logs:?}"

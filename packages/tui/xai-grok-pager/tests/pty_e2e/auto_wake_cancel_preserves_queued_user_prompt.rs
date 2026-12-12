@@ -15,8 +15,8 @@
 //! Set `GROK_PTY_CAST_DIR` to also dump asciinema casts of both pager runs
 //! (written before the final asserts so a failing run still produces them).
 //!
-//! The scenario body is shared with the Esc and [stop]-click mirrors (see
-//! `auto_wake_cancel_via_esc_…` / `auto_wake_cancel_via_stop_click_…`) via
+//! The scenario body is shared with the Esc-then-Ctrl+C and [stop]-click tests (see
+//! `auto_wake_esc_then_ctrl_c_…` / `auto_wake_cancel_via_stop_click_…`) via
 //! [`run_wake_cancel_scenario`].
 #[allow(unused_imports)]
 use super::common::*;
@@ -46,14 +46,14 @@ const BG_SLEEP_SECS: &str = "6";
 const HOLD_SLEEP_SECS: &str = "15";
 
 /// Which cancel gesture the scenario drives. All three ride the same
-/// `session/cancel` wire; only the input path differs. Esc and StopClick
+/// `session/cancel` wire; only the input path differs. EscThenCtrlC and StopClick
 /// also gate on the wake stop affordance ([stop] while the pane is idle),
 /// which only exists with the wake-turn cancel support.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum WakeCancelGesture {
     CtrlC,
-    Esc,
+    EscThenCtrlC,
     StopClick,
 }
 
@@ -64,12 +64,11 @@ async fn auto_wake_cancel_preserves_queued_user_prompt() {
     run_wake_cancel_scenario(WakeCancelGesture::CtrlC, "auto_wake_repro").await;
 }
 
-/// Shared body for the three gesture tests (Ctrl+C here, Esc and a [stop]
-/// click in their mirror files). `cast_prefix` keeps the optional asciinema
-/// dumps distinct per gesture.
+/// Run the same wake scenario for each gesture. Use a separate cast file
+/// for each gesture.
 #[cfg(unix)]
 pub(crate) async fn run_wake_cancel_scenario(gesture: WakeCancelGesture, cast_prefix: &str) {
-    let content = ContentController::start().await.expect("start content");
+    let content = start_mock_model().await;
 
     // Turn 1: the model backgrounds a sleep via run_terminal_command, then the
     // follow-up turn settles to plain text so the agent goes idle while the
@@ -206,8 +205,12 @@ pub(crate) async fn run_wake_cancel_scenario(gesture: WakeCancelGesture, cast_pr
         WakeCancelGesture::CtrlC => {
             harness.inject_keys(keys::CTRL_C).expect("press ctrl+c");
         }
-        WakeCancelGesture::Esc => {
+        WakeCancelGesture::EscThenCtrlC => {
             harness.inject_keys(keys::ESC).expect("press esc");
+            harness.update(Duration::from_millis(400));
+            assert!(!harness.contains_text("Turn cancelled by user"));
+            assert!(harness.contains_text("[stop]"));
+            harness.inject_keys(keys::CTRL_C).expect("press ctrl+c");
         }
         WakeCancelGesture::StopClick => {
             harness
@@ -313,7 +316,7 @@ fn unified_log_diagnostics(content: &ContentController) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored (see Cargo.toml)"]
 async fn cancel_before_task_completion_defers_auto_wake_until_user_prompt() {
-    let content = ContentController::start().await.expect("start content");
+    let content = start_mock_model().await;
 
     let bg_done_flag = content.home().join("post_cancel_bg_done");
     let bg_command = format!(
@@ -326,21 +329,13 @@ async fn cancel_before_task_completion_defers_auto_wake_until_user_prompt() {
         "is_background": true
     })
     .to_string();
-    content.enqueue_response(
-        "/v1/responses",
-        ScriptedResponse::sse(responses_api_tool_call_events(
-            "call_bg_after_cancel",
-            "run_terminal_command",
-            &bg_args,
-        )),
-    );
-    content.enqueue_response(
-        "/v1/chat/completions",
-        ScriptedResponse::sse(chat_completions_tool_call_events_with_id(
-            "call_bg_after_cancel",
-            "run_terminal_command",
-            &bg_args,
-        )),
+    // Only foreground turns should consume these responses. The session
+    // title request can arrive between the two tool calls.
+    let _background_turn = expect_tool_turn(
+        &content,
+        "call_bg_after_cancel",
+        "run_terminal_command",
+        bg_args,
     );
 
     let hold_started_flag = content.home().join("post_cancel_hold_started");
@@ -353,23 +348,14 @@ async fn cancel_before_task_completion_defers_auto_wake_until_user_prompt() {
         "description": "ordinary turn hold"
     })
     .to_string();
-    content.enqueue_response(
-        "/v1/responses",
-        ScriptedResponse::sse(responses_api_tool_call_events(
-            "call_hold_after_bg",
-            "run_terminal_command",
-            &hold_args,
-        )),
+    let _hold_turn = expect_tool_turn(
+        &content,
+        "call_hold_after_bg",
+        "run_terminal_command",
+        hold_args,
     );
-    content.enqueue_response(
-        "/v1/chat/completions",
-        ScriptedResponse::sse(chat_completions_tool_call_events_with_id(
-            "call_hold_after_bg",
-            "run_terminal_command",
-            &hold_args,
-        )),
-    );
-    content.set_response(UNWANTED_AUTO_WAKE_SENTINEL);
+    // Keep the sentinel out of the session title.
+    let _next_turn = content.expect_agent_turn("next turn", UNWANTED_AUTO_WAKE_SENTINEL);
 
     let binary = pager_binary().expect("resolve pager binary");
     let mut harness = PtyHarness::spawn_with_content_in_dir(

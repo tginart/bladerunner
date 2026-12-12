@@ -1568,50 +1568,6 @@ impl MvpAgent {
         }
         completions
     }
-    /// Extracts initial_total_tokens by scanning only the tail of the updates file.
-    /// Avoids loading and deserializing all updates when replay is skipped (noReplay).
-    pub(super) fn extract_initial_tokens_from_updates(
-        updates_file_path: &Option<PathBuf>,
-    ) -> u64 {
-        use std::io::{Read, Seek, SeekFrom};
-        let Some(updates_path) = updates_file_path else {
-            return 0;
-        };
-        let mut file = match std::fs::File::open(updates_path) {
-            Ok(f) => f,
-            Err(_) => return 0u64,
-        };
-        let file_len = match file.metadata() {
-            Ok(m) => m.len(),
-            Err(_) => return 0,
-        };
-        const TAIL_SIZE: u64 = 64 * 1024;
-        let start_pos = file_len.saturating_sub(TAIL_SIZE);
-        if file.seek(SeekFrom::Start(start_pos)).is_err() {
-            return 0;
-        }
-        let mut buf = String::new();
-        if file.read_to_string(&mut buf).is_err() {
-            return 0;
-        }
-        let result = buf
-            .lines()
-            .rev()
-            .filter(|line| !line.trim().is_empty())
-            .find_map(|line| {
-                let value: serde_json::Value = serde_json::from_str(line).ok()?;
-                value.get("params")?.get("meta")?.get("totalTokens")?.as_u64()
-            })
-            .unwrap_or(0);
-        if result == 0 {
-            tracing::warn!(
-                path = %updates_path.display(),
-                "extract_initial_tokens: no totalTokens found in updates tail, \
-                 token tracking will rely on conversation estimate until first model response"
-            );
-        }
-        result
-    }
     /// Check whether the user has access via remote settings `allow_access`.
     ///
     /// Non-xAI auth (API keys, enterprise) always passes. For xAI OAuth2

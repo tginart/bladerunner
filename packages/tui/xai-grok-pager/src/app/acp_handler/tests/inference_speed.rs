@@ -59,6 +59,24 @@ fn response_completed_from_older_shell_has_no_speed() {
 }
 
 #[test]
+fn response_completed_clears_live_speed_without_usage() {
+    let mut app = make_app_with_agent("sess-A");
+    let now = std::time::Instant::now();
+    let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+    agent
+        .turn_speed
+        .record_stream_chars(40, now - std::time::Duration::from_millis(500));
+    agent.turn_speed.record_stream_chars(200, now);
+    assert_eq!(agent.turn_speed.live_tokens_per_sec(now), Some(100.0));
+
+    let msg = make_ext_session_notification("sess-A", response_completed(None, None));
+    handle(msg, &mut app);
+
+    let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+    assert_eq!(agent.turn_speed.live_tokens_per_sec(now), None);
+}
+
+#[test]
 fn replayed_response_completed_is_not_a_live_measurement() {
     crate::appearance::cache::set_show_inference_speed(true);
     let mut app = make_app_with_agent("sess-A");
