@@ -218,18 +218,14 @@ fn cancel_turn_without_subagents_cancels_immediately() {
 
 #[test]
 fn cancel_turn_forwards_trigger_hint_to_effect() {
-    // The key/mouse producer sets `cancel_trigger_hint` (here ESC) before
-    // dispatching CancelTurn; `do_cancel_turn` must forward it onto
-    // `Effect::CancelTurn.trigger` (→ `_meta.cancelTrigger`) and consume it.
-    // This is the same plumbing the Ctrl+C end-to-end test exercises; only
-    // the `CancelTrigger` value differs across producers (esc/ctrl_c/mouse).
+    // The effect must carry the gesture exactly once.
     use crate::app::actions::CancelTrigger;
     let mut app = test_app_with_agent();
     let id = AgentId(0);
     {
         let agent = app.agents.get_mut(&id).unwrap();
         agent.session.state = AgentState::TurnRunning;
-        agent.cancel_trigger_hint = Some(CancelTrigger::Esc);
+        agent.cancel_trigger_hint = Some(CancelTrigger::CtrlC);
     }
 
     let effects = dispatch(Action::CancelTurn, &mut app);
@@ -237,7 +233,7 @@ fn cancel_turn_forwards_trigger_hint_to_effect() {
     assert!(matches!(
         &effects[0],
         Effect::CancelTurn {
-            trigger: Some(CancelTrigger::Esc),
+            trigger: Some(CancelTrigger::CtrlC),
             ..
         }
     ));
@@ -446,7 +442,7 @@ fn confirmed_stop_retry_does_not_rearm_auto_resend() {
             .is_some_and(|p| p.confirmed)
     );
 
-    // Gesture retry (hint set, as `[stop]` / Esc do).
+    // Gesture retry (hint set, as `[stop]` / Ctrl+C do).
     app.agents.get_mut(&id).unwrap().cancel_trigger_hint = Some(CancelTrigger::Mouse);
     let effects = dispatch(Action::CancelTurn, &mut app);
     assert!(
@@ -490,12 +486,12 @@ fn hintless_retry_replays_recorded_trigger() {
     {
         let agent = app.agents.get_mut(&id).unwrap();
         agent.session.state = AgentState::TurnRunning;
-        agent.cancel_trigger_hint = Some(CancelTrigger::Esc);
+        agent.cancel_trigger_hint = Some(CancelTrigger::CtrlC);
     }
     assert!(matches!(
         dispatch(Action::CancelTurn, &mut app).as_slice(),
         [Effect::CancelTurn {
-            trigger: Some(CancelTrigger::Esc),
+            trigger: Some(CancelTrigger::CtrlC),
             ..
         }]
     ));
@@ -505,7 +501,7 @@ fn hintless_retry_replays_recorded_trigger() {
         matches!(
             effects.as_slice(),
             [Effect::CancelTurn {
-                trigger: Some(CancelTrigger::Esc),
+                trigger: Some(CancelTrigger::CtrlC),
                 ..
             }]
         ),
@@ -528,7 +524,7 @@ fn cancel_turn_stops_compact_even_with_stale_wake_marker() {
             prompt_id: "task-completed-bg1".into(),
             cancel_sent: false,
         });
-        agent.cancel_trigger_hint = Some(CancelTrigger::Esc);
+        agent.cancel_trigger_hint = Some(CancelTrigger::CtrlC);
     }
 
     let effects = dispatch(Action::CancelTurn, &mut app);
@@ -544,7 +540,7 @@ fn cancel_turn_stops_compact_even_with_stale_wake_marker() {
                 command: AgentCommand::Compact,
             }
         ),
-        "Esc during /compact must cancel compact, not only the stale wake, got {:?}",
+        "Ctrl+C during /compact must cancel compact, not only the stale wake, got {:?}",
         agent.session.state
     );
 }
@@ -564,7 +560,7 @@ fn cancel_after_local_send_during_wake_does_not_arm_resend() {
         });
         agent.start_turn_boundary(Some("user-1"));
         agent.session.current_prompt_id = Some("user-1".into());
-        agent.cancel_trigger_hint = Some(CancelTrigger::Esc);
+        agent.cancel_trigger_hint = Some(CancelTrigger::CtrlC);
     }
 
     let effects = dispatch(Action::CancelTurn, &mut app);
@@ -572,7 +568,7 @@ fn cancel_after_local_send_during_wake_does_not_arm_resend() {
         matches!(
             effects.as_slice(),
             [Effect::CancelTurn {
-                trigger: Some(CancelTrigger::Esc),
+                trigger: Some(CancelTrigger::CtrlC),
                 rewind_if_no_output: false,
                 ..
             }]
@@ -613,7 +609,7 @@ fn stale_cancel_resend_clears_once_pane_is_idle() {
             attempts: 3,
             confirmed: true,
             cancel_subagents: false,
-            trigger: CancelTrigger::Esc,
+            trigger: CancelTrigger::CtrlC,
         });
     }
     assert!(reconcile_overdue_cancels(&mut app).is_none());
@@ -1521,11 +1517,7 @@ fn cancel_rewind_removes_all_combined_segment_blocks() {
     );
 }
 
-/// A cancel landing before first server activity must NOT rewind the stashed
-/// in-flight prompt over a NEWER composer draft. Esc (and the mouse stop /
-/// palette cancel) fire with the draft intact — unlike keyboard Ctrl+C,
-/// which only cancels on an empty prompt — so the no-output rewind falls back
-/// to the standard cancel and the draft survives.
+/// A stop before the first response must preserve the newer draft.
 #[test]
 fn cancel_with_newer_draft_skips_no_output_rewind_and_keeps_draft() {
     let mut app = test_app_with_agent();
@@ -1544,16 +1536,24 @@ fn cancel_with_newer_draft_skips_no_output_rewind_and_keeps_draft() {
             combined_scrollback_entries: Vec::new(),
             chip_elements: Vec::new(),
         });
-        // Typed WHILE the turn was starting — newer than the stash.
+        agent.active_pane = crate::views::agent::ActivePane::Prompt;
         agent.prompt.set_text("newer draft");
         sent_id
     };
 
-    let effects = dispatch(Action::CancelTurn, &mut app);
-    assert!(
-        matches!(effects.as_slice(), [Effect::CancelTurn { .. }]),
-        "cancel still flies to the server, got {effects:?}"
-    );
+    let key = crossterm::event::Event::Key(crate::key!('c', CONTROL).to_key_event());
+    let crate::app::app_view::InputOutcome::Action(action) = app.handle_input(&key) else {
+        panic!("Ctrl+C should stop the turn");
+    };
+    let effects = dispatch(action, &mut app);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::CancelTurn {
+            trigger: Some(crate::app::actions::CancelTrigger::CtrlC),
+            rewind_if_no_output: false,
+            ..
+        }]
+    ));
 
     let agent = &app.agents[&id];
     assert_eq!(

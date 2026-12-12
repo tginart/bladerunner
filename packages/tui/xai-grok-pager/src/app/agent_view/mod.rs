@@ -19,34 +19,14 @@
 //!         registry.lookup(key, ScrollbackFocused) → navigation, view, etc.
 //!   → 2. agent level (if pane returned Unchanged):
 //!       registry.lookup(key, AgentScreen) → CancelTurn (Ctrl+C), ToggleYolo, NextModel
-//!       CancelTurn has runtime guards (Running→cancel, Cancelling→quit on Ctrl+C).
-//!       From the prompt pane, Ctrl+C CancelTurn is a two-step gesture:
-//!       a non-empty prompt skips the AgentScreen promotion so the key
-//!       falls through to the widget's clear path; the next Ctrl+C (now
-//!       on an empty prompt) re-enters this level and runs CancelTurn.
-//!   → 3. Esc policy (try_handle_esc_policy) on Prompt or Scrollback only,
-//!       after overlays/dropdowns/selection returned Changed / stole Esc:
-//!       turn running, gate ON (`esc_cancels_turn`: minimal mode OR
-//!         `[ui].vim_mode` off) → CancelTurn (even with a draft; the draft
-//!         is preserved, unlike Ctrl+C's clear-first gesture)
-//!       turn running, gate OFF (fullscreen vim mode) → Changed (swallow)
-//!       turn cancelling → CancelTurn in every mode (retry lost ack;
-//!         Ctrl+C escalates to Quit)
-//!       idle + non-empty prompt, prompt pane only → ArmPending ClearPrompt (2× within 800ms, hint)
-//!       idle + empty + messages, either pane (Normal composer mode, no
-//!         needs-input overlay pending, no open history search, and not
-//!         within ESC_CANCEL_REWIND_GRACE of an Esc-fired cancel) →
-//!         ArmPending RewindShowPicker (2×, silent)
-//!       idle otherwise (scrollback-pane draft / latent mode / pending overlay /
-//!         open history search / post-cancel grace, or empty + no messages) →
-//!         Changed (swallow Esc; not FocusScrollback)
+//!       Ctrl+C stops or retries a turn and leaves the draft intact.
+//!   → 3. Esc after overlays, dropdowns and selection:
+//!       focused draft → double Esc clears the prompt and saves text in history
+//!       otherwise → consume Esc without action
 //!   → 4. return Unchanged → bubbles to app_view for global actions (quit)
 //! ```
 //!
-//! The mid-turn cancel is the only Esc-policy branch gated on `[ui].vim_mode`
-//! (scrollback nav); everything else — and all of it with respect to
-//! `[ui].simple_mode` (prompt editor) — is mode-independent. Tab remains
-//! leave-prompt in both modes.
+//! Double Esc uses the same 800 ms window in every screen and input mode.
 //!
 //! ## Future: data/view split
 //!
@@ -431,12 +411,7 @@ impl PromptInputMode {
             PromptInputMode::Bash | PromptInputMode::Remember => {
                 let ctrl_w = key!('w', CONTROL).matches(key);
                 let ctrl_u = key!('u', CONTROL).matches(key);
-                let ctrl_c = key!('c', CONTROL).matches(key);
-                key.code == KeyCode::Backspace
-                    || key.code == KeyCode::Esc
-                    || ctrl_w
-                    || ctrl_u
-                    || ctrl_c
+                key.code == KeyCode::Backspace || key.code == KeyCode::Esc || ctrl_w || ctrl_u
             }
         }
     }
@@ -589,7 +564,7 @@ pub(crate) struct PendingTurnEnd {
 /// The wake turn currently streaming on this session. A wake turn is a turn
 /// the shell starts on its own when background work finishes, to tell the
 /// model about it; the pager never adopts one (`AgentState` stays `Idle`),
-/// so this is the only record that one is in flight. Drives the [stop]/Esc/Ctrl+C cancel
+/// so this is the only record that one is in flight. Drives the [stop]/Ctrl+C cancel
 /// affordance and the status-row chrome; lifecycle on
 /// [`AgentView::note_streaming_wake_turn`].
 #[derive(Debug, Clone)]
@@ -1460,9 +1435,7 @@ pub struct AgentView {
     /// agent and persist to `[ui].cancel_subagents_on_turn_cancel`; when unset,
     /// cancel falls back to that UI/config field, then the prompt panel.
     pub(crate) cancel_subagents_preference: Option<bool>,
-    /// What gesture triggered the pending turn-cancel (Ctrl+C / mouse; Esc
-    /// via the mid-turn cancel in minimal / non-vim mode and the cancel-retry
-    /// path while TurnCancelling).
+    /// The gesture that triggered the pending turn cancel.
     /// Set by the key/mouse handler, consumed by `do_cancel_turn` / the
     /// cancel-retry path so `session/cancel` carries `_meta.cancelTrigger`.
     pub(crate) cancel_trigger_hint: Option<crate::app::actions::CancelTrigger>,
@@ -1531,13 +1504,6 @@ pub struct AgentView {
     /// Cleared on any non-`d` key press, after 500ms expiry, or once
     /// `try_handle_esc_policy` consumes the Esc. `pub(crate)` for policy tests.
     pub(crate) esc_pressed_at: Option<std::time::Instant>,
-    /// Post-cancel grace deadline: while `now` is before it, the Esc policy
-    /// holds the idle rewind ARM so Esc-mashing past a cancel cannot
-    /// silently arm the rewind picker. Set (`now + ESC_CANCEL_REWIND_GRACE`)
-    /// by `suppress_rewind_arm` on every Esc-fired cancel, consumed and
-    /// retired-on-expiry by `rewind_arm_suppressed`. `pub(crate)` for policy
-    /// tests.
-    pub(crate) rewind_suppress_deadline: Option<std::time::Instant>,
     /// First prompt to enqueue once the session finishes loading replay.
     /// Set by `/fork` when a directive is provided; drained in the
     /// `TaskResult::SessionLoaded` arm via `enqueue_prompt_front` so the
@@ -3731,7 +3697,7 @@ mod prompt_input_mode_tests {
             assert!(mode.is_exit_key(&KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
             assert!(mode.is_exit_key(&KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)));
             assert!(mode.is_exit_key(&KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)));
-            assert!(mode.is_exit_key(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)));
+            assert!(!mode.is_exit_key(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)));
             assert!(!mode.is_exit_key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
             assert!(!mode.is_exit_key(&KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)));
         }

@@ -11,10 +11,10 @@ mod common;
 
 #[path = "pty_e2e/auto_wake_cancel_preserves_queued_user_prompt.rs"]
 mod auto_wake_cancel_preserves_queued_user_prompt;
-#[path = "pty_e2e/auto_wake_cancel_via_esc_preserves_queued_user_prompt.rs"]
-mod auto_wake_cancel_via_esc_preserves_queued_user_prompt;
 #[path = "pty_e2e/auto_wake_cancel_via_stop_click_preserves_queued_user_prompt.rs"]
 mod auto_wake_cancel_via_stop_click_preserves_queued_user_prompt;
+#[path = "pty_e2e/auto_wake_esc_then_ctrl_c_preserves_queued_user_prompt.rs"]
+mod auto_wake_esc_then_ctrl_c_preserves_queued_user_prompt;
 #[path = "pty_e2e/bash_queued_mid_turn_drains_as_bash.rs"]
 mod bash_queued_mid_turn_drains_as_bash;
 #[path = "pty_e2e/cancel_discards_buffered_interjection.rs"]
@@ -23,24 +23,24 @@ mod cancel_discards_buffered_interjection;
 mod cancel_then_resend_prompt_appears_once;
 #[path = "pty_e2e/ctrl_c_cancel_during_stream_recovers_cleanly.rs"]
 mod ctrl_c_cancel_during_stream_recovers_cleanly;
+#[path = "pty_e2e/ctrl_c_cancels_running_turn_from_scrollback.rs"]
+mod ctrl_c_cancels_running_turn_from_scrollback;
 #[path = "pty_e2e/ctrlc_after_activity_no_rewind_prompt_once.rs"]
 mod ctrlc_after_activity_no_rewind_prompt_once;
 #[path = "pty_e2e/ctrlc_with_queued_prompt_no_dup.rs"]
 mod ctrlc_with_queued_prompt_no_dup;
+#[path = "pty_e2e/double_esc_clears_draft_ctrl_c_stops_turn.rs"]
+mod double_esc_clears_draft_ctrl_c_stops_turn;
+#[path = "pty_e2e/double_esc_on_empty_prompt_leaves_history_alone.rs"]
+mod double_esc_on_empty_prompt_leaves_history_alone;
 #[path = "pty_e2e/edit_interject_lone_queued_row_keeps_tui_alive.rs"]
 mod edit_interject_lone_queued_row_keeps_tui_alive;
 #[path = "pty_e2e/empty_enter_force_sends_top_queued.rs"]
 mod empty_enter_force_sends_top_queued;
 #[path = "pty_e2e/empty_enter_sends_top_not_last_of_two.rs"]
 mod empty_enter_sends_top_not_last_of_two;
-#[path = "pty_e2e/esc_cancels_running_turn_from_prompt_preserves_draft.rs"]
-mod esc_cancels_running_turn_from_prompt_preserves_draft;
-#[path = "pty_e2e/esc_cancels_running_turn_from_scrollback.rs"]
-mod esc_cancels_running_turn_from_scrollback;
 #[path = "pty_e2e/esc_esc_clears_idle_prompt_and_records_history.rs"]
 mod esc_esc_clears_idle_prompt_and_records_history;
-#[path = "pty_e2e/esc_esc_opens_rewind_picker_silent_first_press.rs"]
-mod esc_esc_opens_rewind_picker_silent_first_press;
 #[path = "pty_e2e/esc_idle_empty_no_messages_is_swallowed_noop.rs"]
 mod esc_idle_empty_no_messages_is_swallowed_noop;
 #[path = "pty_e2e/interjection_reaches_model_ctrl_l_in_vscode_family.rs"]

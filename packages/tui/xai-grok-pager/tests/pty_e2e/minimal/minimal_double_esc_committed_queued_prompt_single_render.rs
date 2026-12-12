@@ -14,7 +14,7 @@ use crate::common::*;
 async fn minimal_double_esc_committed_queued_prompt_single_render() {
     const QUEUED_PROMPT: &str = "bravo promoted block";
 
-    let content = ContentController::start().await.expect("start content");
+    let content = start_mock_model().await;
     // Gate turn 1's completion so the queue provably lands mid-turn; turn 2
     // (the promoted prompt's) streams nothing before the cancel thanks to
     // the pacing set just before the release.

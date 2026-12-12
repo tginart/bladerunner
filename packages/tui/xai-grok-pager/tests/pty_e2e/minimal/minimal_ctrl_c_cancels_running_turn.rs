@@ -2,14 +2,11 @@
 #[allow(unused_imports)]
 use crate::common::*;
 
-/// Esc cancels a running turn in minimal mode (the prompt is always focused, so
-/// the turn-running Esc branch wins; minimal enables the Esc-cancel gate
-/// regardless of vim mode). The cancellation marker is finalized and committed
-/// to native scrollback like any other block.
+/// In minimal mode only Ctrl+C stops a running turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
-async fn minimal_esc_cancels_running_turn() {
-    let content = ContentController::start().await.expect("start content");
+async fn minimal_ctrl_c_cancels_running_turn() {
+    let content = start_mock_model().await;
     // Paced, long stream so the turn is provably still running when Esc lands.
     let long = format!(
         "{MOCK_RESPONSE_SENTINEL} {}",
@@ -28,7 +25,10 @@ async fn minimal_esc_cancels_running_turn() {
         .wait_for_text(MOCK_RESPONSE_SENTINEL, Duration::from_secs(30))
         .expect("turn streaming in the live tail");
 
-    harness.inject_keys(keys::ESC).expect("press esc to cancel");
+    harness.inject_keys(keys::ESC).expect("Esc");
+    harness.update(Duration::from_millis(400));
+    assert!(!harness.contains_text("Turn cancelled by user"));
+    harness.inject_keys(keys::CTRL_C).expect("stop the turn");
 
     // Full-text: minimal commits the cancel marker to native scrollback, so it
     // may sit above the pinned viewport — check scrollback + screen.

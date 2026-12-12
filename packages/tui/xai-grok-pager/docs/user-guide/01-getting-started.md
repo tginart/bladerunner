@@ -60,7 +60,9 @@ Once authenticated, Bladerunner presents a full-screen TUI with two main areas:
 
 Type a message and press `Enter` to send it. Bladerunner reads files, runs commands, and edits code as needed. Each tool run streams into the scrollback in real time.
 
-Press `Tab` to move focus between the prompt and the scrollback. While a turn is running, `Esc` cancels it (the exception is fullscreen vim scrollback mode, where mid-turn `Esc` is a no-op; minimal mode cancels even with vim on); `Ctrl+C` cancels once the composer is empty — with a draft, the first press only clears it. Idle, press `Esc` twice within 800ms to clear a non-empty prompt, or (with an empty prompt and conversation messages) to open rewind — see [Keyboard Shortcuts](03-keyboard-shortcuts.md#escape). With the scrollback focused, use the arrow keys to select entries and to collapse or expand them. To navigate with `j`/`k` and fold with `h`/`l` instead, enable Vim mode.
+Press `Tab` to move focus between the prompt and the scrollback. Press `Esc` to dismiss a menu or selection. Press `Esc` twice within 800 ms to clear a draft, even during a turn. `Ctrl+C` stops the turn and keeps your draft. See [Keyboard Shortcuts](03-keyboard-shortcuts.md#escape).
+
+With the scrollback focused, use the arrow keys to select entries and to collapse or expand them. To navigate with `j`/`k` and fold with `h`/`l` instead, enable Vim mode.
 
 ### File References
 
