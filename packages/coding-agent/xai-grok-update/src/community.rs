@@ -1503,7 +1503,10 @@ fn extract_zip_archive(
         let mut entry = archive
             .by_index(index)
             .with_context(|| format!("reading Bladerunner zip entry #{index}"))?;
-        let raw_name = entry.name().to_string();
+        let raw_name = entry
+            .name()
+            .with_context(|| format!("decoding Bladerunner zip entry #{index} name"))?
+            .into_owned();
         // PowerShell / older zip producers may use `\`; normalize as separators.
         let trimmed = raw_name.trim_end_matches(['/', '\\']);
         let parts = normalize_archive_path(trimmed, true)?;
@@ -3982,6 +3985,34 @@ mod tests {
         let (stage, bundle_stage) = extract_dirs(dir.path());
         let result = extract_tar_archive(&archive, &stage, bundle_stage, "bladerunner");
         assert!(result.is_err());
+    }
+
+    /// Purpose: Keep an archive symlink outside the update install path.
+    /// Input: A ZIP fixture with an external symlink target.
+    /// Output: A rejected archive with no external file.
+    #[test]
+    fn zip_symlink_cannot_escape_the_bundle() {
+        use std::io::Write as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("symlink.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("bladerunner.exe", options).unwrap();
+        writer.write_all(b"MZ").unwrap();
+        writer
+            .add_symlink("bundled/escape", "../../outside", options)
+            .unwrap();
+        writer.finish().unwrap();
+        let (stage, bundle_stage) = extract_dirs(dir.path());
+
+        let result = extract_zip_archive(&archive, &stage, bundle_stage, "bladerunner.exe");
+        let error = match result {
+            Ok(_) => panic!("symlink entry must be rejected"),
+            Err(error) => error,
+        };
+        assert!(format!("{error:#}").contains("symlink"));
+        assert!(!dir.path().join("outside").exists());
     }
 
     #[test]
