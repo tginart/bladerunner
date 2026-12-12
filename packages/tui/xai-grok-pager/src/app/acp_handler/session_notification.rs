@@ -376,6 +376,7 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
             }
         }
         XaiSessionUpdate::SubagentSpawned {
+            spawner_session_id,
             subagent_id,
             child_session_id,
             subagent_type,
@@ -422,6 +423,7 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
                 SubagentInfo {
                     subagent_id: Arc::from(subagent_id),
                     child_session_id: Arc::from(child_session_id.clone()),
+                    spawner_session_id: spawner_session_id.map(Arc::from),
                     description: Arc::from(description.clone()),
                     subagent_type: Arc::from(subagent_type.clone()),
                     persona: persona.map(Arc::from),

@@ -592,6 +592,7 @@ async fn test_subagent_notifications_round_trip() {
         update: XaiSessionUpdateType::SubagentSpawned {
             subagent_id: "child-001".to_string(),
             parent_session_id: "parent-session".to_string(),
+            spawner_session_id: Some("lead".into()),
             parent_prompt_id: Some("turn-123".to_string()),
             child_session_id: "child-001".to_string(),
             subagent_type: "general-purpose".to_string(),
@@ -650,12 +651,14 @@ async fn test_subagent_notifications_round_trip() {
             match &notification.update {
                 XaiSessionUpdateType::SubagentSpawned {
                     subagent_id,
+                    spawner_session_id,
                     child_session_id,
                     description,
                     subagent_type,
                     ..
                 } => {
                     assert_eq!(subagent_id, "child-001");
+                    assert_eq!(spawner_session_id.as_deref(), Some("lead"));
                     assert_eq!(child_session_id, "child-001");
                     assert_eq!(description, "Read README.md");
                     assert_eq!(subagent_type, "general-purpose");
@@ -734,6 +737,7 @@ async fn test_subagent_spawned_resumed_roundtrip() {
         update: XaiSessionUpdateType::SubagentSpawned {
             subagent_id: "child-resumed".to_string(),
             parent_session_id: "resume-parent".to_string(),
+            spawner_session_id: None,
             parent_prompt_id: Some("turn-5".to_string()),
             child_session_id: "child-resumed".to_string(),
             subagent_type: "general-purpose".to_string(),
