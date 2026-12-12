@@ -15,6 +15,44 @@ fn editor_keys_and_paste_follow_the_child_modes() {
     assert_eq!(bytes, b"\x1b[200~hello\rworld[201~\x1b[201~");
 }
 
+#[test]
+fn focus_reports_require_the_child_to_enable_them() {
+    for (event, bytes) in [
+        (Event::FocusGained, b"\x1b[I"),
+        (Event::FocusLost, b"\x1b[O"),
+    ] {
+        assert!(encode_input(&event, TermMode::empty()).unwrap().is_empty());
+        assert_eq!(encode_input(&event, TermMode::FOCUS_IN_OUT).unwrap(), bytes);
+    }
+}
+
+/*
+Purpose: Verify that the shell has time to handle SIGHUP before the final kill.
+Input: A PTY shell with a signal trap.
+Output: A marker file that the shell creates on receipt of SIGHUP.
+*/
+#[cfg(unix)]
+#[test]
+fn stop_gives_the_shell_time_to_handle_hangup() {
+    let root = tempfile::tempdir().unwrap();
+    let script = "trap 'echo stopped > hung-up; exit 0' HUP; echo ready > ready; read line";
+    let mut pane = TerminalPane::spawn(
+        "/bin/sh",
+        &["-c".as_ref(), script.as_ref()],
+        root.path(),
+        40,
+        8,
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    while !root.path().join("ready").exists() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    pane.stop();
+    assert!(root.path().join("hung-up").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn child_output_renders_and_resize_reaches_the_actual_pty() {

@@ -348,6 +348,7 @@ impl Desktop {
                         }
                     }
                     if !window.record.exit_observed
+                        && pane.finished_output()
                         && let Some(code) = pane.exit_code
                     {
                         window.record.exit_observed = true;

@@ -35,6 +35,15 @@ impl Desktop {
             if let Some(selection) = &mut self.selection {
                 selection.dragging = false;
             }
+        }
+        if matches!(event, Event::FocusLost | Event::FocusGained) {
+            if !self.chat_focus
+                && let Some(window) = self.focused.and_then(|id| self.window_mut(id))
+                && !window.record.minimized
+                && let Surface::Terminal(pane) = &mut window.surface
+            {
+                pane.handle_input(event)?;
+            }
             return Ok(Response::Consumed);
         }
         if self.drag.is_some()

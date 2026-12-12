@@ -3525,6 +3525,12 @@ async fn drain_and_process(
     let suspend_armed_after_event = std::cell::Cell::new(false);
     let mut handle_one = |routed: &RoutedInputEvent| -> bool {
         let ev = &routed.event;
+        if matches!(ev, Event::FocusLost | Event::FocusGained)
+            && matches!(app.desktop_input(ev), Some(InputOutcome::Changed))
+        {
+            needs_draw = true;
+            had_non_resize_change = true;
+        }
         match ev {
             Event::FocusGained => {
                 // Heal input modes that something else turned off while the
@@ -3614,10 +3620,6 @@ async fn drain_and_process(
             }
             Event::FocusLost => {
                 app.notification_service.focus_tracker.on_focus_lost();
-                if matches!(app.desktop_input(ev), Some(InputOutcome::Changed)) {
-                    needs_draw = true;
-                    had_non_resize_change = true;
-                }
                 // The /gboom game latches held keys until their release; a
                 // release can be lost while unfocused, so stop all movement.
                 if app.gboom_active() {

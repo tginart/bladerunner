@@ -120,7 +120,7 @@ pub(crate) struct TerminalPane {
     master: Box<dyn MasterPty + Send>,
     child: Option<Box<dyn portable_pty::Child + Send>>,
     group: Option<Arc<ProcessGroup>>,
-    _scope: ProcessScope,
+    scope: ProcessScope,
     input: Sender<Vec<u8>>,
     output: Receiver<io::Result<Vec<u8>>>,
     size: Arc<AtomicU32>,
@@ -199,7 +199,7 @@ impl TerminalPane {
             master: pair.master,
             child: Some(child),
             group: Some(group),
-            _scope: scope,
+            scope,
             input,
             output,
             size,
@@ -237,6 +237,8 @@ impl TerminalPane {
                 Ok(chunk) => chunk,
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    // Publish EOF even if the last output filled the previous poll.
+                    changed |= !self.output_closed;
                     self.output_closed = true;
                     break;
                 }
@@ -445,11 +447,9 @@ impl Drop for TerminalPane {
 impl TerminalPane {
     pub(crate) fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            if let Some(group) = self.group.take()
-                && let Err(error) = group.kill()
-            {
-                tracing::warn!(%error, "could not kill the editor process group");
-            }
+            // Keep the group enrolled while the shell relays SIGHUP to its jobs.
+            self.scope.kill_all();
+            self.group = None;
             if let Err(error) = child.kill() {
                 tracing::debug!(%error, "editor already stopped");
             }

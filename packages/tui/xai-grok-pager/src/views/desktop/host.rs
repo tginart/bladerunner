@@ -57,6 +57,8 @@ struct Screen {
     cells: Vec<(u32, Cell)>,
     status: Option<u32>,
     #[serde(default)]
+    output_pending: bool,
+    #[serde(default)]
     failure: ReportedFailure,
     error: Option<String>,
 }
@@ -83,6 +85,7 @@ impl Screen {
             cells,
             failure: pane.failure.clone(),
             status: pane.exit_code,
+            output_pending: !pane.finished_output(),
             error: pane.error.clone(),
         }
     }
@@ -120,6 +123,7 @@ pub(super) struct DesktopPane {
     cursor: Option<(u16, u16)>,
     size: (u16, u16),
     pub exit_code: Option<u32>,
+    output_pending: bool,
     pub failure: ReportedFailure,
     pub error: Option<String>,
     instance: Uuid,
@@ -229,6 +233,7 @@ impl DesktopPane {
             size: (0, 0),
             failure: Default::default(),
             exit_code: None,
+            output_pending: false,
             error: None,
         }
     }
@@ -238,6 +243,7 @@ impl DesktopPane {
         self.cursor = screen.cursor;
         self.failure = screen.failure;
         self.exit_code = screen.status;
+        self.output_pending = screen.output_pending;
         self.error = screen.error;
         Ok(())
     }
@@ -306,6 +312,10 @@ impl DesktopPane {
             rows.push(row.trim_end().to_owned());
         }
         rows.join("\n").trim_end().to_owned()
+    }
+
+    pub(super) fn finished_output(&self) -> bool {
+        self.exit_code.is_some() && !self.output_pending
     }
 
     pub(super) fn is_running(&self) -> bool {
@@ -470,6 +480,7 @@ fn serve(launch: &Launch, dir: &Path) -> Result<()> {
                 keep_detached = state::load::<Preferences>(&launch.root.join("preferences.json"))?
                     .is_some_and(|p| p.reconnect);
                 if !keep_detached {
+                    rt.pane.stop();
                     return Ok(());
                 }
             }
@@ -585,6 +596,63 @@ pub(super) fn read_packet<T: DeserializeOwned>(mut reader: impl Read) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /*
+    Purpose: Check focus delivery and the final error snapshot without a live shell.
+    Input: A desktop with a synthetic terminal and two exit frames.
+    Output: Both focus events and the final frame in the failure record.
+    */
+    #[test]
+    fn focused_terminal_receives_focus_and_reports_only_complete_output() {
+        use super::super::{App, Desktop, Pin, Surface, Window};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut desktop = Desktop::open("focus", root.path(), root.path().join("profile")).unwrap();
+        let record = desktop.record(
+            Pin {
+                name: "Shell".into(),
+                app: App::Shell,
+            },
+            root.path().into(),
+        );
+        let (tx, rx) = mpsc::sync_channel(4);
+        let (frames, updates) = mpsc::channel();
+        let pane = DesktopPane::new(record.id, root.path(), Some(tx), updates);
+        desktop.focused = Some(record.id);
+        desktop.chat_focus = false;
+        desktop.windows.push(Window {
+            record,
+            surface: Surface::Terminal(pane),
+            approvals: vec![],
+        });
+        for event in [Event::FocusLost, Event::FocusGained] {
+            desktop.input(&event);
+            assert!(matches!(rx.try_recv(), Ok(Input::Event(value)) if value == event));
+        }
+        desktop.windows[0].record.minimized = true;
+        for (revision, output_pending, text) in [(1, true, "a"), (2, false, "b")] {
+            let mut cell = Cell::default();
+            cell.set_symbol(text);
+            frames
+                .send(Ok(Screen {
+                    revision,
+                    size: (1, 1),
+                    cells: vec![(1, cell)],
+                    cursor: None,
+                    status: Some(7),
+                    output_pending,
+                    failure: Default::default(),
+                    error: None,
+                }))
+                .unwrap();
+            desktop.poll();
+            assert_eq!(desktop.windows[0].record.exit_observed, !output_pending);
+        }
+        assert_eq!(
+            desktop.windows[0].record.failure.as_deref(),
+            Some("Exit status 7\nb")
+        );
+    }
 
     // Exercise the shipping host process. Its stdout readiness packet arrives
     // only after the child owns a real PTY and the socket accepts connections.
