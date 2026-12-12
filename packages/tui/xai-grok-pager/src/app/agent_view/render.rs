@@ -32,7 +32,7 @@ use ratatui::widgets::Widget;
 use std::collections::HashSet;
 use std::time::Instant;
 /// AppView-owned per-frame inputs to [`AgentView::draw`] — state the agent
-/// view cannot see itself (the voice pipeline and app-level Esc ownership).
+/// view cannot see itself (the voice pipeline).
 /// Grouped (mirroring `WelcomeRenderParams`) so the next app-level render
 /// fact extends this struct instead of every `draw` call site; tests take
 /// `Default` and override only what they exercise.
@@ -45,12 +45,6 @@ pub struct AppRenderParams<'a> {
     pub voice_listening: bool,
     /// Interim transcript for the prompt overlay while dictating.
     pub voice_interim: Option<&'a str>,
-    /// App-level Esc ownership snapshot — single producer
-    /// `AppView::esc_owned_before_agent` (voice listening / cold-start,
-    /// focused dev tracing pane, cloud / import-Claude modals, dashboard
-    /// attached-agent popup). Feeds the hint path so the bar never
-    /// advertises `Esc cancel` while an app-level owner would consume it.
-    pub esc_owned_before_agent: bool,
     /// Codex Live visualizer state — when present, the prompt container is
     /// replaced by the fixed-height Live visualizer.
     #[cfg(feature = "codex-live")]
@@ -284,16 +278,8 @@ impl AgentView {
     /// draw returns early and the child renders its own bar; Current on the parent
     /// still reflects parent context (documented limitation, pre-existing before
     /// this change).
-    ///
-    /// `esc_owned_before_agent`: app-level Esc ownership snapshot
-    /// (`AppView::esc_owned_before_agent`); the draw path passes its param
-    /// of the same name.
-    pub fn current_shortcut_hints(
-        &self,
-        registry: &ActionRegistry,
-        esc_owned_before_agent: bool,
-    ) -> Vec<HintItem> {
-        match self.shortcuts_bar_content(registry, esc_owned_before_agent) {
+    pub fn current_shortcut_hints(&self, registry: &ActionRegistry) -> Vec<HintItem> {
+        match self.shortcuts_bar_content(registry) {
             ShortcutsBarContent::Surface(hints) | ShortcutsBarContent::Pane(hints) => hints,
             ShortcutsBarContent::Hidden => vec![],
         }
@@ -311,11 +297,7 @@ impl AgentView {
     }
     /// The bar names the surface the keys actually reach, so it asks
     /// [`AgentView::key_owner`] rather than keeping an order of its own.
-    fn shortcuts_bar_content(
-        &self,
-        registry: &ActionRegistry,
-        esc_owned_before_agent: bool,
-    ) -> ShortcutsBarContent {
+    fn shortcuts_bar_content(&self, registry: &ActionRegistry) -> ShortcutsBarContent {
         use crate::views::shortcuts_bar::HintItem;
         if self.file_browser_can_draw()
             && let Some(browser) = &self.file_browser
@@ -358,9 +340,7 @@ impl AgentView {
                     .map(|qv| self.question_shortcut_hints(qv))
                     .unwrap_or_default(),
             ),
-            KeyOwner::Pane => {
-                ShortcutsBarContent::Pane(self.normal_pane_hints(registry, esc_owned_before_agent))
-            }
+            KeyOwner::Pane => ShortcutsBarContent::Pane(self.normal_pane_hints(registry)),
         }
     }
     /// An open line viewer paints its own hints over this row further down
@@ -387,11 +367,7 @@ impl AgentView {
     /// Shared "normal pane" hints: flag computation + `build_hints` + queue hint.
     /// Single source of truth for the two former duplicated blocks in
     /// `current_shortcut_hints` and `draw`.
-    fn normal_pane_hints(
-        &self,
-        registry: &ActionRegistry,
-        esc_owned_before_agent: bool,
-    ) -> Vec<HintItem> {
+    fn normal_pane_hints(&self, registry: &ActionRegistry) -> Vec<HintItem> {
         let fold_label = self.selected_fold_label();
         let is_editing = matches!(self.prompt_mode, PromptMode::EditingQueued { .. });
         let selected_entry = self
@@ -523,7 +499,6 @@ impl AgentView {
             self.is_subagent_view,
             (self.session.state.is_turn_running() || self.wake_turn_active())
                 && !self.renders_parked(),
-            self.esc_would_cancel_turn(esc_owned_before_agent),
             !self.visible_queue_is_empty(),
             selected_is_user_prompt,
             selected_is_agent_message,
@@ -902,7 +877,6 @@ impl AgentView {
             voice_available,
             voice_listening,
             voice_interim,
-            esc_owned_before_agent,
             #[cfg(feature = "codex-live")]
             live_visualizer,
         } = app_params;
@@ -3641,7 +3615,7 @@ impl AgentView {
             };
             return (cursor, crate::terminal::overlay::clear().map(Into::into));
         }
-        match self.shortcuts_bar_content(registry, esc_owned_before_agent) {
+        match self.shortcuts_bar_content(registry) {
             ShortcutsBarContent::Hidden => {}
             ShortcutsBarContent::Surface(hints) => {
                 let is_pending = pending_hint.is_some();

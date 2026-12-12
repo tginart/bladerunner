@@ -126,6 +126,12 @@ impl AgentView {
             return self.handle_history_search_key(key);
         }
 
+        // File completion delegates text edits to the widget, where Ctrl+C
+        // can erase the draft. The agent owns the stop shortcut here.
+        if registry.matches_id(ActionId::CancelTurn, key) {
+            return self.handle_agent_action_with_registry(ActionId::CancelTurn, registry);
+        }
+
         // ── File search intercept ───────────────────────────────────────
         // When the @-completion dropdown is visible, the widget handles
         // Tab (accept), Enter (accept), Esc (dismiss), and arrow keys
@@ -488,8 +494,8 @@ impl AgentView {
             return InputOutcome::Changed;
         }
 
-        // 0e. Exit special input mode on empty prompt using per-mode exit keys (Bash/Remember: Backspace/Esc/Ctrl+W/U/C).
-        //     With non-empty text, Esc falls through to Esc policy (cancel / mid-turn swallow / clear / rewind). Mode is preserved for re-focus.
+        // 0e. Exit special input mode on empty prompt using per-mode exit keys (Bash/Remember: Backspace/Esc/Ctrl+W/U).
+        //     With non-empty text, Esc falls through to the double-Esc clear shortcut. Mode is preserved for re-focus.
         if self.prompt_input_mode.is_exit_key(key) && self.prompt.text().is_empty() {
             self.prompt_input_mode = PromptInputMode::Normal;
             return InputOutcome::Changed;
@@ -695,25 +701,17 @@ impl AgentView {
         let is_text_char = crate::input::key::is_text_input_key(key);
         // Mouse toggle is scrollback-only (Ctrl+R); the prompt leaves Ctrl+R unbound.
         if !is_text_char && let Some(action_id) = registry.lookup(key, When::AgentScreen) {
-            // Ctrl+C is a two-step "clear, then cancel" gesture when the
-            // prompt has a draft: the first press clears the textarea, the
-            // second (now on an empty prompt) cancels the running turn.
-            // Skipping the agent-screen promotion here lets Ctrl+C fall
-            // through to the widget's clear path; an empty prompt re-enters
-            // this block and runs CancelTurn as usual.
-            let cancel_with_draft =
-                matches!(action_id, ActionId::CancelTurn) && !self.prompt.text().is_empty();
-            if !cancel_with_draft {
-                let outcome = self.handle_agent_action_with_registry(action_id, registry);
-                // Only consume the key if the agent action actually did
-                // something. When idle, runtime-guarded actions like
-                // CancelTurn return Unchanged so the key can fall through
-                // to the prompt widget (e.g. Ctrl+C clears prompt text
-                // when no turn is running).
-                if !matches!(outcome, InputOutcome::Unchanged) {
-                    return outcome;
-                }
+            let outcome = self.handle_agent_action_with_registry(action_id, registry);
+            if !matches!(outcome, InputOutcome::Unchanged) {
+                return outcome;
             }
+        }
+
+        // Deselect first. This press cannot count toward a draft clear.
+        if key!(Esc).matches(key) && self.prompt.textarea.selection_range().is_some() {
+            self.prompt.textarea.clear_selection();
+            self.esc_pressed_at = None;
+            return InputOutcome::Changed;
         }
 
         // 3. Let the widget handle text editing (chars, paste, cursor, undo, newline).
@@ -762,7 +760,7 @@ impl AgentView {
         }
 
         // Dismiss any active scrollback text selection on bare Esc before
-        // falling through to the agent-level Esc policy (cancel/clear/rewind).
+        // falling through to the agent-level Esc policy.
         if key.code == KeyCode::Esc
             && key.modifiers.is_empty()
             && self.persistent_text_selection.take().is_some()
@@ -786,156 +784,30 @@ impl AgentView {
         }
     }
 
-    /// How long after an Esc-fired cancel the idle rewind ARM stays
-    /// suppressed (see [`Self::rewind_arm_suppressed`]). Must exceed
-    /// `PendingAction::ESC_DOUBLE_PRESS_TTL` (800ms): the grace exists to
-    /// absorb the double-press gesture itself, so it has to outlast one full
-    /// arm-to-fire window or a mash could still arm-and-fire around it
-    /// (invariant pinned by `esc_cancel_rewind_grace_outlives_double_press_ttl`).
-    /// The pty-only `GROK_ESC_DOUBLE_PRESS_MS` override can exceed this; no
-    /// pty case mashes Esc across a cancel.
-    pub(crate) const ESC_CANCEL_REWIND_GRACE: std::time::Duration =
-        std::time::Duration::from_millis(1000);
-
-    /// Esc policy (Prompt/Scrollback after overlay steal).
-    ///
-    /// Call only after overlay / dropdown / search / selection declined Esc.
-    /// Returns `None` when the key is not a bare Esc press.
+    /// Purpose: Clear a focused draft only after two separate Esc presses.
+    /// Input: A key that the focused pane and its overlays did not consume.
+    /// Output: A clear request for the app to confirm, or no action.
     pub(super) fn try_handle_esc_policy(&mut self, key: &KeyEvent) -> Option<InputOutcome> {
-        if key.kind == KeyEventKind::Release
-            || key.code != KeyCode::Esc
-            || !key.modifiers.is_empty()
-        {
+        if !key!(Esc).matches(key) {
             return None;
         }
 
-        // This bare Esc is now owned by the policy: every path below consumes the
-        // event (cancel / mid-turn swallow / arm-clear / arm-rewind / idle
-        // swallow). Disarm the Esc→d flight-recorder combo here, uniformly — the
-        // `0-esc-d` block set `esc_pressed_at` on this same press, but since the
-        // policy is handling the Esc, a following `d` is the user's text, not a
-        // dump.
+        // A subsequent 'd' belongs to the prompt, not the Esc-d log shortcut.
         self.esc_pressed_at = None;
-
-        // A blocking card is still pending, parked behind the scrollback — the
-        // only way its Esc reaches this policy. Swallow it like the idle arms
-        // below: cancelling here would kill the turn the card is blocking on,
-        // and `esc_would_cancel_turn`, which the bar reads, already promises
-        // it will not.
-        if !self.no_input_overlay_pending() {
-            return Some(InputOutcome::Changed);
-        }
-
-        // Mid-turn running, fullscreen vim mode: swallow Esc (do not cancel or
-        // arm clear/rewind — Ctrl+C stays the cancel gesture there).
-        // `is_minimal_mode` is the per-agent injected screen mode, not the
-        // process global, so tests stay race-free. A streaming wake turn
-        // follows the same policy as a running turn (the pane state is Idle
-        // only because wake turns are not adopted); once its cancel was sent
-        // it follows the cancelling retry below instead, in every mode.
-        if (self.session.state.is_turn_running()
-            || (self.wake_turn_active() && !self.wake_turn_cancelling()))
-            && !crate::app::esc_cancels_turn(self.is_minimal_mode(), self.vim_mode)
+        if key.kind == KeyEventKind::Repeat
+            || self.active_pane != AgentPane::Prompt
+            || !self.no_input_overlay_pending()
+            || (self.prompt.text().is_empty() && self.prompt.images.is_empty())
         {
             return Some(InputOutcome::Changed);
         }
-        // Mid-turn (minimal / non-vim): cancel immediately from prompt or
-        // scrollback, even with a draft. Also — in every mode — while already
-        // cancelling, so a lost cancel notification is re-sent (Ctrl+C
-        // escalates to Quit instead). Push the grace deadline out so an Esc
-        // mash past the cancel cannot silently arm the rewind picker below.
-        if self.session.state.is_turn_running()
-            || self.wake_turn_active()
-            || self.any_cancel_pending()
-        {
-            self.cancel_trigger_hint = Some(crate::app::actions::CancelTrigger::Esc);
-            self.suppress_rewind_arm(std::time::Instant::now());
-            return Some(InputOutcome::Action(Action::CancelTurn));
-        }
 
-        // The two idle arms split on pane ownership. CLEAR mutates the composer
-        // (drops text/image chips), so it fires only while the PROMPT pane owns
-        // keys — clearing a draft the reader has scrolled past would be a
-        // surprising cross-pane side effect. REWIND requires an EMPTY prompt
-        // (checked below), so there is no draft to clobber or silently stash and
-        // it may arm from EITHER pane. The mid-turn cancel or swallow /
-        // cancel-retry (above) stays cross-pane; any other idle Esc swallows
-        // (below).
-        let has_content = !self.prompt.text().is_empty() || !self.prompt.images.is_empty();
-
-        // Idle + non-empty (text and/or image chips) + prompt pane → arm clear (2× Esc).
-        if has_content && self.active_pane == AgentPane::Prompt {
-            return Some(InputOutcome::ArmPending {
-                action: Action::ClearPrompt,
-                shortcut: crate::input::key::KeyShortcut::from(*key),
-                label: Some(crate::i18n::tr_or("hints.clear", "clear")),
-                ttl: crate::app::app_view::esc_double_press_ttl(),
-            });
-        }
-
-        // Idle + empty + at least one user turn to rewind to → arm rewind
-        // picker (silent first press), from either pane. `turn_count` counts
-        // UserPrompt-started turns (the scrollback's own notion of "has user
-        // messages"), so a scrollback of only system/info/error blocks swallows
-        // Esc instead of arming a picker the server would answer with "No
-        // undoable prompts". The last three guards restate shields that the
-        // PROMPT pane gets upstream but that the SCROLLBACK pane bypasses (so
-        // they are vacuously true on the prompt pane): step 0e exits a latent
-        // Bash/Remember mode on an empty-composer Esc before the policy runs
-        // (without the mode guard a rewind restore would drop conversation
-        // text into a still-armed `!` composer); the needs-input overlay
-        // intercepts exempt the scrollback pane while the open
-        // picker's own intercept does not, so arming under a pending
-        // permission/plan/cancel-turn/question overlay would let the picker
-        // key-starve it (and a rewind mutate the session out from under it);
-        // and the step 0b history-search intercept is prompt-pane-only, so
-        // arming would stack the rewind picker on the open search overlay.
-        // The grace guard holds only this ARM (never modal/other Esc handling)
-        // right after an Esc-fired cancel — see `rewind_arm_suppressed`.
-        if !has_content
-            && self.scrollback.turn_count() > 0
-            && self.prompt_input_mode == PromptInputMode::Normal
-            && self.no_input_overlay_pending()
-            && !self.prompt.history_search.is_active()
-            && !self.rewind_arm_suppressed(std::time::Instant::now())
-        {
-            return Some(InputOutcome::ArmPending {
-                action: Action::RewindShowPicker,
-                shortcut: crate::input::key::KeyShortcut::from(*key),
-                label: None,
-                ttl: crate::app::app_view::esc_double_press_ttl(),
-            });
-        }
-
-        // Idle with nothing to arm (scrollback pane with a draft, empty prompt
-        // + no turns, a scrollback Esc under a latent composer mode / pending
-        // needs-input overlay / open history search, or the post-cancel grace):
-        // swallow Esc (not FocusScrollback, and not a bubble-up to global quit).
-        Some(InputOutcome::Changed)
-    }
-
-    /// Arm the post-cancel grace: push the rewind-ARM suppression deadline
-    /// out to `now + ESC_CANCEL_REWIND_GRACE`. After an Esc-fired cancel the
-    /// session goes Cancelling → Idle with (typically) an empty composer, so
-    /// a user mashing Esc would otherwise immediately arm-and-fire the
-    /// silent double-Esc rewind picker. Takes `now` so tests are
-    /// deterministic (no fabricated `Instant`s).
-    pub(crate) fn suppress_rewind_arm(&mut self, now: std::time::Instant) {
-        self.rewind_suppress_deadline = Some(now + Self::ESC_CANCEL_REWIND_GRACE);
-    }
-
-    /// Check-and-retire the post-cancel grace: true while `now` is before
-    /// the deadline set by [`Self::suppress_rewind_arm`]; an expired
-    /// deadline is cleared on this consult so no stale `Instant` lingers.
-    pub(crate) fn rewind_arm_suppressed(&mut self, now: std::time::Instant) -> bool {
-        match self.rewind_suppress_deadline {
-            Some(deadline) if now < deadline => true,
-            Some(_) => {
-                self.rewind_suppress_deadline = None;
-                false
-            }
-            None => false,
-        }
+        Some(InputOutcome::ArmPending {
+            action: Action::ClearPrompt,
+            shortcut: crate::input::key::KeyShortcut::from(*key),
+            label: Some(crate::i18n::tr_or("hints.clear", "clear")),
+            ttl: crate::app::app_view::esc_double_press_ttl(),
+        })
     }
 
     /// Put a history entry into the composer (browse-mode live populate and
@@ -1660,59 +1532,6 @@ mod history_browse_panel_tests {
             "Down at the newest must still close the panel"
         );
         assert_eq!(agent.prompt.text(), "");
-    }
-}
-
-#[cfg(test)]
-mod rewind_grace_tests {
-    use super::*;
-    use std::time::{Duration, Instant};
-
-    /// Pure deadline semantics with an injected `now`: suppressed strictly
-    /// before the deadline, expired (and retired) at it.
-    #[test]
-    fn suppress_rewind_arm_holds_until_deadline_then_retires() {
-        let mut agent = super::test_fixtures::make_agent();
-        let t0 = Instant::now();
-        assert!(!agent.rewind_arm_suppressed(t0), "no cancel yet — no grace");
-
-        agent.suppress_rewind_arm(t0);
-        assert!(agent.rewind_arm_suppressed(t0));
-        assert!(agent.rewind_arm_suppressed(
-            t0 + AgentView::ESC_CANCEL_REWIND_GRACE - Duration::from_millis(1)
-        ));
-
-        assert!(
-            !agent.rewind_arm_suppressed(t0 + AgentView::ESC_CANCEL_REWIND_GRACE),
-            "the deadline itself is expiry"
-        );
-        assert!(
-            agent.rewind_suppress_deadline.is_none(),
-            "the expired deadline is cleared on the consult"
-        );
-    }
-
-    /// A later Esc-fired cancel (e.g. a cancel-retry mash) pushes the
-    /// deadline out; the grace is measured from the LAST cancel press.
-    #[test]
-    fn suppress_rewind_arm_refreshes_on_later_cancel() {
-        let mut agent = super::test_fixtures::make_agent();
-        let t0 = Instant::now();
-        agent.suppress_rewind_arm(t0);
-        let t1 = t0 + Duration::from_millis(500);
-        agent.suppress_rewind_arm(t1);
-        assert!(agent.rewind_arm_suppressed(t0 + AgentView::ESC_CANCEL_REWIND_GRACE));
-        assert!(!agent.rewind_arm_suppressed(t1 + AgentView::ESC_CANCEL_REWIND_GRACE));
-    }
-
-    /// The grace must outlast one full idle double-press window — see the
-    /// constant's doc for why.
-    #[test]
-    fn esc_cancel_rewind_grace_outlives_double_press_ttl() {
-        assert!(
-            AgentView::ESC_CANCEL_REWIND_GRACE
-                > crate::app::app_view::PendingAction::ESC_DOUBLE_PRESS_TTL
-        );
     }
 }
 
