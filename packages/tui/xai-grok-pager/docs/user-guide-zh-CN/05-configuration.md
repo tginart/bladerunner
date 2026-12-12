@@ -128,7 +128,7 @@ default_selected_permission = "allow_once"
 
 | 值 | 行为 |
 |----|------|
-| `false`（默认） | 回滚区中裸字母与 `Shift+字母`（`j`/`k`、`h`/`l`、`g`/`G`、`y`/`Y`、`o`/`O`、`r`、`x`、`e`/`E`、`H`/`L`，以及 `i`）被抑制：按下会聚焦提示并键入该字符。方向键、`Tab`、`Space`、`PageUp`/`PageDown` 与所有 `Ctrl+字母` 仍可导航。`Esc` **不是** 回滚键 —— 遵循清空 / 回溯 / 回合中途吞掉策略（见 [键盘快捷键](03-keyboard-shortcuts.md#escape)）。 |
+| `false`（默认） | 回滚区中裸字母与 `Shift+字母`（`j`/`k`、`h`/`l`、`g`/`G`、`y`/`Y`、`o`/`O`、`r`、`x`、`e`/`E`、`H`/`L`，以及 `i`）被抑制：按下会聚焦提示并键入该字符。方向键、`Tab`、`Space`、`PageUp`/`PageDown` 与所有 `Ctrl+字母` 仍可导航。 |
 | `true` | 所有 vim 风格回滚绑定生效，与 [键盘快捷键](03-keyboard-shortcuts.md) 所列一致。 |
 
 运行时用 `/vim-mode` 切换，或 `/settings` → **Vim scrollback navigation**。Grok 立即写入 `[ui] vim_mode` 并应用到之后每个 pager 会话，含同进程中的新智能体与子智能体。无按会话覆盖 —— 下次启动以 `config.toml` 为准。`vim_mode` 与 `simple_mode` 独立。

@@ -463,7 +463,33 @@ pub(crate) fn inject_keys_paced(harness: &mut PtyHarness, keys: &[u8]) {
     }
 }
 
-/// Widens the pager's idle-Esc double-press window (bounded by
+/// Purpose: Route test turns to the local server. The product defaults restrict
+/// the model list to Codex and Foundry providers.
+/// Input: None.
+/// Output: A mock server with a model in its private test config.
+pub(crate) async fn start_mock_model() -> ContentController {
+    let content = ContentController::start().await.expect("start content");
+    let config = format!(
+        r#"[ui]
+language = "en"
+
+[models]
+default = "mock"
+allowed_models = ["mock"]
+
+[model.mock]
+model = "test-model"
+base_url = "{}"
+api_key = "test"
+"#,
+        content.url()
+    );
+    std::fs::write(content.sandbox().grok_home().join("config.toml"), config)
+        .expect("write mock model config");
+    content
+}
+
+/// Widens the pager's Esc double-press window (bounded by
 /// `esc_double_press_ttl` in `app_view.rs`) so a loaded shard's inter-press
 /// render round-trip can't expire the arm.
 pub(crate) const ESC_DOUBLE_PRESS_ENV: &str = "GROK_ESC_DOUBLE_PRESS_MS";

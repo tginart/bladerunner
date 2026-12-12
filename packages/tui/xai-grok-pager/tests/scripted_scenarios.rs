@@ -393,12 +393,11 @@ async fn scripted_undo_tip_clear_shows() {
     run_scenario("undo_tip_clear_shows.yaml").await;
 }
 
-/// Undo tip Ctrl+C variant: clearing a substantial draft with Ctrl+C shows
-/// the banner too.
+/// Idle Ctrl+C leaves the draft and the session intact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "scripted scenario; run with cargo test -- --ignored"]
-async fn scripted_undo_tip_ctrl_c_clear_shows() {
-    run_scenario("undo_tip_ctrl_c_clear_shows.yaml").await;
+async fn scripted_idle_ctrl_c_preserves_draft() {
+    run_scenario("idle_ctrl_c_preserves_draft.yaml").await;
 }
 
 /// Undo tip no-show edge: wiping a short (<20 char) draft shows nothing.
@@ -528,7 +527,7 @@ fn scenarios_parse() {
         "slash_resize_storm.yaml",
         "shortcuts_help_detail.yaml",
         "undo_tip_clear_shows.yaml",
-        "undo_tip_ctrl_c_clear_shows.yaml",
+        "idle_ctrl_c_preserves_draft.yaml",
         "undo_tip_short_draft_no_show.yaml",
         "undo_tip_short_terminal_no_show.yaml",
         "undo_tip_completion_accept_no_show.yaml",

@@ -124,7 +124,7 @@ pub(super) fn dispatch_cancel_turn(app: &mut AppView) -> Vec<Effect> {
         }
         // Compact owns the pane (`CommandRunning`) even if a leftover wake
         // marker is still set — `/compact` can drain while that marker is live.
-        // Must beat the wake early-return or Esc never calls cancel_compact.
+        // Must beat the wake early-return or Ctrl+C never calls cancel_compact.
         if agent.session.state.is_compact_running() {
             resolved_pref.or(Some(true))
         } else if agent.running_wake_turn.is_some() {
@@ -343,11 +343,8 @@ pub(super) fn do_cancel_turn(app: &mut AppView, cancel_subagents: bool) -> Vec<E
         Some(stashed) => agent.scrollback.is_committed(stashed.scrollback_entry),
         None => false,
     };
-    // The rewind REPLACES the composer with the stashed in-flight prompt.
-    // Esc (and the mouse stop / palette cancel) fire with the draft intact —
-    // unlike keyboard Ctrl+C, which only cancels on an empty prompt — so a
-    // non-empty composer holds a NEWER draft the rewind would clobber.
-    // Trigger-agnostic on purpose: fall back to the standard cancel.
+    // A no-output rewind would overwrite the newer draft. Keep that draft
+    // intact for every stop gesture, including Ctrl+C.
     let composer_has_draft = !agent.prompt.text().is_empty() || !agent.prompt.images.is_empty();
     let rewinding = agent.shared_queue.is_empty()
         && app.cancel_rewind_enabled
@@ -556,7 +553,7 @@ pub(crate) const TURN_END_RECONCILE_GRACE: std::time::Duration = std::time::Dura
 ///
 /// The RPC response is the driver's only turn-state exit, and it can be lost
 /// in leader response routing / reconnect races (the loss left the TUI
-/// latched in `TurnCancelling` — Esc dead, prompts piling into a queue
+/// latched in `TurnCancelling` — prompts piling into a queue
 /// that never drains — until a restart). The
 /// broadcast is armed in `handle_prompt_complete` and disarmed by a matching
 /// `TaskResult::PromptResponse`; whatever is still armed past
@@ -769,7 +766,7 @@ pub(super) fn dispatch_kill_subagent(app: &mut AppView, subagent_id: String) -> 
 /// Output: The cancel or kill effects.
 /// Method:
 ///     1. A tab whose root session is the member: the shown tab cancels as
-///        Esc does. A hidden tab cancels its turn in place.
+///        Ctrl+C does. A hidden tab cancels its turn in place.
 ///     2. A subagent of any tab: kill it through the session of that tab.
 ///     3. Else another process runs the member, and a notice says so.
 /// Note: A stop never changes `app.active_view`, and never opens the cancel

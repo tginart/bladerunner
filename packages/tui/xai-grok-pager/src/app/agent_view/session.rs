@@ -380,7 +380,6 @@ impl AgentView {
             usage_command_visible: true,
             input_log: crate::input_log::InputRingBuffer::new(),
             esc_pressed_at: None,
-            rewind_suppress_deadline: None,
             pending_first_prompt: None,
             replica_picker: Default::default(),
             n_shot: None,

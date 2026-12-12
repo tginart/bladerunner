@@ -457,14 +457,8 @@ pub(super) fn dispatch_send_prompt_inner(
     literal: bool,
     is_follow_up: bool,
 ) -> Vec<Effect> {
-    // Submitting is a fresh intent that retires any armed double-press. The
-    // AppView pending-action check only resets on KEY events, so a submit with
-    // no intervening key (mouse send, follow-up chip click `SubmitFollowUp`,
-    // `SendSlashCommandPreservingDraft`) would otherwise leave a stale arm
-    // (e.g. an idle-Esc `ClearPrompt`) that shadows the next Esc — firing stale
-    // ClearPrompt|Rewind instead of the mid-turn Esc policy until TTL. Cleared in
-    // the common funnel so every submit path is covered, before any early-return
-    // guard below.
+    // A mouse or palette submission can leave the draft in place. A later
+    // Esc must start a new confirmation, even if there was no intervening key.
     app.pending_action = None;
     // Promote interim + hard-reset; merge only when consuming the composer.
     let interim = voice_stop_on_submit(app);

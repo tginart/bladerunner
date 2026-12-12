@@ -14,9 +14,10 @@ the current turn and send the queued message right away.
 
 ## You are always in control
 
-- **`Esc`** — cancel a running turn immediately (your draft is kept).
-- **`Esc Esc`** while idle — clear the prompt; with an empty prompt, open
-  the rewind picker instead. Cleared something by accident? `Ctrl+Z` undoes.
+- **`Esc`** dismisses a menu or selection.
+- **`Esc Esc`** clears the draft. Press the keys within 800 ms.
+- **`Ctrl+C`** stops the turn and keeps your draft.
+- **`/rewind`** opens the rewind picker.
 - **`Ctrl+Q`** — quit (`Ctrl+D` in VS Code-family terminals), press twice.
 
 The **shortcuts bar** at the bottom always shows the keys relevant to what
