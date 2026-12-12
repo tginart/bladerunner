@@ -215,6 +215,8 @@ export GROK_EXTENSION_GATE_FAIL=closed   # trap/timeout on gates → deny
 
 ## Security notes
 
+- The runtime limits each guest to an 8 MiB module, 16 MiB of linear memory,
+  and four tables with at most 65,536 elements per table.
 - Guests cannot open files, network, or shells unless the host later adds
   capability-gated imports.
 - Treat third-party WASM like any other trusted plugin code.
