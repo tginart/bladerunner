@@ -183,6 +183,8 @@ pub struct CancelOptions {
     pub cancel_subagents: bool,
     pub kill_background_tasks: bool,
     pub rewind_if_no_output: bool,
+    /// A timeout cancel applies only to this prompt, never a replacement turn.
+    pub expected_prompt_id: Option<String>,
     /// [`CancelTrigger::is_stop_gesture`] arms the task-wake barrier.
     pub trigger: Option<CancelTrigger>,
     /// Drives the cancel-rate metric.

@@ -27,6 +27,7 @@ pub mod backend;
 pub mod chunker;
 pub mod dream;
 pub mod dream_lock;
+pub mod dream_pending;
 pub mod embedding;
 pub mod index;
 pub mod mmr;

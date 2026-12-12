@@ -388,6 +388,7 @@ fn make_test_subagent(child_sid: &str, sa_id: &str) -> crate::app::subagent::Sub
     crate::app::subagent::SubagentInfo {
         subagent_id: Arc::from(sa_id),
         child_session_id: Arc::from(child_sid),
+        spawner_session_id: None,
         description: Arc::from("test subagent"),
         subagent_type: Arc::from("general-purpose"),
         persona: None,

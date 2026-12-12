@@ -215,11 +215,17 @@
         let mut app = make_app_with_agent("sess-parent");
         let child_sid = "child-sess-replay";
 
+        let mut spawn = test_subagent_spawned("sess-parent", child_sid);
+        let XaiSessionUpdate::SubagentSpawned { spawner_session_id, .. } = &mut spawn else {
+            panic!("expected a spawn notification");
+        };
+        *spawner_session_id = Some("lead".into());
+
         let affected = handle(
             make_ext_session_notification_with_method(
                 "sess-parent",
                 "x.ai/session/update",
-                test_subagent_spawned("sess-parent", child_sid),
+                spawn,
             ),
             &mut app,
         );
@@ -233,6 +239,7 @@
             .subagent_sessions
             .get(child_sid)
             .expect("SubagentSpawned must register subagent_sessions");
+        assert_eq!(info.spawner_session_id.as_deref(), Some("lead"));
         assert_eq!(info.description.as_ref(), "scan src/");
         assert_eq!(info.subagent_type.as_ref(), "explore");
         assert!(

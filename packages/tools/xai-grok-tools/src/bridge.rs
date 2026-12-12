@@ -518,6 +518,21 @@ impl ToolBridge {
         }
     }
 
+    /// Transfer foreground commands without changing their session ownership.
+    pub async fn background_foreground_commands(
+        &self,
+        owner_session_id: Option<&str>,
+    ) -> Option<Vec<String>> {
+        match &self.terminal {
+            Some(terminal) => {
+                terminal
+                    .background_foreground_commands(owner_session_id)
+                    .await
+            }
+            None => None,
+        }
+    }
+
     /// Kill all running background tasks.
     pub async fn kill_all_background_tasks(&self) {
         if let Some(terminal) = &self.terminal {

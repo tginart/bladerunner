@@ -2418,6 +2418,7 @@ fn spawn_subagent_budget_monitor(
                     cancel_subagents: true,
                     kill_background_tasks: true,
                     rewind_if_no_output: false,
+                    expected_prompt_id: None,
                     trigger: Some(crate::session::CancelTrigger::Client(format!(
                         "subagent_{}",
                         trigger.termination_reason()

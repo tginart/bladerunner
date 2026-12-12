@@ -1824,3 +1824,17 @@
             Some("Did the next thing")
         );
     }
+
+    #[test]
+    fn interrupted_turn_replay_paints_exactly_one_failure_marker() {
+        let mut app = make_app_with_agent("crashed");
+        app.agents.get_mut(&AgentId(0)).unwrap().session.loading_replay = true;
+        let before = app.agents[&AgentId(0)].scrollback.len();
+        let marker = xai_turn_completed_notif("crashed", "lost", "interrupted", true);
+        assert!(handle_ext_notification(&marker, &mut app));
+        assert!(!handle_ext_notification(&marker, &mut app));
+        let agent = &app.agents[&AgentId(0)];
+        assert_eq!(agent.scrollback.len(), before + 1);
+        assert!(matches!(last_session_event(&agent.scrollback), Some(SessionEvent::TurnFailed { error, .. })
+            if error.contains("stopped before this turn finished")));
+    }

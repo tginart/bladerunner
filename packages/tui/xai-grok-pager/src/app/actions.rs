@@ -320,7 +320,7 @@ pub enum Action {
     FocusPrompt,
     /// Focus the scrollback pane (leave prompt).
     FocusScrollback,
-    /// Clear the prompt (history-aware). Armed by idle Esc double-press via
+    /// Clear the prompt (history-aware). Armed by Esc double-press via
     /// [`super::app_view::InputOutcome::ArmPending`] (no ActionDef; not a keybinding).
     ClearPrompt,
     /// Focus the scrollback pane and open an incremental search over it.
@@ -1305,8 +1305,7 @@ impl PlanModeKind {
 /// as a stop, so new variants need no shell change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelTrigger {
-    /// Wire value `"esc"` (bare Esc mid-turn cancel in minimal / non-vim
-    /// mode, plus the Esc cancel-retry while TurnCancelling).
+    /// Legacy wire value "esc" for older clients.
     Esc,
     /// `Ctrl+C` pressed (the default cancel keybinding).
     CtrlC,
@@ -1729,7 +1728,7 @@ pub enum Effect {
     CancelTurn {
         session_id: acp::SessionId,
         cancel_subagents: bool,
-        /// What user gesture triggered the cancel (ESC / Ctrl+C / mouse), sent
+        /// The gesture that triggered the cancel, sent
         /// on `session/cancel` as `_meta.cancelTrigger` so the agent's
         /// `mid_turn_abort` telemetry can distinguish them. `None` for
         /// programmatic cancels (login/reauth flows).
