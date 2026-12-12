@@ -16,7 +16,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros", "time", "sync"] }
 tracing = { workspace = true }
 xai-grok-extension-api = { path = "../xai-grok-extension-api" }
-wasmtime = { version = "31", optional = true, default-features = true }
+wasmtime = { version = "36.0.24", optional = true, default-features = true }
 # Used by [`wat_to_wasm`] for host/shell tests and fixtures.
 wat = "1"
 
