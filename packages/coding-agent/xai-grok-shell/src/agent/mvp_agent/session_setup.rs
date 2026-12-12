@@ -1069,11 +1069,13 @@ impl MvpAgent {
                 session_id = %session_id.0,
                 "Skipping session replay (session/resume, or a noReplay load)"
             );
-            (
-                Self::extract_initial_tokens_from_updates(&updates_file_path),
-                Vec::new(),
-                Vec::new(),
-            )
+            let tokens = updates_file_path.as_deref().and_then(|path| {
+                crate::session::storage::read_last_context_tokens(path)
+                    .inspect_err(|error| tracing::debug!(%error, "could not restore context usage"))
+                    .ok()
+                    .flatten()
+            });
+            (tokens.unwrap_or(0), Vec::new(), Vec::new())
         } else {
             let (tokens, replay_end_offset, unfinished_subagents) = self
                 .replay_session_updates(
