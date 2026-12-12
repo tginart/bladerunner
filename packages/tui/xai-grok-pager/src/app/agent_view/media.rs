@@ -27,7 +27,7 @@ impl AgentView {
                 // Clear the Kitty image before closing.
                 // Old code bypassed STDERR_OUTPUT_LOCK which could interleave
                 // mid-frame. Safe to revert: content is valid escapes, not raw text.
-                xai_grok_shell::util::with_locked_stderr(|stderr| {
+                crate::render::draw::with_queued_stderr(|stderr| {
                     let clear = PostFlush::from(overlay::clear_kitty());
                     let _ = clear.write_to(stderr);
                 });
@@ -565,7 +565,7 @@ impl AgentView {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 // Clear the Kitty image before closing.
-                xai_grok_shell::util::with_locked_stderr(|stderr| {
+                crate::render::draw::with_queued_stderr(|stderr| {
                     let clear = PostFlush::from(overlay::clear_kitty());
                     let _ = clear.write_to(stderr);
                 });
@@ -599,7 +599,7 @@ impl AgentView {
             crate::gboom::GboomKeyOutcome::Close => {
                 // Clear the kitty image before closing (same as the video
                 // viewer) so no stale frame lingers in the cell grid.
-                xai_grok_shell::util::with_locked_stderr(|stderr| {
+                crate::render::draw::with_queued_stderr(|stderr| {
                     let clear = PostFlush::from(overlay::clear_kitty());
                     let _ = clear.write_to(stderr);
                 });

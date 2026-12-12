@@ -43,6 +43,8 @@ mod shift_tab_in_session_cycles_mode;
 mod shift_tab_on_welcome_starts_session_in_plan_mode;
 #[path = "pty_e2e/small_screen_tip_survives_slow_turn.rs"]
 mod small_screen_tip_survives_slow_turn;
+#[path = "pty_e2e/startup_typeahead.rs"]
+mod startup_typeahead;
 #[path = "pty_e2e/tab_focuses_scrollback_in_vim_and_default_modes.rs"]
 mod tab_focuses_scrollback_in_vim_and_default_modes;
 #[path = "pty_e2e/waiting_for_model_label.rs"]
