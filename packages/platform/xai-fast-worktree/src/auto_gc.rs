@@ -498,6 +498,9 @@ pub fn maybe_auto_gc(db: &WorktreeDb, auto_opts: &AutoGcOptions) -> Result<AutoG
         dead_removed = gc_report.dead_removed,
         expired_removed = gc_report.expired_removed,
         skipped_alive = gc_report.skipped_alive,
+        kept_unsafe = gc_report.kept_unsafe,
+        commits_preserved = gc_report.commits_preserved,
+        not_judged = gc_report.not_judged,
         remove_failed = gc_report.remove_failed,
         overlay_errors,
         btrfs_errors,
@@ -970,7 +973,7 @@ mod tests {
         let db = WorktreeDb::open(tmp.path()).unwrap();
 
         let doomed = tmp.path().join("doomed-session");
-        std::fs::create_dir(&doomed).unwrap();
+        let _doomed_source = crate::git::safety::tests::reclaimable_linked_worktree(&doomed);
         db.register(&make_rec(
             "doomed",
             doomed.clone(),
@@ -980,7 +983,7 @@ mod tests {
         .unwrap();
 
         let kept = tmp.path().join("kept-session");
-        std::fs::create_dir(&kept).unwrap();
+        let _kept_source = crate::git::safety::tests::reclaimable_linked_worktree(&kept);
         let mut live = make_rec("kept", kept.clone(), WorktreeKind::Session, 1);
         live.creator_pid = Some(std::process::id());
         db.register(&live).unwrap();
@@ -1022,8 +1025,8 @@ mod tests {
 
         let session = tmp.path().join("sess");
         let manual = tmp.path().join("man");
-        std::fs::create_dir(&session).unwrap();
-        std::fs::create_dir(&manual).unwrap();
+        let _session_source = crate::git::safety::tests::reclaimable_linked_worktree(&session);
+        let _manual_source = crate::git::safety::tests::reclaimable_linked_worktree(&manual);
         db.register(&make_rec("s", session.clone(), WorktreeKind::Session, 1))
             .unwrap();
         db.register(&make_rec("m", manual.clone(), WorktreeKind::Manual, 1))
@@ -1054,7 +1057,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = WorktreeDb::open(tmp.path()).unwrap();
         let dir = tmp.path().join("would-expire");
-        std::fs::create_dir(&dir).unwrap();
+        let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
         db.register(&make_rec("exp", dir.clone(), WorktreeKind::Session, 1))
             .unwrap();
         let report = maybe_auto_gc(&db, &opts_enabled_no_orphans(false)).unwrap();
@@ -1143,7 +1146,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = WorktreeDb::open(tmp.path()).unwrap();
         let dir = tmp.path().join("live-wt");
-        std::fs::create_dir(&dir).unwrap();
+        let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
         let mut rec = make_rec("live", dir.clone(), WorktreeKind::Session, 1);
         rec.creator_pid = Some(std::process::id());
         db.register(&rec).unwrap();
@@ -1165,7 +1168,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = WorktreeDb::open(tmp.path()).unwrap();
         let dir = tmp.path().join("cwd-wt");
-        std::fs::create_dir(&dir).unwrap();
+        let _dir_source = crate::git::safety::tests::reclaimable_linked_worktree(&dir);
         db.register(&make_rec("cwd", dir.clone(), WorktreeKind::Session, 1))
             .unwrap();
 
@@ -1271,8 +1274,8 @@ mod tests {
     }
 
     #[test]
-    fn throttle_stamps_even_when_remove_failed() {
-        // remove_failed > 0 still stamps (partial progress).
+    fn throttle_stamps_when_unsafe_content_is_kept() {
+        // Kept content still stamps so repeated launches do not rescan it.
         let _g = env_guard();
         clear_auto_gc_env();
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1293,7 +1296,7 @@ mod tests {
         assert_eq!(report.outcome, AutoGcOutcome::Ran);
         assert!(
             db.get_meta(META_LAST_AUTO_GC_AT).unwrap().is_some(),
-            "Ran must stamp even with remove_failed / dead-only"
+            "Ran must stamp even with retained content / dead-only"
         );
         assert_eq!(
             report.age_expiry_enabled,
@@ -1303,8 +1306,8 @@ mod tests {
         if process_cwd_scan_available() {
             let gc = report.gc.as_ref().unwrap();
             assert!(
-                gc.remove_failed >= 1,
-                "age path must record remove_failed on non-dir"
+                gc.kept_unsafe >= 1,
+                "age path must retain non-repository content"
             );
         }
     }

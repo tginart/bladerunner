@@ -183,26 +183,6 @@ static MINIMAL_MODE_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(crate) fn minimal_mode_active() -> bool {
     MINIMAL_MODE_ACTIVE.load(Ordering::Acquire)
 }
-/// Test-only override for [`minimal_mode_active`] (unit tests exercising
-/// minimal-gated input paths without a terminal). Save/restore around use —
-/// this is process-global state.
-#[cfg(test)]
-pub(crate) fn set_minimal_mode_active_for_test(on: bool) {
-    MINIMAL_MODE_ACTIVE.store(on, Ordering::Release);
-}
-/// Whether a bare Esc cancels a running turn: minimal mode and non-vim
-/// fullscreen get the single-Esc cancel; fullscreen vim mode keeps the
-/// mid-turn swallow (Ctrl+C stays the cancel gesture there).
-///
-/// Pure over its inputs — production callers pass the agent's injected
-/// effective screen mode (`AgentView::is_minimal_mode`, seeded by
-/// `apply_app_scoped_gates`; never the [`minimal_mode_active`] process
-/// global) and tests pass explicit booleans. `vim_mode` is the
-/// scrollback-nav setting (`[ui].vim_mode` / `/vim-mode`), not the prompt
-/// `simple_mode`.
-pub(crate) fn esc_cancels_turn(is_minimal: bool, vim_mode: bool) -> bool {
-    is_minimal || !vim_mode
-}
 /// Whether the opt-in mouse-reporting toggle feature is enabled
 /// (`[ui] mouse_reporting_toggle` / `GROK_MOUSE_REPORTING_TOGGLE`). Seeded once
 /// at startup; gates both the `Ctrl+R` shortcut registration and the
@@ -1631,7 +1611,7 @@ fn init_terminal(
         }
     })()
     .inspect_err(|_| {
-        run_bounded_teardown(move || emit_terminal_teardown_sequences(mode, None));
+        let _ = run_bounded_teardown(move || emit_terminal_teardown_sequences(mode, None));
         let _ = terminal::disable_raw_mode();
         signal_handler::mark_restored();
         xai_crash_handler::disable_terminal_escape_restore();
@@ -1752,7 +1732,7 @@ fn restore_terminal_with(
     }
     let inline_cursor_row = (!mode.is_fullscreen()).then(|| terminal.viewport_area().bottom());
     let drain_result = drain(terminal, writer_thread);
-    run_bounded_teardown(move || teardown(mode, inline_cursor_row));
+    let reset_result = run_bounded_teardown(move || teardown(mode, inline_cursor_row));
     if reader_thread::is_stopped() {
         drain_pending_events_with_timeout(std::time::Duration::from_millis(10));
     }
@@ -1760,16 +1740,18 @@ fn restore_terminal_with(
     signal_handler::mark_restored();
     xai_crash_handler::disable_terminal_escape_restore();
     xai_tty_utils::restore_native_stderr();
-    finish_terminal_restore(drain_result, reader_thread::status())
+    finish_terminal_restore(drain_result, reset_result, reader_thread::status())
 }
-/// Purpose: This function checks both terminal thread shutdown results.
-/// Input: The writer result and reader status. Output: A safe restore result.
-/// Note: A live reader must not survive an update or screen-mode relaunch.
+/// Purpose: Block a relaunch if a terminal worker can still use the terminal.
+/// Input: The writer and reset results and the reader status.
+/// Output: The first error, or success if all three workers stopped.
 fn finish_terminal_restore(
     writer_result: io::Result<()>,
+    reset_result: io::Result<()>,
     reader: reader_thread::ReaderStatus,
 ) -> io::Result<()> {
     writer_result?;
+    reset_result?;
     match reader {
         reader_thread::ReaderStatus::Stopped => Ok(()),
         reader_thread::ReaderStatus::TimedOut => Err(io::Error::new(
@@ -1814,28 +1796,31 @@ fn terminal_title_string(title: &str) -> String {
         format!("{truncated} - {product}")
     }
 }
-/// Purpose: This function bounds teardown when a writer holds the stderr lock.
-/// Input: A best-effort terminal reset. Output: None.
-/// Note: Raw-mode restoration does not wait for a blocked reset worker.
-fn run_bounded_teardown(reset: impl FnOnce() + Send + 'static) {
+/// Purpose: Limit the time a terminal reset can block the caller.
+/// Input: A terminal reset operation.
+/// Output: An error if the worker cannot start or the reset does not finish in time.
+fn run_bounded_teardown(reset: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    use std::sync::mpsc::RecvTimeoutError;
+
     let (done_tx, done_rx) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("terminal-restore".into())
         .spawn(move || {
             reset();
             let _ = done_tx.send(());
-        });
-    match spawned {
-        Ok(_) => {
-            if done_rx
-                .recv_timeout(std::time::Duration::from_millis(250))
-                .is_err()
-            {
-                tracing::warn!("terminal reset did not complete within its deadline");
+        })
+        .inspect_err(|error| tracing::warn!(%error, "terminal reset worker could not start"))?;
+    done_rx
+        .recv_timeout(std::time::Duration::from_millis(250))
+        .map_err(|error| match error {
+            RecvTimeoutError::Timeout => {
+                io::Error::new(io::ErrorKind::TimedOut, "terminal reset timed out")
             }
-        }
-        Err(error) => tracing::warn!(%error, "terminal reset worker could not start"),
-    }
+            RecvTimeoutError::Disconnected => {
+                io::Error::other("terminal reset worker stopped early")
+            }
+        })
+        .inspect_err(|error| tracing::warn!(%error, "terminal reset failed"))
 }
 
 fn set_panic_hook(mode: ScreenMode) {
@@ -1843,7 +1828,7 @@ fn set_panic_hook(mode: ScreenMode) {
     let hook = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
         let mode = current_screen_mode();
-        run_bounded_teardown(move || emit_terminal_teardown_sequences(mode, None));
+        let _ = run_bounded_teardown(move || emit_terminal_teardown_sequences(mode, None));
         let _ = terminal::disable_raw_mode();
         signal_handler::mark_restored();
         xai_crash_handler::disable_terminal_escape_restore();
@@ -1856,14 +1841,16 @@ fn set_panic_hook(mode: ScreenMode) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn terminal_restore_does_not_wait_for_a_stuck_reset() {
+    fn terminal_restore_blocks_relaunch_when_reset_times_out() {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let start = std::time::Instant::now();
-        super::run_bounded_teardown(move || {
+        let reset = super::run_bounded_teardown(move || {
             let _ = release_rx.recv();
         });
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
         release_tx.send(()).unwrap();
+        let result = finish_terminal_restore(Ok(()), reset, reader_thread::ReaderStatus::Stopped);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 
     use super::*;

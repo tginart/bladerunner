@@ -11,6 +11,8 @@
 mod api;
 #[cfg(feature = "metadata")]
 mod auto_gc;
+#[cfg(all(test, feature = "metadata"))]
+mod automatic_cleanup_tests;
 #[cfg(target_os = "linux")]
 pub mod btrfs;
 mod copy;

@@ -1251,7 +1251,7 @@ pub(super) mod paste_key_tests {
         for _ in 0..25 {
             let _ = agent.handle_prompt_key_for_test(&key!('x').to_key_event());
         }
-        let outcome = agent.handle_prompt_key_for_test(&key!('c', CONTROL).to_key_event());
+        let outcome = agent.handle_prompt_key_for_test(&key!('u', CONTROL).to_key_event());
         assert!(
             matches!(outcome, InputOutcome::Action(Action::ShowUndoTip)),
             "substantial main-prompt wipe must route show, got {outcome:?}"
@@ -1267,8 +1267,8 @@ pub(super) mod paste_key_tests {
         for _ in 0..25 {
             let _ = agent.handle_prompt_key_for_test(&key!('x').to_key_event());
         }
-        let _ = agent.handle_prompt_key_for_test(&key!('c', CONTROL).to_key_event());
-        assert!(agent.prompt.text().is_empty(), "ctrl+c wiped the draft");
+        let _ = agent.handle_prompt_key_for_test(&key!('u', CONTROL).to_key_event());
+        assert!(agent.prompt.text().is_empty(), "ctrl+u wiped the draft");
         let _ = agent.ephemeral_tip.show(
             crate::tips::clear_detector::undo_tip(),
             &mut std::collections::HashMap::new(),
@@ -1293,7 +1293,7 @@ pub(super) mod paste_key_tests {
         for _ in 0..25 {
             let _ = agent.handle_prompt_key_for_test(&key!('x').to_key_event());
         }
-        let _ = agent.handle_prompt_key_for_test(&key!('c', CONTROL).to_key_event());
+        let _ = agent.handle_prompt_key_for_test(&key!('u', CONTROL).to_key_event());
         let _ = agent.ephemeral_tip.show(
             crate::tips::clipboard_focus::clipboard_image_tip(),
             &mut std::collections::HashMap::new(),
