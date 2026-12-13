@@ -322,6 +322,14 @@ pub(crate) async fn spawn_session_actor(
             "max_turns must be greater than 0".to_string(),
         ));
     }
+    let mut mcp_servers = mcp_servers;
+    if !startup_hints.is_subagent {
+        crate::session::agent_mcp::apply_agent_mcp_overlay(
+            &mut mcp_servers,
+            &agent_definition,
+            tool_context.cwd.as_path(),
+        );
+    }
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     tracing::info!(
         "Session '{}' created with {} MCP servers",
@@ -439,6 +447,33 @@ pub(crate) async fn spawn_session_actor(
         }
         (permissions, permission_events_rx, deny_read_globs)
     };
+    let mut sandbox_registration = None;
+    if let Some(runtime) = &tool_context.command_sandbox {
+        let owner = session_info.id.0.to_string();
+        let scope_root = xai_grok_paths::AbsPathBuf::new(runtime.workspace_root().to_path_buf())
+            .map_err(|error| xai_grok_agent::AgentBuildError::InvalidConfig(error.to_string()))?;
+        let router = tool_context.sandbox_router.as_ref().ok_or_else(|| {
+            xai_grok_agent::AgentBuildError::InvalidConfig("sandbox router is unavailable".into())
+        })?;
+        let registration = router
+            .register_owner(owner.clone(), runtime.clone())
+            .map_err(|error| xai_grok_agent::AgentBuildError::InvalidConfig(error.to_string()))?;
+        sandbox_registration = Some(crate::session::command_sandbox::StartupRegistration::new(
+            router.clone(),
+            owner.clone(),
+            registration,
+        ));
+        runtime.bind_owner(
+            owner.clone(),
+            Arc::new(
+                xai_grok_workspace::command_sandbox::AcpSandboxPermissionPrompter::new(
+                    permissions.clone(),
+                    owner,
+                    scope_root,
+                ),
+            ),
+        );
+    }
     let initial_prompt_index = conversation
         .iter()
         .filter(|item| matches!(item, ConversationItem::User(_)))
@@ -495,6 +530,16 @@ pub(crate) async fn spawn_session_actor(
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .and_then(std::num::NonZeroU64::new);
+    if !sampling_config.force_http1
+        && sampling_config.api_backend != xai_grok_sampling_types::ApiBackend::BedrockConverseStream
+    {
+        let base_url = sampling_config.base_url.clone();
+        tokio::spawn(async move {
+            let report = xai_grok_sampler::prewarm_transport(&base_url).await;
+            tracing::debug!(outcome = <&'static str>::from(report.outcome), duration_ms = report.duration_ms, origin = ?report.origin, "model transport prewarm");
+        });
+    }
+    let selected_context_window = sampling_config.selected_context_window;
     let baseline_context_window = std::num::NonZeroU64::new(sampling_config.context_window)
         .unwrap_or_else(|| {
             std::num::NonZeroU64::new(DEFAULT_CONTEXT_WINDOW)
@@ -508,6 +553,10 @@ pub(crate) async fn spawn_session_actor(
         );
     }
     let chat_state_sampling_config = xai_grok_sampling_types::SamplingConfig {
+        selected_context_window: sampling_config.selected_context_window,
+        max_request_bytes: sampling_config.max_request_bytes,
+        reasoning_summary: sampling_config.reasoning_summary,
+        rate_limit_retry_threshold: sampling_config.rate_limit_retry_threshold,
         base_url: sampling_config.base_url.clone(),
         model: sampling_config.model.clone(),
         max_completion_tokens: sampling_config.max_completion_tokens,
@@ -658,6 +707,16 @@ pub(crate) async fn spawn_session_actor(
         tool_context.gateway.is_some(),
         cursor_harness,
     );
+    let terminal_backend_kind = if let Some(router) = &tool_context.sandbox_router {
+        let expected: Arc<dyn xai_grok_tools::sandbox_launch::SandboxLaunch> = router.clone();
+        confined_terminal_backend_kind(
+            terminal_backend_kind,
+            &expected,
+            parent_terminal_backend.as_ref(),
+        )
+    } else {
+        terminal_backend_kind
+    };
     let effective_cfg = matches!(
         terminal_backend_kind,
         TerminalBackendKind::LocalPersistent | TerminalBackendKind::LocalNonPersistent
@@ -678,33 +737,48 @@ pub(crate) async fn spawn_session_actor(
     };
     let resolve_policy = || crate::util::config::resolve_shell_env_policy(effective_cfg.as_ref());
     let terminal_backend: std::sync::Arc<dyn xai_grok_tools::computer::types::TerminalBackend> =
-        match terminal_backend_kind {
-            TerminalBackendKind::ReuseParent => parent_terminal_backend
-                .expect("ReuseParent is only selected when a parent backend is present"),
-            TerminalBackendKind::AcpClient => {
-                std::sync::Arc::new(crate::terminal::AcpTerminalAdapter::new(
-                    tool_context.gateway.clone().unwrap(),
-                    tool_context.session_id.clone().unwrap(),
-                ))
-                    as std::sync::Arc<dyn xai_grok_tools::computer::types::TerminalBackend>
-            }
-            TerminalBackendKind::LocalPersistent => {
-                std::sync::Arc::new(LocalTerminalBackend::new_local_with_persistent_shell(
-                    resolve_search_shadows(),
-                    resolve_policy(),
-                    tool_context.process_scope.clone(),
-                ))
-            }
-            TerminalBackendKind::LocalNonPersistent => {
-                let login_shell_capture = crate::util::config::resolve_login_shell_capture(
+        if let Some(router) = &tool_context.sandbox_router
+            && !matches!(terminal_backend_kind, TerminalBackendKind::ReuseParent)
+        {
+            Arc::new(LocalTerminalBackend::new_local_with_sandbox(
+                resolve_search_shadows(),
+                matches!(terminal_backend_kind, TerminalBackendKind::LocalPersistent),
+                crate::util::config::resolve_login_shell_capture(
                     remote_settings.as_ref().and_then(|r| r.login_shell_capture),
-                );
-                std::sync::Arc::new(LocalTerminalBackend::new_local_with_login_shell_capture(
-                    resolve_search_shadows(),
-                    login_shell_capture,
-                    resolve_policy(),
-                    tool_context.process_scope.clone(),
-                ))
+                ),
+                resolve_policy(),
+                tool_context.process_scope.clone(),
+                router.clone(),
+            ))
+        } else {
+            match terminal_backend_kind {
+                TerminalBackendKind::ReuseParent => parent_terminal_backend
+                    .expect("ReuseParent is only selected when a parent backend is present"),
+                TerminalBackendKind::AcpClient => {
+                    std::sync::Arc::new(crate::terminal::AcpTerminalAdapter::new(
+                        tool_context.gateway.clone().unwrap(),
+                        tool_context.session_id.clone().unwrap(),
+                    ))
+                        as std::sync::Arc<dyn xai_grok_tools::computer::types::TerminalBackend>
+                }
+                TerminalBackendKind::LocalPersistent => {
+                    std::sync::Arc::new(LocalTerminalBackend::new_local_with_persistent_shell(
+                        resolve_search_shadows(),
+                        resolve_policy(),
+                        tool_context.process_scope.clone(),
+                    ))
+                }
+                TerminalBackendKind::LocalNonPersistent => {
+                    let login_shell_capture = crate::util::config::resolve_login_shell_capture(
+                        remote_settings.as_ref().and_then(|r| r.login_shell_capture),
+                    );
+                    std::sync::Arc::new(LocalTerminalBackend::new_local_with_login_shell_capture(
+                        resolve_search_shadows(),
+                        login_shell_capture,
+                        resolve_policy(),
+                        tool_context.process_scope.clone(),
+                    ))
+                }
             }
         };
     if matches!(
@@ -953,13 +1027,14 @@ pub(crate) async fn spawn_session_actor(
             };
             let wake_tx = cmd_tx.clone();
             let wake_peer = peer_id.clone();
-            let wake: PeerWakeFn = Arc::new(move |body: String, image_paths: Vec<std::path::PathBuf>| {
-                let _ = wake_tx.send(SessionCommand::Interject {
-                    text: body,
-                    id: Some(format!("agent-hub-{wake_peer}-{}", uuid::Uuid::now_v7())),
-                    images: crate::session::hub::load_wake_images(&image_paths),
+            let wake: PeerWakeFn =
+                Arc::new(move |body: String, image_paths: Vec<std::path::PathBuf>| {
+                    let _ = wake_tx.send(SessionCommand::Interject {
+                        text: body,
+                        id: Some(format!("agent-hub-{wake_peer}-{}", uuid::Uuid::now_v7())),
+                        images: crate::session::hub::load_wake_images(&image_paths),
+                    });
                 });
-            });
             bus_res.bus().register(peer_id, label, Some(wake));
         }
     }
@@ -1659,6 +1734,7 @@ pub(crate) async fn spawn_session_actor(
         session_info: session_info.clone(),
         auth_method_id,
         model_auth_memo: std::cell::RefCell::new(None),
+        catalog_model_id: std::cell::RefCell::new(Some(session_model_id.clone())),
         attribution_callback,
         auth_manager,
         is_chat_kind,
@@ -1674,7 +1750,7 @@ pub(crate) async fn spawn_session_actor(
         deny_read_globs,
         mcp_state: mcp_state.clone(),
         mcp_strategy: std::cell::Cell::new(mcp_strategy),
-        initial_client_mcp_servers: initial_client_mcp_servers.clone(),
+        initial_client_mcp_servers: std::cell::RefCell::new(initial_client_mcp_servers.clone()),
         chat_state_handle,
         unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
         current_prompt_id: current_prompt_id.clone(),
@@ -1690,7 +1766,9 @@ pub(crate) async fn spawn_session_actor(
         file_state_tracker,
         rewind_pending_prompt: std::sync::Mutex::new(None),
         delivery_tools: std::cell::RefCell::new(startup_hints.delivery_tools.clone()),
-        attach_non_interactive: std::cell::Cell::new(startup_hints.non_interactive),
+        attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(
+            startup_hints.non_interactive,
+        )),
         startup_hints,
         forked_tool_override,
         compaction: super::compaction_config::CompactionConfig {
@@ -1842,6 +1920,8 @@ pub(crate) async fn spawn_session_actor(
         prefix_carries_fallback_date: std::cell::Cell::new(initial_prefix_carries_fallback_date),
         last_search_prompt_index: std::sync::atomic::AtomicI64::new(-1),
         last_api_request_at: std::sync::atomic::AtomicI64::new(0),
+        turn_report: Default::default(),
+        turn_end_tx: Default::default(),
         hook_registry: built_hook_registry,
         client_hooks: std::cell::RefCell::new(client_hooks),
         hook_resolved_workspace_root: resolved_workspace_root,
@@ -2199,7 +2279,13 @@ pub(crate) async fn spawn_session_actor(
             xai_grok_telemetry::session_ctx::log_event_dual(telemetry_enabled, ev);
         });
     }
+    let admitted_mcp_servers = session.mcp_state.lock().await.admitted_servers();
+    let actor_sandbox_registration = sandbox_registration
+        .as_ref()
+        .map(|guard| guard.registration());
     tokio::task::spawn_local(async move {
+        // This capture also revokes the exact registration if the task drops before its first poll.
+        let _sandbox_registration = sandbox_registration;
         xai_grok_telemetry::session_ctx::with_session_ctx(
             telemetry_ctx,
             run_session(
@@ -2211,6 +2297,7 @@ pub(crate) async fn spawn_session_actor(
                 codebase_indexes,
                 index_root_for_session,
                 fs_watch_caps,
+                actor_sandbox_registration,
             ),
         )
         .await;
@@ -2218,6 +2305,9 @@ pub(crate) async fn spawn_session_actor(
     });
     Ok((
         SessionHandle {
+            context_window_selection: Arc::new(std::sync::atomic::AtomicU64::new(
+                selected_context_window.map_or(0, |window| window.get()),
+            )),
             cmd_tx,
             persistence_tx: persistence.tx.clone(),
             current_prompt_id,
@@ -2229,7 +2319,7 @@ pub(crate) async fn spawn_session_actor(
             chat_state_handle: chat_state_handle_for_handle,
             signals_handle,
             gateway_enabled,
-            mcp_servers,
+            mcp_servers: admitted_mcp_servers,
             initial_client_mcp_servers,
             display_cwd: None,
             feedback_manager: feedback_manager.clone(),
@@ -2287,6 +2377,74 @@ struct SessionInitResult {
     permission_events_rx: mpsc::UnboundedReceiver<PermissionEvent>,
     system_prompt: String,
 }
+/*
+Purpose: This function closes an initialized actor when its caller abandons the response channel.
+Input: The initialization channel, its completed payload, and the actual owner's command mailbox.
+Output: The caller receives the payload, or the owner receives a cancel-and-shutdown command.
+Note: The session thread still awaits normal actor completion after this handoff.
+*/
+fn deliver_session_initialization<T>(
+    response: tokio::sync::oneshot::Sender<Result<T, xai_grok_agent::AgentBuildError>>,
+    initialized: T,
+    owner_commands: mpsc::UnboundedSender<SessionCommand>,
+) {
+    if let Err(Ok(_undelivered)) = response.send(Ok(initialized)) {
+        let _ = owner_commands.send(SessionCommand::Shutdown(
+            crate::session::ShutdownKind::CancelRunningTurn,
+        ));
+    }
+}
+
+#[cfg(test)]
+mod initialization_delivery_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn abandoned_initialization_stops_only_its_owner_and_reaches_completion() {
+        let (response, caller) = tokio::sync::oneshot::channel();
+        let (owner_commands, mut owner) = mpsc::unbounded_channel();
+        let (_sibling_commands, mut sibling) = mpsc::unbounded_channel::<SessionCommand>();
+        let (completed, completion) = tokio::sync::oneshot::channel();
+        let actor = tokio::spawn(async move {
+            assert!(matches!(
+                owner.recv().await,
+                Some(SessionCommand::Shutdown(
+                    crate::session::ShutdownKind::CancelRunningTurn
+                ))
+            ));
+            completed.send(()).unwrap();
+        });
+        drop(caller);
+        deliver_session_initialization(response, "initialized owner", owner_commands);
+        tokio::time::timeout(std::time::Duration::from_secs(1), completion)
+            .await
+            .unwrap()
+            .unwrap();
+        actor.await.unwrap();
+        assert!(matches!(
+            sibling.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn delivered_initialization_preserves_the_live_owner() {
+        let (response, caller) = tokio::sync::oneshot::channel();
+        let (owner_commands, mut owner) = mpsc::unbounded_channel();
+        deliver_session_initialization(response, "ready", owner_commands.clone());
+        assert_eq!(caller.await.unwrap().unwrap(), "ready");
+        assert!(matches!(
+            owner.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        drop(owner_commands);
+        assert!(matches!(
+            owner.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+    }
+}
+
 /// Spawn a session actor on a dedicated thread with its own tokio runtime and `LocalSet`.
 ///
 /// The entire `spawn_session_actor` body runs on the session thread — the `!Send`
@@ -2584,11 +2742,16 @@ pub(crate) async fn spawn_session_on_thread(
                             return;
                         }
                     };
-                let _ = init_tx.send(Ok(SessionInitResult {
-                    handle,
-                    permission_events_rx,
-                    system_prompt,
-                }));
+                let owner_commands = handle.cmd_tx.clone();
+                deliver_session_initialization(
+                    init_tx,
+                    SessionInitResult {
+                        handle,
+                        permission_events_rx,
+                        system_prompt,
+                    },
+                    owner_commands,
+                );
                 let _ = session_done_rx.await;
             });
         });
@@ -2692,6 +2855,26 @@ enum TerminalBackendKind {
     LocalPersistent,
     LocalNonPersistent,
 }
+/*
+Purpose: This function prevents a confined child from inheriting an unconfined terminal backend.
+Input: The selected backend, expected immutable hook, and actual parent backend.
+Output: Parent reuse only when the actual hook has the same Arc identity.
+*/
+fn confined_terminal_backend_kind(
+    selected: TerminalBackendKind,
+    expected: &Arc<dyn xai_grok_tools::sandbox_launch::SandboxLaunch>,
+    parent: Option<&Arc<dyn xai_grok_tools::computer::types::TerminalBackend>>,
+) -> TerminalBackendKind {
+    let shares_hook = parent
+        .and_then(|backend| backend.sandbox_launch_hook())
+        .is_some_and(|hook| Arc::ptr_eq(&hook, expected));
+    match selected {
+        TerminalBackendKind::ReuseParent if !shares_hook => TerminalBackendKind::LocalNonPersistent,
+        TerminalBackendKind::AcpClient => TerminalBackendKind::LocalNonPersistent,
+        _ => selected,
+    }
+}
+
 fn select_terminal_backend_kind(
     is_subagent: bool,
     has_parent_backend: bool,
@@ -2773,6 +2956,61 @@ mod resumed_prefix_fallback_tests {
 #[cfg(test)]
 mod terminal_backend_select_tests {
     use super::{TerminalBackendKind, select_terminal_backend_kind};
+    #[tokio::test]
+    async fn confined_reuse_requires_the_actual_parent_hook_identity() {
+        use std::sync::Arc;
+        use xai_grok_tools::computer::local::LocalTerminalBackend;
+        use xai_grok_tools::computer::types::TerminalBackend;
+        use xai_grok_tools::sandbox_launch::{
+            CallId, LaunchReceipt, OriginalArgv, SandboxLaunch, SandboxLaunchError,
+        };
+        struct NeverLaunch;
+        impl SandboxLaunch for NeverLaunch {
+            fn prepare(
+                &self,
+                _: &mut tokio::process::Command,
+                _: &OriginalArgv,
+                _: &CallId,
+            ) -> Result<Option<LaunchReceipt>, SandboxLaunchError> {
+                panic!("the backend identity fixture must not launch a command");
+            }
+        }
+        let expected: Arc<dyn SandboxLaunch> = Arc::new(NeverLaunch);
+        let other: Arc<dyn SandboxLaunch> = Arc::new(NeverLaunch);
+        let shared: Arc<dyn TerminalBackend> = Arc::new(
+            LocalTerminalBackend::new_with_sandbox_launch(expected.clone()),
+        );
+        let different: Arc<dyn TerminalBackend> =
+            Arc::new(LocalTerminalBackend::new_with_sandbox_launch(other));
+        let bare: Arc<dyn TerminalBackend> = Arc::new(LocalTerminalBackend::new());
+        for parent in [&different, &bare] {
+            assert_eq!(
+                super::confined_terminal_backend_kind(
+                    TerminalBackendKind::ReuseParent,
+                    &expected,
+                    Some(parent)
+                ),
+                TerminalBackendKind::LocalNonPersistent
+            );
+        }
+        assert_eq!(
+            super::confined_terminal_backend_kind(
+                TerminalBackendKind::ReuseParent,
+                &expected,
+                Some(&shared)
+            ),
+            TerminalBackendKind::ReuseParent
+        );
+        assert_eq!(
+            super::confined_terminal_backend_kind(
+                TerminalBackendKind::AcpClient,
+                &expected,
+                Some(&shared)
+            ),
+            TerminalBackendKind::LocalNonPersistent
+        );
+    }
+
     #[test]
     fn subagent_with_parent_reuses_parent() {
         assert_eq!(

@@ -381,12 +381,12 @@ When a tool call requires approval, the permission prompt offers these choices:
 
 ### Per-Command "Always Allow"
 
-A narrower set of options remembers just the specific command, MCP tool, or web-fetch domain being prompted, for example "Always allow `cargo test`". These rows are off by default. Enable them with:
+A narrower set of options remembers just the specific command, MCP tool, or web-fetch domain being prompted, for example "Always allow `cargo test`". These rows are visible by default. Hide them explicitly with:
 
 ```toml
 # ~/.bladerunner/config.toml
 [ui]
-remember_tool_approvals = true
+remember_tool_approvals = false
 ```
 
 With the gate enabled, prompts gain:
@@ -394,6 +394,10 @@ With the gate enabled, prompts gain:
 - **`Always allow: <command>`**, which persists an allow for the command prefix.
 - A matching "never allow" row, which persists a deny the same way.
 - Equivalent "always allow" rows for MCP tools and web-fetch domains.
+
+MCP and web-fetch prompts also offer **Never allow**. An MCP deny applies to the exact tool, not its server. A host deny applies to that host and its subdomains; it keeps `www.` and does not deny the parent host. Saved denies take precedence over remembered grants, static host allowlists, auto mode and always-approve mode. They remain in the permission store until an explicit reset. Other live sessions load changed saved decisions on restart.
+
+The prompt derives saved scopes from the actual requested tool or URL. A client reply cannot save a deny for another tool or host. Explicit `false`, requirements and managed configuration keep their existing precedence. The remember setting controls which choices appear; it does not approve tools by itself.
 
 The remembered prefix is limited to a short form of the command: read-only commands persist just their listed prefix (for example `git status`, not the full argument list), and other commands persist a short leading prefix. The prompt shows exactly what will be remembered before you confirm. Commands on the [dangerous list](#dangerous-commands) prompt again rather than using a remembered prefix.
 
@@ -529,7 +533,7 @@ Recommended combination for untrusted code:
 
 - Permission decisions appear in the transcript.
 - The `/always-approve` command toggles always-approve mode; other modes are set through `defaultMode` (see [How to set the mode](#how-to-set-the-mode)).
-- With `[ui] remember_tool_approvals = true`, permission prompts include per-command "Always allow" options that persist for the current project only. See [Interactive Approvals](#interactive-approvals-and-where-they-persist).
+- By default, permission prompts include per-command "Always allow" options that persist for the current project only. See [Interactive Approvals](#interactive-approvals-and-where-they-persist).
 - To manage hooks and plugins, run `/hooks` or `/plugins` (on most terminals, **Ctrl+L** also opens the Extensions modal; on VS Code, Cursor, Windsurf, and Zed, `Ctrl+L` is mid-turn interject instead). See [10-hooks.md](10-hooks.md).
 
 ---
@@ -552,3 +556,11 @@ Recommended combination for untrusted code:
 - [Sandbox](18-sandbox.md) — OS-level isolation profiles
 - [Configuration](05-configuration.md) — Native `config.toml` structure
 
+
+### Bash operand analysis
+
+Literal `mkdir` and `touch` operands are classified as file creation. Output redirects and content writers retain their write checks. Creation still follows managed path rules and prompts for sensitive configuration, hook or system targets. A relative target after a directory change stays conservative.
+
+Quoted variables remain unresolved permission evidence, in their original argument positions. The analyzer does not expand them or turn them into remembered approvals. Denied commands and execution options remain visible even when a filename contains a variable. Substitutions, unquoted variables and uncertain argument boundaries retain the prompt or classifier path.
+
+Permission and Bash changes in this section adapt xai-org/grok-build commit `2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8` (Apache-2.0) to Blade Runner's existing permission manager.

@@ -33,6 +33,8 @@ pub enum SwitchModelError {
         /// (if any). Used to roll back `models.current` when the user
         /// declines to start a new session.
         prev_model_id: Option<acp::ModelId>,
+        /// Requested context choice retained by the new-session recovery dialog.
+        context_window: Option<std::num::NonZeroU64>,
     },
     /// Any other failure (network, auth, server error, etc.).
     Other(String),
@@ -44,13 +46,20 @@ pub enum SwitchModelError {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum Action {
+    SetContextWindow {
+        model_id: acp::ModelId,
+        effort: Option<ReasoningEffort>,
+        window: std::num::NonZeroU64,
+        scope: ModelSwitchScope,
+    },
+
     /// Quit the application.
     Quit,
     /// Restart the binary to pick up a downloaded update.
     QuitForUpdate,
     /// Resume the recent foreign session offered on the launch welcome screen.
     ResumeForeignSession,
-    /// Re-exec into the other screen mode (`true` = minimal).
+    /// Switch the running UI to the other screen mode (`true` = minimal).
     RelaunchInScreenMode {
         minimal: bool,
     },
@@ -918,6 +927,7 @@ pub enum Action {
         start_new: bool,
         model_id: acp::ModelId,
         effort: Option<ReasoningEffort>,
+        context_window: Option<std::num::NonZeroU64>,
     },
     DoctorFixConfirmed {
         target: DoctorFixTarget,
@@ -1538,11 +1548,30 @@ pub enum AfterSessionDelete {
     /// `/delete` from a dashboard-attached agent, or dashboard row delete.
     Dashboard,
 }
+/// Purpose: Retain a side-question draft for its original session binding.
+/// Input: The accepted session identity, binding epoch, and composer file owners.
+/// Output: A recoverable draft that cannot replace another session's composer.
+#[derive(Debug)]
+pub struct BtwDraft {
+    pub session_id: acp::SessionId,
+    pub session_binding_epoch: u32,
+    pub prompt: crate::views::prompt_widget::StashedPrompt,
+}
+
 /// Async side effect produced by [`super::dispatch::dispatch`]. The event
 /// loop spawns these into a `JoinSet`; completions come back through
 /// [`TaskResult`] as `Action::TaskComplete`.
 #[derive(Debug)]
 pub enum Effect {
+    SetContextWindow {
+        agent_id: AgentId,
+        session_id: acp::SessionId,
+        model_id: acp::ModelId,
+        effort: Option<ReasoningEffort>,
+        window: std::num::NonZeroU64,
+        scope: ModelSwitchScope,
+    },
+
     FetchPullRequest {
         agent_id: AgentId,
         request_id: uuid::Uuid,
@@ -1922,6 +1951,14 @@ pub enum Effect {
         new_text: Option<String>,
     },
     /// Set the session mode via ACP `session/set_mode`.
+    /// Apply initial modes and wait for the shell before any queued prompt.
+    ApplyInitialModes {
+        agent_id: AgentId,
+        session_id: acp::SessionId,
+        replay_generation: u32,
+        mode: Option<xai_grok_tools::types::SessionMode>,
+        permission_mode: Option<&'static str>,
+    },
     SetSessionMode {
         session_id: acp::SessionId,
         mode_id: acp::SessionModeId,
@@ -2173,6 +2210,7 @@ pub enum Effect {
         agent_id: AgentId,
         session_id: acp::SessionId,
         question: String,
+        draft: Option<BtwDraft>,
         /// Correlates minimal responses; fullscreen leaves this unset.
         minimal_request_id: Option<uuid::Uuid>,
     },
@@ -2489,6 +2527,15 @@ impl TaskResult {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum TaskResult {
+    SetContextWindowComplete {
+        agent_id: AgentId,
+        model_id: acp::ModelId,
+        effort: Option<ReasoningEffort>,
+        window: std::num::NonZeroU64,
+        scope: ModelSwitchScope,
+        result: Result<(), SwitchModelError>,
+    },
+
     PullRequestLoaded {
         agent_id: AgentId,
         request_id: uuid::Uuid,
@@ -3095,6 +3142,8 @@ pub enum TaskResult {
     BtwResponse {
         agent_id: AgentId,
         result: Result<String, String>,
+        /// Returned only on failure, so the composer can recover its attachments.
+        draft: Option<BtwDraft>,
         /// Correlates minimal responses; fullscreen leaves this unset.
         minimal_request_id: Option<uuid::Uuid>,
     },
@@ -3277,6 +3326,14 @@ pub enum TaskResult {
         generation: u64,
     },
     /// Setting persisted successfully. No reconciliation needed today.
+    InitialModesApplied {
+        agent_id: AgentId,
+        session_id: acp::SessionId,
+        replay_generation: u32,
+        mode: Option<xai_grok_tools::types::SessionMode>,
+        permission_mode: Option<&'static str>,
+        result: Result<(), String>,
+    },
     SettingPersisted {
         key: crate::settings::SettingKey,
         value: crate::settings::SettingValue,

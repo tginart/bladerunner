@@ -284,7 +284,10 @@ fn clipboard_write_with_route(text: &str, route: &ClipboardRoute) -> ClipboardWr
     }
 
     if route.osc52 {
-        match xai_grok_shared::clipboard::set_text_osc52(text, route.osc52_tmux_passthrough) {
+        match crate::render::draw::emit_terminal_bytes(xai_grok_shared::clipboard::osc52_sequence(
+            text,
+            route.osc52_tmux_passthrough,
+        )) {
             Ok(()) => legs.osc52_ok = true,
             Err(e) => {
                 tracing::debug!("OSC 52 clipboard write failed (best-effort): {e}");
@@ -1354,6 +1357,26 @@ pub use test_support::{
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn osc52_clipboard_uses_the_frame_queue_and_preserves_tmux_envelope() {
+        use crate::render::draw::{EscapeQueueGuard, TermWriter, WriterSync};
+        let (tx, rx) = std::sync::mpsc::channel();
+        let frame = TermWriter::new(tx, WriterSync::new()).unwrap();
+        let _queue = EscapeQueueGuard::install(frame.escape_writer());
+        let route = super::ClipboardRoute {
+            native: false,
+            tmux_buffer: false,
+            osc52: true,
+            osc52_tmux_passthrough: true,
+        };
+        let legs = super::clipboard_write_with_route("hi", &route);
+        assert!(legs.osc52_ok);
+        assert_eq!(
+            rx.try_recv().unwrap().data,
+            b"\x1bPtmux;\x1b\x1b]52;c;aGk=\x07\x1b\\"
+        );
+    }
+
     use super::*;
     use crate::terminal::{
         ByobuBackend, EmbeddedEditor, MultiplexerKind, TerminalContext, TerminalName,

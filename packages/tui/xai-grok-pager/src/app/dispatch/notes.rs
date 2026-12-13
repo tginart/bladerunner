@@ -349,11 +349,22 @@ fn extract_session_context(agent: &AgentView) -> String {
 /// Send a /btw side question. Bypasses the prompt queue — works even while
 /// the agent is mid-turn. Fires an ACP ext method and shows a loading overlay.
 pub(super) fn dispatch_send_btw(app: &mut AppView, question: String) -> Vec<Effect> {
+    dispatch_send_btw_with_draft(app, question, false)
+}
+
+/// Purpose: Keep side-question attachments alive until the request ends.
+/// Input: The question and whether this request owns the composer.
+/// Output: A side request whose owner cleans up attachment files on all exits.
+pub(super) fn dispatch_send_btw_with_draft(
+    app: &mut AppView,
+    question: String,
+    consume_input: bool,
+) -> Vec<Effect> {
     let ActiveView::Agent(id) = app.active_view else {
         return vec![];
     };
     let minimal = app.screen_mode.is_minimal();
-    let (session_id, minimal_request_id) = {
+    let (session_id, minimal_request_id, draft) = {
         let Some(agent) = app.agents.get_mut(&id) else {
             return vec![];
         };
@@ -370,7 +381,18 @@ pub(super) fn dispatch_send_btw(app: &mut AppView, question: String) -> Vec<Effe
             return vec![];
         };
 
-        agent.prompt.set_text("");
+        // Admission is complete. Only now move the text and attachment owners.
+        let draft = if consume_input {
+            let draft = agent.prompt.stash();
+            agent.prompt.set_text("");
+            Some(crate::app::actions::BtwDraft {
+                session_id: session_id.clone(),
+                session_binding_epoch: agent.session_binding_epoch,
+                prompt: draft,
+            })
+        } else {
+            None
+        };
         let minimal_request_id = if minimal {
             Some(crate::minimal_api::start_minimal_btw(
                 agent,
@@ -384,13 +406,14 @@ pub(super) fn dispatch_send_btw(app: &mut AppView, question: String) -> Vec<Effe
             agent.btw_focused = false;
             None
         };
-        (session_id, minimal_request_id)
+        (session_id, minimal_request_id, draft)
     };
 
     vec![Effect::SendBtw {
         agent_id: id,
         session_id,
         question,
+        draft,
         minimal_request_id,
     }]
 }
@@ -532,8 +555,20 @@ pub(super) fn handle_btw_response(
     agent_id: AgentId,
     result: Result<String, String>,
     minimal_request_id: Option<uuid::Uuid>,
+    draft: Option<crate::app::actions::BtwDraft>,
 ) -> Vec<Effect> {
     if let Some(agent) = app.agents.get_mut(&agent_id) {
+        let stale_draft = draft
+            .as_ref()
+            .is_some_and(|draft| !agent.btw_draft_matches_binding(draft));
+        if result.is_err()
+            && let Some(draft) = draft
+        {
+            agent.recover_prompt_draft(draft);
+        }
+        if stale_draft {
+            return vec![];
+        }
         use crate::views::btw_overlay::BtwOverlayState;
         if let Some(request_id) = minimal_request_id {
             crate::minimal_api::finish_minimal_btw(agent, request_id, result);

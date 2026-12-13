@@ -604,10 +604,70 @@ impl ScrollbackState {
         }
     }
 
-    /// Returns "expand thinking" or "collapse thinking" based on current state.
-    ///
-    /// Uses the same logic as `expand_all_thinking`: if ANY thinking block is
-    /// collapsed the next toggle will expand, so the label is "expand thinking".
+    /// Purpose: Save manual fold choices before minimal mode replaces the display modes.
+    /// Input: The current transcript with optional pinned entries.
+    /// Output: One snapshot that repeated minimal reseeds cannot replace.
+    pub fn suspend_fullscreen_fold_policy(&mut self) {
+        if self.suspended_display_modes.is_some() {
+            return;
+        }
+        self.suspended_display_modes = Some(
+            self.entries
+                .iter()
+                .filter(|(_, entry)| entry.display_mode_pinned)
+                .map(|(id, entry)| (*id, entry.display_mode))
+                .collect(),
+        );
+    }
+
+    /// Purpose: Restore manual fold choices and then apply the configured thinking policy.
+    /// Input: The current transcript and the optional pre-minimal snapshot.
+    /// Output: Restored display modes with valid layout caches and tool-group choices.
+    pub fn restore_fullscreen_fold_policy(&mut self) {
+        let target_mode = self.thinking_display_mode;
+        let respect_manual_folds = self.appearance.scrollback.scroll.respect_manual_folds;
+        let mut changed_ids = Vec::new();
+        if let Some(saved) = self.suspended_display_modes.take() {
+            for (id, mode) in saved {
+                let Some(entry) = self.entries.get_mut(&id) else {
+                    continue;
+                };
+                if respect_manual_folds && entry.display_mode_pinned && entry.display_mode != mode {
+                    entry.set_display_mode(mode);
+                    changed_ids.push(id);
+                }
+            }
+        }
+        for (id, entry) in &mut self.entries {
+            if !matches!(entry.block, RenderBlock::Thinking(_))
+                || !entry.block.is_foldable()
+                || entry.is_running
+                || (respect_manual_folds && entry.display_mode_pinned)
+                || entry.display_mode == target_mode
+            {
+                continue;
+            }
+            entry.display_mode = target_mode;
+            entry.invalidate_cache();
+            changed_ids.push(*id);
+        }
+        if changed_ids.is_empty() {
+            return;
+        }
+        for &id in &changed_ids {
+            self.dirty_heights.insert(id);
+        }
+        // Entry restoration must keep the user's expanded tool groups.
+        for id in &changed_ids {
+            if let Some(idx) = self.entries.get_index_of(id) {
+                self.rekey_verb_group_expansion(idx);
+            }
+        }
+        self.gaps_may_be_dirty = true;
+        self.bump_generation();
+    }
+
+    /// Returns the action that the next thinking-fold toggle performs.
     pub fn thinking_fold_label(&self) -> &'static str {
         let any_collapsed = self.entries.values().any(|entry| {
             matches!(entry.block, RenderBlock::Thinking(_))

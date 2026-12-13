@@ -77,6 +77,7 @@ pub trait AsyncFileSystem: Send + Sync {
 // Terminal types
 // ============================================================================
 
+#[derive(Clone)]
 pub struct TerminalRunRequest {
     pub command: String,
     pub working_directory: PathBuf,
@@ -300,6 +301,11 @@ pub enum KillOutcome {
 /// - `AcpTerminalBackend` (in xai-grok-shell, calls ACP protocol)
 #[async_trait::async_trait]
 pub trait TerminalBackend: Send + Sync {
+    /// Return the actual immutable launch hook so a child can prove a shared backend uses its router.
+    fn sandbox_launch_hook(&self) -> Option<Arc<dyn crate::sandbox_launch::SandboxLaunch>> {
+        None
+    }
+
     /// Run a command. Blocks until completion or timeout.
     async fn run(&self, request: TerminalRunRequest) -> Result<TerminalRunResult, ComputerError>;
 
@@ -360,6 +366,15 @@ pub trait TerminalBackend: Send + Sync {
         false
     }
 
+    /// Transfer this owner's foreground commands to background and return their tool call IDs.
+    /// None means unsupported. Some(empty) means this owner has no live foreground command.
+    async fn background_foreground_commands(
+        &self,
+        _owner_session_id: Option<&str>,
+    ) -> Option<Vec<String>> {
+        None
+    }
+
     /// Wait for a background task to complete, with optional timeout.
     ///
     /// # Panics / overflow
@@ -375,6 +390,10 @@ pub trait TerminalBackend: Send + Sync {
     /// List all known background tasks (running and completed).
     /// Used for context compaction to include task state in summaries.
     async fn list_tasks(&self) -> Vec<TaskSnapshot>;
+
+    /// Discard only this owner's cached shell state after its command processes have stopped.
+    /// Other owners and their active commands remain unchanged.
+    async fn forget_owner_state(&self, _owner_session_id: &str) {}
 
     /// Return the persistent shell's current working directory, if persistent
     /// shell state is enabled. Returns `None` when persistence is off or the

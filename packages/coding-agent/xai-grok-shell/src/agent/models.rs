@@ -574,15 +574,21 @@ impl ModelsManager {
         *self.inner.current_reasoning_effort.write() = effort;
     }
 
+    pub(crate) fn model_for_effort(
+        &self,
+        model_id: &str,
+        effort: ReasoningEffort,
+    ) -> Option<String> {
+        let catalog = self.inner.catalog.read();
+        config::find_model_by_id(&catalog.models, model_id)
+            .map(|entry| entry.info().model_at(effort).to_owned())
+    }
+
     /// Whether the given model supports reasoning effort according to the catalog.
     pub(crate) fn model_supports_reasoning_effort(&self, model_id: &str) -> bool {
-        self.inner
-            .catalog
-            .read()
-            .models
-            .get(model_id)
-            .map(|e| e.info().supports_reasoning_effort)
-            .unwrap_or(false)
+        let catalog = self.inner.catalog.read();
+        config::find_model_by_id(&catalog.models, model_id)
+            .is_some_and(|entry| entry.info().supports_reasoning_effort)
     }
 
     pub(crate) fn model_default_reasoning_effort(&self, model_id: &str) -> Option<ReasoningEffort> {

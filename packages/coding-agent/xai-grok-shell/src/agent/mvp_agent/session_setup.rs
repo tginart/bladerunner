@@ -446,6 +446,7 @@ impl MvpAgent {
                 )
             } else {
                 SessionSpawnOptions {
+                    command_sandbox_pinned: false,
                     session_info: session_info.clone(),
                     cwd: cwd.clone(),
                     mcp_servers,
@@ -679,13 +680,6 @@ impl MvpAgent {
         let mut load_timer = crate::instrumentation_timer!("session.load_session");
         load_timer.with_field("session_id", session_id.0.as_ref());
         load_timer.with_field("cwd", cwd.as_str());
-        let git_root =
-            xai_grok_workspace::session::git::find_git_root_from_path(cwd.as_path()).ok();
-        if let Some(root) = git_root {
-            tokio::task::spawn_blocking(move || {
-                crate::session::worktree_pool::cleanup_stale_pool_worktrees(Some(&root));
-            });
-        }
         let session_info = begin_session(&session_id, &cwd);
         let current_session_dir = crate::session::persistence::session_dir(&session_info);
         // Before the sweep and the load: the sweep of another process may judge
@@ -751,6 +745,24 @@ impl MvpAgent {
             goal_mode_state: _persisted_goal_mode,
             workflow_runs: persisted_workflow_runs,
         } = persistence_info;
+        if !self.is_resident(&session_id)
+            && let Some(path) = updates_file_path.as_deref()
+        {
+            crate::session::interrupted_turn::record(&session_id, &summary, path, &persistence)
+                .await?;
+        }
+        let command_sandbox_active =
+            crate::session::command_sandbox::effective_mode(&persistence, summary.command_sandbox)
+                .await?;
+        if !command_sandbox_active {
+            let git_root =
+                xai_grok_workspace::session::git::find_git_root_from_path(cwd.as_path()).ok();
+            if let Some(root) = git_root {
+                tokio::task::spawn_blocking(move || {
+                    crate::session::worktree_pool::cleanup_stale_pool_worktrees(Some(&root));
+                });
+            }
+        }
         let restored =
             RestoredSignals::read(persisted_signals.as_ref(), persisted_plan_mode.as_ref());
         self.set_turn_number(&session_id, summary.next_trace_turn);
@@ -776,9 +788,12 @@ impl MvpAgent {
         );
         #[allow(unused_variables)]
         let session_computer_sessions = resolve_session_computer_sessions(request_meta.as_ref())?;
-        let code_restore_info = self
-            .restore_session_code(&session_id, &cwd, &summary, policy.restore_code)
-            .await;
+        let code_restore_info = crate::session::command_sandbox::restore_code(
+            command_sandbox_active,
+            policy.restore_code,
+            self.restore_session_code(&session_id, &cwd, &summary, policy.restore_code),
+        )
+        .await?;
         let load_envrc = {
             let skip_envrc = request_meta
                 .as_ref()
@@ -796,13 +811,9 @@ impl MvpAgent {
                 cwd.as_path().to_path_buf(),
                 false,
             ))
-        } else if session_exists {
-            None
         } else {
-            Some(xai_grok_workspace::envrc::spawn_envrc_load(
-                cwd.as_path().to_path_buf(),
-                folder_trust::project_scope_allowed(cwd.as_path()),
-            ))
+            // The spawn path must choose its boundary before it starts a trusted envrc.
+            None
         };
         let (initial_total_tokens, unfinished_subagents) = self
             .replay_transcript_gate(
@@ -845,6 +856,7 @@ impl MvpAgent {
             self.spawn_and_register_session(
                 init,
                 SessionSpawnOptions {
+                    command_sandbox_pinned: command_sandbox_active,
                     session_info,
                     cwd: cwd.clone(),
                     mcp_servers,
@@ -898,6 +910,7 @@ impl MvpAgent {
                 let _ = handle
                     .cmd_tx
                     .send(crate::session::SessionCommand::UpdateMcpServers {
+                        client_seed: Some(handle.initial_client_mcp_servers.clone()),
                         mcp_servers,
                         respond_to: tx,
                     });
@@ -1317,11 +1330,25 @@ impl MvpAgent {
         );
         {
             let _timer = crate::instrumentation_timer!("session.restore_model");
-            let restore_meta = reasoning_effort::reasoning_effort_meta(summary.reasoning_effort);
+            let mut restore_meta =
+                reasoning_effort::reasoning_effort_meta(summary.reasoning_effort)
+                    .unwrap_or_default();
+            if let Some(window) = summary.context_window_selection {
+                // Ignore a saved choice removed from the refreshed catalog.
+                if self
+                    .resolve_model_id(&model_id)
+                    .is_ok_and(|model| model.info().supports_context_window(window))
+                {
+                    restore_meta.insert(
+                        xai_grok_sampling_types::CONTEXT_WINDOW_META_KEY.to_owned(),
+                        xai_grok_sampling_types::context_window_meta_value(window),
+                    );
+                }
+            }
             let _ = crate::agent::handlers::model_switch::apply(
                 self,
                 acp::SetSessionModelRequest::new(session_id.to_owned(), model_id)
-                    .meta(restore_meta),
+                    .meta(Some(restore_meta)),
             )
             .await;
         }
@@ -1486,7 +1513,10 @@ mod tool_overrides_echo_tests {
         // `join!` keeps the received command (and its responder) alive until
         // both finish, so only the budget can end the wait.
         let (echo, held) = tokio::join!(read_applied_tool_overrides(&cmd_tx), cmd_rx.recv());
-        assert!(matches!(held, Some(SessionCommand::GetToolOverrides { .. })));
+        assert!(matches!(
+            held,
+            Some(SessionCommand::GetToolOverrides { .. })
+        ));
         assert!(echo.is_none());
         assert!(started.elapsed() >= TOOL_OVERRIDES_ECHO_BUDGET);
     }

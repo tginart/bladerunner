@@ -489,20 +489,25 @@ fn is_scheduled_task_inject_prompt(json: &serde_json::Value) -> bool {
     method_of(json) == Some("x.ai/scheduled_task_inject_prompt")
 }
 /// Whether a payload is a blocking *interaction* reverse-request — a tool
-/// permission, `ask_user_question`, or plan-approval. Unlike other
+/// permission, `ask_user_question`, plan-approval, or MCP elicitation. Unlike other
 /// reverse-requests (driver-only), these are **shared**: broadcast to every
 /// subscriber so any client can render + answer the modal, first-answer-wins.
 /// See `SHARED_INTERACTIVE_MODALS.md`.
 fn is_interaction_request(json: &serde_json::Value) -> bool {
     matches!(
         method_of(json),
-        Some("session/request_permission" | "x.ai/ask_user_question" | "x.ai/exit_plan_mode")
+        Some(
+            "session/request_permission"
+                | "x.ai/ask_user_question"
+                | "x.ai/exit_plan_mode"
+                | "x.ai/mcp/elicit"
+        )
     )
 }
 /// Extract the `tool_call_id` an interaction reverse-request carries, so the
 /// leader can cache it (keyed by id) for replay-on-attach and evict it on
 /// `InteractionResolved`. The ext-methods (`ask_user_question` /
-/// `exit_plan_mode`) carry it directly under (inner) `params`;
+/// `exit_plan_mode` / `mcp/elicit`) carry it directly under (inner) `params`;
 /// `request_permission` nests it under `toolCall`. Tolerant of the gateway
 /// wrapper (via `interaction_inner_params`) and camel/snake spelling.
 fn extract_interaction_tool_call_id(json: &serde_json::Value) -> Option<String> {
@@ -526,7 +531,15 @@ fn extract_interaction_tool_call_id(json: &serde_json::Value) -> Option<String> 
 /// "interaction_resolved"`), return its `tool_call_id` so the leader can evict
 /// the cached interaction request (first-answer-wins). Tolerant of the gateway
 /// wrapper and camel/snake spelling for the inner field.
+/// A typed sandbox withdrawal evicts the same unique card identity.
 fn extract_interaction_resolved_tool_call_id(json: &serde_json::Value) -> Option<String> {
+    if method_of(json)
+        == Some(xai_grok_workspace::sandbox_permission::SANDBOX_PERMISSION_WITHDRAW_METHOD)
+    {
+        let withdrawal: xai_grok_workspace::sandbox_permission::SandboxPermissionWithdrawn =
+            serde_json::from_value(interaction_inner_params(json)?.clone()).ok()?;
+        return Some(withdrawal.tool_call_id);
+    }
     if method_of(json) != Some("x.ai/session_notification") {
         return None;
     }
@@ -3478,6 +3491,7 @@ mod tests {
             "session/request_permission",
             "x.ai/ask_user_question",
             "x.ai/exit_plan_mode",
+            "x.ai/mcp/elicit",
         ] {
             let payload = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{m}","params":{{}}}}"#);
             assert!(
@@ -3485,7 +3499,11 @@ mod tests {
                 "{m} (direct) must be an interaction"
             );
         }
-        for m in ["x.ai/ask_user_question", "x.ai/exit_plan_mode"] {
+        for m in [
+            "x.ai/ask_user_question",
+            "x.ai/exit_plan_mode",
+            "x.ai/mcp/elicit",
+        ] {
             let payload = format!(
                 r#"{{"jsonrpc":"2.0","id":1,"method":"_{m}","params":{{"method":"{m}","params":{{}}}}}}"#
             );
@@ -3551,6 +3569,20 @@ mod tests {
             )),
             None
         );
+    }
+    #[test]
+    fn sandbox_withdrawal_extracts_a_typed_unique_card_identity() {
+        let params = serde_json::json!({"sessionId":"parent", "ownerSessionId":"child", "toolCallId":"sandbox:call:request", "requestId":"request"});
+        for packet in [
+            serde_json::json!({"method":"x.ai/sandbox/permission_withdrawn", "params":params.clone()}),
+            serde_json::json!({"method":"_x.ai/sandbox/permission_withdrawn", "params":{"method":"x.ai/sandbox/permission_withdrawn", "params":params}}),
+        ] {
+            assert_eq!(
+                extract_interaction_resolved_tool_call_id(&packet).as_deref(),
+                Some("sandbox:call:request")
+            );
+        }
+        assert!(extract_interaction_resolved_tool_call_id(&serde_json::json!({"method":"x.ai/sandbox/permission_withdrawn", "params":{"toolCallId":"incomplete"}})).is_none());
     }
     #[test]
     fn session_load_request_id_matches_response_id_for_buffer_flush() {
@@ -5688,6 +5720,160 @@ mod tests {
         );
         cancel.cancel();
     }
+    /*
+    Purpose: This test shares pending MCP input across attached and reconnected clients.
+    Input: Real form and URL reverse requests through a leader socket, followed by an answer.
+    Output: Every subscriber can recover the same request; resolution removes it from attach replay.
+    */
+    #[tokio::test]
+    async fn mcp_elicitation_broadcasts_replays_and_resolves_after_reconnect() {
+        use xai_grok_tools::mcp_elicitation::{McpElicitExtRequest, McpElicitModeFields};
+        for mode in [
+            McpElicitModeFields::Form {
+                requested_schema: Some(serde_json::json!({
+                    "type": "object", "properties": {"name": {"type": "string"}}
+                })),
+            },
+            McpElicitModeFields::Url {
+                url: "https://example.test/authorize".into(),
+                elicitation_id: "url-input".into(),
+            },
+        ] {
+            let temp = TempDir::new().unwrap();
+            let (sock_path, cancel, response_tx, mut acp_rx) =
+                setup_persistent_server_with_agent(&temp).await;
+            let (mut reader_a, mut writer_a) = connect_and_register(&sock_path, "client-a").await;
+            load_session(&mut writer_a, "sess-mcp").await;
+            complete_load(&mut acp_rx, &response_tx).await;
+            let _ = next_acp_payload(&mut reader_a).await;
+            let (mut reader_b, mut writer_b) = connect_and_register(&sock_path, "client-b").await;
+            load_session(&mut writer_b, "sess-mcp").await;
+            complete_load(&mut acp_rx, &response_tx).await;
+            let _ = next_acp_payload(&mut reader_b).await;
+            let request = serde_json::json!({
+                "jsonrpc": "2.0", "id": "mcp-request", "method": "_x.ai/mcp/elicit",
+                "params": {"method": "x.ai/mcp/elicit", "params": McpElicitExtRequest {
+                    session_id: "sess-mcp".into(), tool_call_id: "tc-mcp-replay".into(),
+                    server_name: "fixture".into(), message: "Need user input".into(), mode,
+                }}
+            });
+            response_tx.send(request.to_string()).unwrap();
+            for reader in [&mut reader_a, &mut reader_b] {
+                let received = next_acp_payload_matching(reader, "x.ai/mcp/elicit")
+                    .await
+                    .expect("MCP input must reach both driver and subscriber");
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&received).unwrap(),
+                    request
+                );
+            }
+            drop(reader_a);
+            drop(writer_a);
+            drop(reader_b);
+            drop(writer_b);
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let (mut reader_c, mut writer_c) =
+                connect_and_register(&sock_path, "reconnected").await;
+            load_session(&mut writer_c, "sess-mcp").await;
+            complete_load(&mut acp_rx, &response_tx).await;
+            let replayed = next_acp_payload_matching(&mut reader_c, "x.ai/mcp/elicit")
+                .await
+                .expect("reconnect must recover the pending form or URL consent");
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&replayed).unwrap(),
+                request
+            );
+            let (mut reader_d, mut writer_d) =
+                connect_and_register(&sock_path, "late-while-pending").await;
+            load_session(&mut writer_d, "sess-mcp").await;
+            complete_load(&mut acp_rx, &response_tx).await;
+            let replayed = next_acp_payload_matching(&mut reader_d, "x.ai/mcp/elicit")
+                .await
+                .expect("another attached client must recover the same pending request");
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&replayed).unwrap(),
+                request
+            );
+            let answer = serde_json::json!({"jsonrpc": "2.0", "id": "mcp-request", "result": {"action": "accept"}});
+            write_message(
+                &mut writer_d,
+                &ClientMessage::Acp {
+                    payload: answer.to_string(),
+                },
+            )
+            .await
+            .unwrap();
+            loop {
+                let forwarded = tokio::time::timeout(Duration::from_secs(1), acp_rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let forwarded: serde_json::Value = serde_json::from_str(&forwarded).unwrap();
+                if forwarded.get("id") == Some(&serde_json::json!("mcp-request")) {
+                    assert_eq!(
+                        forwarded, answer,
+                        "a reconnect answer must retain the original request ID"
+                    );
+                    break;
+                }
+            }
+            response_tx.send(serde_json::json!({
+                "method": "_x.ai/session_notification", "params": {"method": "x.ai/session_notification", "params": {
+                    "sessionId": "sess-mcp", "update": {"sessionUpdate": "interaction_resolved", "tool_call_id": "tc-mcp-replay"}
+                }}
+            }).to_string()).unwrap();
+            assert!(
+                next_acp_payload_matching(&mut reader_c, "interaction_resolved")
+                    .await
+                    .is_some()
+            );
+            assert!(
+                next_acp_payload_matching(&mut reader_d, "interaction_resolved")
+                    .await
+                    .is_some(),
+                "the answering subscriber must also receive resolution"
+            );
+            let (mut reader_e, mut writer_e) =
+                connect_and_register(&sock_path, "late-after-resolution").await;
+            load_session(&mut writer_e, "sess-mcp").await;
+            complete_load(&mut acp_rx, &response_tx).await;
+            assert!(
+                next_acp_payload_matching(&mut reader_e, "x.ai/mcp/elicit")
+                    .await
+                    .is_none(),
+                "resolved MCP input must not replay to a later client"
+            );
+            cancel.cancel();
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_elicitation_without_subscribers_replays_on_first_attach() {
+        let temp = TempDir::new().unwrap();
+        let (sock_path, cancel, response_tx, mut acp_rx) =
+            setup_persistent_server_with_agent(&temp).await;
+        let request = serde_json::json!({
+            "jsonrpc": "2.0", "id": "early-mcp", "method": "_x.ai/mcp/elicit",
+            "params": {"method": "x.ai/mcp/elicit", "params": {
+                "sessionId": "sess-early-mcp", "toolCallId": "tc-early-mcp", "serverName": "fixture",
+                "message": "Input before attach", "mode": "form", "requestedSchema": {"type": "object", "properties": {}}
+            }}
+        });
+        response_tx.send(request.to_string()).unwrap();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let (mut reader, mut writer) = connect_and_register(&sock_path, "first-subscriber").await;
+        load_session(&mut writer, "sess-early-mcp").await;
+        complete_load(&mut acp_rx, &response_tx).await;
+        let replayed = next_acp_payload_matching(&mut reader, "x.ai/mcp/elicit")
+            .await
+            .expect("MCP input raised before attach must remain recoverable");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&replayed).unwrap(),
+            request
+        );
+        cancel.cancel();
+    }
+
     /// Like [`connect_and_register`] but also returns the server-assigned
     /// `ClientId` (needed to address targeted replay payloads at the client).
     async fn connect_register_get_id(
@@ -6315,9 +6501,38 @@ mod tests {
         );
         cancel.cancel();
     }
-    /// Once an interaction resolves (first-answer-wins → `InteractionResolved`),
-    /// the leader evicts it from the replay cache, so a client that attaches
-    /// afterwards does NOT get a stale modal.
+    /*
+    Purpose: This test checks that a cancelled sandbox request cannot replay after a pane attaches.
+    Input: A real leader session, one sandbox card, and its exact withdrawal.
+    Output: The late pane receives no stale permission request.
+    */
+    #[tokio::test]
+    async fn sandbox_withdrawal_prevents_a_cancelled_card_replay_to_a_late_joiner() {
+        let temp = TempDir::new().unwrap();
+        let (sock_path, cancel, response_tx, mut acp_rx) =
+            setup_persistent_server_with_agent(&temp).await;
+        let (mut reader_a, mut writer_a) = connect_and_register(&sock_path, "client-a").await;
+        load_session(&mut writer_a, "sess-sandbox").await;
+        complete_load(&mut acp_rx, &response_tx).await;
+        let _ = next_acp_payload(&mut reader_a).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        response_tx.send(serde_json::json!({"jsonrpc":"2.0","id":702,"method":"session/request_permission","params":{"sessionId":"sess-sandbox","toolCall":{"toolCallId":"sandbox:call:request"},"options":[]}}).to_string()).unwrap();
+        let _ = next_acp_payload_matching(&mut reader_a, "request_permission").await;
+        response_tx.send(serde_json::json!({"method":"x.ai/sandbox/permission_withdrawn","params":{"sessionId":"sess-sandbox","ownerSessionId":"child-owner","toolCallId":"sandbox:call:request","requestId":"request"}}).to_string()).unwrap();
+        let _ = next_acp_payload_matching(&mut reader_a, "permission_withdrawn").await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let (mut reader_b, mut writer_b) = connect_and_register(&sock_path, "client-b").await;
+        load_session(&mut writer_b, "sess-sandbox").await;
+        complete_load(&mut acp_rx, &response_tx).await;
+        assert!(
+            next_acp_payload_matching(&mut reader_b, "request_permission")
+                .await
+                .is_none(),
+            "a cancelled sandbox permission must not replay"
+        );
+        cancel.cancel();
+    }
+    /// Once an interaction resolves, a late pane must not replay its card.
     #[tokio::test]
     async fn resolved_interaction_not_replayed_to_late_joiner() {
         let temp = TempDir::new().unwrap();

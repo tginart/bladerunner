@@ -941,13 +941,20 @@ impl SessionActor {
     }
     /// [`Self::send_xai_notification`] with caller-supplied `_meta` keys merged
     /// into the standard eventId/timestamp meta. Caller keys win on collision.
+    /// A prompt-owned hook report closes only its own prompt's rewind window.
     #[tracing::instrument(skip_all)]
     pub(super) async fn send_xai_notification_with_extra_meta(
         &self,
         update: XaiSessionUpdate,
         extra_meta: Option<serde_json::Map<String, serde_json::Value>>,
     ) {
-        self.close_rewind_window().await;
+        match &update {
+            XaiSessionUpdate::HookExecution {
+                prompt_id: Some(prompt_id),
+                ..
+            } => self.close_rewind_window_for_prompt(prompt_id).await,
+            _ => self.close_rewind_window().await,
+        }
         let meta = {
             let mut meta = self.build_notification_meta();
             if let (Some(obj), Some(extra)) = (meta.as_object_mut(), extra_meta) {

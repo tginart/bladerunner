@@ -285,6 +285,9 @@ impl SessionActor {
             return StopGateDecision::AllowStop;
         }
 
+        let Some(claim) = self.turn_report.claim_for_gate() else {
+            return StopGateDecision::AllowStop;
+        };
         let payload = self.build_stop_payload(continuations_this_turn > 0).await;
         // Gate envelope via `make_hook_envelope`, not the observe-notify
         // `fire_hook`: client hooks get the awaited `x.ai/hooks/run` request
@@ -307,6 +310,7 @@ impl SessionActor {
             self.emit_stop_results(event, prompt_id, &result.results)
                 .await;
             self.notify_client_hooks(&envelope);
+            let _ = claim.commit();
             self.announce_force_stop(&prevent).await;
             return StopGateDecision::AllowStop;
         }
@@ -323,6 +327,7 @@ impl SessionActor {
         result.blocks.extend(client.blocks);
         result.additional_context.extend(client.additional_context);
         if let Some(prevent) = client.prevent_continuation {
+            let _ = claim.commit();
             self.announce_force_stop(&prevent).await;
             return StopGateDecision::AllowStop;
         }
@@ -352,6 +357,13 @@ impl SessionActor {
             }
         }
 
+        if has_wasm_stop
+            || all_results
+                .iter()
+                .any(|result| matches!(result, result::HookRunResult::Success { .. }))
+        {
+            let _ = claim.commit();
+        }
         StopGateDecision::AllowStop
     }
 

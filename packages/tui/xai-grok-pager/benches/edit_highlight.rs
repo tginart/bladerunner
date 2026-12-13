@@ -198,7 +198,7 @@ fn highlight_prefix_per_hunk(
         if let Some(h) = hl.as_mut() {
             for line in file_lines.iter().take(start_ln.saturating_sub(1)) {
                 let owned = format!("{line}\n");
-                let _ = h.highlight_line(&owned, &syntect.syntax_set);
+                let _ = h.highlight_line(&owned, syntect.syntax_set);
             }
         }
 
@@ -206,7 +206,7 @@ fn highlight_prefix_per_hunk(
             let content = line.text.trim_end_matches(['\r', '\n']);
             let owned = format!("{content}\n");
             let segs = if let Some(h) = hl.as_mut() {
-                h.highlight_line(&owned, &syntect.syntax_set)
+                h.highlight_line(&owned, syntect.syntax_set)
                     .map(own_ranges)
                     .unwrap_or_default()
             } else {

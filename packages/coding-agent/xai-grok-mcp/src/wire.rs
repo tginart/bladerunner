@@ -19,6 +19,12 @@ pub const MCP_CALL: &str = "x.ai/mcp/call";
 /// metrics/tracing. See the agent-side ACP invoker that handles this method.
 pub const MCP_SDK_CALL: &str = "x.ai/mcp/sdk_call";
 
+/// Reverse request for an MCP server's form or URL elicitation.
+pub const MCP_ELICIT: &str = "x.ai/mcp/elicit";
+
+/// Notification that an MCP URL elicitation has completed.
+pub const MCP_ELICIT_COMPLETE: &str = "x.ai/mcp/elicit_complete";
+
 /// `session/new` `_meta` key listing in-process SDK MCP servers: `x.ai/mcp/servers`.
 pub const MCP_SERVERS: &str = "x.ai/mcp/servers";
 

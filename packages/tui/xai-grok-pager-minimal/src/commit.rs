@@ -1,3 +1,4 @@
+// Terminal backports adapted from xai-org/grok-build 2bdd1d6 (Apache-2.0).
 //! Minimal-mode commit pipeline: which finalized blocks get printed into the
 //! terminal's native scrollback, and in what display mode.
 //!
@@ -353,12 +354,19 @@ pub(crate) fn insert_committed(
     } else {
         full_h
     };
-    // Propagated (not swallowed): the caller must NOT mark the entry committed
-    // when the terminal write failed — print-once means a marked-but-unprinted
-    // block can never be emitted again (bugbot).
-    terminal.insert_before(commit_h, move |buf| {
-        paint_committed(buf, renderer, width, full_h, footer_style);
-    })?;
+    let area = Rect::new(0, 0, width, commit_h);
+    let mut buf = ratatui::buffer::Buffer::empty(area);
+    let mut wraps = renderer.row_soft_wraps(commit_h);
+    if commit_h < full_h {
+        for index in [commit_h.saturating_sub(1), commit_h.saturating_sub(2)] {
+            if let Some(flag) = wraps.get_mut(usize::from(index)) {
+                *flag = false;
+            }
+        }
+    }
+    paint_committed(&mut buf, renderer, width, full_h, footer_style);
+    super::full_view::trim_trailing_pads(&mut buf);
+    terminal.insert_before_rows(&super::full_view::buffer_to_semantic_rows(&buf, &wraps))?;
     insert_gap(terminal);
     Ok(())
 }
@@ -428,9 +436,20 @@ pub(crate) fn insert_committed_tail(
         return Ok(());
     }
     let commit_h = full_h.min(max_rows);
-    terminal.insert_before(commit_h, move |buf| {
-        paint_committed_tail(buf, renderer, width, full_h, footer_style);
-    })?;
+    let area = Rect::new(0, 0, width, commit_h);
+    let mut buf = ratatui::buffer::Buffer::empty(area);
+    let all_wraps = renderer.row_soft_wraps(full_h);
+    let wraps = if commit_h < full_h {
+        let hidden = usize::from(full_h - commit_h + 1);
+        std::iter::once(false)
+            .chain(all_wraps.into_iter().skip(hidden))
+            .collect()
+    } else {
+        all_wraps
+    };
+    paint_committed_tail(&mut buf, renderer, width, full_h, footer_style);
+    super::full_view::trim_trailing_pads(&mut buf);
+    terminal.insert_before_rows(&super::full_view::buffer_to_semantic_rows(&buf, &wraps))?;
     insert_gap(terminal);
     Ok(())
 }

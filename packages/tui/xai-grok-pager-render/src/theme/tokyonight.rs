@@ -271,9 +271,24 @@ impl Theme {
     ///
     /// Same Reset→DIM rule as [`Self::muted`] for the terminal-native palette.
     pub const fn dim(&self) -> Style {
-        match self.gray_dim {
-            Color::Reset => Style::new().add_modifier(Modifier::DIM),
-            c => Style::new().fg(c),
+        if self.is_bandless() || matches!(self.gray_dim, Color::Reset) {
+            Style::new().add_modifier(Modifier::DIM)
+        } else {
+            Style::new().fg(self.gray_dim)
+        }
+    }
+
+    /// Whether the palette uses the terminal canvas for all structural backgrounds.
+    pub const fn is_bandless(&self) -> bool {
+        matches!(self.bg_base, Color::Reset) && matches!(self.bg_highlight, Color::Reset)
+    }
+
+    /// Keep the selected row visible without an opaque background.
+    pub const fn selected_row_style(&self) -> Style {
+        if self.is_bandless() {
+            self.primary().add_modifier(Modifier::REVERSED)
+        } else {
+            self.primary().bg(self.bg_highlight)
         }
     }
 

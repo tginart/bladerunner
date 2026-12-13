@@ -127,11 +127,16 @@ impl CompactionSampler for ShellCompactionSampler {
         // Append the harness-selected summarization prompt as the final user
         // message (compat short vs structured grok-build), ignoring the shared
         // engine's `_prompt` (see the struct doc).
-        let chat_history = build_compaction_chat_history(
-            turns.to_vec(),
-            self.user_context.as_deref(),
-            self.use_short_prompt,
-        );
+        let chat_history =
+            build_compaction_chat_history(
+                turns.to_vec(),
+                self.user_context.as_deref(),
+                self.use_short_prompt,
+                Some(self.sampling_config.max_request_bytes.unwrap_or_else(|| {
+                    self.sampling_config.api_backend.default_max_request_bytes()
+                })),
+                super::session_compact::compaction_tool_bytes(&self.tools, &self.hosted_tools),
+            );
 
         match generate_session_compact(
             chat_history,

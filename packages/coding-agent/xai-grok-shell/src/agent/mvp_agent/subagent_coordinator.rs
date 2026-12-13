@@ -555,6 +555,13 @@ impl MvpAgent {
             .as_ref()
             .and_then(|ps| ps.resolved_tool_overrides.load_full().map(|o| (*o).clone()));
         Some(crate::agent::subagent::SubagentSpawnContext {
+            command_sandbox: parent_handle.as_ref().and_then(|handle| {
+                handle
+                    .tool_context
+                    .command_sandbox
+                    .clone()
+                    .zip(handle.tool_context.sandbox_router.clone())
+            }),
             lsp: parent_lsp,
             process_scope: parent_process_scope,
             client_hooks: Default::default(),
@@ -661,7 +668,7 @@ impl MvpAgent {
                 .and_then(|h| h.allowed_subagent_types.clone()),
             parent_mcp_configs: parent_handle
                 .as_ref()
-                .map(|h| h.mcp_servers.clone())
+                .map(|h| crate::session::agent_mcp::mcp_servers_for_fork(&h.mcp_servers))
                 .unwrap_or_default(),
             managed_mcp_state: self.managed_mcp_cache.clone(),
             parent_mcp_pool: None,

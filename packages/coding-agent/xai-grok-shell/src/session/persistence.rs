@@ -375,6 +375,10 @@ pub struct SessionStateCopy {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum PersistenceMsg {
+    CommandSandboxMode {
+        requested: bool,
+        respond_to: tokio::sync::oneshot::Sender<std::io::Result<bool>>,
+    },
     /// A session update (ACP update or xAI extension update)
     Update(SessionUpdate),
     AppendUpdateDurablyAndAck {
@@ -408,6 +412,7 @@ pub enum PersistenceMsg {
         /// on the mutable model catalog.
         agent_name: Option<String>,
         reasoning_effort: Option<Option<ReasoningEffort>>,
+        context_window_selection: Option<Option<std::num::NonZeroU64>>,
         title_context: TitleContext,
     },
     PlanState(TodoState),
@@ -1120,6 +1125,9 @@ pub struct PendingCwdSwitchReminder {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Summary {
+    /// Enforce the command boundary on every resume or fork of this session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub command_sandbox: bool,
     pub info: Info,
     /// Monotonic generation of the authoritative cwd in `info.cwd`.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -1237,6 +1245,8 @@ pub struct Summary {
     pub sandbox_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_selection: Option<std::num::NonZeroU64>,
     /// Ultra-short summary of the most recent successful turn, shown as the
     /// dashboard row's secondary line (via the roster for non-attached
     /// clients). Displayed until replaced by the next successful turn (or
@@ -1268,6 +1278,7 @@ impl Summary {
         Ok(Self {
             info: info.clone(),
             cwd_generation: 0,
+            command_sandbox: false,
             previous_cwd: None,
             pending_cwd_switch_reminder: None,
             cwd_switch_bookkeeping_generation: 0,
@@ -1302,6 +1313,7 @@ impl Summary {
             agent_name: None,
             sandbox_profile: None,
             reasoning_effort: None,
+            context_window_selection: None,
             last_turn_summary: None,
             last_turn_summary_prompt_id: None,
         })
@@ -1912,6 +1924,28 @@ impl From<crate::session::storage::AppendUpdateError> for DurableAppendError {
 }
 
 impl PersistenceHandle {
+    /// Purpose: Load or tighten the session's durable command sandbox pin before any subprocess starts.
+    /// Input: The local opt-in decision. A false value cannot clear a saved pin.
+    /// Output: The effective mode, or a bounded storage failure.
+    pub(crate) async fn command_sandbox_mode(&self, requested: bool) -> std::io::Result<bool> {
+        if self.noop {
+            return Ok(requested);
+        }
+        let (respond_to, response) = tokio::sync::oneshot::channel();
+        self.tx
+            .send(PersistenceMsg::CommandSandboxMode {
+                requested,
+                respond_to,
+            })
+            .map_err(|_| std::io::Error::other("session storage is unavailable"))?;
+        tokio::time::timeout(std::time::Duration::from_secs(10), response)
+            .await
+            .map_err(|_| std::io::Error::other("sandbox mode storage deadline exceeded"))?
+            .map_err(|_| {
+                std::io::Error::other("session storage did not acknowledge sandbox mode")
+            })?
+    }
+
     #[cfg(test)]
     pub(crate) fn from_sender_for_test(tx: mpsc::UnboundedSender<PersistenceMsg>) -> Self {
         Self::from_parts_for_test(tx, watch::channel(false).1)
@@ -2581,6 +2615,16 @@ impl SessionPersistence {
                 spawn_worktree_touch(&self.info);
             }
             match msg {
+                PersistenceMsg::CommandSandboxMode {
+                    requested,
+                    respond_to,
+                } => {
+                    let result = self
+                        .storage
+                        .command_sandbox_mode(&self.info, requested)
+                        .await;
+                    let _ = respond_to.send(result);
+                }
                 PersistenceMsg::UpgradeToWriteback { auth_manager } => {
                     self.upgrade_to_writeback(auth_manager).await;
                 }
@@ -2716,6 +2760,7 @@ impl SessionPersistence {
                     model_id,
                     agent_name,
                     reasoning_effort,
+                    context_window_selection,
                     title_context,
                 } => {
                     self.summary.set_model(model_id.clone(), title_context);
@@ -2726,6 +2771,7 @@ impl SessionPersistence {
                             &model_id,
                             agent_name.as_deref(),
                             reasoning_effort,
+                            context_window_selection,
                         )
                         .await
                     {
@@ -4368,7 +4414,11 @@ mod cleanup_stale_sessions_tests {
         sweep(home.path());
 
         assert!(attaching.join("updates.jsonl").is_file());
-        assert!(attaching.join("compaction_checkpoints/ckpt1.json").is_file());
+        assert!(
+            attaching
+                .join("compaction_checkpoints/ckpt1.json")
+                .is_file()
+        );
         assert_eq!(
             fs::read(attaching.join("summary.json")).unwrap(),
             summary_before,
@@ -5855,13 +5905,9 @@ mod actor_lifetime_tests {
             id: acp::SessionId::new(uuid::Uuid::new_v4().to_string()),
             cwd: directory.path().to_string_lossy().into_owned(),
         };
-        let handle = new_with_explicit_dir(
-            &info,
-            target.clone(),
-            acp::ModelId::new("test-model"),
-        )
-        .await
-        .unwrap();
+        let handle = new_with_explicit_dir(&info, target.clone(), acp::ModelId::new("test-model"))
+            .await
+            .unwrap();
         let evidence =
             xai_grok_sampling_types::RequestEvidence::new(&[], Some("original system".into()));
         let (respond_to, response) = tokio::sync::oneshot::channel();
@@ -5991,13 +6037,9 @@ mod actor_lifetime_tests {
             cwd: directory.path().to_string_lossy().into_owned(),
         };
         let computed = session_dir(&info);
-        let handle = new_with_explicit_dir(
-            &info,
-            target.clone(),
-            acp::ModelId::new("test-model"),
-        )
-        .await
-        .unwrap();
+        let handle = new_with_explicit_dir(&info, target.clone(), acp::ModelId::new("test-model"))
+            .await
+            .unwrap();
         std::fs::write(target.join("request_tools"), b"blocked").unwrap();
         let evidence =
             xai_grok_sampling_types::RequestEvidence::new(&[], Some("effective system".into()));

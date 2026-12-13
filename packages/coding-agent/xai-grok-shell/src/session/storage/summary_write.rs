@@ -48,6 +48,7 @@ pub(crate) struct ModelPatch {
     pub model_id: acp::ModelId,
     pub agent_name: Option<String>,
     pub reasoning_effort: Option<Option<ReasoningEffort>>,
+    pub context_window_selection: Option<Option<std::num::NonZeroU64>>,
 }
 
 /// Persisted git HEAD. `commit` and `branch` are last-writer-wins, including
@@ -75,6 +76,7 @@ pub(crate) struct TraceTurnPatch {
 /// fresh read, everything else is last-writer-wins on that field alone.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SummaryPatch {
+    pub command_sandbox: bool,
     pub record_activity: bool,
     pub messages: Option<CounterOp>,
     pub chat_messages: Option<CounterOp>,
@@ -113,6 +115,7 @@ impl Summary {
     /// the former to propagate an adopted auto title and the latter to
     /// reset the generator / remote pin only when unpin changed disk.
     pub(crate) fn apply_patch(&mut self, patch: &SummaryPatch, now: DateTime<Utc>) -> bool {
+        self.command_sandbox |= patch.command_sandbox;
         if patch.record_activity {
             // Monotonic: a stale concurrent writer can never move it backwards.
             self.last_active_at = Some(
@@ -154,6 +157,9 @@ impl Summary {
             self.current_model_id = model.model_id.clone();
             if let Some(agent_name) = &model.agent_name {
                 self.agent_name = Some(agent_name.clone());
+            }
+            if let Some(window) = model.context_window_selection {
+                self.context_window_selection = window;
             }
             if let Some(reasoning_effort) = &model.reasoning_effort {
                 self.reasoning_effort = *reasoning_effort;
@@ -237,6 +243,30 @@ pub(crate) fn apply_patch_locked(
     let result = read_modify_write(summary_path, patch);
     let _ = lock.unlock();
     result
+}
+
+/// Purpose: Preserve a durable sandbox pin when an import or initialization replaces the summary.
+/// Input: The summary path and replacement metadata.
+/// Output: An atomic replacement under the same lock as ordinary summary patches.
+pub(crate) fn replace_preserving_command_sandbox(
+    summary_path: &Path,
+    mut summary: Summary,
+) -> io::Result<()> {
+    let lock_path = summary_path.with_file_name(format!(
+        "{}.lock",
+        summary_path
+            .file_name()
+            .ok_or_else(|| io::Error::other("summary filename missing"))?
+            .to_string_lossy()
+    ));
+    let lock = open_lock_file(&lock_path)?;
+    lock.lock_exclusive()?;
+    match read_summary(summary_path) {
+        Ok(existing) => summary.command_sandbox |= existing.command_sandbox,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    write_summary_atomic(summary_path, &summary)
 }
 
 fn read_modify_write(summary_path: &Path, patch: &SummaryPatch) -> io::Result<bool> {

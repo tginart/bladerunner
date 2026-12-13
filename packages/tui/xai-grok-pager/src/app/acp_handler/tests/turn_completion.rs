@@ -1195,6 +1195,26 @@
     }
 
     #[test]
+    fn stop_cancelled_hooks_keep_prompt_identity_and_replay_boundaries() {
+        let mut app = make_app_with_unmuted_hooks("sess-cancelled");
+        app.agents.get_mut(&AgentId(0)).unwrap().attached_as_viewer = true;
+        let _ = handle(make_agent_chunk_message_with_prompt("sess-cancelled", "chunk", "pid-current", false), &mut app);
+        let _ = handle_ext_notification(&xai_hook_execution_notif_for_prompt("sess-cancelled", "stop_cancelled", Some("pid-current"), false), &mut app);
+        assert!(app.agents[&AgentId(0)].pending_stop_hooks.is_some());
+        let _ = handle_ext_notification(&xai_turn_completed_notif("sess-cancelled", "pid-current", "cancelled", false), &mut app);
+        assert_eq!(last_marker_stop_hook_groups(&app.agents[&AgentId(0)].scrollback), Some(1));
+        assert_eq!(count_lifecycle_blocks(&app.agents[&AgentId(0)].scrollback), 0);
+        let _ = handle_ext_notification(&xai_hook_execution_notif_for_prompt("sess-cancelled", "stop_cancelled", Some("pid-old"), false), &mut app);
+        assert_eq!(last_marker_stop_hook_groups(&app.agents[&AgentId(0)].scrollback), Some(1));
+        assert_eq!(count_lifecycle_blocks(&app.agents[&AgentId(0)].scrollback), 1);
+        let mut replay = make_app_with_unmuted_hooks("sess-cancelled");
+        replay.agents.get_mut(&AgentId(0)).unwrap().session.loading_replay = true;
+        let _ = handle_ext_notification(&xai_hook_execution_notif_for_prompt("sess-cancelled", "stop_cancelled", Some("pid-current"), true), &mut replay);
+        assert_eq!(count_lifecycle_blocks(&replay.agents[&AgentId(0)].scrollback), 1);
+        assert!(replay.agents[&AgentId(0)].pending_stop_hooks.is_none());
+    }
+
+    #[test]
     fn foreign_stop_hooks_refused_at_idle_tail_marker() {
         // The delayed foreign batch lands after the later turn also ended:
         // no turn is running, so only the marker's pid stamp keeps the batch
@@ -1823,4 +1843,18 @@
             app.agents.get(&AgentId(0)).unwrap().last_turn_summary.as_deref(),
             Some("Did the next thing")
         );
+    }
+
+    #[test]
+    fn interrupted_turn_replay_paints_exactly_one_failure_marker() {
+        let mut app = make_app_with_agent("crashed");
+        app.agents.get_mut(&AgentId(0)).unwrap().session.loading_replay = true;
+        let before = app.agents[&AgentId(0)].scrollback.len();
+        let marker = xai_turn_completed_notif("crashed", "lost", "interrupted", true);
+        assert!(handle_ext_notification(&marker, &mut app));
+        assert!(!handle_ext_notification(&marker, &mut app));
+        let agent = &app.agents[&AgentId(0)];
+        assert_eq!(agent.scrollback.len(), before + 1);
+        assert!(matches!(last_session_event(&agent.scrollback), Some(SessionEvent::TurnFailed { error, .. })
+            if error.contains("stopped before this turn finished")));
     }

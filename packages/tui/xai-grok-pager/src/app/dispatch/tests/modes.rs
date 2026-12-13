@@ -2319,3 +2319,26 @@ fn set_plan_mode_idempotency_uses_pending_over_active() {
         "OFF transition must set optimistic pending to Some(false)"
     );
 }
+
+#[test]
+fn pre_bind_permission_choice_tracks_later_toggle_and_typed_pick() {
+    use crate::app::actions::PermissionModeKind;
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    app.auto_mode_gate = true;
+    app.agents.get_mut(&id).unwrap().session.session_id = None;
+    dispatch(Action::ToggleYolo, &mut app);
+    assert_eq!(
+        app.agents[&id].deferred_permission_mode,
+        Some("always-approve")
+    );
+    dispatch(Action::ToggleYolo, &mut app);
+    assert_eq!(app.agents[&id].deferred_permission_mode, Some("ask"));
+    dispatch(
+        Action::SetPermissionMode(PermissionModeKind::Auto),
+        &mut app,
+    );
+    assert_eq!(app.agents[&id].deferred_permission_mode, Some("auto"));
+    dispatch(Action::SetPermissionMode(PermissionModeKind::Ask), &mut app);
+    assert_eq!(app.agents[&id].deferred_permission_mode, Some("ask"));
+}

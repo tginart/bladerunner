@@ -439,8 +439,38 @@ impl ScrollbackState {
     /// Maximum valid `scroll_offset`: content height that doesn't fit the
     /// viewport. `scroll_offset` is always clamped to `[0, max_scroll_offset()]`.
     pub(super) fn max_scroll_offset(&self) -> usize {
-        self.total_height
-            .saturating_sub(self.viewport_height as usize)
+        let content_bottom = self
+            .total_height
+            .saturating_sub(self.viewport_height as usize);
+        if self.follow_mode
+            && self.follow_preserve_scroll
+            && self
+                .pin_reserve_prompt_id
+                .is_some_and(|id| self.index_of_id(id).is_some())
+        {
+            content_bottom.max(self.pin_reserve_target().unwrap_or(self.scroll_offset))
+        } else {
+            content_bottom
+        }
+    }
+
+    /// Purpose: Resolve the page-flip pose after width, fold, or cache changes.
+    /// Input: A stable prompt entry and the current view coordinate space.
+    /// Output: The prompt offset, or None when the prompt is no longer visible.
+    pub(super) fn pin_reserve_target(&self) -> Option<usize> {
+        let id = self.pin_reserve_prompt_id?;
+        let index = self.index_of_id(id)?;
+        let range = self.visible_entry_range();
+        if !range.contains(&index) {
+            return None;
+        }
+        let cache = self.layout_cache.as_ref()?;
+        Some(
+            cache
+                .virtual_y
+                .get(index)?
+                .saturating_sub(*cache.virtual_y.get(range.start)?),
+        )
     }
 
     /// Capture a width-stable [`ScrollAnchor`] for the content at the viewport

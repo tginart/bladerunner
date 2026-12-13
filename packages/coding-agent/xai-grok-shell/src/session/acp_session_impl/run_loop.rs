@@ -42,7 +42,8 @@ async fn fire_session_end_hooks(session: &SessionActor, reason: &str) {
             tool_call_count: None,
         },
     );
-    if let Some(registry) = session.hook_registry.borrow().clone() {
+    let registry = session.hook_registry.borrow().clone();
+    if let Some(registry) = registry {
         let ctx = session.hook_run_ctx();
         let results = xai_grok_hooks::dispatcher::dispatch_non_blocking(
             &registry,
@@ -81,7 +82,22 @@ async fn fire_session_end_hooks(session: &SessionActor, reason: &str) {
 ///
 /// `FeedbackManager::shutdown` short-circuits force_sync/drain when telemetry
 /// is off or the session is empty with nothing pending (empty open→exit).
-async fn finish_session_exit_feedback(session: &SessionActor) {
+async fn finish_session_exit_feedback(
+    session: &SessionActor,
+    registration: Option<&xai_grok_workspace::command_sandbox::OwnerRegistration>,
+) {
+    if let (Some(router), Some(registration)) = (&session.tool_context.sandbox_router, registration)
+    {
+        let owner = session.session_info.id.0.as_ref();
+        if router.withdraw_registration(owner, registration) {
+            let backend = &session.rebuild_spec.terminal_backend;
+            backend.kill_foreground_commands_by_owner(owner).await;
+            backend.kill_all_background_tasks_by_owner(owner).await;
+            backend.forget_owner_state(owner).await;
+            router.unbind_registration(owner, registration).await;
+        }
+    }
+
     if let Some(cancel) = &session.sync_loop_cancel {
         cancel.cancel();
     }
@@ -193,6 +209,7 @@ pub(super) async fn run_session(
     codebase_indexes: std::sync::Arc<parking_lot::Mutex<CodebaseIndexManager>>,
     index_root: std::path::PathBuf,
     fs_watch_caps: fs_watch::FsWatchCapabilities,
+    sandbox_registration: Option<xai_grok_workspace::command_sandbox::OwnerRegistration>,
 ) {
     let _hub_presence = if session.startup_hints.is_subagent {
         None
@@ -203,6 +220,27 @@ pub(super) async fn run_session(
             .as_ref()
             .map(|resource| crate::session::hub::track_presence(resource.bus().clone()))
     };
+    if !session.startup_hints.is_subagent
+        && session.memory.is_enabled()
+        && let Some(storage) = session.memory.storage()
+    {
+        let workspace = storage.workspace_dir().to_path_buf();
+        let pending = tokio::task::spawn_blocking(move || {
+            xai_grok_memory::dream_pending::snapshot(&workspace)
+        })
+        .await
+        .expect("deferred-memory IO worker panicked");
+        match pending {
+            Ok(pending) if !pending.is_empty() => {
+                let session = session.clone();
+                tokio::task::spawn_local(async move {
+                    session.maybe_run_dream().await;
+                });
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "failed to inspect deferred dream requests"),
+        }
+    }
     let (completion_tx, mut completion_rx) =
         mpsc::unbounded_channel::<(String, PromptTurnResult)>();
     tracing::debug!("fs_notify_config: {:?}", fs_notify_config);
@@ -270,11 +308,30 @@ pub(super) async fn run_session(
             None,
         )
     };
-    if !session.startup_hints.is_subagent && liveness_watchers_enabled {
+    let _elicitation_coordinator = if !session.startup_hints.is_subagent {
+        let elicit_inbox = xai_grok_mcp::elicitation::ElicitationInbox::new();
+        {
+            let mut mcp_state = session.mcp_state.lock().await;
+            mcp_state.set_elicitation_tx(Some(elicit_inbox.clone()));
+        }
+        Some(
+            crate::session::mcp_elicitation::spawn_elicitation_coordinator(
+                elicit_inbox,
+                session.notifications.gateway.clone(),
+                session.session_info.id.clone(),
+                session.pending_interactions.clone(),
+                std::rc::Rc::clone(&session.attach_non_interactive),
+            ),
+        )
+    } else {
+        None
+    };
+    if !session.startup_hints.is_subagent {
         let (event_tx, event_rx) =
             tokio::sync::mpsc::unbounded_channel::<xai_grok_mcp::servers::McpClientEvent>();
         {
             let mut mcp_state = session.mcp_state.lock().await;
+            mcp_state.set_liveness_watchers_enabled(liveness_watchers_enabled);
             mcp_state.set_client_event_tx(Some(event_tx));
         }
         let dispatcher_session_id = session.session_info.id.0.to_string();
@@ -292,7 +349,7 @@ pub(super) async fn run_session(
             )
         };
         let restart_actions: Option<std::rc::Rc<dyn crate::session::mcp_restart::RestartActions>> =
-            if auto_restart_enabled {
+            if liveness_watchers_enabled && auto_restart_enabled {
                 Some(std::rc::Rc::new(SessionRestartActions::new(
                     session.clone(),
                     Arc::clone(&shutdown_state),
@@ -320,6 +377,7 @@ pub(super) async fn run_session(
         SessionActor::maybe_start_running_task(session_for_mcp.clone(), completion_tx_for_mcp)
             .await;
     });
+    let mut turn_end_queue = super::turn_end_hooks::TurnEndQueue::spawn(session.clone());
     let mut model_switch_rx = session.models_manager.subscribe_model_switch();
     let _ = *model_switch_rx.borrow_and_update();
     let idle_flush_sleep = match session.idle_flush_timeout {
@@ -474,7 +532,8 @@ pub(super) async fn run_session(
                         // final signal sync + upload drain still run (cancel
                         // alone no longer force-syncs — shutdown owns that).
                         shutdown_workflows(&session).await;
-                        finish_session_exit_feedback(&session).await;
+                        turn_end_queue.drain().await;
+                        finish_session_exit_feedback(&session, sandbox_registration.as_ref()).await;
                         return;
                     };
                     // Flush any buffered turn deltas before `handle_completion`
@@ -557,13 +616,14 @@ pub(super) async fn run_session(
                     let Some(cmd) = maybe_cmd else {
                         // ── session_end (channel-closed path) ────────
                         // Hooks fire BEFORE memory auto-save per plan contract.
+                        turn_end_queue.flush().await;
                         fire_session_end_hooks(&session, "channel_closed").await;
                         session
                             .run_session_end_memory_pipeline(
                                 "channel closed, session summary saved",
                             )
                             .await;
-                        finish_session_exit_feedback(&session).await;
+                        finish_session_exit_feedback(&session, sandbox_registration.as_ref()).await;
                         if let Some(notification) = replay_buffer.flush() {
                             session.emit_buffered(notification).await;
                         }
@@ -582,7 +642,8 @@ pub(super) async fn run_session(
                             }
                         }
                         shutdown_workflows(&session).await;
-                        finish_session_exit_feedback(&session).await;
+                        turn_end_queue.drain().await;
+                        finish_session_exit_feedback(&session, sandbox_registration.as_ref()).await;
                         return;
                     };
 
@@ -751,6 +812,7 @@ pub(super) async fn run_session(
                                 cfg.extra_headers.extend(extra_headers);
                                 if let Some(cw) = context_window
                                     && session.compaction.context_window_override.is_none()
+                                    && cfg.selected_context_window.is_none()
                                 {
                                     cfg.context_window = cw;
                                 }
@@ -1014,6 +1076,10 @@ pub(super) async fn run_session(
                             SessionActor::maybe_start_running_task(session.clone(), completion_tx.clone()).await;
                         }
                         SessionCommand::Cancel(options) => {
+                            // Reject a late timeout cancel before replay, interjections or goal state change.
+                            if !session.prepare_cancel_target(&options).await {
+                                continue;
+                            }
                             // Flush the actor-owned replay buffer before tearing
                             // down the running turn so any streamed chunks
                             // (notably AgentThoughtChunk reasoning text) still
@@ -1326,7 +1392,7 @@ pub(super) async fn run_session(
                         SessionCommand::UpdateAttachPolicy { startup_hints } => {
                             session.apply_attach_policy(&startup_hints);
                         }
-                        SessionCommand::UpdateMcpServers { mcp_servers, respond_to } => {
+                        SessionCommand::UpdateMcpServers { mcp_servers, client_seed, respond_to } => {
                             if session.startup_hints.is_subagent {
                                 tracing::debug!(
                                     session_id = %session.session_info.id.0,
@@ -1335,6 +1401,9 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(Ok(()));
                                 continue;
                             }
+                            if let Some(seed) = client_seed { *session.initial_client_mcp_servers.borrow_mut() = seed; }
+                            let mut mcp_servers = mcp_servers;
+                            crate::session::agent_mcp::apply_agent_mcp_overlay(&mut mcp_servers, session.agent.borrow().definition(), std::path::Path::new(&session.session_info.cwd));
                             tracing::info!(
                                 "Updating MCP servers for session '{}' ({} servers)",
                                 session.session_info.id.0,
@@ -1375,8 +1444,7 @@ pub(super) async fn run_session(
                             // `mcp/server_status` with
                             // `reason: ConfigAdded` / `ConfigRemoved`.
                             // Best-effort — a dropped dispatcher
-                            // means `mcp.liveness_watchers` is
-                            // off or the session has shut down; the
+                            // means the session has shut down; the
                             // tool-bridge tear-down and re-init below
                             // still happen.
                             if (!diff.added.is_empty() || !diff.removed.is_empty())
@@ -1779,7 +1847,8 @@ pub(super) async fn run_session(
                                     agent_type: None,
                                 },
                             );
-                            if let Some(registry) = session.hook_registry.borrow().clone() {
+                            let registry = session.hook_registry.borrow().clone();
+                            if let Some(registry) = registry {
                                 let ctx = session.hook_run_ctx();
                                 let results = xai_grok_hooks::dispatcher::dispatch_non_blocking(
                                     &registry,
@@ -1885,10 +1954,10 @@ pub(super) async fn run_session(
                             let agent_type = session.active_agent_type.lock().clone();
                             let _ = responds_to.send(agent_type);
                         }
-                        SessionCommand::SideQuestion { question, respond_to } => {
+                        SessionCommand::SideQuestion { question, images, respond_to } => {
                             let s = session.clone();
                             tokio::task::spawn_local(async move {
-                                let result = s.handle_side_question(&question).await;
+                                let result = s.handle_side_question(&question, &images).await;
                                 let _ = respond_to.send(result);
                             });
                         }
@@ -2126,6 +2195,7 @@ pub(super) async fn run_session(
                                         cancel_subagents: true,
                                         kill_background_tasks: true,
                                         rewind_if_no_output: false,
+                                        expected_prompt_id: None,
                                         trigger: Some(crate::session::CancelTrigger::Shutdown),
                                         user_initiated: false,
                                     })
@@ -2143,11 +2213,13 @@ pub(super) async fn run_session(
 
                             // ── session_end (shutdown path) ────────────
                             // Hooks fire BEFORE memory auto-save per plan contract.
+                            turn_end_queue.flush().await;
                             fire_session_end_hooks(&session, "shutdown").await;
                             session
                                 .run_session_end_memory_pipeline("session summary saved")
                                 .await;
-                            finish_session_exit_feedback(&session).await;
+                            turn_end_queue.drain().await;
+                            finish_session_exit_feedback(&session, sandbox_registration.as_ref()).await;
                             return;
                         }
                     }

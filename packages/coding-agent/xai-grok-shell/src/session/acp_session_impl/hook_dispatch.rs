@@ -389,3 +389,40 @@ mod notification_hook_filter_tests {
         assert!(notification_hook_for_update(&update).is_none());
     }
 }
+
+impl SessionActor {
+    /*
+    Purpose: This method collects post-tool feedback exactly once from file and client hooks.
+    Input: The completed-tool payload and resolved tool name.
+    Output: Model feedback and context, with the existing UI and telemetry annotations.
+    */
+    pub(super) async fn dispatch_post_tool_use_feedback(
+        &self,
+        payload: xai_grok_hooks::event::HookPayload,
+        tool_name: &str,
+    ) -> xai_grok_hooks::dispatcher::PostToolUseResult {
+        let event = xai_grok_hooks::event::HookEventName::PostToolUse;
+        let envelope = self.make_hook_envelope(event, None, payload);
+        let registry = self.hook_registry.borrow().clone();
+        let mut out = match registry {
+            Some(registry) => {
+                xai_grok_hooks::dispatcher::dispatch_post_tool_use(
+                    &registry,
+                    &envelope,
+                    &self.hook_run_ctx(),
+                )
+                .await
+            }
+            None => xai_grok_hooks::dispatcher::PostToolUseResult::default(),
+        };
+        let client = self.run_post_tool_use_client_hooks(&envelope).await;
+        out.feedback.extend(client.feedback);
+        out.additional_context.extend(client.additional_context);
+        out.results.extend(client.results);
+        self.send_hook_execution("post_tool_use", Some(tool_name), None, &out.results)
+            .await;
+        self.emit_hook_executed_telemetry("post_tool_use", Some(tool_name), &out.results)
+            .await;
+        out
+    }
+}

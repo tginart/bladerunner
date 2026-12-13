@@ -697,6 +697,8 @@ pub struct DeferredModelSwitch {
     /// Displayed model at stash time — the rollback target
     /// (`Effect::SwitchModel.prev_model_id`) if the switch fails.
     pub prev_model_id: Option<acp::ModelId>,
+    /// Context choice to apply with the model before the first prompt.
+    pub context_window: Option<std::num::NonZeroU64>,
 }
 /// Per-agent business logic (ACP session, models, state).
 ///
@@ -903,6 +905,7 @@ impl AgentSession {
     ///
     /// Called when `PromptResponse` is received.
     pub fn finish_turn(&mut self, scrollback: &mut ScrollbackState) {
+        scrollback.note_pin_reserve_turn_finished();
         self.tracker.finish_turn(scrollback);
         self.state = AgentState::Idle;
         self.rate_limited = false;

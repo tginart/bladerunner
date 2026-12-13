@@ -71,6 +71,10 @@ impl MockServer {
 
 fn test_config(base_url: String, model: &str) -> SamplerConfig {
     SamplerConfig {
+        selected_context_window: None,
+        max_request_bytes: None,
+        reasoning_summary: None,
+        rate_limit_retry_threshold: None,
         api_key: Some("test-key".into()),
         base_url,
         model: model.into(),

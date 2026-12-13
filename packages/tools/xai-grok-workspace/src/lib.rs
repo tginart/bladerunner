@@ -9,6 +9,7 @@
 pub mod activity;
 pub mod capability;
 pub mod channel;
+pub mod command_sandbox;
 pub mod config;
 pub mod daemonize;
 pub mod diag_server;
@@ -65,7 +66,7 @@ pub use session::{file_state, git, jj};
 pub use upload::environment::{WorkspaceEnvironment, WorkspaceIdentity};
 pub use workspace_ops::{WorkspaceOp, WorkspaceOps};
 pub use xai_grok_workspace_client::WorkspaceClient;
-pub use xai_grok_workspace_types::WorkspaceEvent;
+pub use xai_grok_workspace_types::{WorkspaceEvent, sandbox_permission};
 pub use xai_hunk_tracker::HunkTrackerHandle;
 /// Zero-init every workspace metric family so idle panels render a `0` baseline
 /// instead of "No data". Idempotent; call once at workspace-server startup.

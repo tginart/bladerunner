@@ -1560,8 +1560,10 @@ async fn reconstruct_full_config_no_session_resolver_for_open_platform_endpoint(
             let auth_path = dir.path().join("auth.json");
             // Isolate home + auth so endpoint re-resolve cannot pick up the
             // developer machine's real Ollama/OpenCode keys from ~/.grok.
-            let _home_guard =
-                xai_grok_test_support::EnvGuard::set("BLADERUNNER_HOME", dir.path().to_str().unwrap());
+            let _home_guard = xai_grok_test_support::EnvGuard::set(
+                "BLADERUNNER_HOME",
+                dir.path().to_str().unwrap(),
+            );
             let _auth_guard =
                 xai_grok_test_support::EnvGuard::set("GROK_AUTH_PATH", auth_path.to_str().unwrap());
             let _byok = xai_grok_test_support::unset_all_byok_platform_api_key_envs();
@@ -1686,7 +1688,9 @@ async fn reconstruct_full_config_opencode_go_uses_platform_key_not_stale_jwt() {
 
             // Stale JWT left over from a prior first-party turn in chat-state.
             let stale_jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzdGFsZSJ9.stale_sig_suffix_xx";
-            let (_am_dir, am) = auth_manager_with_valid_token("eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJjdXJyZW50In0.current_sig");
+            let (_am_dir, am) = auth_manager_with_valid_token(
+                "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJjdXJyZW50In0.current_sig",
+            );
             let (actor, _rx) = make_actor_with_method_and_credentials(
                 Some(am),
                 "oidc",
@@ -2049,6 +2053,10 @@ async fn set_session_model_invalidates_byok_memo_for_same_model_id() {
             // Switch to the same model_id, now a per-model BYOK model on a
             // third-party endpoint.
             let cfg = xai_grok_sampler::SamplerConfig {
+                selected_context_window: None,
+                max_request_bytes: None,
+                reasoning_summary: None,
+                rate_limit_retry_threshold: None,
                 api_key: Some("byok-key".to_string()),
                 base_url: "https://third-party.example/v1".to_string(),
                 model: model.clone(),
@@ -2160,6 +2168,13 @@ async fn switch_to_first_party_model_drops_minted_provider_token() {
                 .unwrap_or_default();
 
             let cfg = xai_grok_sampler::SamplerConfig {
+                selected_context_window: None,
+
+                max_request_bytes: None,
+
+                reasoning_summary: None,
+
+                rate_limit_retry_threshold: None,
                 api_key: Some("session-jwt".to_string()),
                 base_url: "https://api.x.ai/v1".to_string(),
                 model,

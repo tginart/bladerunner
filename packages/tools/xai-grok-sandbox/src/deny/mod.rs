@@ -11,8 +11,11 @@ use std::path::{Path, PathBuf};
 
 // Glob deny entries (detection, macOS regex translation, Linux launch-time
 // expansion) live in a submodule; re-exported so call sites use `deny::…`.
-#[cfg(all(feature = "enforce", unix))]
 mod glob;
+
+#[cfg(target_os = "macos")]
+pub(crate) use glob::{anchored_glob_regex, seatbelt_regex_filter};
+pub(crate) use glob::{split_glob_root, validate_deny_glob};
 
 /// Whether a raw config entry is a glob pattern rather than an exact path. True
 /// iff it contains a gitignore-style metacharacter (`*`, `?`, `[`). The single

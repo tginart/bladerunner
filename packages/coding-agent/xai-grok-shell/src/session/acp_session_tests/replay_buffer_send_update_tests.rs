@@ -80,6 +80,7 @@ pub(super) async fn make_replay_send_update_fixture() -> ReplaySendUpdateFixture
         },
         auth_method_id: test_auth_method_id("test-auth"),
         model_auth_memo: std::cell::RefCell::new(None),
+        catalog_model_id: std::cell::RefCell::new(None),
         attribution_callback: None,
         auth_manager: None,
         is_chat_kind: false,
@@ -96,7 +97,7 @@ pub(super) async fn make_replay_send_update_fixture() -> ReplaySendUpdateFixture
         mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
         mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
         delivery_tools: std::cell::RefCell::new(Vec::new()),
-        attach_non_interactive: std::cell::Cell::new(false),
+        attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
         chat_state_handle: xai_chat_state::ChatStateHandle::noop(),
         unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
         current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -217,7 +218,7 @@ pub(super) async fn make_replay_send_update_fixture() -> ReplaySendUpdateFixture
         pending_classifier_completions: parking_lot::Mutex::new(std::collections::VecDeque::new()),
         goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
         managed_mcp_handle: Default::default(),
-        initial_client_mcp_servers: vec![],
+        initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
         tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
         mcp_announced_servers: Mutex::new(HashMap::new()),
         mcp_reminder_mode: McpReminderMode::Delta,
@@ -232,6 +233,8 @@ pub(super) async fn make_replay_send_update_fixture() -> ReplaySendUpdateFixture
         prefix_carries_fallback_date: std::cell::Cell::new(false),
         last_search_prompt_index: std::sync::atomic::AtomicI64::new(-1),
         last_api_request_at: std::sync::atomic::AtomicI64::new(0),
+        turn_report: Default::default(),
+        turn_end_tx: Default::default(),
         hook_registry: crate::session::SharedHookRegistry::new(None),
         client_hooks: Default::default(),
         hook_resolved_workspace_root: String::new(),
@@ -1274,6 +1277,7 @@ async fn reasoning_only_doomloop_turn_captures_every_generation_as_segments() {
                 codebase_indexes,
                 std::path::PathBuf::from("/tmp"),
                 crate::session::fs_watch::FsWatchCapabilities::none(),
+                None,
             ));
             let (respond_to, capture_rx) = tokio::sync::oneshot::channel();
             cmd_tx

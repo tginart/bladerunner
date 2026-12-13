@@ -60,9 +60,14 @@ pub(crate) fn clear_quit_notify() {
 /// interact with this flag.
 static TERMINAL_OWNED: AtomicBool = AtomicBool::new(false);
 
+/// Update only the mode. A screen switch must not install a second signal task.
+pub(crate) fn set_mode(mode: ScreenMode) {
+    SCREEN_MODE_FULLSCREEN.store(mode.is_fullscreen(), Ordering::Release);
+}
+
 /// Install signal handlers for the TUI lifecycle. Call after `init_terminal`.
 pub(crate) fn install(mode: ScreenMode) {
-    SCREEN_MODE_FULLSCREEN.store(mode.is_fullscreen(), Ordering::Release);
+    set_mode(mode);
     TERMINAL_OWNED.store(true, Ordering::Release);
 
     // Ignore SIGTTIN/SIGTTOU so the pager can't be suspended if a
@@ -236,7 +241,8 @@ fn shutdown_with_terminal_restore(exit_code: i32) -> ! {
     };
     // Signal-path shutdown has no terminal handle, so fall back to the screen
     // bottom for the final cursor position.
-    super::emit_terminal_teardown_sequences(mode, None);
+    let _ =
+        super::run_bounded_teardown(move || super::emit_terminal_teardown_sequences(mode, None));
     let _ = crossterm::terminal::disable_raw_mode();
     // Mark after teardown so concurrent paths see TERMINAL_OWNED == true
     // until all escape sequences and tcsetattr have been written.

@@ -643,7 +643,21 @@ impl WorkspaceRpcHandler {
             }
             <LoadEnvrcReq as WorkspaceRpc>::METHOD => {
                 let cwd = self.workspace.root_cwd()?;
-                let env = crate::envrc::spawn_envrc_load(cwd, true).join().await;
+                let sandbox = self
+                    .workspace
+                    .shared
+                    .session_factory
+                    .command_sandbox_router()
+                    .map(|router| {
+                        router as std::sync::Arc<dyn xai_grok_tools::sandbox_launch::SandboxLaunch>
+                    });
+                let env = if sandbox.is_some() {
+                    crate::envrc::spawn_envrc_load_with_sandbox(cwd, true, sandbox)
+                        .join()
+                        .await
+                } else {
+                    crate::envrc::spawn_envrc_load(cwd, true).join().await
+                };
                 serde_json::to_value(env).map_err(|e| WorkspaceError::HubError(e.to_string()))
             }
             <InstallPluginReq as WorkspaceRpc>::METHOD => {
@@ -1239,6 +1253,7 @@ mod tests {
     async fn handle_hook_request_turn_hook_returns_reply() {
         let handler = WorkspaceRpcHandler::new(make_handle());
         let req = turn_hook::TurnHookRequest::Before(turn_hook::BeforeTurnPayload {
+            prompt_id: None,
             turn_number: 1,
             model_id: "grok-3".to_owned(),
             yolo_mode: false,
@@ -1276,6 +1291,7 @@ mod tests {
     async fn handle_hook_request_unbound_session_is_noop() {
         let handler = WorkspaceRpcHandler::new(make_handle());
         let req = turn_hook::TurnHookRequest::Before(turn_hook::BeforeTurnPayload {
+            prompt_id: None,
             turn_number: 1,
             model_id: "grok-3".to_owned(),
             yolo_mode: false,
@@ -2483,6 +2499,7 @@ mod tests {
         let handle = make_handle();
         let handler = WorkspaceRpcHandler::new(handle.clone());
         let payload = turn_hook::BeforeTurnPayload {
+            prompt_id: None,
             turn_number: 1,
             model_id: "grok-3".to_string(),
             yolo_mode: false,

@@ -696,6 +696,17 @@ mod tests {
     /// here until the drift-guard tests cover it.
     fn fully_populated_override() -> ConfigModelOverride {
         ConfigModelOverride {
+            context_windows: Some(vec![
+                std::num::NonZeroU64::new(128000).unwrap(),
+                std::num::NonZeroU64::new(256000).unwrap(),
+            ]),
+            max_request_bytes: std::num::NonZeroU64::new(4096),
+            rate_limit_retry_threshold: Some(2),
+            reasoning_summary: Some(xai_grok_sampling_types::ReasoningSummary::None),
+            variants: Some(vec![crate::agent::config::ModelVariant {
+                effort: ReasoningEffort::High,
+                model_id: "wire-high".into(),
+            }]),
             model: Some("m".into()),
             base_url: Some("https://example.com".into()),
             name: Some("Model M".into()),

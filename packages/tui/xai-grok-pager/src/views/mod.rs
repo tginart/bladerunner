@@ -12,6 +12,7 @@ pub mod credit_bar;
 pub mod dashboard;
 pub mod debug_style;
 pub mod desktop;
+pub mod elicitation_view;
 pub mod extensions_modal;
 pub(crate) mod file_browser;
 pub mod file_search;
@@ -63,3 +64,5 @@ pub mod tutorial;
 pub mod usage_modal;
 pub mod welcome;
 pub mod workflows;
+
+pub mod status_line;

@@ -104,6 +104,7 @@ pub(crate) fn format_request_failure(
             .then(|| parse_http_status(raw))
             .flatten()
     });
+    let wire = refine_untyped_wire(wire, error_type.is_none(), status, raw);
     let extracted = extract_error_detail(raw);
     let class = classify(status, wire);
     let why = extracted
@@ -114,6 +115,27 @@ pub(crate) fn format_request_failure(
         status,
         headline: class.headline,
         detail,
+    }
+}
+
+/// Purpose: This function recovers transport errors from older untyped notifications.
+/// Input: The parsed kind, missing-kind flag, HTTP status, and raw error text.
+/// Output: A transport kind only when no explicit kind or status is present.
+/// Adapted from xai-org/grok-build 2bdd1d6 (Apache-2.0).
+fn refine_untyped_wire(
+    wire: WireErrorType,
+    is_untyped: bool,
+    status: Option<u16>,
+    raw: &str,
+) -> WireErrorType {
+    if matches!(wire, WireErrorType::Other)
+        && is_untyped
+        && status.is_none()
+        && raw.trim().starts_with("request error:")
+    {
+        WireErrorType::Http
+    } else {
+        wire
     }
 }
 
@@ -849,5 +871,46 @@ mod tests {
             Some(500)
         );
         assert_eq!(parse_http_status("connection reset"), None);
+    }
+    #[test]
+    fn untyped_transport_timeouts_get_connection_guidance() {
+        for raw in [
+            "request error: operation timed out",
+            "  request error: error sending request: connection timeout  ",
+        ] {
+            let formatted = format_request_failure(None, None, raw);
+            assert_eq!(formatted.headline, "Connection failed");
+            assert!(
+                formatted
+                    .detail
+                    .contains("Check your network and try again.")
+            );
+        }
+    }
+
+    #[test]
+    fn untyped_refinement_preserves_explicit_kind_status_and_non_transport_text() {
+        for error_type in [Some("idle_timeout"), Some("a_future_kind"), Some("api")] {
+            let formatted =
+                format_request_failure(None, error_type, "request error: operation timed out");
+            assert_ne!(formatted.headline, "Connection failed");
+        }
+        let status = format_request_failure(Some(503), None, "request error: operation timed out");
+        assert_eq!(status.headline, "Service unavailable (503)");
+        let parsed_status = format_request_failure(
+            None,
+            None,
+            "API error (status 400): request error: bad data",
+        );
+        assert_eq!(parsed_status.headline, "Bad request (400)");
+        for raw in [
+            "operation timed out",
+            "provider body quotes request error: timeout",
+        ] {
+            assert_eq!(
+                format_request_failure(None, None, raw).headline,
+                "Request failed"
+            );
+        }
     }
 }

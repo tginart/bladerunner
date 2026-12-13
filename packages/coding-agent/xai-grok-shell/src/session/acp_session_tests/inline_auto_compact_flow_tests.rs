@@ -48,6 +48,10 @@ async fn create_test_actor(
     let chat_state_handle = xai_chat_state::ChatStateActor::spawn(
         vec![],
         xai_grok_sampling_types::SamplingConfig {
+            selected_context_window: None,
+            max_request_bytes: None,
+            reasoning_summary: None,
+            rate_limit_retry_threshold: None,
             base_url: "http://localhost".to_string(),
             model: "test".to_string(),
             max_completion_tokens: None,
@@ -78,6 +82,7 @@ async fn create_test_actor(
         rebuild_spec: crate::session::agent_rebuild::test_rebuild_spec_default(),
         auth_method_id: test_auth_method_id("test-auth"),
         model_auth_memo: std::cell::RefCell::new(None),
+        catalog_model_id: std::cell::RefCell::new(None),
         attribution_callback: None,
         auth_manager: None,
         is_chat_kind: false,
@@ -94,7 +99,7 @@ async fn create_test_actor(
         mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
         mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
         delivery_tools: std::cell::RefCell::new(Vec::new()),
-        attach_non_interactive: std::cell::Cell::new(false),
+        attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
         chat_state_handle,
         unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
         current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -214,7 +219,7 @@ async fn create_test_actor(
         pending_classifier_completions: parking_lot::Mutex::new(std::collections::VecDeque::new()),
         goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
         managed_mcp_handle: Default::default(),
-        initial_client_mcp_servers: vec![],
+        initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
         tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
         mcp_announced_servers: Mutex::new(HashMap::new()),
         mcp_reminder_mode: McpReminderMode::Delta,
@@ -229,6 +234,8 @@ async fn create_test_actor(
         prefix_carries_fallback_date: std::cell::Cell::new(false),
         last_search_prompt_index: std::sync::atomic::AtomicI64::new(-1),
         last_api_request_at: std::sync::atomic::AtomicI64::new(0),
+        turn_report: Default::default(),
+        turn_end_tx: Default::default(),
         hook_registry: crate::session::SharedHookRegistry::new(None),
         client_hooks: Default::default(),
         hook_resolved_workspace_root: String::new(),
@@ -413,6 +420,44 @@ async fn test_response_header_context_window_downgrade_rejected() {
         })
         .await;
 }
+/// Purpose: Keep explicit and debug context choices stable across provider metadata updates.
+/// Input: An actor with a selected context and an optional debug override.
+/// Output: Updated completion limits with the original effective compaction window.
+#[tokio::test(flavor = "current_thread")]
+async fn selected_context_preserves_metadata_and_debug_override() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for debug_window in [None, std::num::NonZeroU64::new(100000)] {
+                let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+                let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+                let mut actor =
+                    create_test_actor(86000, 100000, 85, gateway_tx, persistence_tx).await;
+                actor.compaction.context_window_override = debug_window;
+                let mut config = actor.chat_state_handle.get_sampling_config().await.unwrap();
+                config.selected_context_window =
+                    std::num::NonZeroU64::new(if debug_window.is_some() {
+                        256000
+                    } else {
+                        100000
+                    });
+                actor.chat_state_handle.update_sampling_config(config);
+                actor
+                    .handle_model_metadata_update(crate::sampling::ResponseModelMetadata {
+                        context_window: Some(1000000),
+                        max_completion_tokens: Some(4096),
+                        models_etag: None,
+                    })
+                    .await;
+                let config = actor.chat_state_handle.get_sampling_config().await.unwrap();
+                assert_eq!(config.context_window.get(), 100000);
+                assert_eq!(config.max_completion_tokens, Some(4096));
+                assert_eq!(actor.reconstruct_full_config().await.context_window, 100000);
+                assert!(actor.check_auto_compact_needed().await.is_some());
+            }
+        })
+        .await;
+}
+
 #[test]
 fn initial_injection_backend_params_use_override_min_score() {
     let params = crate::session::memory::MemoryBackendParams {
@@ -506,6 +551,10 @@ async fn create_test_actor_with_memory(
     let chat_state_handle = xai_chat_state::ChatStateActor::spawn(
         vec![],
         xai_grok_sampling_types::SamplingConfig {
+            selected_context_window: None,
+            max_request_bytes: None,
+            reasoning_summary: None,
+            rate_limit_retry_threshold: None,
             base_url: "http://localhost".to_string(),
             model: "test".to_string(),
             max_completion_tokens: None,
@@ -540,6 +589,7 @@ async fn create_test_actor_with_memory(
         rebuild_spec: crate::session::agent_rebuild::test_rebuild_spec_default(),
         auth_method_id: test_auth_method_id("test-auth"),
         model_auth_memo: std::cell::RefCell::new(None),
+        catalog_model_id: std::cell::RefCell::new(None),
         attribution_callback: None,
         auth_manager: None,
         is_chat_kind: false,
@@ -556,7 +606,7 @@ async fn create_test_actor_with_memory(
         mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
         mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
         delivery_tools: std::cell::RefCell::new(Vec::new()),
-        attach_non_interactive: std::cell::Cell::new(false),
+        attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
         chat_state_handle,
         unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
         current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -686,7 +736,7 @@ async fn create_test_actor_with_memory(
         pending_classifier_completions: parking_lot::Mutex::new(std::collections::VecDeque::new()),
         goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
         managed_mcp_handle: Default::default(),
-        initial_client_mcp_servers: vec![],
+        initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
         tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
         mcp_announced_servers: Mutex::new(HashMap::new()),
         mcp_reminder_mode: McpReminderMode::Delta,
@@ -701,6 +751,8 @@ async fn create_test_actor_with_memory(
         prefix_carries_fallback_date: std::cell::Cell::new(false),
         last_search_prompt_index: std::sync::atomic::AtomicI64::new(-1),
         last_api_request_at: std::sync::atomic::AtomicI64::new(0),
+        turn_report: Default::default(),
+        turn_end_tx: Default::default(),
         hook_registry: crate::session::SharedHookRegistry::new(None),
         client_hooks: Default::default(),
         hook_resolved_workspace_root: String::new(),
@@ -1293,6 +1345,10 @@ async fn test_e2e_idle_resume_refreshes_model_metadata() {
             let chat_state_handle = xai_chat_state::ChatStateActor::spawn(
                 vec![],
                 xai_grok_sampling_types::SamplingConfig {
+                    selected_context_window: None,
+                    max_request_bytes: None,
+                    reasoning_summary: None,
+                    rate_limit_retry_threshold: None,
                     base_url: mock_url,
                     model: "test-model".to_string(),
                     max_completion_tokens: Some(8192),
@@ -1328,6 +1384,7 @@ async fn test_e2e_idle_resume_refreshes_model_metadata() {
                 rebuild_spec: crate::session::agent_rebuild::test_rebuild_spec_default(),
                 auth_method_id: test_auth_method_id("cached_token"),
                 model_auth_memo: std::cell::RefCell::new(None),
+                catalog_model_id: std::cell::RefCell::new(None),
                 auth_manager: {
                     let dir = tempfile::tempdir().unwrap();
                     let mgr = std::sync::Arc::new(crate::auth::AuthManager::new_test_isolated(
@@ -1357,7 +1414,7 @@ async fn test_e2e_idle_resume_refreshes_model_metadata() {
                 mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
                 mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
                 delivery_tools: std::cell::RefCell::new(Vec::new()),
-                attach_non_interactive: std::cell::Cell::new(false),
+                attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
                 chat_state_handle,
                 unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
                 current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -1485,7 +1542,7 @@ async fn test_e2e_idle_resume_refreshes_model_metadata() {
                 ),
                 goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
                 managed_mcp_handle: Default::default(),
-                initial_client_mcp_servers: vec![],
+                initial_client_mcp_servers: std::cell::RefCell::new(vec![]),
                 tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
                 mcp_announced_servers: Mutex::new(HashMap::new()),
                 mcp_reminder_mode: McpReminderMode::Delta,
@@ -1500,6 +1557,8 @@ async fn test_e2e_idle_resume_refreshes_model_metadata() {
                 prefix_carries_fallback_date: std::cell::Cell::new(false),
                 last_search_prompt_index: std::sync::atomic::AtomicI64::new(-1),
                 last_api_request_at: std::sync::atomic::AtomicI64::new(0),
+                turn_report: Default::default(),
+                turn_end_tx: Default::default(),
                 hook_registry: crate::session::SharedHookRegistry::new(None),
                 client_hooks: Default::default(),
                 hook_resolved_workspace_root: String::new(),
@@ -1764,6 +1823,63 @@ async fn compaction_at_tokens_fixed_and_disabled() {
                     .as_deref(),
                 Some("367000"),
                 "fixed override sends the exact constant"
+            );
+        })
+        .await;
+}
+
+/// Purpose: Keep credential refresh on the selected catalog when wire aliases collide.
+/// Input: Two providers at one gateway with different keys and a shared effort alias.
+/// Output: The selected provider's auth scheme and key remain authoritative.
+#[tokio::test(flavor = "current_thread")]
+async fn effort_alias_keeps_session_catalog_credentials() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            use crate::agent::config::{EndpointsConfig, ModelEntry, ModelVariant};
+            use xai_grok_sampling_types::ReasoningEffort;
+            let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+            let actor = create_test_actor(0, 128000, 85, gateway_tx, persistence_tx).await;
+            for (key, credential, scheme) in [
+                ("provider-a", "key-a", xai_grok_sampler::AuthScheme::Bearer),
+                ("provider-b", "key-b", xai_grok_sampler::AuthScheme::XApiKey),
+            ] {
+                let mut entry = ModelEntry::fallback(key, &EndpointsConfig::default());
+                entry.info.base_url = "https://shared.gateway.test/v1".into();
+                entry.info.auth_scheme = scheme;
+                entry.info.variants = vec![ModelVariant {
+                    effort: ReasoningEffort::High,
+                    model_id: "shared-high".into(),
+                }];
+                entry.api_key = Some(credential.into());
+                actor.models_manager.insert_test_entry(key, entry);
+            }
+            actor
+                .catalog_model_id
+                .replace(Some(acp::ModelId::new("provider-b")));
+            let mut config = actor.chat_state_handle.get_sampling_config().await.unwrap();
+            config.model = "shared-high".into();
+            config.base_url = "https://shared.gateway.test/v1".into();
+            actor.chat_state_handle.update_sampling_config(config);
+            let reconstructed = actor.reconstruct_full_config().await;
+            assert_eq!(reconstructed.model, "shared-high");
+            assert_eq!(reconstructed.base_url, "https://shared.gateway.test/v1");
+            assert_eq!(reconstructed.api_key.as_deref(), Some("key-b"));
+            assert_eq!(
+                reconstructed.auth_scheme,
+                xai_grok_sampler::AuthScheme::XApiKey
+            );
+            let mut refreshed = actor.models_manager.models()["provider-b"].clone();
+            refreshed.info.variants[0].model_id = "provider-b-new-high".into();
+            actor
+                .models_manager
+                .insert_test_entry("provider-b", refreshed);
+            actor.invalidate_model_auth_memo();
+            let after_reload = actor.reconstruct_full_config().await;
+            assert_eq!(after_reload.api_key.as_deref(), Some("key-b"));
+            assert_eq!(
+                after_reload.auth_scheme,
+                xai_grok_sampler::AuthScheme::XApiKey
             );
         })
         .await;

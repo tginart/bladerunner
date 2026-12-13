@@ -208,6 +208,10 @@ pub(crate) fn reply_to_outcome(reply: &Value) -> PromptOutcome {
         },
         "always_reject" => match scope_kind_value(reply) {
             Some(("bash_command", Some(value))) => PromptOutcome::RejectAlwaysBashCommand(value),
+            Some(("domain", Some(value))) => PromptOutcome::RejectAlwaysDomain(value),
+            Some(("tool_scope", value)) => {
+                PromptOutcome::RejectAlwaysMcpTool(value.unwrap_or_default())
+            }
             _ => PromptOutcome::RejectOnce,
         },
         "cancelled" => PromptOutcome::Cancelled,
@@ -495,5 +499,26 @@ mod tests {
         if std::env::var(HITL_PERMISSION_LIVE_ENV).is_err() {
             assert!(!hitl_permission_live_enabled());
         }
+    }
+    #[test]
+    fn always_reject_preserves_tool_and_domain_scope_for_authoritative_validation() {
+        assert!(matches!(
+            reply_to_outcome(&serde_json::json!({
+                "outcome": "always_reject", "scope": { "kind": "tool_scope", "value": "client__tool" }
+            })),
+            PromptOutcome::RejectAlwaysMcpTool(_)
+        ));
+        assert!(matches!(
+            reply_to_outcome(&serde_json::json!({
+                "outcome": "always_reject", "scope": { "kind": "domain", "value": "client.test" }
+            })),
+            PromptOutcome::RejectAlwaysDomain(_)
+        ));
+        assert!(matches!(
+            reply_to_outcome(&serde_json::json!({
+                "outcome": "always_reject", "scope": { "kind": "server_prefix", "value": "client" }
+            })),
+            PromptOutcome::RejectOnce
+        ));
     }
 }

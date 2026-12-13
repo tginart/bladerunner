@@ -61,7 +61,7 @@ async fn rotated_file_overrides_auth_token_and_custom_headers_for_all_methods() 
             client
                 .get_stream(
                     Arc::clone(&uri),
-                    "sid".into(),
+                    Some("sid".into()),
                     None,
                     Some("forbidden-rmcp".into()),
                     headers(),

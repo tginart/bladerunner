@@ -192,13 +192,24 @@ pub async fn handle(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
                 .map(|e| (e.name.clone(), e.value.clone()))
                 .collect();
 
-            let result = terminal::create_terminal(
+            let session = agent
+                .get_session_handle(&acp::SessionId::new(req.session_id.clone()))
+                .ok_or_else(|| {
+                    acp::Error::invalid_params()
+                        .data("terminal creation requires an existing session")
+                })?;
+            let sandbox = session
+                .tool_context
+                .command_sandbox
+                .map(|runtime| xai_grok_tools::sandbox_launch::SandboxLaunchHook::new(runtime));
+            let result = terminal::create_terminal_with_sandbox(
                 &req.session_id,
                 &req.command,
                 &req.args,
                 env,
                 req.cwd.as_deref(),
                 req.output_byte_limit,
+                sandbox,
             )
             .await
             .map(|terminal_id| CreateTerminalResponse { terminal_id });
@@ -299,6 +310,15 @@ pub async fn handle(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
                 .iter()
                 .map(|e| (e.name.clone(), e.value.clone()))
                 .collect();
+            // This explicit human terminal is host control. Agent commands use the scoped runner.
+            if let Some(session_id) = &req.session_id
+                && agent
+                    .get_session_handle(session_id)
+                    .is_none()
+            {
+                return Err(acp::Error::invalid_params()
+                    .data("attached terminal creation requires an existing session"));
+            }
             let target_client_id = req.meta.map(|m| m.client_id).unwrap_or_default();
             let cwd = req.cwd.or_else(|| {
                 req.session_id

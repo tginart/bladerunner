@@ -1237,14 +1237,13 @@ pub(in crate::app::dispatch) fn handle_session_loaded(
         });
         if let Some(switch) = deferred {
             agent.session.model_switch_pending = true;
-            effects.push(Effect::SwitchModel {
-                agent_id,
-                session_id: hydrate_sid.clone(),
-                model_id: switch.model_id,
-                effort: switch.effort,
-                prev_model_id: switch.prev_model_id,
-                scope: crate::app::actions::ModelSwitchScope::Preferred,
-            });
+            effects.push(
+                crate::app::dispatch::session::lifecycle::deferred_model_switch_effect(
+                    agent_id,
+                    hydrate_sid.clone(),
+                    switch,
+                ),
+            );
         }
         if std::mem::take(&mut agent.pending_extensions_fetch)
             && let Some(modal) = agent.extensions_modal.as_mut()

@@ -47,6 +47,11 @@ const THEME_CHOICES: &[EnumChoice] = &[
         description: "Follow system dark/light appearance.",
     },
     EnumChoice {
+        canonical: "terminal",
+        display: "Terminal",
+        description: "Transparent canvas with terminal-native colors.",
+    },
+    EnumChoice {
         canonical: "groknight",
         display: "Bladerunner Night",
         description: "Neutral dark with magenta accent.",
@@ -1133,7 +1138,7 @@ pub fn default_settings() -> Vec<SettingMeta> {
                 "whitelist",
             ],
             kind: SettingKind::Bool {
-                default: ui_default.remember_tool_approvals.unwrap_or(false),
+                default: ui_default.remember_tool_approvals.unwrap_or(true),
             },
             restart_required: true,
             hidden_in_minimal: false,

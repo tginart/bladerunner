@@ -1226,6 +1226,16 @@ pub trait StorageAdapter: Send + Sync {
     /// Initialize a new session or load existing one
     /// Returns the Summary (creates if needed, loads if exists)
     async fn init_session(&self, info: &Info, model_id: acp::ModelId) -> io::Result<Summary>;
+    /// A storage backend must preserve the monotonic pin before it can support command enforcement.
+    async fn command_sandbox_mode(&self, info: &Info, requested: bool) -> io::Result<bool> {
+        let summary = self.load_summary(info).await?;
+        if requested || summary.command_sandbox {
+            return Err(io::Error::other(
+                "storage backend cannot pin command sandbox mode",
+            ));
+        }
+        Ok(false)
+    }
 
     /// Set the session title unconditionally (manual `/rename`); last write
     /// wins. Also marks the title manual (`Summary::title_is_manual`) so
@@ -1316,7 +1326,7 @@ pub trait StorageAdapter: Send + Sync {
     /// Update the current model in summary (delegates to
     /// `update_current_model_and_agent` with `agent_name = None`).
     async fn update_current_model(&self, info: &Info, model_id: &acp::ModelId) -> io::Result<()> {
-        self.update_current_model_and_agent(info, model_id, None, None)
+        self.update_current_model_and_agent(info, model_id, None, None, None)
             .await
     }
 
@@ -1331,6 +1341,7 @@ pub trait StorageAdapter: Send + Sync {
         model_id: &acp::ModelId,
         agent_name: Option<&str>,
         reasoning_effort: Option<Option<ReasoningEffort>>,
+        context_window_selection: Option<Option<std::num::NonZeroU64>>,
     ) -> io::Result<()>;
 
     /// Update the collection ID for telemetry tracing

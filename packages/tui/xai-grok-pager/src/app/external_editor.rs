@@ -11,8 +11,6 @@ use crate::app::app_view::{ActiveView, AppView};
 use crate::scrollback::block::RenderBlock;
 
 const PROMPT_EDITOR_MAX_BYTES: u64 = 4 * 1024 * 1024;
-pub(crate) const ATTACHMENT_MESSAGE: &str =
-    "External prompt editing is not available while the draft has attachments.";
 pub(crate) const VOICE_MESSAGE: &str =
     "External prompt editing is not available while voice input is active.";
 pub(crate) const PASTE_MESSAGE: &str =
@@ -38,7 +36,7 @@ pub(crate) enum PendingEditorRequest {
         path: PathBuf,
         refresh_agents_modal: Option<crate::views::agents_modal::AgentsTab>,
     },
-    /// Edit an attachment-free composer draft.
+    /// Edit a composer draft while its attachment markers retain file ownership.
     PromptDraft {
         agent_id: AgentId,
         original_text: String,
@@ -97,8 +95,23 @@ impl PromptEditorFile {
     }
 
     fn read(&self) -> Result<String, &'static str> {
-        let file = std::fs::File::open(&self.path).map_err(|_| PROMPT_EDITOR_FAILURE)?;
-        if file.metadata().map_err(|_| PROMPT_EDITOR_FAILURE)?.len() > PROMPT_EDITOR_MAX_BYTES {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // The editor can replace the path. Refuse links and avoid a blocking
+            // FIFO open before the handle's file type can be checked.
+            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        let file = options
+            .open(&self.path)
+            .map_err(|_| PROMPT_EDITOR_FAILURE)?;
+        let metadata = file.metadata().map_err(|_| PROMPT_EDITOR_FAILURE)?;
+        if !metadata.is_file() {
+            return Err(PROMPT_EDITOR_FAILURE);
+        }
+        if metadata.len() > PROMPT_EDITOR_MAX_BYTES {
             return Err(PROMPT_EDITOR_TOO_LARGE);
         }
         let mut bytes = Vec::new();
@@ -151,17 +164,16 @@ fn revalidate(app: &mut AppView, request: PendingEditorRequest) -> Option<Pendin
     let access = app
         .agents
         .get(&agent_id)
-        .map(|agent| agent.external_prompt_editor_access(true));
-    let message = if app.voice_recording_target()
+        .map(|agent| agent.external_prompt_editor_access(app.screen_mode.is_minimal()));
+    let message = if !matches!(app.active_view, ActiveView::Agent(id) if id == agent_id) {
+        Some(OWNERSHIP_MESSAGE)
+    } else if app.voice_recording_target()
         == Some(crate::app::app_view::VoiceTarget::Agent(agent_id))
     {
         Some(VOICE_MESSAGE)
     } else {
         match access {
             Some(crate::app::agent_view::ExternalPromptEditorAccess::Ready) => None,
-            Some(crate::app::agent_view::ExternalPromptEditorAccess::Attachments) => {
-                Some(ATTACHMENT_MESSAGE)
-            }
             Some(crate::app::agent_view::ExternalPromptEditorAccess::PastePending) => {
                 Some(PASTE_MESSAGE)
             }
@@ -325,12 +337,64 @@ fn apply_prompt_outcome(
     }
 }
 
+/// Purpose: This function applies edited text without losing attachment ownership.
+/// Input: The app, target agent and editor text.
+/// Output: The updated draft, or the original draft when a marker is absent.
 pub(crate) fn apply_prompt_text(app: &mut AppView, agent_id: AgentId, text: String) {
     let Some(agent) = app.agents.get_mut(&agent_id) else {
         return;
     };
     agent.prompt.history_search.deactivate();
-    agent.prompt.set_text(&text);
+    // Attachment files remain owned by the widget. The editor may move their
+    // visible markers, but removal must not silently delete an attachment.
+    let mut draft = agent.prompt.stash();
+    let mut attachments: Vec<_> = draft
+        .chip_elements
+        .iter()
+        .filter(|chip| {
+            chip.kind == crate::views::prompt_widget::KIND_FILE_REF
+                || chip.kind == crate::views::prompt_widget::KIND_IMAGE
+        })
+        .cloned()
+        .collect();
+    // A short marker must not claim the prefix of a longer attachment marker.
+    attachments.sort_by_key(|chip| std::cmp::Reverse(chip.range.len()));
+    let mut ranges = Vec::new();
+    for chip in &mut attachments {
+        let Some(label) = draft.text.get(chip.range.clone()) else {
+            agent.prompt.restore(draft);
+            report_prompt_failure(
+                app,
+                agent_id,
+                "The attachment markers changed; the original draft was kept.",
+            );
+            return;
+        };
+        let Some((start, _)) = text.match_indices(label).find(|(start, _)| {
+            let end = *start + label.len();
+            ranges
+                .iter()
+                .all(|other: &std::ops::Range<usize>| other.end <= *start || end <= other.start)
+        }) else {
+            agent.prompt.restore(draft);
+            report_prompt_failure(
+                app,
+                agent_id,
+                "Keep the attachment markers in the editor; the original draft was kept.",
+            );
+            return;
+        };
+        let range = start..start + label.len();
+        chip.range = range.clone();
+        ranges.push(range);
+    }
+    // Pasted text is already materialized in the draft. Editor changes make it
+    // ordinary text; only attachment markers need immutable chip ownership.
+    attachments.sort_by_key(|chip| chip.range.start);
+    draft.chip_elements = attachments;
+    draft.text = text.clone();
+    draft.cursor = text.len();
+    agent.prompt.restore(draft);
     agent.prompt.clear_history();
     agent.prompt.set_cursor(text.len());
     agent.prompt.refresh_slash(&agent.session.models);
@@ -405,6 +469,21 @@ mod tests {
             .set_len(PROMPT_EDITOR_MAX_BYTES + 1)
             .unwrap();
         assert_eq!(file.read(), Err(PROMPT_EDITOR_TOO_LARGE));
+    }
+
+    #[test]
+    fn editor_atomic_replace_preserves_the_returned_draft() {
+        let file = PromptEditorFile::create("original").unwrap();
+        let replacement = file.path().with_extension("replacement");
+        std::fs::write(&replacement, "atomic replacement\n").unwrap();
+        std::fs::rename(&replacement, file.path()).unwrap();
+        assert_eq!(file.read().unwrap(), "atomic replacement\n");
+        let (mut app, _) = app_with_prompt_request();
+        apply_prompt_outcome(&mut app, AgentId(0), "original".to_owned(), file.read());
+        assert_eq!(
+            app.agents[&AgentId(0)].prompt.text(),
+            "atomic replacement\n"
+        );
     }
 
     #[test]
@@ -534,6 +613,34 @@ mod tests {
     }
 
     #[test]
+    fn elicitation_keeps_composer_ownership_during_editor_requests() {
+        for mode in [
+            crate::app::ScreenMode::Minimal,
+            crate::app::ScreenMode::Fullscreen,
+        ] {
+            let (mut app, request) = app_with_prompt_request();
+            app.screen_mode = mode;
+            let elicitation = serde_json::from_value(serde_json::json!({
+                "sessionId": "session", "toolCallId": "editor-guard", "serverName": "fixture",
+                "message": "Required input", "mode": "form", "requestedSchema": {
+                    "type": "object", "properties": {}
+                }
+            }))
+            .unwrap();
+            app.agents.get_mut(&AgentId(0)).unwrap().elicitation_view = Some(
+                crate::views::elicitation_view::ElicitationViewState::from_request(
+                    elicitation,
+                    None,
+                    None,
+                ),
+            );
+            assert!(prepare(&mut app, request).unwrap().is_none());
+            assert!(app.agents[&AgentId(0)].elicitation_view.is_some());
+            assert_eq!(app.agents[&AgentId(0)].prompt.text(), "original");
+        }
+    }
+
+    #[test]
     fn finish_success_failure_and_stale_paths_preserve_contracts() {
         let id = AgentId(0);
         let mut app = crate::app::app_view::tests::test_app();
@@ -569,6 +676,292 @@ mod tests {
                 .any(|(_, entry)| entry.block.searchable_text().as_deref()
                     == Some(PROMPT_EDITOR_NONZERO))
         );
+    }
+
+    #[test]
+    fn editor_moves_attachment_markers_and_keeps_files_when_a_marker_is_removed() {
+        let mut app = crate::app::app_view::tests::test_app();
+        let id = AgentId(0);
+        let mut agent = crate::test_util::make_agent_view(Some("session"), "/work");
+        agent.session.id = id;
+        agent.prompt.textarea.insert_element(
+            "@src/main.rs",
+            crate::views::prompt_widget::KIND_FILE_REF,
+            None,
+        );
+        app.agents.insert(id, agent);
+        app.active_view = ActiveView::Agent(id);
+        apply_prompt_text(&mut app, id, "explain @src/main.rs please".to_owned());
+        assert_eq!(app.agents[&id].prompt.textarea.elements()[0].range, 8..20);
+        assert_eq!(app.agents[&id].prompt.text(), "explain @src/main.rs please");
+        apply_prompt_text(&mut app, id, "marker removed".to_owned());
+        assert_eq!(app.agents[&id].prompt.text(), "explain @src/main.rs please");
+        assert_eq!(app.agents[&id].prompt.textarea.elements().len(), 1);
+    }
+
+    /// Purpose: Verify separate occurrences retain duplicate attachment chips.
+    /// Input: Two identical file references and edited text with two markers.
+    /// Output: Distinct ranges persist; a missing duplicate keeps the original draft.
+    #[test]
+    fn editor_preserves_repeated_attachment_markers_at_distinct_positions() {
+        let mut app = crate::app::app_view::tests::test_app();
+        let id = AgentId(0);
+        let mut agent = crate::test_util::make_agent_view(Some("session"), "/work");
+        agent.session.id = id;
+        for index in 0..2 {
+            if index > 0 {
+                agent.prompt.textarea.insert_str(" and ");
+            }
+            agent.prompt.textarea.insert_element(
+                "@src/main.rs",
+                crate::views::prompt_widget::KIND_FILE_REF,
+                None,
+            );
+        }
+        app.agents.insert(id, agent);
+        app.active_view = ActiveView::Agent(id);
+        let edited = "compare @src/main.rs with @src/main.rs please";
+        apply_prompt_text(&mut app, id, edited.to_owned());
+        let prompt = &app.agents[&id].prompt;
+        assert_eq!(prompt.text(), edited);
+        let ranges = prompt
+            .textarea
+            .elements()
+            .iter()
+            .map(|chip| chip.range.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(ranges, vec![8..20, 26..38]);
+        apply_prompt_text(&mut app, id, "only @src/main.rs remains".into());
+        assert_eq!(app.agents[&id].prompt.text(), edited);
+        assert_eq!(app.agents[&id].prompt.textarea.elements().len(), 2);
+    }
+
+    /// Purpose: Assign whole attachment markers before any shorter marker can claim their prefixes.
+    /// Input: Reordered file chips with shared prefixes, an edited paste and an owned image.
+    /// Output: Every marker retains its range and owner; a missing marker keeps the prior draft.
+    #[test]
+    fn editor_matches_longer_attachment_markers_before_prefixes() {
+        use crate::views::prompt_widget::{KIND_FILE_REF, KIND_IMAGE, KIND_PASTE};
+        let short = "@src/main.rs";
+        let long = "@src/main.rs.bak";
+        for original_order in [[short, long], [long, short]] {
+            let (mut app, _) = app_with_prompt_request();
+            let id = AgentId(0);
+            let staged =
+                std::env::temp_dir().join(format!("editor-prefix-image-{}", uuid::Uuid::new_v4()));
+            std::fs::write(&staged, b"fixture").unwrap();
+            let agent = app.agents.get_mut(&id).unwrap();
+            agent.prompt.set_text("");
+            agent.prompt.handle_paste("first\nsecond\nthird\nfourth");
+            assert!(
+                agent
+                    .prompt
+                    .textarea
+                    .elements()
+                    .iter()
+                    .any(|chip| chip.kind == KIND_PASTE)
+            );
+            for label in original_order {
+                agent.prompt.textarea.insert_str(" ");
+                agent
+                    .prompt
+                    .textarea
+                    .insert_element(label, KIND_FILE_REF, None);
+            }
+            let mut image = super::super::agent_view::test_fixtures::test_pasted_image();
+            image.dimensions = Some((8, 8));
+            image.staged_temp_path = Some(staged.clone());
+            agent.prompt.insert_image(image).unwrap();
+            let original = agent.prompt.text().to_owned();
+            let edited = format!(
+                "first\nrevised second\nthird\nfourth\ncompare {long} with {short} please [Image #1]"
+            );
+            let file = PromptEditorFile::create(&original).unwrap();
+            std::fs::write(file.path(), &edited).unwrap();
+            finish(
+                &mut app,
+                PreparedEditorRequest::PromptDraft {
+                    launch: EditorLaunch {
+                        argv: vec!["editor".into()],
+                        path: file.path().to_path_buf(),
+                    },
+                    agent_id: id,
+                    original_text: original,
+                    file,
+                },
+                Ok(success_status()),
+            );
+            let agent = &app.agents[&id];
+            assert_eq!(agent.prompt.text(), edited);
+            let chips = agent.prompt.textarea.elements();
+            assert_eq!(chips.len(), 3);
+            let files: Vec<_> = chips
+                .iter()
+                .filter(|chip| chip.kind == KIND_FILE_REF)
+                .map(|chip| &edited[chip.range.clone()])
+                .collect();
+            assert_eq!(files, vec![long, short]);
+            assert!(chips.iter().any(|chip| chip.kind == KIND_IMAGE));
+            assert!(chips.iter().all(|chip| chip.kind != KIND_PASTE));
+            assert!(
+                chips
+                    .windows(2)
+                    .all(|pair| pair[0].range.end <= pair[1].range.start)
+            );
+            assert_eq!(agent.prompt.images.len(), 1);
+            assert_eq!(
+                agent.prompt.images[0].staged_temp_path.as_ref(),
+                Some(&staged)
+            );
+            assert!(staged.exists());
+            apply_prompt_text(&mut app, id, edited.replace(long, "removed"));
+            assert_eq!(app.agents[&id].prompt.text(), edited);
+            assert_eq!(app.agents[&id].prompt.textarea.elements().len(), 3);
+            assert_eq!(app.agents[&id].prompt.images.len(), 1);
+            assert!(staged.exists());
+            app.agents.get_mut(&id).unwrap().prompt.set_text("");
+            assert!(!staged.exists());
+        }
+    }
+
+    /// Purpose: Permit edits inside real paste chips while keeping file and image attachments.
+    /// Input: A fullscreen four-line paste or a compact two-line paste, plus attachment markers.
+    /// Output: Failed marker edits restore every chip; successful edits retain attachment ownership.
+    #[test]
+    fn editor_edits_paste_chips_and_retains_attachment_ownership() {
+        use crate::views::prompt_widget::{KIND_FILE_REF, KIND_IMAGE, KIND_PASTE};
+        for (compact, paste) in [
+            (false, "first\nsecond\nthird\nfourth"),
+            (true, "first\nsecond"),
+        ] {
+            let (mut app, _) = app_with_prompt_request();
+            let id = AgentId(0);
+            let staged =
+                std::env::temp_dir().join(format!("editor-image-{}", uuid::Uuid::new_v4()));
+            std::fs::write(&staged, b"fixture").unwrap();
+            let agent = app.agents.get_mut(&id).unwrap();
+            agent.prompt.set_text("");
+            agent.prompt.set_compact(compact);
+            agent.prompt.handle_paste(paste);
+            assert!(
+                agent
+                    .prompt
+                    .textarea
+                    .elements()
+                    .iter()
+                    .any(|chip| chip.kind == KIND_PASTE)
+            );
+            agent.prompt.textarea.insert_str(" ");
+            agent
+                .prompt
+                .textarea
+                .insert_element("@src/main.rs", KIND_FILE_REF, None);
+            agent.prompt.textarea.insert_str(" ");
+            let mut image = super::super::agent_view::test_fixtures::test_pasted_image();
+            image.dimensions = Some((8, 8));
+            image.staged_temp_path = Some(staged.clone());
+            agent.prompt.insert_image(image).unwrap();
+            let original = agent.prompt.text().to_owned();
+            // A removed image marker must keep the original paste chip as well.
+            apply_prompt_text(
+                &mut app,
+                id,
+                format!("{} @src/main.rs", paste.replace("second", "edited")),
+            );
+            let agent = &app.agents[&id];
+            assert_eq!(agent.prompt.text(), original);
+            assert_eq!(agent.prompt.textarea.elements().len(), 3);
+            assert!(
+                agent
+                    .prompt
+                    .textarea
+                    .elements()
+                    .iter()
+                    .any(|chip| chip.kind == KIND_PASTE)
+            );
+            assert!(staged.exists());
+            let edited = format!(
+                "editor introduction\n{}",
+                original.replace("second", "revised second line")
+            );
+            let file = PromptEditorFile::create(&original).unwrap();
+            std::fs::write(file.path(), &edited).unwrap();
+            let prepared = PreparedEditorRequest::PromptDraft {
+                launch: EditorLaunch {
+                    argv: vec!["editor".to_owned()],
+                    path: file.path().to_path_buf(),
+                },
+                agent_id: id,
+                original_text: original,
+                file,
+            };
+            finish(&mut app, prepared, Ok(success_status()));
+            let agent = &app.agents[&id];
+            assert_eq!(agent.prompt.text(), edited);
+            let chips = agent.prompt.textarea.elements();
+            assert_eq!(chips.len(), 2);
+            assert!(chips.iter().any(|chip| chip.kind == KIND_FILE_REF));
+            assert!(chips.iter().any(|chip| chip.kind == KIND_IMAGE));
+            assert!(chips.iter().all(|chip| chip.kind != KIND_PASTE));
+            for chip in chips {
+                let label = &edited[chip.range.clone()];
+                assert!(label == "@src/main.rs" || label.starts_with("[Image #"));
+            }
+            assert_eq!(agent.prompt.images.len(), 1);
+            assert_eq!(
+                agent.prompt.images[0].staged_temp_path.as_ref(),
+                Some(&staged)
+            );
+            assert!(staged.exists());
+            app.agents.get_mut(&id).unwrap().prompt.set_text("");
+            assert!(
+                !staged.exists(),
+                "the widget retains ownership until the draft is cleared"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_special_files_are_refused_without_blocking_or_replacing_the_draft() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+        use std::os::unix::net::UnixListener;
+        for kind in ["fifo", "socket", "symlink"] {
+            let file = PromptEditorFile::create("original").unwrap();
+            std::fs::remove_file(file.path()).unwrap();
+            let target =
+                std::env::temp_dir().join(format!("editor-target-{}", uuid::Uuid::new_v4()));
+            let mut listener = None;
+            match kind {
+                "fifo" => {
+                    let path = std::ffi::CString::new(file.path().as_os_str().as_bytes()).unwrap();
+                    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+                }
+                "socket" => listener = Some(UnixListener::bind(file.path()).unwrap()),
+                "symlink" => {
+                    std::fs::write(&target, "replacement").unwrap();
+                    symlink(&target, file.path()).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let _ = tx.send(file.read());
+            });
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .expect("special file read must remain bounded");
+            worker.join().unwrap();
+            assert!(result.is_err(), "{kind} must not become an editor draft");
+            let (mut app, _) = app_with_prompt_request();
+            apply_prompt_outcome(&mut app, AgentId(0), "original".to_owned(), result);
+            assert_eq!(app.agents[&AgentId(0)].prompt.text(), "original");
+            drop(listener);
+            if target.exists() {
+                std::fs::remove_file(target).unwrap();
+            }
+        }
     }
 
     #[test]

@@ -36,7 +36,7 @@ pub(super) struct TimedInputEvent {
 }
 
 impl TimedInputEvent {
-    fn now(event: Event) -> Self {
+    pub(super) fn now(event: Event) -> Self {
         Self {
             event,
             arrived_at: std::time::Instant::now(),
@@ -44,6 +44,171 @@ impl TimedInputEvent {
     }
 }
 
+/// Terminal noise (mouse/focus/resize reports, cursor/device-attribute replies) and control keys do not.
+/// Shift+Enter is kept so the live composer inserts a newline. Bare Enter is handled separately as a submission only after non-empty text.
+/// The Esc is non-text, and [`filter_startup_typeahead`] truncates the batch at the first Esc key, so such residue is unlikely to reach the composer.
+fn is_typeahead_event(event: &Event) -> bool {
+    match event {
+        Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
+            (crate::input::key::is_text_input_key(key)
+                && !matches!(key.code, KeyCode::Char(character) if character.is_control()))
+                || key.code == KeyCode::Backspace
+                || (key.code == KeyCode::Enter
+                    && key
+                        .modifiers
+                        .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT))
+        }
+        Event::Paste(_) => true,
+        _ => false,
+    }
+}
+/// Apply the type-ahead policy to one ordered drain batch: keep only genuine typing (see [`is_typeahead_event`]), truncating at the first Esc key.
+/// After `EnableMouseCapture`/`EnableFocusChange` it is often prefixed by mouse/focus reports in the same drain, so the Esc is not necessarily first.
+/// Dropping from the Esc onward discards the printable tail the per-event filter would keep as ghost text, while keeping typing that came before it.
+fn is_startup_submission_enter(event: &Event) -> bool {
+    matches!(event, Event::Key(key)
+        if key.kind == KeyEventKind::Press
+            && key.code == KeyCode::Enter
+            && key.modifiers.is_empty())
+        || is_paste_lf(event)
+}
+fn filter_startup_typeahead(batch: Vec<TimedInputEvent>) -> Vec<TimedInputEvent> {
+    let cutoff = batch
+        .iter()
+        .position(|e| matches!(&e.event, Event::Key(key) if key.code == KeyCode::Esc))
+        .unwrap_or(batch.len());
+    batch
+        .into_iter()
+        .take(cutoff)
+        .filter(|event| {
+            is_typeahead_event(&event.event) || is_startup_submission_enter(&event.event)
+        })
+        .collect()
+}
+/// Purpose: This function rejects empty launch-time submissions.
+/// Input: The complete captured event sequence.
+/// Output: The input vector without premature bare Enter events.
+pub(super) fn normalize_startup_submissions(events: &mut Vec<TimedInputEvent>) {
+    let mut previous_was_enter = false;
+    for event in events.iter_mut() {
+        let is_line_feed = is_paste_lf(&event.event);
+        let is_enter = matches!(&event.event, Event::Key(key) if key.code == KeyCode::Enter && key.modifiers.is_empty());
+        if is_line_feed && !previous_was_enter {
+            // Cooked-mode ICRNL changes an early Enter to LF. A raw CRLF pair
+            // must keep its LF so the paste coalescer does not submit a paste.
+            if let Event::Key(key) = &mut event.event {
+                key.code = KeyCode::Enter;
+                key.modifiers = KeyModifiers::NONE;
+            }
+        }
+        previous_was_enter = is_enter;
+    }
+    let mut draft = String::new();
+    let mut activated = false;
+    events.retain(|event| {
+        if activated {
+            return true;
+        }
+        if is_typeahead_event(&event.event) {
+            match &event.event {
+                Event::Paste(text) => draft.push_str(text),
+                Event::Key(key) if key.code == KeyCode::Backspace => {
+                    draft.pop();
+                }
+                Event::Key(key) if key.code == KeyCode::Enter => draft.push('\n'),
+                Event::Key(key) => {
+                    if let KeyCode::Char(character) = key.code
+                        && !character.is_control()
+                    {
+                        draft.push(character);
+                    }
+                }
+                _ => {}
+            }
+            true
+        } else if is_startup_submission_enter(&event.event) {
+            activated = !draft.trim().is_empty();
+            activated
+        } else {
+            false
+        }
+    });
+}
+/// Purpose: This function captures pending input under one time budget.
+/// Input: The poll interval, deadline policy and event map.
+/// Output: The selected terminal events.
+fn drain_pending_events_with(
+    poll_timeout: Duration,
+    absolute_deadline: bool,
+    mut map: impl FnMut(Event) -> Option<TimedInputEvent>,
+) -> Vec<TimedInputEvent> {
+    let deadline = std::time::Instant::now() + poll_timeout.max(Duration::from_millis(20));
+    let mut kept = Vec::new();
+    loop {
+        let remaining = if absolute_deadline && !poll_timeout.is_zero() {
+            deadline.saturating_duration_since(std::time::Instant::now())
+        } else {
+            poll_timeout
+        };
+        if !crossterm::event::poll(remaining).unwrap_or(false) {
+            break;
+        }
+        match crossterm::event::read() {
+            Ok(event) => kept.extend(map(event)),
+            Err(_) => break,
+        }
+        if absolute_deadline && std::time::Instant::now() >= deadline {
+            break;
+        }
+    }
+    kept
+}
+/// Capture keyboard type-ahead pending in the terminal input queue.
+/// A prompt typed while the app was still loading is therefore not lost.
+/// If a login/trust/paywall screen is still up, [`run`] drops the events rather than let that screen swallow (or be answered by) the keys.
+fn normalize_startup_event(event: Event) -> Event {
+    match event {
+        Event::Key(mut key) if matches!(key.code, KeyCode::Char('\u{0008}' | '\u{007f}')) => {
+            key.code = KeyCode::Backspace;
+            key.modifiers = KeyModifiers::NONE;
+            Event::Key(key)
+        }
+        event => event,
+    }
+}
+pub(super) fn capture_startup_typeahead(poll_timeout: Duration) -> Vec<TimedInputEvent> {
+    let captured =
+        filter_startup_typeahead(drain_pending_events_with(poll_timeout, true, |event| {
+            Some(TimedInputEvent::now(normalize_startup_event(event)))
+        }));
+    if !captured.is_empty() {
+        crate::unified_log::debug(
+            "startup type-ahead captured",
+            None,
+            Some(serde_json::json!({ "count": captured.len() })),
+        );
+    }
+    captured
+}
+/// Replay captured startup type-ahead into the input channel, in order, before the reader thread starts, so it lands ahead of live keystrokes.
+/// Drains `pending` and logs the count (no contents).
+fn replay_startup_typeahead(
+    input_tx: &tokio::sync::mpsc::UnboundedSender<TimedInputEvent>,
+    pending: &mut Vec<TimedInputEvent>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let count = pending.len();
+    for event in pending.drain(..) {
+        let _ = input_tx.send(event);
+    }
+    crate::unified_log::debug(
+        "startup type-ahead replayed",
+        None,
+        Some(serde_json::json!({ "count": count })),
+    );
+}
 /// Values resolved before `init_terminal` and consumed by the event loop.
 ///
 /// All fields must be computed while stdin is still in cooked mode and
@@ -58,6 +223,7 @@ pub(crate) struct TerminalState {
     /// Do NOT re-resolve via `theme::cache::resolve_initial_theme()` here:
     /// its OSC 11 fallback reads stdin and competes with the input reader.
     pub initial_theme: ThemeKind,
+    pub startup_typeahead: Vec<TimedInputEvent>,
 }
 
 /// Result of the event loop run.
@@ -228,7 +394,7 @@ fn seed_trust_state(
 
 /// Pause terminal input and wait up to `timeout` for the reader to acknowledge.
 /// Returns with the pause still asserted; the handoff owner resumes the reader.
-fn park_input_reader(
+pub(super) fn park_input_reader(
     input_paused: &std::sync::atomic::AtomicBool,
     reader_parked: &std::sync::atomic::AtomicBool,
     timeout: Duration,
@@ -724,6 +890,116 @@ fn minimal_will_open_session(term_state: &TerminalState, app: &AppView) -> bool 
         && !app.is_zdr_blocked()
 }
 
+/// Returns `true` when the caller must quit (exec fallback armed on `app.relaunch`).
+#[allow(clippy::too_many_arguments)]
+fn run_pending_mode_switch(
+    app: &mut AppView,
+    terminal: &mut PagerTerminal,
+    minimal_live_rows: u16,
+    input_paused: &std::sync::atomic::AtomicBool,
+    reader_parked: &std::sync::atomic::AtomicBool,
+    presenter: &mut Presenter,
+    tasks: &mut JoinSet<TaskResult>,
+    progress_tx: &tokio::sync::mpsc::UnboundedSender<effects::RestoreProgressMsg>,
+) -> bool {
+    let Some(target) = app.pending_screen_mode_switch.take() else {
+        return false;
+    };
+    let from = app.screen_mode;
+    if target == from {
+        return false;
+    }
+    let capture_before_switch =
+        super::MOUSE_CAPTURE_ENABLED.load(std::sync::atomic::Ordering::Acquire);
+    match crate::app::mode_switch::transition_terminal(
+        terminal,
+        from,
+        target,
+        crate::app::mode_switch::TransitionSettings {
+            minimal_live_rows,
+            capture_mouse: app.mouse_capture_before_minimal.unwrap_or(true),
+        },
+        input_paused,
+        reader_parked,
+    ) {
+        crate::app::mode_switch::ModeSwitchOutcome::Switched => {
+            crate::app::mode_switch::reseed_screen_mode(app, target);
+            crate::theme::apply_cursor_color();
+            if target.is_minimal() {
+                app.mouse_capture_before_minimal = Some(capture_before_switch);
+                crate::app::mode_switch::dismiss_fullscreen_only_surfaces(app);
+                super::MINIMAL_SHOW_SWITCH_BACK_TO_FULLSCREEN
+                    .store(true, std::sync::atomic::Ordering::Release);
+                if let ActiveView::Agent(id) = app.active_view
+                    && let Some(agent) = app.agents.get_mut(&id)
+                {
+                    crate::app::mode_switch::push_block_behind_live_stream(
+                        &mut agent.scrollback,
+                        crate::scrollback::block::RenderBlock::system(
+                            "Switched to minimal mode · /fullscreen to go back",
+                        ),
+                    );
+                }
+            } else {
+                super::MINIMAL_SHOW_SWITCH_BACK_TO_FULLSCREEN
+                    .store(false, std::sync::atomic::Ordering::Release);
+                for agent in app.agents.values_mut() {
+                    agent.set_sticky_toast_recursive(None);
+                }
+                if let ActiveView::Agent(id) = app.active_view
+                    && let Some(agent) = app.agents.get_mut(&id)
+                {
+                    agent.show_toast("Switched to fullscreen mode · /minimal to go back");
+                }
+            }
+            tracing::info!(
+                from = from.meta_label(),
+                to = target.meta_label(),
+                "in-process screen-mode switch"
+            );
+            presenter.request_presentation(app, terminal, true);
+            false
+        }
+        crate::app::mode_switch::ModeSwitchOutcome::Aborted(reason) => {
+            tracing::warn!(%reason, "screen-mode switch aborted; staying in current mode");
+            if let ActiveView::Agent(id) = app.active_view
+                && let Some(agent) = app.agents.get_mut(&id)
+            {
+                crate::app::mode_switch::push_block_behind_live_stream(
+                    &mut agent.scrollback,
+                    crate::scrollback::block::RenderBlock::system(format!(
+                        "Couldn't switch to {} mode: {reason}",
+                        target.meta_label()
+                    )),
+                );
+            }
+            presenter.request_presentation(app, terminal, true);
+            false
+        }
+        crate::app::mode_switch::ModeSwitchOutcome::NeedsExecFallback(reason) => {
+            tracing::error!(%reason, "screen-mode switch failed; falling back to exec relaunch");
+            if let Some(session_id) = app.active_session_id().map(str::to_owned) {
+                app.relaunch = Some(crate::app::app_view::ScreenModeRelaunch {
+                    minimal: target.is_minimal(),
+                    session_id,
+                });
+            }
+            let effs: Vec<super::actions::Effect> = app
+                .agents
+                .values()
+                .filter_map(|a| {
+                    a.session.session_id.as_ref().map(|sid| {
+                        super::actions::Effect::UnregisterActiveSession {
+                            session_id: sid.clone(),
+                        }
+                    })
+                })
+                .collect();
+            let _ = process_effects(effs, tasks, app, progress_tx);
+            true
+        }
+    }
+}
 /// Run the main event loop until quit.
 ///
 /// Returns a [`RunResult`] with optional exit info (for the resume hint)
@@ -741,7 +1017,7 @@ pub(crate) async fn run(
     args: &PagerArgs,
     session_cwd: Option<std::path::PathBuf>,
     remote_settings: Option<xai_grok_shell::util::config::RemoteSettings>,
-    term_state: TerminalState,
+    mut term_state: TerminalState,
     materialized: crate::app::session_startup::MaterializedStartup,
     bg_update_rx: Option<
         tokio::sync::oneshot::Receiver<Option<xai_grok_update::auto_update::UpdateAvailable>>,
@@ -761,6 +1037,9 @@ pub(crate) async fn run(
     crate::unified_log::init(connection.tx.clone());
     crate::unified_log::info("pager started", None, None);
     xai_grok_telemetry::startup::enter(xai_grok_telemetry::startup::StartupPhase::AppInit);
+    let _escape_queue = crate::render::draw::EscapeQueueGuard::install(
+        terminal.backend_mut().writer_mut().escape_writer(),
+    );
     let mut app = AppView::new(
         connection.tx,
         connection.models,
@@ -1465,12 +1744,6 @@ pub(crate) async fn run(
     // apply on first load).
     app.scroll_config = crate::input::mouse::ScrollConfig::from_settings();
 
-    // Fire-and-forget XTVERSION query; must sit immediately before the input
-    // reader thread is spawned so no earlier stdin consumer eats the reply.
-    // DA2 shares that constraint but runs earlier, in `init_terminal`, so its
-    // version is already resolved when the startup telemetry above is emitted.
-    crate::terminal::xtversion::probe_at_startup();
-
     // Read terminal events on a dedicated thread and forward them over an mpsc
     // channel. The main `select!` consumes via `input_rx.recv()`, which is
     // cancellation-safe: when another arm wins, the recv future is dropped and
@@ -1481,6 +1754,18 @@ pub(crate) async fn run(
     // to re-poll (every ~20s via recap_poll). The always-on tracing_rx tick
     // used to mask this by re-polling ~30Hz; this removes that dependency.
     let (input_tx, mut input_rx) = tokio::sync::mpsc::unbounded_channel::<TimedInputEvent>();
+    seed_trust_state(&mut app, remote_settings.as_ref());
+    let mut startup_typeahead = std::mem::take(&mut term_state.startup_typeahead);
+    startup_typeahead.extend(capture_startup_typeahead(Duration::ZERO));
+    normalize_startup_submissions(&mut startup_typeahead);
+    if app.session_startup_allowed()
+        && app.has_access()
+        && !app.is_zdr_blocked()
+        && !app.privacy_banner_should_show()
+    {
+        replay_startup_typeahead(&input_tx, &mut startup_typeahead);
+    }
+
     // Set true around tty handoffs (e.g. $EDITOR) so the reader stops touching
     // stdin and the inheriting child process keeps every keystroke. The handoff
     // does not proceed until `reader_parked` acknowledges this pause.
@@ -1491,18 +1776,23 @@ pub(crate) async fn run(
     // main-thread drain must be the sole crossterm caller.
     let reader_parked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reader_parked_thread = reader_parked.clone();
-    std::thread::spawn(move || {
+    let reader_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = reader_stop.clone();
+    // Capture startup typing before this query. Only the live reader may consume
+    // its complete response, which XtversionFilter removes before composer input.
+    crate::terminal::xtversion::probe_at_startup();
+    let reader_handle = std::thread::spawn(move || {
         use std::sync::atomic::Ordering;
         // Short enough that a pause / receiver-drop is observed promptly, long
         // enough to keep the thread parked when idle. A `poll()` timeout here
         // does NOT wake the main loop -- only a successful `send` does -- so the
         // idle event loop still parks (no reintroduced metronome tick).
-        const POLL_TIMEOUT: Duration = Duration::from_millis(100);
+        const POLL_TIMEOUT: Duration = Duration::from_millis(20);
         let mut consecutive_event_errors: u32 = 0;
         loop {
             // Shutdown observed within one poll cycle in every state (idle or
             // paused); the send() break below covers close-while-sending.
-            if input_tx.is_closed() {
+            if stop.load(Ordering::Acquire) || input_tx.is_closed() {
                 break;
             }
             // While a tty handoff owns stdin, do not read(): the child (e.g. the
@@ -1547,6 +1837,7 @@ pub(crate) async fn run(
             }
         }
     });
+    let _reader_thread = super::reader_thread::ReaderThread::new(reader_handle, reader_stop);
     let mut acp_rx = connection.rx;
     let connection_cancel = connection.cancel;
     let mut leader_status_rx = connection.leader_status_rx;
@@ -1918,6 +2209,18 @@ pub(crate) async fn run(
     crate::app::signal_handler::set_quit_notify(quit_notify.clone());
 
     loop {
+        if run_pending_mode_switch(
+            &mut app,
+            terminal,
+            config_watcher.current().minimal_live_rows,
+            &input_paused,
+            &reader_parked,
+            &mut presenter,
+            &mut tasks,
+            &progress_tx,
+        ) {
+            break;
+        }
         if !session_load_barrier.is_empty() && acp_peek.is_none() {
             acp_peek = acp_rx.try_recv().ok();
         }
@@ -2493,7 +2796,7 @@ pub(crate) async fn run(
                     // The full TUI surfaces this on the welcome screen, which
                     // minimal has none of — commit a one-line notice into
                     // native scrollback instead (update notice).
-                    if term_state.screen_mode.is_minimal() {
+                    if app.screen_mode.is_minimal() {
                         dispatch::commit_minimal_update_notice(&mut app, &latest);
                     }
                     presenter.request(false);
@@ -4396,6 +4699,89 @@ fn mention_preview(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn startup_typeahead_keeps_prompt_text_and_split_enter_but_not_control_noise() {
+        use super::*;
+        let text = |code| TimedInputEvent::now(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+        let mut events =
+            filter_startup_typeahead(vec![text(KeyCode::Enter), text(KeyCode::Char('a'))]);
+        events.extend(filter_startup_typeahead(vec![text(KeyCode::Enter)]));
+        normalize_startup_submissions(&mut events);
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            events[1].event,
+            Event::Key(KeyEvent {
+                code: KeyCode::Enter,
+                ..
+            })
+        ));
+        let events = filter_startup_typeahead(vec![
+            text(KeyCode::Char('a')),
+            text(KeyCode::Esc),
+            text(KeyCode::Char('b')),
+        ]);
+        assert_eq!(events.len(), 1);
+        assert!(
+            filter_startup_typeahead(vec![TimedInputEvent::now(Event::FocusGained)]).is_empty()
+        );
+    }
+    #[test]
+    fn startup_typeahead_normalizes_cooked_mode_line_feed() {
+        use super::*;
+        let mut captured = vec![
+            TimedInputEvent::now(Event::Paste("prompt".into())),
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Char('j'),
+                KeyModifiers::CONTROL,
+            ))),
+        ];
+        normalize_startup_submissions(&mut captured);
+        assert!(matches!(
+            captured[1].event,
+            Event::Key(KeyEvent {
+                code: KeyCode::Enter,
+                ..
+            })
+        ));
+        let mut raw_crlf = vec![
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Char('x'),
+                KeyModifiers::NONE,
+            ))),
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+            ))),
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Char('j'),
+                KeyModifiers::CONTROL,
+            ))),
+        ];
+        normalize_startup_submissions(&mut raw_crlf);
+        assert!(is_paste_lf(&raw_crlf[2].event));
+        assert!(matches!(
+            coalesce_rapid_keys(raw_crlf)[0].event,
+            Event::Paste(_)
+        ));
+    }
+    #[test]
+    fn startup_typeahead_backspace_cannot_submit_an_empty_prompt() {
+        use super::*;
+        let mut events = filter_startup_typeahead(vec![
+            TimedInputEvent::now(Event::Paste("a".into())),
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Backspace,
+                KeyModifiers::NONE,
+            ))),
+            TimedInputEvent::now(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+            ))),
+        ]);
+        normalize_startup_submissions(&mut events);
+        assert_eq!(events.len(), 2);
+    }
+
     use super::*;
     use crossterm::event::{KeyEvent, KeyEventState};
 

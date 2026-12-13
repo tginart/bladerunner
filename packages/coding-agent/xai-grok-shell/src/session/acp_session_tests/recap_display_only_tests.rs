@@ -79,7 +79,7 @@ async fn auxiliary_calls_send_the_session_reasoning_effort() {
             ]);
 
             actor
-                .handle_side_question("what does xor mean here?")
+                .handle_side_question("what does xor mean here?", &[])
                 .await
                 .expect("side question must succeed");
 
@@ -130,7 +130,7 @@ async fn side_question_keeps_x_grok_headers_private_on_third_party_messages() {
             ]);
 
             actor
-                .handle_side_question("what does xor mean here?")
+                .handle_side_question("what does xor mean here?", &[])
                 .await
                 .expect("side question must succeed");
 
@@ -1175,7 +1175,7 @@ async fn recap_hosted_tools_reflect_the_active_per_turn_override() {
 
 /// A `/btw` call sends the main turn's tools and the session id as `prompt_cache_key`, so it reuses the parent's cached prefix.
 #[tokio::test(flavor = "current_thread")]
-async fn side_question_request_rides_parent_prompt_cache() {
+async fn side_question_images_ride_parent_prompt_cache_without_mutation() {
     use xai_grok_test_support::MockInferenceServer;
 
     let local = tokio::task::LocalSet::new();
@@ -1200,8 +1200,10 @@ async fn side_question_request_rides_parent_prompt_cache() {
                 ConversationItem::assistant("it enforces shared-xor-mutable"),
             ]);
 
+            let before = serde_json::to_value(actor.chat_state_handle.get_conversation().await).unwrap();
+            let images = [acp::ImageContent::new("AQID".to_owned(), "image/png".to_owned())];
             let answer = actor
-                .handle_side_question("what does xor mean here?")
+                .handle_side_question("what does xor mean here?", &images)
                 .await
                 .expect("side question must succeed against the mock server");
             assert!(!answer.is_empty());
@@ -1223,6 +1225,8 @@ async fn side_question_request_rides_parent_prompt_cache() {
             );
 
             let body = btw_req.body.as_ref().expect("btw body must be JSON");
+            assert!(body.to_string().contains("data:image/png;base64,AQID"), "side-question image must reach the provider");
+            assert_eq!(serde_json::to_value(actor.chat_state_handle.get_conversation().await).unwrap(), before, "side-question images must not mutate the main conversation");
             assert_eq!(
                 body["prompt_cache_key"].as_str(),
                 Some(actor.session_info.id.to_string().as_str()),
@@ -1308,7 +1312,7 @@ async fn auxiliary_calls_keep_the_main_turn_prefix() {
             actor.chat_state_handle.replace_conversation(parent.clone());
 
             actor
-                .handle_side_question("what does xor mean here?")
+                .handle_side_question("what does xor mean here?", &[])
                 .await
                 .expect("side question must succeed");
             let requests = server.requests();
@@ -1382,7 +1386,7 @@ async fn side_question_trims_reasoning_orphaned_by_mid_turn_truncation() {
             ]);
 
             actor
-                .handle_side_question("what does xor mean here?")
+                .handle_side_question("what does xor mean here?", &[])
                 .await
                 .expect("side question must succeed against the mock server");
 

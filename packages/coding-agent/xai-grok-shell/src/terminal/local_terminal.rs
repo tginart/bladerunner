@@ -96,6 +96,17 @@ fn truncate_buffer(buf: &mut Vec<u8>, limit: usize) -> bool {
 #[async_trait::async_trait]
 impl AsyncTerminalRunner for LocalTerminalRunner {
     async fn run(&self, request: TerminalRunRequest) -> Result<TerminalRunResult, TerminalError> {
+        self.run_with_sandbox(request, None, None).await
+    }
+}
+
+impl LocalTerminalRunner {
+    pub(super) async fn run_with_sandbox(
+        &self,
+        request: TerminalRunRequest,
+        hook: Option<&dyn xai_grok_tools::sandbox_launch::SandboxLaunch>,
+        owner_session_id: Option<&str>,
+    ) -> Result<TerminalRunResult, TerminalError> {
         // Build and spawn the command via the platform shell.
         #[cfg(unix)]
         let mut cmd = {
@@ -112,16 +123,15 @@ impl AsyncTerminalRunner for LocalTerminalRunner {
         };
         cmd.current_dir(&request.cwd)
             .envs(&request.env)
-            .envs(crate::terminal::pager_env())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        // Detach from the controlling terminal so child processes
-        // (e.g. GPG pinentry) cannot open /dev/tty and corrupt the TUI.
-        // (This also makes the child its own session/group leader, which the
-        // ProcessGroup attach below relies on.)
-        xai_grok_tools::util::detach_command(&mut cmd);
+            .envs(crate::terminal::pager_env());
+        let call = xai_grok_tools::sandbox_launch::call_id(
+            owner_session_id,
+            &request.tool_call_id.to_string(),
+        );
+        xai_grok_tools::sandbox_launch::prepare(hook, &mut cmd, &call)
+            .map_err(|error| TerminalError::Other(error.to_string()))?;
+        xai_grok_tools::sandbox_launch::wire_prepared(&mut cmd, Stdio::piped());
+        let _sandbox_child = super::BorrowedSandboxChild { hook, call };
 
         #[allow(clippy::disallowed_methods)]
         // process-group-killed on the request timeout; an unreapable (D-state)

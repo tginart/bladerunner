@@ -281,8 +281,23 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
             ..
         } => {
             if agent.session.loading_replay {
-                agent.replayed_terminal_prompts.insert(prompt_id);
-                false
+                let first_terminal = agent.replayed_terminal_prompts.insert(prompt_id.clone());
+                if stop_reason == "interrupted" && first_terminal {
+                    crate::app::turn_completion::push_turn_terminal_marker(
+                        agent,
+                        Some(crate::scrollback::blocks::SessionEvent::TurnFailed {
+                            error: agent_result.unwrap_or_else(|| {
+                                xai_grok_shell::session::interrupted_turn::INTERRUPTED_MESSAGE
+                                    .to_string()
+                            }),
+                            elapsed: None,
+                        }),
+                        Some(&prompt_id),
+                    );
+                    true
+                } else {
+                    false
+                }
             } else if is_wake_prompt(&prompt_id) {
                 if agent
                     .running_wake_turn
@@ -818,7 +833,10 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
                 })
                 .collect();
             let is_tool_hook = event_name == "pre_tool_use" || event_name == "post_tool_use";
-            let is_stop_hook = event_name == "stop" || event_name == "stop_failure";
+            let is_stop_hook = matches!(
+                event_name.as_str(),
+                "stop" | "stop_failure" | "stop_cancelled"
+            );
             if is_tool_hook {
                 let phase = if event_name == "pre_tool_use" {
                     HookPhase::Pre
@@ -1029,6 +1047,7 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
         XaiSessionUpdate::ModelChanged {
             model_id,
             reasoning_effort,
+            context_window,
         } => {
             if agent.session.model_switch_pending {
                 tracing::debug!(
@@ -1064,6 +1083,14 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
                 .session
                 .models
                 .set_current(new_model_id.clone(), effort);
+            if let Some(window) = context_window.filter(|window| *window > 0) {
+                agent.session.models.select_context_window(None);
+                agent.session.models.override_context_window(window);
+            }
+            if let Some(total) = agent.session.models.get_context_window() {
+                let used = agent.context_state.as_ref().map_or(0, |state| state.used);
+                agent.apply_context_used(used, total);
+            }
             agent.session.user_model_preference = Some(new_model_id.clone());
             let resolved_effort = agent.session.models.reasoning_effort;
             let actually_changed =

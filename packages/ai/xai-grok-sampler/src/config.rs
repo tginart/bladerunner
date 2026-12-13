@@ -54,6 +54,14 @@ pub enum AuthScheme {
 /// protocol shape.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SamplerConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_context_window: Option<std::num::NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_request_bytes: Option<std::num::NonZeroU64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_summary: Option<xai_grok_sampling_types::ReasoningSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_retry_threshold: Option<u32>,
     pub api_key: Option<String>,
     pub base_url: String,
     pub model: String,
@@ -182,6 +190,10 @@ impl Default for SamplerConfig {
     /// new fields don't ripple through every literal site.
     fn default() -> Self {
         Self {
+            selected_context_window: None,
+            max_request_bytes: None,
+            reasoning_summary: None,
+            rate_limit_retry_threshold: None,
             api_key: None,
             base_url: String::new(),
             model: String::new(),

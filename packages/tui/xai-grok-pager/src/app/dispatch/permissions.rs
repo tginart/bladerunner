@@ -49,6 +49,20 @@ pub(super) fn build_selection_meta(
     option_id: &acp::PermissionOptionId,
     edited: Option<EditedPattern>,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let mut meta = build_scope_selection_meta(perm, option_id, edited);
+    if let Some(confirmation) = xai_grok_workspace::permission::ForcedConfirmation::from_tool_call(
+        &perm.request.request.tool_call,
+    ) {
+        confirmation.acknowledge(meta.get_or_insert_with(Default::default));
+    }
+    meta
+}
+
+fn build_scope_selection_meta(
+    perm: &PermissionViewState,
+    option_id: &acp::PermissionOptionId,
+    edited: Option<EditedPattern>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
     let obj = |v: serde_json::Value| v.as_object().cloned();
 
     if let Some(scope) = perm
@@ -159,7 +173,17 @@ pub(super) fn dispatch_permission_select(
     //  - "allow all edits during this session" is edit-scoped (kind
     //    `AllowAlways`) — letting it stick would steer an unrelated later
     //    prompt onto its "always allow this command" row, escalating scope.
+    let sandbox_choice = perm
+        .request
+        .request
+        .tool_call
+        .meta
+        .as_ref()
+        .is_some_and(|meta| {
+            meta.contains_key(xai_grok_workspace::sandbox_permission::SANDBOX_PERMISSION_META_KEY)
+        });
     let steers_next_cursor = !enable_always_approve
+        && !sandbox_choice
         && option_id.0.as_ref() != xai_grok_workspace::permission::ALLOW_EDITS_SESSION_OPTION_ID;
     if steers_next_cursor
         && let Some(kind) = perm

@@ -1946,6 +1946,7 @@ pub(super) fn model_changed_ext(
     let payload = SessionNotification {
         session_id: acp::SessionId::new(session_id),
         update: XaiSessionUpdate::ModelChanged {
+            context_window: None,
             model_id: model_id.to_string(),
             reasoning_effort: reasoning_effort.map(String::from),
         },
@@ -1962,6 +1963,7 @@ pub(super) fn model_changed_ext_with_event(
     let payload = SessionNotification {
         session_id: acp::SessionId::new(session_id),
         update: XaiSessionUpdate::ModelChanged {
+            context_window: None,
             model_id: model_id.to_string(),
             reasoning_effort: None,
         },

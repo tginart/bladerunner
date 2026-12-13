@@ -643,6 +643,31 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
         TaskResult::CompactComplete { agent_id, result } => {
             handle_compact_complete(app, agent_id, result)
         }
+        TaskResult::SetContextWindowComplete {
+            agent_id,
+            model_id,
+            effort,
+            window,
+            scope,
+            result,
+        } => {
+            let succeeded = result.is_ok();
+            let effects =
+                handle_switch_model_complete(app, agent_id, model_id, effort, result, None, scope);
+            if succeeded && let Some(agent) = app.agents.get_mut(&agent_id) {
+                agent
+                    .session
+                    .models
+                    .select_context_window(Some(window.get()));
+                let used = agent.context_state.as_ref().map_or(0, |state| state.used);
+                agent.apply_context_used(used, window.get());
+                agent.scrollback.push_block(RenderBlock::system(format!(
+                    "Context window set to {} tokens",
+                    window.get()
+                )));
+            }
+            effects
+        }
         TaskResult::SwitchModelComplete {
             agent_id,
             model_id,
@@ -650,15 +675,24 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
             result,
             prev_model_id,
             scope,
-        } => handle_switch_model_complete(
-            app,
-            agent_id,
-            model_id,
-            effort,
-            result,
-            prev_model_id,
-            scope,
-        ),
+        } => {
+            let effects = handle_switch_model_complete(
+                app,
+                agent_id,
+                model_id,
+                effort,
+                result,
+                prev_model_id,
+                scope,
+            );
+            if let Some(agent) = app.agents.get_mut(&agent_id)
+                && let Some(total) = agent.session.models.get_context_window()
+            {
+                let used = agent.context_state.as_ref().map_or(0, |state| state.used);
+                agent.apply_context_used(used, total);
+            }
+            effects
+        }
         TaskResult::BgTaskKilled {
             session_id,
             task_id,
@@ -1386,7 +1420,8 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
             agent_id,
             result,
             minimal_request_id,
-        } => handle_btw_response(app, agent_id, result, minimal_request_id),
+            draft,
+        } => handle_btw_response(app, agent_id, result, minimal_request_id, draft),
         TaskResult::InterjectQueued { .. } => vec![],
         TaskResult::RecapRequested {
             session_id,
@@ -1775,6 +1810,35 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
                 agent.log_prompt_suggestion_shown_if_visible();
             }
             vec![]
+        }
+        TaskResult::InitialModesApplied {
+            agent_id,
+            session_id,
+            replay_generation,
+            mode,
+            permission_mode,
+            result,
+        } => {
+            let Some(agent) = app.agents.get_mut(&agent_id) else {
+                return vec![];
+            };
+            if agent.session.session_id.as_ref() != Some(&session_id)
+                || agent.mode_replay_generation != replay_generation
+            {
+                return vec![];
+            }
+            agent.mode_replay_in_flight = false;
+            if let Err(error) = result {
+                agent.show_toast(&error);
+                return vec![];
+            }
+            if agent.deferred_session_mode == mode {
+                agent.deferred_session_mode = None;
+            }
+            if agent.deferred_permission_mode == permission_mode {
+                agent.deferred_permission_mode = None;
+            }
+            super::queue::maybe_drain_queue_and_note_peek(app, agent_id)
         }
         TaskResult::SettingPersisted { key, value } => {
             tracing::trace!(target: "settings", ?key, ?value, "setting persisted");

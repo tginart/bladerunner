@@ -42,6 +42,7 @@ impl SessionActor {
     pub(super) async fn handle_side_question(
         &self,
         question: &str,
+        images: &[acp::ImageContent],
     ) -> Result<String, SideQuestionError> {
         let btw_session_id = format!("btw-{}", uuid::Uuid::new_v4());
         let parent_session_id = self.session_info.id.to_string();
@@ -64,8 +65,16 @@ impl SessionActor {
         // /btw fires mid-turn, so the snapshot may end with an assistant message whose tool_calls have no matching ToolResult yet.
         crate::session::helpers::session_recap::pop_trailing_tool_run(&mut items);
 
-        let (instruction, tool_specs, hosted_tools) =
+        let (mut instruction, tool_specs, hosted_tools) =
             self.side_question_prompt_and_tools(question).await;
+        if let ConversationItem::User(user) = &mut instruction {
+            for image in images {
+                user.content
+                    .push(xai_grok_sampling_types::ContentPart::Image {
+                        url: format!("data:{};base64,{}", image.mime_type, image.data).into(),
+                    });
+            }
+        }
         items.push(instruction);
 
         let sampling_config = self.chat_state_handle.get_sampling_config().await;

@@ -80,6 +80,7 @@ pub struct ModelState {
     /// reading from the current model's metadata. Used for subagent
     /// views where SubagentProgress reports the actual window size.
     context_window_override: Option<u64>,
+    context_window_selection: Option<u64>,
 }
 
 impl ModelState {
@@ -110,6 +111,36 @@ impl ModelState {
                 serde_json::Value::Number(number) => number.as_u64(),
                 _ => None,
             })
+    }
+
+    pub(crate) fn model_default_window(&self, model_id: &acp::ModelId) -> Option<u64> {
+        self.context_window_for(model_id)
+    }
+
+    pub(crate) fn context_window_options_for(&self, model_id: &acp::ModelId) -> Vec<u64> {
+        let meta = self
+            .available
+            .get(model_id)
+            .and_then(|info| info.meta.as_ref());
+        let mut windows: Vec<u64> =
+            xai_grok_shell::sampling::types::parse_context_windows_meta(meta)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|window| window.get())
+                .collect();
+        if let Some(default) = self.context_window_for(model_id)
+            && !windows.contains(&default)
+        {
+            windows.insert(0, default);
+        }
+        windows.dedup();
+        windows
+    }
+
+    pub(crate) fn context_window_options(&self) -> Vec<u64> {
+        self.current
+            .as_ref()
+            .map_or_else(Vec::new, |id| self.context_window_options_for(id))
     }
 
     /// Total context window tokens for the current model (if available).
@@ -152,7 +183,8 @@ impl ModelState {
     /// metadata. The override is set by `override_context_window()` when an
     /// external source (e.g., SubagentProgress) reports the actual window size.
     pub fn get_context_window(&self) -> Option<u64> {
-        self.context_window_override
+        self.context_window_selection
+            .or(self.context_window_override)
             .or_else(|| self.current_context_window_tokens())
     }
 
@@ -164,10 +196,23 @@ impl ModelState {
         self.context_window_override = Some(tokens);
     }
 
+    pub(crate) fn select_context_window(&mut self, window: Option<u64>) {
+        self.context_window_selection = window;
+    }
+
+    fn retain_supported_context_selection(&mut self) {
+        if let Some(selected) = self.context_window_selection
+            && !self.context_window_options().contains(&selected)
+        {
+            self.context_window_selection = None;
+        }
+    }
+
     /// Replace the available-model list. Leaves `current` and
     /// `reasoning_effort` alone — those change only via `/model` / create / load.
     pub fn update_catalog(&mut self, new_available: IndexMap<acp::ModelId, acp::ModelInfo>) {
         self.available = new_available;
+        self.retain_supported_context_selection();
     }
 
     /// Replace the available-model list and re-resolve `current` against a
@@ -190,12 +235,15 @@ impl ModelState {
         // not this session's choice; only re-derive when the model changed so a
         // catalog refresh can't clobber a user-set effort.
         if self.current != previous_current_model {
+            self.context_window_selection = None;
+            self.context_window_override = None;
             self.reasoning_effort = self
                 .current
                 .as_ref()
                 .and_then(|id| self.available.get(id))
                 .and_then(|info| parse_reasoning_effort_meta(info.meta.as_ref()));
         }
+        self.retain_supported_context_selection();
     }
 
     /// Set the current model and resolve reasoning effort from catalog meta.
@@ -204,6 +252,22 @@ impl ModelState {
         model_id: acp::ModelId,
         effort_override: Option<ReasoningEffort>,
     ) {
+        if self.current.as_ref() != Some(&model_id) {
+            self.context_window_override = None;
+            self.context_window_selection = None;
+        }
+        if let Some(meta) = self
+            .available
+            .get_mut(&model_id)
+            .and_then(|info| info.meta.as_mut())
+        {
+            if let Some(window) =
+                xai_grok_shell::sampling::types::parse_context_window_meta(Some(meta))
+            {
+                self.context_window_selection = Some(window.get());
+            }
+            meta.remove(xai_grok_shell::sampling::types::CONTEXT_WINDOW_META_KEY);
+        }
         self.current = Some(model_id.clone());
         self.reasoning_effort = effort_override.or_else(|| {
             self.available
@@ -384,7 +448,18 @@ impl From<Option<acp::SessionModelState>> for ModelState {
                     .as_ref()
                     .and_then(|id| models.get(id))
                     .and_then(|info| parse_reasoning_effort_meta(info.meta.as_ref()));
+                let context_window_selection = current_model
+                    .as_ref()
+                    .and_then(|id| models.get_mut(id))
+                    .and_then(|info| info.meta.as_mut())
+                    .and_then(|meta| {
+                        let selected =
+                            xai_grok_shell::sampling::types::parse_context_window_meta(Some(meta));
+                        meta.remove(xai_grok_shell::sampling::types::CONTEXT_WINDOW_META_KEY);
+                        selected.map(|window| window.get())
+                    });
                 Self {
+                    context_window_selection,
                     available: models,
                     current: current_model,
                     reasoning_effort,
@@ -755,5 +830,29 @@ mod tests {
             !state_with_meta(Some(serde_json::json!({ "inputModalities": ["text"] })))
                 .current_model_accepts_images()
         );
+    }
+}
+
+#[cfg(test)]
+mod context_selection_tests {
+    use super::*;
+    #[test]
+    fn attach_selection_is_consumed_and_same_model_effort_preserves_it() {
+        let id = acp::ModelId::new("context-model");
+        let other = acp::ModelId::new("other-model");
+        let mut state = ModelState::default();
+        state.available.insert(id.clone(), acp::ModelInfo::new(id.clone(), "Context model").meta(Some(serde_json::from_value(serde_json::json!({"totalContextTokens":128000,"contextWindows":[128000,256000],"contextWindow":256000})).unwrap())));
+        let attached = ModelState::from(Some(acp::SessionModelState::new(
+            id.clone(),
+            state.available.values().cloned().collect(),
+        )));
+        assert_eq!(attached.get_context_window(), Some(256000));
+        state.set_current(id.clone(), None);
+        assert_eq!(state.get_context_window(), Some(256000));
+        state.set_current(id.clone(), Some(ReasoningEffort::High));
+        assert_eq!(state.get_context_window(), Some(256000));
+        state.set_current(other, None);
+        state.set_current(id, None);
+        assert_eq!(state.get_context_window(), Some(128000));
     }
 }

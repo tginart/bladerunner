@@ -239,6 +239,7 @@ fn resolve_session_computer_sessions(
     Ok(None)
 }
 pub(crate) struct SessionSpawnOptions<'a> {
+    pub command_sandbox_pinned: bool,
     pub session_info: SessionInfo,
     pub cwd: AbsPathBuf,
     pub mcp_servers: Vec<acp::McpServer>,
@@ -423,6 +424,7 @@ pub(crate) fn chat_session_spawn_options<'a>(
     session_yolo_mode: bool,
 ) -> SessionSpawnOptions<'a> {
     SessionSpawnOptions {
+        command_sandbox_pinned: false,
         session_info,
         cwd,
         mcp_servers: Vec::new(),

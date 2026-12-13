@@ -21,6 +21,11 @@ pub(super) fn handle_permission_request(
     perm: xai_acp_lib::AcpArgs<acp::RequestPermissionRequest>,
     app: &mut AppView,
 ) -> bool {
+    if perm.response_tx.is_closed() || super::sandbox_permissions::has_invalid_prompt(&perm.request)
+    {
+        cancel_permission(perm);
+        return false;
+    }
     // 1. Look up the owning agent by session_id (root or subagent view).
     let matched = match find_session_match(app, &perm.request.session_id) {
         Some(m) => m,
@@ -47,6 +52,7 @@ pub(super) fn handle_permission_request(
     //    `enqueue_permission` even in YOLO mode (won't pick
     //    `AllowAlways` by default).
     if agent.session.is_yolo()
+        && !xai_grok_workspace::permission::ForcedConfirmation::is_required(&perm.request.tool_call)
         && let Some(allow) = perm
             .request
             .options
@@ -136,7 +142,10 @@ fn enqueue_permission(
 
     // 2. Build subagent provenance label.
     //    If session_id differs from the root session, look up subagent info.
-    let subagent_label = resolve_subagent_label(agent, &perm.request.session_id);
+    let owner = super::sandbox_permissions::prompt(&perm.request)
+        .map(|prompt| acp::SessionId::new(prompt.owner_session_id));
+    let subagent_label =
+        resolve_subagent_label(agent, owner.as_ref().unwrap_or(&perm.request.session_id));
 
     // 3. Build title and description from the tool call.
     let (title, description, bash_command_raw) = build_permission_display(
@@ -194,7 +203,7 @@ fn enqueue_permission(
         mcp_scope,
         title,
         description,
-        args_expanded: false,
+        args_expanded: owner.is_some(),
         desc_scroll: 0,
         subagent_label,
         options_area_height: 0,
@@ -255,6 +264,19 @@ fn build_permission_display(
     bash_highlights: Option<&BashCommandHighlights>,
     session_local_workspace: bool,
 ) -> (String, Vec<String>, Option<String>) {
+    if let Some(prompt) = super::sandbox_permissions::prompt(req) {
+        return (
+            "Allow sandbox access?".into(),
+            super::sandbox_permissions::description_lines(&prompt),
+            Some(prompt.command),
+        );
+    }
+    let ask = hook_ask(req);
+    let requested_title = req.tool_call.fields.title.as_deref().map(|title| {
+        ask.as_ref()
+            .map_or(title, |ask| ask.strip_prompt_header(title))
+            .to_owned()
+    });
     let is_bash = bash_highlights.is_some();
 
     let bash_input = req.tool_call.fields.raw_input.as_ref().and_then(|v| {
@@ -262,9 +284,7 @@ fn build_permission_display(
     });
 
     let raw_command = bash_input.as_ref().map(|b| b.command.clone()).or_else(|| {
-        req.tool_call
-            .fields
-            .title
+        requested_title
             .as_deref()
             .and_then(|t| t.strip_prefix("Execute `"))
             .and_then(|t| t.strip_suffix('`'))
@@ -299,7 +319,7 @@ fn build_permission_display(
             .and_then(|v| v.as_str());
         if let Some(path) = file_path {
             format!("Allow Edit to {}?", path)
-        } else if let Some(ref t) = req.tool_call.fields.title {
+        } else if let Some(ref t) = requested_title {
             format!(
                 "Allow {}?",
                 xai_grok_workspace::permission::mcp_pretty_name_if_qualified(t)
@@ -307,7 +327,7 @@ fn build_permission_display(
         } else {
             "Allow Edit?".to_string()
         }
-    } else if let Some(ref t) = req.tool_call.fields.title {
+    } else if let Some(ref t) = requested_title {
         format!(
             "Allow {}?",
             xai_grok_workspace::permission::mcp_pretty_name_if_qualified(t)
@@ -344,6 +364,17 @@ fn qualify_permission_title_for_local_workspace(
     format!("{title} (on your machine)")
 }
 
+fn hook_ask(
+    req: &acp::RequestPermissionRequest,
+) -> Option<xai_grok_workspace::permission::HookAsk> {
+    let value = req
+        .tool_call
+        .meta
+        .as_ref()?
+        .get(xai_grok_workspace::permission::HOOK_ASK_META_KEY)?;
+    serde_json::from_value(value.clone()).ok()
+}
+
 /// Lines shown under the permission title: protected-edit note (if any), then
 /// MCP planned-argument lines (empty for bash/edit).
 fn permission_description_lines(req: &acp::RequestPermissionRequest) -> Vec<String> {
@@ -352,6 +383,9 @@ fn permission_description_lines(req: &acp::RequestPermissionRequest) -> Vec<Stri
         && let Some(desc) = protected_edit_description(req)
     {
         lines.insert(0, desc);
+    }
+    if let Some(ask) = hook_ask(req) {
+        lines.insert(0, ask.ask_line());
     }
     lines
 }
@@ -608,5 +642,33 @@ mod tests {
             qualify_permission_title_for_local_workspace("Allow Edit?".into(), true),
             "Allow Edit (on your machine)?"
         );
+    }
+}
+
+#[cfg(test)]
+mod hook_ask_tests {
+    use super::*;
+    #[test]
+    fn hook_confirmation_keeps_the_original_command_and_shows_its_reason() {
+        let ask = xai_grok_workspace::permission::HookAsk {
+            hook_name: "guard".into(),
+            reason: Some("confirm this command".into()),
+        };
+        let mut call = acp::ToolCallUpdate::new(
+            acp::ToolCallId::new("ask"),
+            acp::ToolCallUpdateFields::new().title(ask.prompt_header("Execute `echo hello`")),
+        );
+        call.meta = Some(
+            [(
+                xai_grok_workspace::permission::HOOK_ASK_META_KEY.into(),
+                serde_json::json!(ask),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let request = acp::RequestPermissionRequest::new(acp::SessionId::new("s"), call, vec![]);
+        let (_, description, command) = build_permission_display(&request, None, false);
+        assert_eq!(command.as_deref(), Some("echo hello"));
+        assert_eq!(description, vec!["hook 'guard' asks: confirm this command"]);
     }
 }

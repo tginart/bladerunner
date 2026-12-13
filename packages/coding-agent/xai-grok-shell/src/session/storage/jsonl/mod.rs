@@ -766,9 +766,7 @@ impl JsonlStorageAdapter {
     /// may see an empty file. Temp-file + rename avoids this.
     fn write_summary_sync(&self, info: &Info, summary: &Summary) -> io::Result<()> {
         let summary_path = self.summary_file(info);
-        let bytes = serde_json::to_vec_pretty(summary)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        super::write_bytes_atomic(&summary_path, &bytes)
+        super::summary_write::replace_preserving_command_sandbox(&summary_path, summary.clone())
     }
     fn read_summary_sync(&self, info: &Info) -> io::Result<Summary> {
         let path = self.summary_file(info);
@@ -1265,6 +1263,7 @@ impl StorageAdapter for JsonlStorageAdapter {
         model_id: &acp::ModelId,
         agent_name: Option<&str>,
         reasoning_effort: Option<Option<xai_grok_sampling_types::ReasoningEffort>>,
+        context_window_selection: Option<Option<std::num::NonZeroU64>>,
     ) -> io::Result<()> {
         self.apply_summary_patch(
             info,
@@ -1273,6 +1272,7 @@ impl StorageAdapter for JsonlStorageAdapter {
                     model_id: model_id.clone(),
                     agent_name: agent_name.map(String::from),
                     reasoning_effort,
+                    context_window_selection,
                 }),
                 ..Default::default()
             },
@@ -1537,6 +1537,20 @@ impl StorageAdapter for JsonlStorageAdapter {
         );
         Ok(result)
     }
+    async fn command_sandbox_mode(&self, info: &Info, requested: bool) -> io::Result<bool> {
+        if requested {
+            self.apply_summary_patch(
+                info,
+                super::summary_write::SummaryPatch {
+                    command_sandbox: true,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        }
+        Ok(self.load_summary(info).await?.command_sandbox)
+    }
+
     async fn load_summary(&self, info: &Info) -> io::Result<Summary> {
         let info_clone = info.clone();
         let summary_handle = {
