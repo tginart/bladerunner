@@ -7,6 +7,9 @@ use std::path::PathBuf;
 /// Top-level commands for the pager binary.
 #[derive(Debug, Clone, Subcommand)]
 pub enum Command {
+    /// Browse files or control an open session desktop.
+    #[cfg(unix)]
+    Desktop(crate::views::desktop::DesktopArgs),
     /// Use an existing OpenAI Codex subscription (native backend)
     Codex(CodexArgs),
     /// Run Bladerunner without the interactive UI
@@ -592,6 +595,9 @@ Commands:
 "
 )]
 pub struct PagerArgs {
+    /// Report pending approvals to the desktop window that launched this pager.
+    #[arg(long, hide = true)]
+    pub desktop_parent_window: Option<uuid::Uuid>,
     /// Print version
     #[arg(short = 'v', short_alias = 'V', long = "version", action = ArgAction::SetTrue)]
     pub version: bool,

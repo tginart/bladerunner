@@ -19,6 +19,7 @@ pub mod copy;
 pub mod dashboard;
 pub mod debug;
 pub mod delete;
+pub mod desktop;
 pub mod docs;
 pub mod doctor;
 pub mod edit_prompt;
@@ -119,6 +120,7 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(compact::CompactCommand),
         Arc::new(copy::CopyCommand),
         Arc::new(find::FindCommand),
+        Arc::new(desktop::DesktopCommand),
         Arc::new(files::FilesCommand),
         Arc::new(pr::PullRequestCommand),
         Arc::new(history::HistoryCommand),

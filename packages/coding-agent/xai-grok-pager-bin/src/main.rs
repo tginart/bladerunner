@@ -2048,6 +2048,10 @@ fn run_auth_helper(helper: &xai_grok_pager::app::cli::AuthHelperCommand) -> i32 
 }
 
 fn main() {
+    #[cfg(unix)]
+    if let Some(code) = xai_grok_pager::views::desktop::maybe_run_host() {
+        std::process::exit(code);
+    }
     xai_grok_telemetry::startup::mark_process_start();
     // Bundled `[auth_provider.*]` helpers run this same binary via
     // `$BLADERUNNER_EXE`, which config loading expands. Set before any thread
@@ -2331,6 +2335,8 @@ async fn async_main(args: PagerArgs) -> Result<()> {
             }
             // Handled in `main` before startup; never reaches the runtime.
             Command::Auth { .. } => return Ok(()),
+            #[cfg(unix)]
+            Command::Desktop(args) => return xai_grok_pager::views::desktop::run(args),
             Command::DiskUsage(disk_usage_args) => {
                 init_tracing_simple("cli");
                 let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();
