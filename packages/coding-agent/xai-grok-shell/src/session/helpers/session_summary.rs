@@ -116,12 +116,18 @@ impl TitleContext {
                     .title_sampler_for(slug, entry, &catalog, &self.primary)
         {
             config.reasoning_effort = title_effort(entry, effort);
+            if let (Some(entry), Some(effort)) = (entry, config.reasoning_effort) {
+                config.model = entry.info().model_at(effort).to_owned();
+            }
             if let Some(title) = TitleModel::new(config, entry).request(&source).await {
                 return title;
             }
         }
         let mut config = self.primary.as_ref().clone();
         config.reasoning_effort = title_effort(primary, if same { effort } else { None });
+        if let (Some(entry), Some(effort)) = (primary, config.reasoning_effort) {
+            config.model = entry.info().model_at(effort).to_owned();
+        }
         TitleModel::new(config, primary)
             .request(&source)
             .await

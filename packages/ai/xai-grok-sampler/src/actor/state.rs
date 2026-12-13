@@ -81,6 +81,10 @@ mod tests {
     /// Minimal config builder for tests in this module.
     fn cfg() -> SamplerConfig {
         SamplerConfig {
+            selected_context_window: None,
+            max_request_bytes: None,
+            reasoning_summary: None,
+            rate_limit_retry_threshold: None,
             api_key: None,
             base_url: "https://example.test".into(),
             model: "test-model".into(),

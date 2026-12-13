@@ -376,11 +376,7 @@ async fn apply_retry_decision(
     cancel_token: &CancellationToken,
     completion_tx: &mut Option<oneshot::Sender<CompletionResult>>,
 ) -> bool {
-    let rate_limit_threshold = if retry_policy.rate_limit_retry_threshold == 0 {
-        retry_mod::RATE_LIMIT_RETRY_THRESHOLD
-    } else {
-        retry_policy.rate_limit_retry_threshold
-    };
+    let rate_limit_threshold = effective_rate_limit_threshold(config, retry_policy);
     let decision = classify_error(err, *retry_count, max_retries, rate_limit_threshold);
 
     // Connection-reset / broken-pipe on body upload often means nginx
@@ -1132,6 +1128,16 @@ fn send_completion(
     }
 }
 
+fn effective_rate_limit_threshold(config: &SamplerConfig, policy: &RetryPolicy) -> u32 {
+    config.rate_limit_retry_threshold.unwrap_or({
+        if policy.rate_limit_retry_threshold == 0 {
+            retry_mod::RATE_LIMIT_RETRY_THRESHOLD
+        } else {
+            policy.rate_limit_retry_threshold
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1556,6 +1562,29 @@ mod tests {
         match captured {
             SamplingError::EventStreamError(msg) => assert_eq!(msg, "first"),
             other => panic!("expected EventStreamError, got {other:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod model_retry_threshold_tests {
+    use super::*;
+    #[test]
+    fn model_ceiling_overrides_policy_including_zero_without_changing_backoff() {
+        let mut config = SamplerConfig::default();
+        let mut policy = RetryPolicy {
+            rate_limit_retry_threshold: 7,
+            ..Default::default()
+        };
+        assert_eq!(effective_rate_limit_threshold(&config, &policy), 7);
+        policy.rate_limit_retry_threshold = 0;
+        assert_eq!(
+            effective_rate_limit_threshold(&config, &policy),
+            retry_mod::RATE_LIMIT_RETRY_THRESHOLD
+        );
+        for ceiling in [0, 1, 22] {
+            config.rate_limit_retry_threshold = Some(ceiling);
+            assert_eq!(effective_rate_limit_threshold(&config, &policy), ceiling);
         }
     }
 }

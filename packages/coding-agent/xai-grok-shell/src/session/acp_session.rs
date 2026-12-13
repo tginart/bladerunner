@@ -656,6 +656,8 @@ pub(crate) struct SessionActor {
     /// its id, keying on the id alone is insufficient: each model/credential
     /// chokepoint must clear this memo (`replace(None)`).
     pub(crate) model_auth_memo: std::cell::RefCell<Option<ModelAuthMemo>>,
+    /// Stable catalog identity for the selected route, separate from its effort-specific wire ID.
+    pub(crate) catalog_model_id: std::cell::RefCell<Option<acp::ModelId>>,
     /// 401-attribution callback. Joined with the bearer the
     /// sampler sends on the wire to emit an `auth 401 attribution`
     /// event at each of the six `OaiCompatClient` 401 arms in

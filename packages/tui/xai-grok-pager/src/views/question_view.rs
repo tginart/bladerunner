@@ -127,6 +127,7 @@ pub enum LocalQuestionKind {
     AgentTypeMismatch {
         model_id: agent_client_protocol::ModelId,
         effort: Option<xai_grok_shell::sampling::types::ReasoningEffort>,
+        context_window: Option<std::num::NonZeroU64>,
     },
     DoctorFix {
         target: crate::app::actions::DoctorFixTarget,

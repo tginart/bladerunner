@@ -875,6 +875,7 @@ fn dashboard_confirm_worktree_applies_pending_model_and_plan() {
         Some(crate::app::agent::DeferredModelSwitch {
             model_id,
             effort: Some(xai_grok_shell::sampling::types::ReasoningEffort::High),
+            context_window: None,
             prev_model_id: None,
         }),
         "effort must be stashed for the shell",
@@ -2161,6 +2162,7 @@ fn dashboard_dispatch_applies_pending_model_and_plan() {
         Some(crate::app::agent::DeferredModelSwitch {
             model_id,
             effort: Some(xai_grok_shell::sampling::types::ReasoningEffort::High),
+            context_window: None,
             prev_model_id: None,
         }),
         "effort must be stashed for the shell"
@@ -2203,6 +2205,7 @@ fn dashboard_new_agent_button_applies_pending_model_and_plan() {
         Some(crate::app::agent::DeferredModelSwitch {
             model_id,
             effort: Some(xai_grok_shell::sampling::types::ReasoningEffort::High),
+            context_window: None,
             prev_model_id: None,
         }),
         "effort must be stashed for the shell"

@@ -29,6 +29,8 @@ pub mod google;
 pub mod handle;
 pub mod metrics;
 pub mod pi_messages;
+pub mod prewarm;
+mod request_budget;
 pub mod retry;
 pub mod sampling_log;
 mod shared_http;
@@ -58,3 +60,5 @@ pub use retry::{
 pub use sampling_log::AuthInfo;
 pub use stream::{collect_response, stream_chat_completions, stream_messages, stream_responses};
 pub use types::{RequestId, ResponsesStreamItem};
+
+pub use prewarm::{PrewarmOutcome, PrewarmReport, prewarm_transport};

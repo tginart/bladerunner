@@ -391,6 +391,11 @@ fn nexus_wire_to_entry(
         );
     }
     ModelEntryConfig {
+        context_windows: Vec::new(),
+        max_request_bytes: None,
+        rate_limit_retry_threshold: None,
+        reasoning_summary: None,
+        variants: Vec::new(),
         id: Some(format!(
             "{}{key_suffix}",
             platform.managed_model_key(&wire.id)
@@ -502,6 +507,11 @@ pub(crate) fn platform_wire_model_to_entry(
         .max_output_tokens
         .unwrap_or_else(|| platform_default_max_completion_tokens(platform, &wire.id));
     ModelEntryConfig {
+        context_windows: Vec::new(),
+        max_request_bytes: None,
+        rate_limit_retry_threshold: None,
+        reasoning_summary: None,
+        variants: Vec::new(),
         id: Some(platform.managed_model_key(&wire.id)),
         name: Some(wire.display_name.clone().unwrap_or_else(|| wire.id.clone())),
         model: wire.id,
@@ -875,6 +885,11 @@ fn radius_wire_model_to_entry(base_url: &str, wire: RadiusWireModel) -> Option<M
         Vec::new()
     };
     Some(ModelEntryConfig {
+        context_windows: Vec::new(),
+        max_request_bytes: None,
+        rate_limit_retry_threshold: None,
+        reasoning_summary: None,
+        variants: Vec::new(),
         id: Some(format!("radius/{}", wire.id)),
         name: Some(wire.name),
         model: wire.id,

@@ -807,6 +807,7 @@ fn agent_type_mismatch_start_new_creates_session_with_model_id() {
             start_new: true,
             model_id: model_id.clone(),
             effort: None,
+            context_window: None,
         },
         &mut app,
     );
@@ -986,6 +987,7 @@ fn switch_model_deferred_when_no_session_id() {
         Some(crate::app::agent::DeferredModelSwitch {
             model_id,
             effort: None,
+            context_window: None,
             prev_model_id: None,
         })
     );
@@ -1033,6 +1035,7 @@ fn deferred_switch_prefers_authoritative_current_as_prev() {
     agent.session.deferred_model_switch = Some(crate::app::agent::DeferredModelSwitch {
         model_id: model_b.clone(),
         effort: None,
+        context_window: None,
         prev_model_id: None,
     });
     agent.session.models.current = Some(server_model.clone());
@@ -1065,6 +1068,7 @@ fn deferred_model_switch_applied_on_session_created() {
         .deferred_model_switch = Some(crate::app::agent::DeferredModelSwitch {
         model_id: model_id.clone(),
         effort: None,
+        context_window: None,
         prev_model_id: None,
     });
     let effects = dispatch(
@@ -1107,6 +1111,7 @@ fn deferred_model_switch_applied_on_worktree_session_created() {
         .deferred_model_switch = Some(crate::app::agent::DeferredModelSwitch {
         model_id: model_id.clone(),
         effort: None,
+        context_window: None,
         prev_model_id: None,
     });
     let session_id: acp::SessionId = "wt-session".into();

@@ -141,6 +141,7 @@ pub(crate) mod hydrate {
         let title_is_manual = generated_title.is_some();
 
         let summary = Summary {
+            context_window_selection: None,
             info: info.clone(),
             cwd_generation: 0,
             previous_cwd: None,
