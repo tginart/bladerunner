@@ -17,7 +17,7 @@ async fn signalled_exit_bounds_an_unresponsive_log_flush() {
     let start = tokio::time::Instant::now();
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        super::flush_unified_log_at_exit(std::future::pending(), Some(129)),
+        super::flush_unified_log_at_exit(std::future::pending(), false, Some(129)),
     )
     .await
     .expect("signal log flush is bounded");
@@ -671,4 +671,14 @@ fn handler_answers_ext_method_instead_of_dropping() {
     let parsed: AskUserQuestionExtResponse =
         serde_json::from_str(resp.0.get()).expect("typed wire reply");
     assert!(matches!(parsed, AskUserQuestionExtResponse::Cancelled));
+}
+
+#[tokio::test]
+async fn prompt_ack_failure_also_bounds_final_log_flush() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        super::flush_unified_log_at_exit(std::future::pending(), true, None),
+    )
+    .await
+    .expect("a wedged shell cannot hold timeout exit in the final log flush");
 }
