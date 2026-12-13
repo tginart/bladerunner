@@ -1537,6 +1537,16 @@ fn compute_inline_size<B: Backend>(
     offset_in_previous_viewport: u16,
 ) -> io::Result<(Rect, Position)> {
     let pos = backend.get_cursor_position()?;
+    compute_inline_size_from_position(backend, height, size, offset_in_previous_viewport, pos)
+}
+
+fn compute_inline_size_from_position<B: Backend>(
+    backend: &mut B,
+    height: u16,
+    size: Size,
+    offset_in_previous_viewport: u16,
+    pos: Position,
+) -> io::Result<(Rect, Position)> {
     let mut row = pos.y;
 
     let max_height = size.height.min(height);
@@ -1566,6 +1576,43 @@ fn compute_inline_size<B: Backend>(
 }
 
 impl<B: Backend> Terminal<B> {
+    /// Purpose: Replace viewport buffers without another terminal cursor query.
+    /// Input: The target viewport and a cursor position established by the caller.
+    /// Output: Fresh buffers on the same backend. Follow this call with a full redraw.
+    pub fn set_viewport_at(&mut self, viewport: Viewport, cursor: Position) -> io::Result<()> {
+        let area = match viewport {
+            Viewport::Fullscreen | Viewport::Inline(_) => {
+                Rect::from((Position::ORIGIN, self.backend.size()?))
+            }
+            Viewport::Fixed(area) => area,
+        };
+        let (viewport_area, cursor_pos) = match viewport {
+            Viewport::Fullscreen => (area, Position::ORIGIN),
+            Viewport::Inline(height) => compute_inline_size_from_position(
+                &mut self.backend,
+                height,
+                area.as_size(),
+                0,
+                cursor,
+            )?,
+            Viewport::Fixed(area) => (area, area.as_position()),
+        };
+        let link_len = (viewport_area.width as usize) * (viewport_area.height as usize);
+        self.viewport = viewport;
+        self.viewport_area = viewport_area;
+        self.last_known_area = area;
+        self.last_known_cursor_pos = cursor_pos;
+        self.buffers = [Buffer::empty(viewport_area), Buffer::empty(viewport_area)];
+        self.current = 0;
+        for layer in self.link_ids.iter_mut() {
+            layer.clear();
+            layer.resize(link_len, 0);
+        }
+        self.link_tables[0].clear();
+        self.link_tables[1].clear();
+        Ok(())
+    }
+
     /// HACK: this is added
     pub fn viewport_area(&self) -> Rect {
         self.viewport_area
@@ -1653,6 +1700,25 @@ mod inline_resize_tests {
         terminal.autoresize().unwrap();
 
         assert_eq!(terminal.viewport_area(), Rect::new(0, 0, 80, 20));
+    }
+
+    #[test]
+    fn known_cursor_viewport_switch_keeps_the_backend_and_rebuilds_buffers() {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .set_viewport_at(Viewport::Inline(10), ratatui::layout::Position::new(0, 23))
+            .unwrap();
+        assert_eq!(terminal.viewport_area(), Rect::new(0, 14, 80, 10));
+        terminal
+            .draw(|frame| assert_eq!(frame.area(), Rect::new(0, 14, 80, 10)))
+            .unwrap();
+        terminal
+            .set_viewport_at(Viewport::Fullscreen, ratatui::layout::Position::ORIGIN)
+            .unwrap();
+        assert_eq!(terminal.viewport_area(), Rect::new(0, 0, 80, 24));
+        terminal
+            .draw(|frame| assert_eq!(frame.area(), Rect::new(0, 0, 80, 24)))
+            .unwrap();
     }
 
     /// Growth after a shrink must expand again — the viewport tracks the live

@@ -222,7 +222,7 @@ impl OpenCodeHighlighter {
                 // pass rebuilds from scratch instead of resuming from a
                 // now-inconsistent `parse_state` — matching the stateless
                 // batch fallback.
-                let ops = match self.parse_state.parse_line(line, &syn.syntax_set) {
+                let ops = match self.parse_state.parse_line(line, syn.syntax_set) {
                     Ok(ops) => ops,
                     Err(_) => {
                         self.fence_info.clear();
@@ -241,7 +241,7 @@ impl OpenCodeHighlighter {
                 // the committed state stays anchored at the last `\n`.
                 let mut parse_state = self.parse_state.clone();
                 let mut highlight_state = self.highlight_state.clone();
-                let ops = match parse_state.parse_line(line, &syn.syntax_set) {
+                let ops = match parse_state.parse_line(line, syn.syntax_set) {
                     Ok(ops) => ops,
                     Err(_) => {
                         self.fence_info.clear();
@@ -305,7 +305,7 @@ mod tests {
             .expect("syntax for fence");
         LinesWithEndings::from(text)
             .map(|line| {
-                hl.highlight_line(line, &syn.syntax_set)
+                hl.highlight_line(line, syn.syntax_set)
                     .expect("highlight line")
                     .into_iter()
                     .map(|(s, t)| (s, t.to_string()))

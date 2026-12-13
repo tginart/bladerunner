@@ -2,9 +2,7 @@
 #[allow(unused_imports)]
 use crate::common::*;
 
-/// `/fullscreen` from a minimal session re-execs the pager without `--minimal`
-/// and with `--resume <id>`, reopening the same conversation under the
-/// fullscreen alt-screen TUI. The reverse of `minimal_slash_switches_from_fullscreen`.
+/// Switch a live minimal session to fullscreen, preserve its history, and send another turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
 async fn minimal_slash_switches_to_fullscreen() {
@@ -31,7 +29,7 @@ async fn minimal_slash_switches_to_fullscreen() {
     inject_keys_paced(&mut harness, b"/fullscreen");
     harness
         .wait_for_text(
-            "Reopen this session in fullscreen mode",
+            "Switch this session to fullscreen mode",
             Duration::from_secs(5),
         )
         .expect("slash dropdown offers /fullscreen");
@@ -48,7 +46,7 @@ async fn minimal_slash_switches_to_fullscreen() {
         let screen = harness.screen_contents();
         let left_minimal = !screen.contains(MINIMAL_IDLE_SENTINEL)
             && !screen.contains(MINIMAL_SWITCH_BACK_IDLE_SENTINEL)
-            && !screen.contains("Reopen this session in fullscreen mode");
+            && !screen.contains("Switch this session to fullscreen mode");
         let history_present = screen.contains(&sentinel) || harness.full_text().contains(&sentinel);
         if left_minimal && history_present {
             break;
@@ -68,8 +66,7 @@ async fn minimal_slash_switches_to_fullscreen() {
         harness.screen_contents()
     );
 
-    // Slash-command mode switches are session-scoped: `/fullscreen` relaunch
-    // must not write `[ui] screen_mode` (manual config only).
+    // A session-scoped switch must not persist the global screen mode.
     let config_path = content.home().join(".grok").join("config.toml");
     // Brief settle so a fire-and-forget write would have landed if still present.
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -82,5 +79,36 @@ async fn minimal_slash_switches_to_fullscreen() {
         "/fullscreen must not persist [ui] screen_mode; config.toml:\n{body}"
     );
 
-    harness.quit().expect("clean quit");
+    let screen = harness.screen_contents();
+    assert!(
+        !screen.contains("Reopening session"),
+        "a live switch must not resume: {screen}"
+    );
+    let continuation = turn_sentinel(2);
+    content.set_response(format!(
+        "{continuation} still live after fullscreen switch."
+    ));
+    harness
+        .inject_keys(b"continue after fullscreen switch\r")
+        .expect("submit second turn");
+    harness
+        .wait_for_text(&continuation, Duration::from_secs(30))
+        .expect("same session answers after mode switch");
+
+    let teardown_start = harness.raw_output().len();
+    harness.inject_keys(b"\x11").expect("arm normal quit");
+    harness.update(Duration::from_millis(200));
+    harness.inject_keys(b"\x11").expect("confirm normal quit");
+    let exit_code = harness
+        .wait_for_exit_and_drain(Duration::from_secs(15), Duration::from_millis(500))
+        .expect("normal exit and final terminal bytes");
+    assert_eq!(exit_code, 0);
+    let teardown = &harness.raw_output()[teardown_start..];
+    let left_alternate = teardown
+        .windows(b"\x1b[?1049l".len())
+        .any(|bytes| bytes == b"\x1b[?1049l");
+    assert!(
+        left_alternate,
+        "normal fullscreen teardown must leave the alternate screen"
+    );
 }

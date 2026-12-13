@@ -59,7 +59,7 @@ pub enum Action {
     QuitForUpdate,
     /// Resume the recent foreign session offered on the launch welcome screen.
     ResumeForeignSession,
-    /// Re-exec into the other screen mode (`true` = minimal).
+    /// Switch the running UI to the other screen mode (`true` = minimal).
     RelaunchInScreenMode {
         minimal: bool,
     },
@@ -1547,6 +1547,16 @@ pub enum AfterSessionDelete {
     /// `/delete` from a dashboard-attached agent, or dashboard row delete.
     Dashboard,
 }
+/// Purpose: Retain a side-question draft for its original session binding.
+/// Input: The accepted session identity, binding epoch, and composer file owners.
+/// Output: A recoverable draft that cannot replace another session's composer.
+#[derive(Debug)]
+pub struct BtwDraft {
+    pub session_id: acp::SessionId,
+    pub session_binding_epoch: u32,
+    pub prompt: crate::views::prompt_widget::StashedPrompt,
+}
+
 /// Async side effect produced by [`super::dispatch::dispatch`]. The event
 /// loop spawns these into a `JoinSet`; completions come back through
 /// [`TaskResult`] as `Action::TaskComplete`.
@@ -2199,6 +2209,7 @@ pub enum Effect {
         agent_id: AgentId,
         session_id: acp::SessionId,
         question: String,
+        draft: Option<BtwDraft>,
         /// Correlates minimal responses; fullscreen leaves this unset.
         minimal_request_id: Option<uuid::Uuid>,
     },
@@ -3130,6 +3141,8 @@ pub enum TaskResult {
     BtwResponse {
         agent_id: AgentId,
         result: Result<String, String>,
+        /// Returned only on failure, so the composer can recover its attachments.
+        draft: Option<BtwDraft>,
         /// Correlates minimal responses; fullscreen leaves this unset.
         minimal_request_id: Option<uuid::Uuid>,
     },

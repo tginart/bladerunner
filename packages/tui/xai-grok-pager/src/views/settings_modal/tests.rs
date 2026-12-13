@@ -7210,6 +7210,7 @@ fn max_thoughts_width_preview_title_styling_distinguishes_from_content() {
         crate::theme::ThemeKind::Paper => crate::theme::Theme::paper(),
         crate::theme::ThemeKind::Base16DefaultDark => crate::theme::Theme::base16_default_dark(),
         crate::theme::ThemeKind::Omp => crate::theme::Theme::omp(),
+        crate::theme::ThemeKind::Terminal => crate::theme::Theme::terminal(),
         crate::theme::ThemeKind::Auto => crate::theme::Theme::groknight(),
     };
     assert_ne!(

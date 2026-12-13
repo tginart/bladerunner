@@ -128,13 +128,13 @@ Roll the conversation back to an earlier turn and discard everything after it. `
 
 ### `/edit-prompt`
 
-In minimal mode, open an external editor for an empty composer. Bladerunner resolves `$VISUAL`, then `$EDITOR`, then `vi`; command values may include quoted arguments. Saving replaces the draft without sending it, and saving an empty file clears it. The command is hidden outside minimal mode.
+In full or minimal mode, open an external editor for an empty composer. Bladerunner resolves `$VISUAL`, then `$EDITOR`, then `vi`; command values may include quoted arguments. Saving replaces the draft without sending it, and saving an empty file clears it. Use `Alt+E` on the full-screen composer or `Ctrl+G` in minimal mode to edit an existing draft.
 
 ```
 /edit-prompt
 ```
 
-To edit an **existing** draft when a terminal or multiplexer reserves `Ctrl+G`, open the command palette and select **Edit Prompt in External Editor**. That direct route preserves the existing text and refuses pasted, file-reference, or image chips without flattening them. Typing `/edit-prompt` into the composer necessarily replaces that input, so it starts from an empty draft.
+To edit an **existing** draft when a terminal or multiplexer reserves `Ctrl+G`, open the command palette and select **Edit Prompt in External Editor**. That direct route preserves existing text and attachment chips. Keep each attachment marker in the editor; removing one keeps the original draft. Typing `/edit-prompt` into the composer necessarily replaces that input, so it starts from an empty draft.
 
 ### `/copy`
 
@@ -248,9 +248,9 @@ Toggle vim-style scrollback keys (`j`/`k`, `h`/`l`, `g`/`G`, `y`/`Y`, and so on)
 
 ### `/minimal` and `/fullscreen`
 
-Reopen the current session in the other render mode. `/minimal` (offered while you're in fullscreen) switches to the experimental scrollback-native mode; `/fullscreen` (offered while you're in minimal; alias `/full`) switches back to standard fullscreen mode. Both relaunch the pager on the same conversation for this session only — they don't touch `config.toml`, and the relaunch banner reminds you how to switch back. The `--minimal` / `--fullscreen` CLI flags are session-scoped the same way. To make plain `bladerunner` open in a given mode by default, use `/settings` → **Default screen mode** or set `[ui] screen_mode`.
+Switch the current session in place to the other render mode. `/minimal` (offered while you're in fullscreen) switches to the experimental scrollback-native mode; `/fullscreen` (offered while you're in minimal; alias `/full`) switches back to standard fullscreen mode. Both keep the running session, requests, drafts, and attachments. Full-screen browsers pause in minimal mode and return with their drafts and focus. The switch applies to this session only and leaves `config.toml` unchanged. The `--minimal` / `--fullscreen` CLI flags are session-scoped the same way. To make plain `bladerunner` open in a given mode by default, use `/settings` → **Default screen mode** or set `[ui] screen_mode`.
 
-A handful of commands only work in one of the two modes, because the surface they drive doesn't exist in the other: `/find`, `/jump`, `/timeline`, `/theme`, `/tutorial`, and `/dashboard` are fullscreen-only, while `/expand` and `/edit-prompt` are minimal-only. Those are hidden from the command menu and the palette in the mode they can't run in. If you type one out anyway, Bladerunner says why — and points you at whichever is actually useful. When the other mode is the only way to get it, that's the mode switch: `/theme isn't available in minimal mode (minimal renders with your terminal's own palette). Run /fullscreen to switch this session.` When this mode already does the job another way, it names that instead: `/expand isn't available in fullscreen mode — press Tab to focus the scrollback, then → on the block.` Everything else works in both. Note that `--no-alt-screen` still counts as fullscreen here, so it keeps the fullscreen-only commands.
+A handful of commands only work in one of the two modes, because the surface they drive doesn't exist in the other: `/find`, `/jump`, `/timeline`, `/theme`, `/tutorial`, and `/dashboard` are fullscreen-only, while `/expand` is minimal-only. Those are hidden from the command menu and the palette in the mode they can't run in. If you type one out anyway, Bladerunner says why — and points you at whichever is actually useful. When the other mode is the only way to get it, that's the mode switch: `/theme isn't available in minimal mode (minimal renders with your terminal's own palette). Run /fullscreen to switch this session.` When this mode already does the job another way, it names that instead: `/expand isn't available in fullscreen mode — press Tab to focus the scrollback, then → on the block.` Everything else works in both. Note that `--no-alt-screen` still counts as fullscreen here, so it keeps the fullscreen-only commands.
 
 ### `/live`
 
@@ -371,6 +371,8 @@ Arguments are `<objective> [--budget <tokens>]`, or one of `status`, `pause`, `r
 Switch the color theme. Alias: `/t`.
 
 ### `/btw`
+
+A standalone `/btw` token can appear inside a message: `explain this /btw why is it slow` asks the whole message as a side question. Paths and URLs do not trigger it. Attached images travel with the side question and stay separate from the main prompt queue.
 
 Send an aside to the agent without interrupting the current task. In minimal mode (`--minimal`), the answer shows up in a dismissible panel above the prompt: `Esc` dismisses it, a finished answer is saved into native scrollback, and a late reply to an already-dismissed panel is dropped. The side question and its answer aren't part of the main turn.
 

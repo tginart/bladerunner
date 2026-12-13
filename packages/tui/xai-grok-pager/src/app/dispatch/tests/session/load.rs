@@ -1300,6 +1300,7 @@ fn duplicate_load_unbind_invalidates_old_minimal_btw_response() {
     assert!(app.agents[&old_owner].minimal_btw_lifecycle.is_none());
     dispatch(
         Action::TaskComplete(TaskResult::BtwResponse {
+            draft: None,
             agent_id: old_owner,
             result: Ok("old answer".into()),
             minimal_request_id: Some(request_id),

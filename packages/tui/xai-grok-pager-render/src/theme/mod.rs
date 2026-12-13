@@ -62,6 +62,8 @@ pub enum ThemeKind {
     Base16DefaultDark = 18,
     /// Oh My Pi's default Titanium palette.
     Omp = 19,
+    /// Use the terminal canvas and polarity-safe ANSI accents.
+    Terminal = 20,
 }
 
 /// The Hyper preset kinds, in catalog order (eleven dark, three light).
@@ -115,6 +117,7 @@ impl ThemeKind {
         ThemeKind::Paper,
         ThemeKind::Base16DefaultDark,
         ThemeKind::Omp,
+        ThemeKind::Terminal,
     ];
 
     /// Theme kinds available on the current terminal.
@@ -125,9 +128,13 @@ impl ThemeKind {
         // Two possible results — pick the right const slice based on
         // the detected color level. No heap allocation needed.
         const ALL: &[ThemeKind] = ThemeKind::ALL;
-        const NO_TRUECOLOR: &[ThemeKind] = &[ThemeKind::GrokNight, ThemeKind::GrokDay];
+        const NO_TRUECOLOR: &[ThemeKind] = &[
+            ThemeKind::GrokNight,
+            ThemeKind::GrokDay,
+            ThemeKind::Terminal,
+        ];
 
-        if color_support::detect().has_truecolor() {
+        if color_support::detect_capabilities().has_truecolor() {
             ALL
         } else {
             NO_TRUECOLOR
@@ -157,6 +164,7 @@ impl ThemeKind {
             Self::Paper => "paper",
             Self::Base16DefaultDark => "base16-default-dark",
             Self::Omp => "omp",
+            Self::Terminal => "terminal",
         }
     }
 
@@ -167,7 +175,7 @@ impl ThemeKind {
     /// that survive quantization cleanly.
     pub fn requires_truecolor(self) -> bool {
         match self {
-            Self::GrokNight => false,
+            Self::GrokNight | Self::Terminal => false,
             Self::TokyoNight => true,
             Self::GrokDay => false,
             Self::RosePineMoon => true,
@@ -222,6 +230,7 @@ impl ThemeKind {
                 Some(Self::Base16DefaultDark)
             }
             "omp" | "titanium" | "omp-titanium" => Some(Self::Omp),
+            "terminal" | "terminal-default" | "transparent" | "native" => Some(Self::Terminal),
             _ => None,
         }
     }
@@ -435,6 +444,7 @@ impl Theme {
             ThemeKind::Paper => Self::paper(),
             ThemeKind::Base16DefaultDark => Self::base16_default_dark(),
             ThemeKind::Omp => Self::omp(),
+            ThemeKind::Terminal => return Self::terminal().quantized(level),
         };
         // Sample polarity pre-quantization — post-quantize `bg_base` may
         // land on a named/indexed entry whose luminance is host-palette-
@@ -503,7 +513,7 @@ impl Theme {
 
     /// Clamp a theme kind to what the terminal supports.
     pub(super) fn clamp_to_terminal(kind: ThemeKind) -> ThemeKind {
-        if kind.requires_truecolor() && !color_support::detect().has_truecolor() {
+        if kind.requires_truecolor() && !color_support::detect_capabilities().has_truecolor() {
             ThemeKind::GrokNight
         } else {
             kind
@@ -812,6 +822,10 @@ impl Theme {
 pub fn apply_cursor_color() {
     use std::io::Write;
     let theme = Theme::current();
+    if cache::terminal_native_active() {
+        reset_cursor_color();
+        return;
+    }
     let Some((r, g, b)) = crate::render::color::resolve_to_rgb(theme.accent_user) else {
         return;
     };
@@ -1327,6 +1341,7 @@ mod tests {
                 ThemeKind::Paper => Theme::paper(),
                 ThemeKind::Base16DefaultDark => Theme::base16_default_dark(),
                 ThemeKind::Omp => Theme::omp(),
+                ThemeKind::Terminal => continue,
                 ThemeKind::Auto => unreachable!("ALL excludes Auto"),
             };
             let track = lum(theme.scrollbar_bg, "scrollbar_bg", kind);

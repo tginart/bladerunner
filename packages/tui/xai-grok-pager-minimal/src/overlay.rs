@@ -213,6 +213,16 @@ fn will_commit(app: &AppView) -> bool {
 
 /// Resolve the target viewport height for the active agent's overlay state.
 fn compute_target(app: &mut AppView, term_h: u16, width: u16) -> u16 {
+    let status_rows = u16::from(!matches!(
+        app.status_line_frame(),
+        xai_grok_pager::views::status_line::StatusLineFrame::Off
+    ));
+    compute_target_without_status(app, term_h.saturating_sub(status_rows), width)
+        .saturating_add(status_rows)
+        .min(term_h)
+}
+
+fn compute_target_without_status(app: &mut AppView, term_h: u16, width: u16) -> u16 {
     let minimal_live_rows = app.appearance.minimal_live_rows;
     let ceiling = term_h.saturating_sub(1).max(3);
     let base = minimal_live_rows.clamp(3, ceiling);

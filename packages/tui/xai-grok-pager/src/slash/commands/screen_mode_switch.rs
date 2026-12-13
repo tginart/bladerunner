@@ -1,10 +1,10 @@
-//! `/minimal` and `/fullscreen` — session-scoped re-exec of the active session.
+//! `/minimal` and `/fullscreen` — session-scoped switch of the running UI.
 
 use crate::app::actions::Action;
 use crate::slash::command::{CommandExecCtx, CommandResult, SlashCommand};
 use crate::slash::{ModeSupport, Remedy};
 
-/// Reopen the active session in the other screen mode (`/minimal` ⇄ `/fullscreen`).
+/// Switch the active session to the other screen mode (`/minimal` ⇄ `/fullscreen`).
 pub struct ScreenModeSwitchCommand {
     /// `true` → `/minimal` (fullscreen → scrollback-native);
     /// `false` → `/fullscreen` (minimal → alt-screen TUI).
@@ -13,13 +13,12 @@ pub struct ScreenModeSwitchCommand {
 
 impl ScreenModeSwitchCommand {
     /// `/minimal`: offered in the full TUI (alt-screen or `--no-alt-screen`
-    /// inline), relaunches with `--minimal`.
+    /// inline), keeps its live session and requests.
     pub const fn minimal() -> Self {
         Self { to_minimal: true }
     }
 
-    /// `/fullscreen` (alias `/full`): offered in minimal, relaunches without
-    /// `--minimal`.
+    /// `/fullscreen` (alias `/full`): offered in minimal without a process restart.
     pub const fn fullscreen() -> Self {
         Self { to_minimal: false }
     }
@@ -44,9 +43,9 @@ impl SlashCommand for ScreenModeSwitchCommand {
 
     fn description(&self) -> &str {
         if self.to_minimal {
-            "Reopen this session in minimal (scrollback-native) mode — switch back with /fullscreen"
+            "Switch this session to minimal (scrollback-native) mode — switch back with /fullscreen"
         } else {
-            "Reopen this session in fullscreen mode — switch back with /minimal"
+            "Switch this session to fullscreen mode — switch back with /minimal"
         }
     }
 
@@ -73,7 +72,7 @@ impl SlashCommand for ScreenModeSwitchCommand {
     fn run(&self, ctx: &mut CommandExecCtx, _args: &str) -> CommandResult {
         if ctx.session_id.is_none() {
             return CommandResult::Error(format!(
-                "No active session to reopen in {} mode",
+                "No active session to switch to {} mode",
                 self.target_label(),
             ));
         }

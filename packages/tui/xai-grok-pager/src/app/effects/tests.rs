@@ -2820,6 +2820,74 @@ async fn initial_mode_effect_waits_for_the_permission_actor_ack() {
     assert!(matches!(tasks.join_next().await.unwrap().unwrap(), TaskResult::InitialModesApplied { result: Ok(()), .. }));
 }
 
+/*
+Purpose: Check the side-question task through real ACP request and response channels.
+Input: Valid direct and wrapped answers, absent answers, and a dropped transport response.
+Output: Success releases the draft. Every failure returns the same image file owner.
+*/
+#[tokio::test]
+async fn btw_effect_preserves_image_drafts_until_a_valid_answer() {
+    for response in [Some(r#"{"answer":"direct"}"#), Some(r#"{"result":{"answer":"wrapped"}}"#), Some("{}"), Some(r#"{"answer":" "}"#), Some("null"), None] {
+        let root = tempfile::tempdir().unwrap();
+        let image_path = root.path().join("side-question.png");
+        std::fs::write(&image_path, [1, 2, 3]).unwrap();
+        let image = crate::prompt_images::PastedImage {
+            element_id: xai_ratatui_textarea::ElementId::from_raw(0),
+            display_number: 1, mime_type: "image/png".to_owned(),
+            dimensions: Some((8, 8)), byte_len: 3,
+            encoded_bytes: Some(vec![1, 2, 3].into()),
+            source_path: None, staged_temp_path: Some(image_path.clone()),
+            session_image_path: None,
+            preview: crate::prompt_images::PromptImagePreview::default(),
+        };
+        let draft = crate::views::prompt_widget::StashedPrompt::from_submission(
+            "original /btw image".to_owned(), vec![image], vec![],
+        );
+        let (tx, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (progress_tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut tasks = JoinSet::new();
+        execute(Effect::SendBtw {
+            agent_id: AgentId(7), session_id: "session".into(),
+            question: "original image".to_owned(), draft: Some(crate::app::actions::BtwDraft {
+                session_id: "session".into(), session_binding_epoch: 4, prompt: draft,
+            }),
+            minimal_request_id: None,
+        }, &mut tasks, &tx, Path::new("."), &SessionFlags::default(), &progress_tx);
+        let xai_acp_lib::AcpAgentMessage::ExtMethod(request) = receiver.recv().await.unwrap() else {
+            panic!("side question must send an ACP request");
+        };
+        assert_eq!(request.request.method.as_ref(), "x.ai/btw");
+        let params: serde_json::Value = serde_json::from_str(request.request.params.get()).unwrap();
+        assert_eq!(params["images"][0]["data"], "AQID");
+        assert!(image_path.exists(), "pending transport must retain the attachment");
+        match response {
+            Some(body) => {
+                let raw = serde_json::value::RawValue::from_string(body.to_owned()).unwrap();
+                request.response_tx.send(Ok(acp::ExtResponse::new(Arc::from(raw)))).unwrap();
+            }
+            None => drop(request.response_tx),
+        }
+        let TaskResult::BtwResponse { result, draft, .. } = tasks.join_next().await.unwrap().unwrap() else {
+            panic!("side question must return its task result");
+        };
+        if matches!(response, Some(body) if body.contains("direct") || body.contains("wrapped")) {
+            assert!(result.is_ok());
+            assert!(draft.is_none());
+            assert!(!image_path.exists(), "a valid answer releases the admitted attachment");
+        } else {
+            assert!(result.is_err());
+            let draft = draft.expect("failed side question must return the admitted draft");
+            assert_eq!(draft.session_id.0.as_ref(), "session");
+            assert_eq!(draft.session_binding_epoch, 4);
+            assert_eq!(draft.prompt.text, "original /btw image");
+            assert_eq!(draft.prompt.images.len(), 1);
+            assert_eq!(draft.prompt.images[0].staged_temp_path.as_ref(), Some(&image_path));
+            assert!(image_path.exists(), "failure must preserve the attachment owner");
+            drop(draft);
+            assert!(!image_path.exists());
+        }
+    }
+}
 
 /// Purpose: Verify both model-switch effects retain the new-session recovery dialog.
 /// Input: A server harness mismatch for a plain or context-window model switch.

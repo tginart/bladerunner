@@ -2,6 +2,46 @@
 
 use super::*;
 
+/// Purpose: Keep a mid-message goal notice from closing the live minimal reply.
+/// Input: An advertised goal command and an active reply.
+/// Output: The notice precedes the reply, which keeps its running state and prompt.
+#[test]
+fn mid_message_goal_notice_stays_before_the_live_minimal_reply() {
+    let mut app = test_app_with_agent();
+    app.screen_mode = crate::app::ScreenMode::Minimal;
+    let id = AgentId(0);
+    let agent = app.agents.get_mut(&id).unwrap();
+    let models = agent.session.models.clone();
+    agent.prompt.sync_acp_commands(
+        &[acp::AvailableCommand::new("goal", "Set a goal")],
+        None,
+        &models,
+    );
+    agent.session.state = AgentState::TurnRunning;
+    agent.prompt.set_text("please /goal investigate");
+    let stream = agent
+        .scrollback
+        .push_block(RenderBlock::agent_message("partial reply"));
+    agent.scrollback.set_last_running(true);
+
+    let effects = dispatch(
+        Action::SendPrompt("please /goal investigate".into()),
+        &mut app,
+    );
+
+    assert!(effects.is_empty());
+    let agent = &app.agents[&id];
+    assert_eq!(agent.prompt.text(), "please /goal investigate");
+    assert!(agent.session.state.is_turn_running());
+    assert_eq!(agent.scrollback.len(), 2);
+    assert!(matches!(
+        &agent.scrollback.entry(0).unwrap().block,
+        RenderBlock::System(_)
+    ));
+    assert_eq!(agent.scrollback.entry(1).unwrap().id, stream);
+    assert!(agent.scrollback.entry(1).unwrap().is_running);
+}
+
 /// Sending a prompt is a submit: it retires the active ephemeral tip.
 #[test]
 fn send_prompt_clears_active_ephemeral_tip() {
@@ -1853,6 +1893,9 @@ fn prompt_response_formatted_401_suppresses_turn_failed_and_stashes_prompt() {
     );
 }
 
+/// Purpose: Verify formatted credit errors follow the selected build policy.
+/// Input: A prompt failure with status 402 only in its formatted message.
+/// Output: Public builds report failure. Internal builds request subscription recovery.
 #[test]
 fn prompt_response_formatted_402_takes_credit_limit_path() {
     let mut app = test_app_with_agent();
@@ -1864,7 +1907,7 @@ fn prompt_response_formatted_402_takes_credit_limit_path() {
     }
     // http_status field absent (older shell): the status must be recovered
     // from the formatted text.
-    dispatch(
+    let effects = dispatch(
         Action::TaskComplete(TaskResult::PromptResponse {
             agent_id: id,
             result: Err(
@@ -1883,10 +1926,25 @@ fn prompt_response_formatted_402_takes_credit_limit_path() {
                 if matches!(ev.event, SessionEvent::TurnFailed { .. })
         )
     });
-    assert!(
-        !has_turn_failed,
-        "a credit-limit 402 shows the upsell, not TurnFailed"
-    );
+    let has_credit_recheck = effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::CreditLimitRecheck { agent_id } if *agent_id == id));
+    if cfg!(feature = "community-build") {
+        assert!(has_turn_failed, "public builds report the provider failure");
+        assert!(
+            !has_credit_recheck,
+            "public builds do not start subscription recovery"
+        );
+    } else {
+        assert!(
+            !has_turn_failed,
+            "internal credit recovery replaces the generic failure"
+        );
+        assert!(
+            has_credit_recheck,
+            "internal credit failures must recheck the subscription"
+        );
+    }
 }
 
 #[test]
@@ -2739,7 +2797,7 @@ fn edit_prompt_direct_route_preserves_nonempty_draft_and_elements() {
     );
     let chip_text = agent.prompt.text().to_owned();
     let _ = dispatch(Action::EditPromptExternal, &mut app);
-    assert!(app.pending_editor.is_none());
+    assert!(app.pending_editor.is_some());
     assert_eq!(app.agents[&id].prompt.text(), chip_text);
     assert!(!app.agents[&id].prompt.textarea.elements().is_empty());
 }
@@ -4738,4 +4796,275 @@ fn n_shot_pending_image_probe_cannot_start_or_clear_the_draft() {
         "the user must retry after the attachment arrives"
     );
     assert!(agent.session.pending_prompts.is_empty());
+}
+
+#[test]
+fn mid_message_btw_owns_images_and_stash_restores_only_after_consumption() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.prompt.set_text("later draft");
+    agent.stash_prompt_draft(crate::app::agent_view::StashCause::Chord);
+    agent.prompt.set_text("why is this /btw slow");
+    let image = crate::prompt_images::PastedImage {
+        element_id: xai_ratatui_textarea::ElementId::from_raw(0),
+        display_number: 0,
+        mime_type: "image/png".to_owned(),
+        dimensions: Some((8, 8)),
+        byte_len: 3,
+        encoded_bytes: Some(vec![1, 2, 3].into()),
+        source_path: None,
+        staged_temp_path: None,
+        session_image_path: None,
+        preview: crate::prompt_images::PromptImagePreview::default(),
+    };
+    agent.prompt.insert_image(image).unwrap();
+    let text = agent.prompt.text().to_owned();
+    let effects = dispatch(Action::SendPrompt(text), &mut app);
+    assert!(
+        matches!(effects.as_slice(), [Effect::SendBtw { question, draft: Some(draft), .. }]
+        if question == "why is this slow" && draft.prompt.images.len() == 1)
+    );
+    assert!(app.agents[&id].prompt.images.is_empty());
+    assert_eq!(app.agents[&id].prompt.text(), "");
+    assert!(
+        app.agents[&id].prompt_stash.is_some(),
+        "a side question does not send the main draft"
+    );
+}
+
+#[test]
+fn draft_stash_restores_after_normal_submit_and_keeps_rejected_n_shot() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.prompt.set_text("later");
+    agent.stash_prompt_draft(crate::app::agent_view::StashCause::Chord);
+    agent.prompt.set_text("hello");
+    dispatch(Action::SendPrompt("hello".to_owned()), &mut app);
+    assert_eq!(app.agents[&id].prompt.text(), "later");
+}
+
+#[test]
+fn mid_message_btw_uses_the_submitted_payload_and_preserves_an_unrelated_draft() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    app.agents
+        .get_mut(&id)
+        .unwrap()
+        .prompt
+        .set_text("unrelated /goal draft");
+    let effects = dispatch(
+        Action::SendSlashCommandPreservingDraft("explain /btw this".to_owned()),
+        &mut app,
+    );
+    assert!(
+        matches!(effects.as_slice(), [Effect::SendBtw { question, draft: None, .. }] if question == "explain this")
+    );
+    assert_eq!(app.agents[&id].prompt.text(), "unrelated /goal draft");
+}
+
+fn attach_btw_test_image(agent: &mut AgentView) {
+    agent
+        .prompt
+        .insert_image(crate::prompt_images::PastedImage {
+            element_id: xai_ratatui_textarea::ElementId::from_raw(0),
+            display_number: 0,
+            mime_type: "image/png".to_owned(),
+            dimensions: Some((8, 8)),
+            byte_len: 3,
+            encoded_bytes: Some(vec![1, 2, 3].into()),
+            source_path: None,
+            staged_temp_path: None,
+            session_image_path: None,
+            preview: crate::prompt_images::PromptImagePreview::default(),
+        })
+        .unwrap();
+}
+
+#[test]
+fn btw_admission_without_a_session_keeps_text_and_image_ownership() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.session.session_id = None;
+    agent.prompt.set_text("explain /btw this image");
+    attach_btw_test_image(agent);
+    let original = agent.prompt.text().to_owned();
+    let effects = dispatch(Action::SendPrompt(original.clone()), &mut app);
+    assert!(effects.is_empty());
+    assert_eq!(app.agents[&id].prompt.text(), original);
+    assert_eq!(app.agents[&id].prompt.images.len(), 1);
+}
+
+#[test]
+fn btw_failure_returns_the_original_draft_and_retains_busy_composer_owners() {
+    for busy in [false, true] {
+        let mut app = test_app_with_agent();
+        let id = AgentId(0);
+        let agent = app.agents.get_mut(&id).unwrap();
+        agent.active_pane = crate::app::agent_view::AgentPane::Prompt;
+        agent.prompt.set_text("explain /btw this image");
+        attach_btw_test_image(agent);
+        let original = agent.prompt.text().to_owned();
+        let mut effects = dispatch(Action::SendPrompt(original.clone()), &mut app);
+        let Effect::SendBtw { draft, .. } = effects.pop().unwrap() else {
+            panic!("side-question effect expected")
+        };
+        assert!(app.agents[&id].prompt.text().is_empty());
+        if busy {
+            let agent = app.agents.get_mut(&id).unwrap();
+            agent.prompt.set_text("user stash");
+            agent.stash_prompt_draft(crate::app::agent_view::StashCause::Chord);
+            agent.prompt.set_text("newer live draft");
+        }
+        dispatch(
+            Action::TaskComplete(TaskResult::BtwResponse {
+                agent_id: id,
+                result: Err("transport failed".to_owned()),
+                minimal_request_id: None,
+                draft,
+            }),
+            &mut app,
+        );
+        if busy {
+            assert_eq!(app.agents[&id].prompt.text(), "newer live draft");
+            assert_eq!(app.agents[&id].recovered_drafts.len(), 1);
+            assert_eq!(app.agents[&id].recovered_drafts[0].prompt.images.len(), 1);
+            dispatch(Action::SendPrompt("newer live draft".to_owned()), &mut app);
+            assert_eq!(app.agents[&id].prompt.text(), "user stash");
+            dispatch(Action::SendPrompt("user stash".to_owned()), &mut app);
+        }
+        assert_eq!(app.agents[&id].prompt.text(), original);
+        assert_eq!(app.agents[&id].prompt.images.len(), 1);
+        assert!(app.agents[&id].recovered_drafts.is_empty());
+    }
+}
+
+/// Purpose: Retain failed image drafts without a stale session write.
+/// Input: A closed request, then a different session or a new binding of the same session.
+/// Output: New input and subsequent submissions stay unchanged. Explicit recovery retains the image.
+#[test]
+fn stale_btw_failure_keeps_its_draft_without_inserting_it_into_a_rebound_session() {
+    for same_session_id in [false, true] {
+        let mut app = test_app_with_agent();
+        let id = AgentId(0);
+        let agent = app.agents.get_mut(&id).unwrap();
+        agent.active_pane = crate::app::agent_view::AgentPane::Prompt;
+        agent.prompt.set_text("old session /btw image");
+        attach_btw_test_image(agent);
+        let original = agent.prompt.text().to_owned();
+        let original_session = agent.session.session_id.clone().unwrap();
+        let mut effects = dispatch(Action::SendPrompt(original.clone()), &mut app);
+        let Effect::SendBtw {
+            draft,
+            minimal_request_id,
+            ..
+        } = effects.pop().unwrap()
+        else {
+            panic!("side-question effect expected");
+        };
+        let agent = app.agents.get_mut(&id).unwrap();
+        agent.unbind_session_id();
+        agent.bind_session_id(if same_session_id {
+            original_session
+        } else {
+            "other-session".into()
+        });
+        agent.btw_state = None;
+        agent.prompt.set_text("new session draft");
+        dispatch(
+            Action::TaskComplete(TaskResult::BtwResponse {
+                agent_id: id,
+                result: Err("old transport failed".to_owned()),
+                minimal_request_id,
+                draft,
+            }),
+            &mut app,
+        );
+        assert_eq!(app.agents[&id].prompt.text(), "new session draft");
+        assert!(app.agents[&id].btw_state.is_none());
+        assert_eq!(app.agents[&id].recovered_drafts.len(), 1);
+        assert_eq!(app.agents[&id].recovered_drafts[0].prompt.images.len(), 1);
+        dispatch(Action::SendPrompt("new session draft".to_owned()), &mut app);
+        assert!(
+            app.agents[&id].prompt.text().is_empty(),
+            "old bindings never auto-restore"
+        );
+        assert_eq!(app.agents[&id].recovered_drafts.len(), 1);
+        let registry = crate::actions::ActionRegistry::defaults();
+        app.agents.get_mut(&id).unwrap().handle_input(
+            &crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('s'),
+                crossterm::event::KeyModifiers::CONTROL,
+            )),
+            &registry,
+        );
+        assert_eq!(app.agents[&id].prompt.text(), original);
+        assert_eq!(app.agents[&id].prompt.images.len(), 1);
+        assert!(app.agents[&id].recovered_drafts.is_empty());
+    }
+}
+
+/// Purpose: Verify an unknown slash prompt retains its image after cancel and resend.
+/// Input: A slash-prefixed composer with an image chip.
+/// Output: The saved text and chip ranges remain valid through both submissions.
+#[test]
+fn unknown_slash_image_prompt_rewind_preserves_attachment_ranges_and_resend() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let original = {
+        let agent = app.agents.get_mut(&id).unwrap();
+        agent.prompt.set_text("/unknown inspect ");
+        agent
+            .prompt
+            .insert_image(crate::prompt_images::from_clipboard_data(
+                &crate::clipboard::ImageData {
+                    data: vec![1, 2, 3],
+                    mime_type: "image/png".into(),
+                },
+            ))
+            .unwrap();
+        agent.prompt.text().to_owned()
+    };
+    let effects = dispatch(Action::SendPrompt(original.clone()), &mut app);
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::SendPromptBlocks { .. }))
+    );
+    let inflight = app.agents[&id].session.in_flight_prompt.as_ref().unwrap();
+    assert_eq!(inflight.text, original);
+    assert_eq!(inflight.chip_elements.len(), 1);
+    assert!(inflight.chip_elements[0].range.end <= inflight.text.len());
+    dispatch(Action::CancelTurn, &mut app);
+    let agent = &app.agents[&id];
+    assert_eq!(agent.prompt.text(), original);
+    assert_eq!(agent.prompt.images.len(), 1);
+    assert_eq!(
+        agent
+            .prompt
+            .textarea()
+            .elements()
+            .iter()
+            .filter(|chip| { chip.kind == crate::views::prompt_widget::KIND_IMAGE })
+            .count(),
+        1
+    );
+    let effects = dispatch(Action::SendPrompt(original), &mut app);
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::SendPromptBlocks { .. }))
+    );
+    assert_eq!(
+        app.agents[&id]
+            .session
+            .in_flight_prompt
+            .as_ref()
+            .unwrap()
+            .images
+            .len(),
+        1
+    );
 }

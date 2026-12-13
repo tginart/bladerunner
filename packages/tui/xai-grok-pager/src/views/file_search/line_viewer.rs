@@ -1307,7 +1307,7 @@ pub(crate) fn build_source_lines(path: &Path, content: &str) -> Vec<SourceLine> 
             // its parse state stays in sync. Skipping blanks corrupts constructs
             // that span multiple lines (block comments, multi-line strings).
             let styled_line = match highlighter.as_mut() {
-                Some(hl) => highlight_to_ratatui_line(hl, text, &syntect.syntax_set),
+                Some(hl) => highlight_to_ratatui_line(hl, text, syntect.syntax_set),
                 None if text.is_empty() => Line::from(" ".to_owned()),
                 None => Line::from((*text).to_owned()),
             };
