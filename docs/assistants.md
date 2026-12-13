@@ -1,0 +1,126 @@
+# Assistants
+
+Use `/promote Jules` in a saved conversation. Blade Runner keeps the session ID,
+project, history and permission mode. It reopens the terminal through the local
+leader. Once Jules is online, you can close the terminal. An idle assistant
+waits for work without sending model requests.
+
+From any directory, run the following to see status and reconnect.
+
+```sh
+bladerunner assistant list
+bladerunner assistant Jules
+```
+
+Use `/demote` to return to regular chat. The conversation keeps its profile and
+private memory. Assistant checks stop, and project memberships stay in place.
+Use `/promote` in that session to resume its saved duties. Promotion requires an
+idle session. Finish work in other embedded tabs before switching terminals.
+The leader cannot preserve a non-off OS sandbox or CLI permission rules.
+
+## Personal setup
+
+Each assistant has a directory such as `~/.bladerunner/assistants/jules/`.
+The assistant uses these files even if another assistant works in the same project.
+
+| File | Purpose |
+| --- | --- |
+| SOUL.md | Name, style and behavior |
+| USER.md | Preferences learned from the user |
+| AGENTS.md | Standing instructions and tool conventions |
+| memory/MEMORY.md | Private memory and notes |
+| HEARTBEAT.md | Recurring checklist. Headings alone do nothing. |
+| BRIEFING.md | Up to three short lines from the Chief for Home |
+| config.toml | Frequency, scheduled prompts and continuous monitors |
+
+Profile files control automatic recall. Ordinary filesystem permissions still
+apply to tools. Avoid storing secrets in the profile.
+
+A minimal configuration might look like this.
+
+```toml
+heartbeat_minutes = 30
+
+[[monitor]]
+name = "build"
+prompt = "Review the build log and report any new failures."
+every_minutes = 15
+
+[[watch]]
+description = "Build events"
+command = "tail -n 0 -F build.log"
+```
+
+Set `heartbeat_minutes = 0` to disable the checklist. A monitor entry submits a
+prompt periodically. A watch runs a continuous command through the normal
+monitor tool. Each line of output can wake the assistant. Configure watches only
+for meaningful events. Profile instructions and watches load at actor startup.
+Demote and promote again to reload them. The service also rereads the checklist
+and intervals while online. Assistant loops have no seven-day expiry. Missed
+checks do not accumulate.
+
+A request that requires approval waits for a person. Reconnect to review it.
+`--always-approve` applies to unattended work too when you choose it. A
+background assistant can run tools and incur model usage while you are away.
+
+## Chief of Staff
+
+Your first assistant becomes Chief. Home shows their status and a local
+briefing. The Chief updates `BRIEFING.md` when something changes. Opening Home
+does not send a model request.
+
+Type on Home and press Enter to send a message to the Chief in their existing
+conversation. The prompt shows the recipient. If the Chief changes while you
+type, clear the draft before you address the new Chief.
+
+| Shortcut | Action on Home |
+| --- | --- |
+| Ctrl+G | Open the Chief’s conversation |
+| Ctrl+A | Show the assistants and open one or change the Chief |
+| Ctrl+N | Start a regular session |
+| Ctrl+W | Create a worktree in a Git repository |
+| Ctrl+S | Resume a session |
+
+Without an active Chief, typing starts a regular session as usual.
+Use Change Chief of Staff in the roster or `/chief Jules` to transfer the role.
+`/demote Jules` names Jules as successor when you demote the current Chief.
+Without a name, the next active assistant takes over. The last demotion archives
+the assistants hub.
+
+Use `/assistants` for status. The Chief can use `message_agents` with
+`hub=assistants` and `op=assign` to give another assistant a task. Each
+recipient uses its own permissions. Other hub messages are informational.
+An assistant's workers stay in its private `@work` hub.
+
+## Project hubs
+
+Create a project with `/hub new api`. Use `/hub join api` in a second session.
+Both regular sessions and assistants can join several projects. Use `/hub`
+to see memberships, `/hub use api` to select the project, or `/hub use @work`
+to return to your own workers. Use `/hub use assistants` for the team.
+
+The creator is the project root. Use `/hub root @handle` in that session to
+transfer the role. If the root leaves, the longest-standing remaining session
+takes over. Without a successor, the project is archived. Existing projects
+without a recorded root also use their longest-standing active session.
+Only the Chief of Staff can delegate across independent assistants.
+
+## Startup and recovery
+
+```sh
+bladerunner assistant startup login
+bladerunner assistant startup off
+bladerunner assistant retry
+bladerunner assistant directory Jules /path/to/project
+```
+
+Startup is optional. On macOS the login option installs a user LaunchAgent.
+On Linux it enables a systemd user unit. Use `bladerunner assistant startup boot`
+on Linux when user lingering is enabled. Startup uses the current executable.
+After moving it, re-run the startup command. Ensure credentials are available
+to the user service. Disabling startup leaves any current conversation intact.
+
+If a folder is missing, restore it or use the directory command. Open a replacement
+project in Blade Runner first to review trust. The original session ID and
+history location stay the same. Review interrupted work in the conversation
+before repeating commands.

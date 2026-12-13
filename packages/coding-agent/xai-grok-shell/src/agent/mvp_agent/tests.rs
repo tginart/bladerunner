@@ -1179,6 +1179,7 @@ fn make_test_handle(
         hunk_cancel,
     );
     crate::session::SessionHandle {
+        assistant_generation: None,
         context_window_selection: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         cmd_tx,
         persistence_tx,

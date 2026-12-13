@@ -65,6 +65,7 @@ pub const AGENT_HUB_MODEL_NAME: &str = "message_agents";
 pub enum AgentHubOp {
     #[default]
     List,
+    Assign,
     Send,
     Inbox,
     Wait,
@@ -76,6 +77,9 @@ pub enum AgentHubOp {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentHubInput {
+    /// Named hub, or @work for your private team. Replies follow the original message.
+    #[serde(default)]
+    pub hub: Option<String>,
     #[schemars(
         description = "Operation: list members and channels, send a message, drain your DMs and mentions, wait for one, read a channel, your DM or a thread, search messages, or create a channel"
     )]
@@ -142,6 +146,7 @@ impl AgentHubInput {
         let target = |name: &Option<String>| name.clone().unwrap_or_default();
         match self.op {
             AgentHubOp::List => "Hub: list members".to_string(),
+            AgentHubOp::Assign => format!("Delegate to {}", target(&self.to)),
             AgentHubOp::Send => format!("Hub: message {}", target(&self.to)),
             AgentHubOp::Inbox => "Hub: check inbox".to_string(),
             AgentHubOp::Wait => "Hub: wait for messages".to_string(),
@@ -316,6 +321,9 @@ impl crate::types::tool_metadata::ToolMetadata for AgentHubTool {
 
 You are always in a hub with Main and the running subagents of this session. A person can move this session into a named hub (`/hub join`) that other agent threads share; then `list` shows their @handles.
 
+Set `hub` to a joined project name, `assistants` for the team or `@work` for your private workers. Replies follow the source message. Use list to see your memberships.
+Only the Chief of Staff may use `assign` in the assistants hub. Set `to` to one assistant handle and `text` to a task within the user's instructions. The recipient uses its own permissions.
+
 Ops:
 - list: members (@handle, label, status) and channels with unread and pin counts
 - send: post to `#channel` or DM `@handle` (plain prose, max 8KiB; optional `images`, absolute paths). `@handle` in a channel post wakes that member. `@here` in a channel post wakes every member; use it only when all of them must act. `pin: true` on a channel post pins a key decision for everyone.
@@ -408,14 +416,32 @@ impl xai_tool_runtime::Tool for AgentHubTool {
                 .unwrap_or_else(|| MAIN_PEER_ID.to_string());
             (bus, self_id)
         };
-        let bus = bus.0;
+        let routes = bus.0;
+        let bus = match routes.route(
+            &self_id,
+            input.hub.as_deref(),
+            input.to.as_deref(),
+            input.reply_to.as_deref(),
+        ) {
+            Ok(bus) => bus,
+            Err(e) => return Ok(AgentHubOutput::fail(e.to_string())),
+        };
         if input.pin == Some(true) && input.op != AgentHubOp::Send {
             return Ok(AgentHubOutput::fail(
                 "`pin` works only with op send to a #channel",
             ));
         }
         let out = match input.op {
-            AgentHubOp::List => run_list(&bus, &self_id),
+            AgentHubOp::List => run_list(&bus, &self_id).map(|mut out| {
+                if self_id == MAIN_PEER_ID && !routes.memberships().is_empty() {
+                    out.summary.push_str(&format!(
+                        ". Your hubs include @work, {}",
+                        routes.memberships().join(", ")
+                    ));
+                }
+                out
+            }),
+            AgentHubOp::Assign => assign(&bus, &self_id, &input),
             AgentHubOp::Send => run_send(&bus, &self_id, &input),
             AgentHubOp::Inbox => bus.inbox(&self_id).map(|msgs| {
                 let summary = if msgs.is_empty() {
@@ -469,8 +495,50 @@ fn peer_status(member: &Member, presence: Option<&Presence>) -> String {
     }
 }
 
+/// Purpose: Accept explicit work only from the current Chief of Staff.
+/// Input: A tool call on the team connection. Output: A task for one assistant.
+/// Note: Check the sender and recipient under the same lock as the insert.
+fn assign(bus: &AgentBus, id: &str, input: &AgentHubInput) -> anyhow::Result<AgentHubOutput> {
+    let sender = bus.session_id();
+    let to = input
+        .to
+        .as_deref()
+        .and_then(store::normalize_handle)
+        .ok_or_else(|| anyhow::anyhow!("assign requires one assistant handle"))?;
+    let task = input.text.as_deref().unwrap_or("").trim();
+    anyhow::ensure!(
+        !task.is_empty() && task.len() <= 8192,
+        "assign requires task text up to 8 KiB"
+    );
+    bus.hub().update_meta(|meta| -> anyhow::Result<()> {
+        anyhow::ensure!(
+            id == MAIN_PEER_ID
+                && meta.assistants
+                && !meta.archived
+                && meta.root_session_id.as_ref() == Some(&sender),
+            "only the Chief of Staff can delegate in the assistants hub"
+        );
+        let target = meta
+            .member(&to)
+            .filter(|m| m.active)
+            .and_then(|m| m.session_id.clone())
+            .ok_or_else(|| anyhow::anyhow!("not an active assistant"))?;
+        anyhow::ensure!(target != sender, "choose another assistant");
+        let queue = meta.assignments.entry(target).or_default();
+        anyhow::ensure!(queue.len() < 32, "assistant queue full");
+        queue.push(task.into());
+        Ok(())
+    })??;
+    Ok(AgentHubOutput {
+        ok: true,
+        summary: format!("Assigned to @{to}"),
+        ..Default::default()
+    })
+}
+
 fn run_list(bus: &AgentBus, self_id: &str) -> anyhow::Result<AgentHubOutput> {
     let view = bus.view(self_id)?;
+    let meta = bus.hub_meta()?;
     let presences = bus.hub().presences();
     let peers: Vec<AgentHubPeerRow> = view
         .members
@@ -481,10 +549,21 @@ fn run_list(bus: &AgentBus, self_id: &str) -> anyhow::Result<AgentHubOutput> {
                 id: m.handle.clone(),
                 label: match m.kind {
                     MemberKind::Person => "person".to_string(),
+                    MemberKind::Agent
+                        if m.session_id.is_some() && m.session_id == meta.root_session_id =>
+                    {
+                        if meta.assistants {
+                            "Chief of Staff".into()
+                        } else {
+                            "root".into()
+                        }
+                    }
                     MemberKind::Agent => m.label.clone(),
                 },
                 status: peer_status(m, presence),
-                task: presence.and_then(|p| p.task.clone()),
+                task: presence
+                    .filter(|_| view.is_session_hub)
+                    .and_then(|p| p.task.clone()),
             }
         })
         .collect();
@@ -760,6 +839,46 @@ impl From<AgentHubOutput> for crate::types::output::ToolOutput {
 
 #[cfg(test)]
 mod tool_tests {
+    #[test]
+    fn only_the_current_chief_can_assign() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let team = store::Hub::assistants(root, "ada-id").unwrap();
+        team.update_meta(|meta| {
+            for name in ["ada", "jules"] {
+                meta.members.push(store::Member {
+                    session_id: Some(format!("{name}-id")),
+                    label: "main".into(),
+                    handle: name.into(),
+                    kind: MemberKind::Agent,
+                    active: true,
+                    disconnected: false,
+                    joined_ms: 0,
+                    pid: None,
+                });
+            }
+        })
+        .unwrap();
+        let ada = AgentBus::new(root.into(), "ada-id").unwrap();
+        ada.add_membership("assistants", None, "ada").unwrap();
+        let input = AgentHubInput {
+            op: AgentHubOp::Assign,
+            to: Some("@jules".into()),
+            text: Some("Investigate".into()),
+            ..Default::default()
+        };
+        assert!(assign(&ada, MAIN_PEER_ID, &input).is_err());
+        assert!(assign(&ada.selected(), "worker", &input).is_err());
+        assign(&ada.selected(), MAIN_PEER_ID, &input).unwrap();
+        assert_eq!(
+            team.meta().unwrap().assignments["jules-id"],
+            ["Investigate"]
+        );
+        team.update_meta(|meta| meta.root_session_id = Some("jules-id".into()))
+            .unwrap();
+        assert!(assign(&ada.selected(), MAIN_PEER_ID, &input).is_err());
+    }
+
     use super::*;
     use crate::types::resources::{Resources, SharedResources};
     use crate::types::tool_metadata::test_ctx;

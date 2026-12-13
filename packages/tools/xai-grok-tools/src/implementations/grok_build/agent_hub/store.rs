@@ -118,6 +118,16 @@ impl Channel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubMeta {
+    #[serde(default)]
+    pub root_session_id: Option<String>,
+    /// Only the private work hub stores its owner's last selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_hub: Option<String>,
+    #[serde(default)]
+    pub assistants: bool,
+    /// Only the assistants hub accepts explicit tasks from its root.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assignments: BTreeMap<String, Vec<String>>,
     pub name: String,
     pub created_ms: u64,
     #[serde(default)]
@@ -396,11 +406,15 @@ pub struct Hub {
 impl Hub {
     /// Create a new hub with `#general`. Fails when the hub exists.
     pub fn create(hubs_root: &Path, name: &str) -> Result<Hub> {
+        Self::create_for(hubs_root, name, None)
+    }
+
+    pub fn create_for(hubs_root: &Path, name: &str, creator: Option<&str>) -> Result<Hub> {
         let hub = Self::at(hubs_root, name)?;
         if hub.dir.join(META_FILE).exists() {
             bail!("hub {name:?} already exists");
         }
-        hub.init()?;
+        hub.init(creator, false)?;
         Ok(hub)
     }
 
@@ -438,7 +452,7 @@ impl Hub {
             name,
         };
         if !hub.dir.join(META_FILE).exists() {
-            hub.init()?;
+            hub.init(Some(root_session_id), false)?;
         }
         Ok(hub)
     }
@@ -470,7 +484,21 @@ impl Hub {
     }
 
     pub fn meta(&self) -> Result<HubMeta> {
-        read_json(&self.dir.join(META_FILE))
+        let mut meta: HubMeta = read_json(&self.dir.join(META_FILE))?;
+        if !meta.archived && meta.root_session_id.is_none() {
+            meta.root_session_id = self
+                .name
+                .strip_prefix(SESSION_HUB_PREFIX)
+                .map(str::to_owned)
+                .or_else(|| {
+                    meta.members
+                        .iter()
+                        .filter(|m| m.active && m.label == "main")
+                        .min_by_key(|m| m.joined_ms)
+                        .and_then(|m| m.session_id.clone())
+                });
+        }
+        Ok(meta)
     }
 
     /// Change `hub.json` under the hub lock and return the closure's result.
@@ -853,12 +881,26 @@ impl Hub {
         })
     }
 
-    fn init(&self) -> Result<()> {
+    /// Create the reserved hub without adopting an unrelated project.
+    pub fn assistants(root: &Path, chief: &str) -> Result<Self> {
+        let hub = Self::at(root, "assistants")?;
+        hub.init(Some(chief), true)?;
+        if !hub.meta()?.assistants {
+            bail!("the name assistants is already in use by a project hub");
+        }
+        Ok(hub)
+    }
+
+    fn init(&self, root: Option<&str>, assistants: bool) -> Result<()> {
         for sub in ["channels", "dms", "cursors"] {
             create_private_dir(&self.dir.join(sub))?;
         }
         let now = now_ms();
         let meta = HubMeta {
+            selected_hub: None,
+            root_session_id: root.map(str::to_owned),
+            assistants,
+            assignments: BTreeMap::new(),
             name: self.name.clone(),
             created_ms: now,
             archived: false,
@@ -1217,17 +1259,38 @@ pub fn prune_idle_session_hubs(hubs_root: &Path, keep_session_id: &str) -> Resul
 /// Input: The hubs root and a session id.
 /// Output: The hub name and the member handle, or `None`.
 /// Note: The shell uses this on resume and on fork. Archived hubs are skipped.
-pub fn find_membership(hubs_root: &Path, session_id: &str) -> Option<(String, String)> {
-    for meta in list_hubs(hubs_root, false).ok()? {
-        let found = meta
+pub fn memberships(root: &Path, session_id: &str) -> Result<Vec<(String, String)>> {
+    let mut result = Vec::new();
+    for meta in list_hubs(root, false)? {
+        if let Some(member) = meta
             .members
             .iter()
-            .find(|m| m.active && m.session_id.as_deref() == Some(session_id));
-        if let Some(member) = found {
-            return Some((meta.name.clone(), member.handle.clone()));
+            .find(|m| m.active && m.session_id.as_deref() == Some(session_id))
+        {
+            result.push((meta.name, member.handle.clone()));
         }
     }
-    None
+    Ok(result)
+}
+
+pub fn find_membership(hubs_root: &Path, session_id: &str) -> Option<(String, String)> {
+    let members = memberships(hubs_root, session_id).ok()?;
+    if members.is_empty() {
+        return None;
+    }
+    let selected = Hub::open_existing_session_hub(hubs_root, session_id)
+        .ok()
+        .and_then(|h| h.meta().ok())
+        .and_then(|m| m.selected_hub);
+    if let Some(name) = selected {
+        if name == "@work" {
+            return None;
+        }
+        if let Some(saved) = members.iter().find(|m| m.0 == name) {
+            return Some(saved.clone());
+        }
+    }
+    members.first().cloned()
 }
 
 /// The closest visible hub name to a name that does not exist.
@@ -2223,6 +2286,10 @@ mod tests {
         );
 
         let meta = HubMeta {
+            selected_hub: None,
+            root_session_id: None,
+            assistants: false,
+            assignments: BTreeMap::new(),
             name: "h".into(),
             created_ms: 0,
             archived: false,
@@ -2424,6 +2491,10 @@ mod tests {
         assert!(!member.is_live());
 
         let meta = HubMeta {
+            selected_hub: None,
+            root_session_id: None,
+            assistants: false,
+            assignments: BTreeMap::new(),
             name: "h".into(),
             created_ms: 0,
             archived: false,

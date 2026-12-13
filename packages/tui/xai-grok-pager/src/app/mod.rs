@@ -13,6 +13,7 @@ pub mod actions;
 pub mod agent;
 pub mod agent_view;
 pub mod app_view;
+pub(crate) mod assistant_home;
 pub mod bundle;
 pub mod cli;
 pub use crate::link_opener;
@@ -706,7 +707,14 @@ pub async fn run(
     let raw_config = xai_grok_shell::config::load_effective_config()
         .map_err(|e| anyhow::anyhow!("Failed to load config: {e}"))?;
     let prefetch_elapsed = startup_start.elapsed();
+    let attached_assistant = args.session_to_resume().is_some_and(|id| {
+        xai_grok_shell::assistant::profile(id).is_ok_and(|a| a.is_some_and(|a| a.active))
+    });
     let requested_confinement = xai_grok_sandbox::requested_confinement_profile();
+    anyhow::ensure!(
+        !attached_assistant || requested_confinement.is_none(),
+        "The leader cannot preserve this sandbox"
+    );
     let LeaderMode {
         use_leader,
         policy_disable_reason,
@@ -980,7 +988,7 @@ pub async fn run(
     )
     .await;
     let (connect_result, embedded_fallback, timer, connect_target) = match connect_result {
-        Err(f) if use_leader && !cancel.is_cancelled() => {
+        Err(f) if use_leader && !attached_assistant && !cancel.is_cancelled() => {
             tracing::warn!(error = %f.error, "leader connect failed; falling back to embedded agent");
             timer.emit_telemetry(primary_target, f.outcome, f.timeout_secs, false);
             let flags = fallback_flags.expect("set on the use_leader path");
@@ -1110,6 +1118,35 @@ pub async fn run(
                 return Ok(true);
             }
             if let Some(relaunch) = run_result.relaunch.as_ref() {
+                if let Some(target) = &relaunch.assistant {
+                    let name = &target.name;
+                    let profile = xai_grok_shell::assistant::named(name)?;
+                    anyhow::ensure!(
+                        profile.id == relaunch.session_id,
+                        "Assistant changed during handoff"
+                    );
+                    if target.activate {
+                        if let Err(e) = xai_grok_shell::assistant::service::activate(&profile).await
+                        {
+                            eprintln!("Promotion failed. Returning to regular chat. {e:#}");
+                        } else {
+                            eprintln!(
+                                "{} is online as {}.",
+                                name,
+                                if profile.chief {
+                                    "Chief of Staff"
+                                } else {
+                                    "an assistant"
+                                }
+                            );
+                        }
+                    }
+                    return screen_mode_relaunch::open_assistant(
+                        &profile,
+                        relaunch.minimal,
+                        target.message.as_deref(),
+                    );
+                }
                 if let Err(e) = screen_mode_relaunch::exec_screen_mode_relaunch(
                     &relaunch.session_id,
                     relaunch.minimal,

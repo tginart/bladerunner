@@ -432,3 +432,217 @@ fn find_session_updates_file(grok_home: &Path, sid: &str) -> Option<PathBuf> {
     }
     None
 }
+
+/// Purpose: Prove that the service can drive a turn with no visible pager.
+/// Input: A saved local session and a one-minute recurring checklist.
+/// Output: One durable check in the same conversation after reattachment.
+#[test]
+#[ignore = "Uses a local leader socket and isolated BLADERUNNER_HOME. Run alone."]
+#[serial_test::serial(BLADERUNNER_HOME)]
+fn assistant_survives_the_last_terminal() {
+    use xai_grok_shell::assistant;
+    run_cluster_scenario(async {
+        let mut cluster = PagerLeaderCluster::start().await;
+        let mut terminal = cluster.client("cluster-original", false).await;
+        cluster.server.set_response(format!("{T1} initial turn."));
+        let sid = terminal.new_session().await;
+        terminal.run_turn("Initial turn", T1).await;
+        let cwd = terminal.agent_for_session(&sid).session.cwd.clone();
+        let profile = assistant::promote(&sid, "Jules", &cwd, false, false).unwrap();
+        std::fs::write(profile.dir().join("HEARTBEAT.md"), "Check the project.").unwrap();
+        std::fs::write(profile.dir().join("config.toml"), "heartbeat_minutes=1").unwrap();
+        terminal.sever();
+        cluster.server.set_response(format!("{T2} finished check."));
+        let before = cluster.server.request_bodies().len();
+        let service = tokio::spawn(assistant::service::run());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+        loop {
+            let completed = find_session_updates_file(cluster._grok_home.path(), &sid)
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .is_some_and(|s| s.contains(T2) && s.matches("turn_completed").count() >= 2);
+            if completed {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no completed heartbeat, status {}",
+                profile.status()
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let mut reopened = cluster.client("cluster-return", false).await;
+        reopened.load_session(&sid).await;
+        reopened
+            .pump_until("assistant replay", |app| {
+                app.agents
+                    .values()
+                    .any(|agent| agent_message_text(agent).contains(T2))
+            })
+            .await;
+        let transcript = agent_message_text(reopened.agent_for_session(&sid));
+        assert_eq!(occurrences(&transcript, T1), 1);
+        assert_eq!(occurrences(&transcript, T2), 1);
+        // Summary and title requests can also use inference. Count actual
+        // assistant checks, then verify the session's private instructions.
+        let bodies = cluster.server.request_bodies();
+        let checks: Vec<_> = bodies
+            .iter()
+            .skip(before)
+            .filter(|body| {
+                let Some(last) = body["messages"]
+                    .as_array()
+                    .and_then(|messages| messages.last())
+                else {
+                    return false;
+                };
+                last["role"] == "user"
+                    && last["content"].as_str().is_some_and(|s| {
+                        s.trim_start()
+                            .starts_with("<user_query>\nScheduled assistant check (heartbeat)")
+                    })
+            })
+            .collect();
+        assert_eq!(checks.len(), 1);
+        assert!(checks[0].to_string().contains("Your name is Jules"));
+        assert_eq!(reopened.agent_for_session(&sid).session.cwd, cwd);
+        assistant::demote(&sid, "").unwrap();
+        service.await.unwrap().unwrap();
+        reopened.sever();
+    });
+}
+
+/// Purpose: Confirm that the service restores one configured monitor after restart.
+/// Input: A test assistant and a local command that records each start.
+/// Output: One start per actor, independent of the number of terminal clients.
+#[test]
+#[ignore = "Uses an isolated local leader and a test monitor. Run alone."]
+#[serial_test::serial(BLADERUNNER_HOME)]
+fn assistant_monitor_restores_once() {
+    use xai_grok_shell::assistant;
+    run_cluster_scenario(async {
+        let mut cluster = PagerLeaderCluster::start().await;
+        let mut terminal = cluster.client("monitor-original", false).await;
+        cluster.server.set_response(format!("{T1} initial turn."));
+        let sid = terminal.new_session().await;
+        terminal.run_turn("Initial turn", T1).await;
+        let cwd = terminal.agent_for_session(&sid).session.cwd.clone();
+        let profile = assistant::promote(&sid, "Ada", &cwd, true, false).unwrap();
+        let config = r#"heartbeat_minutes = 0
+[[watch]]
+description = "test monitor"
+command = "echo started >> starts.txt; sleep 120"
+"#;
+        std::fs::write(profile.dir().join("config.toml"), config).unwrap();
+        terminal.sever();
+        let service = tokio::spawn(assistant::service::run());
+        for expected in 1..=2 {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(35);
+            let count = || {
+                std::fs::read_to_string(cwd.join("starts.txt"))
+                    .unwrap_or_default()
+                    .lines()
+                    .count()
+            };
+            while count() < expected {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "watch missing at {expected}, {}",
+                    profile.status()
+                );
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            let mut attached = cluster.client("monitor-viewer", false).await;
+            attached.load_session(&sid).await;
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            assert_eq!(count(), expected);
+            attached.sever();
+            if expected == 1 {
+                cluster.kill_leader().await;
+                cluster.respawn_leader().await;
+            }
+        }
+        assistant::demote(&sid, "").unwrap();
+        service.await.unwrap().unwrap();
+    });
+}
+
+/// Purpose: Verify that a Home prompt goes to the saved Chief exactly once.
+/// Input: A saved local session and a typed message. Output: Replay and one new turn.
+#[test]
+#[ignore = "Uses a local leader socket and isolated BLADERUNNER_HOME. Run alone."]
+#[serial_test::serial(BLADERUNNER_HOME)]
+fn assistant_home_message_reaches_the_chief() {
+    use xai_grok_shell::assistant;
+    run_cluster_scenario(async {
+        let mut cluster = PagerLeaderCluster::start().await;
+        let mut first = cluster.client("home-initial", false).await;
+        cluster.server.set_response(format!("{T1} original turn."));
+        let sid = first.new_session().await;
+        first.run_turn("Initial turn", T1).await;
+        let cwd = first.agent_for_session(&sid).session.cwd.clone();
+        let profile = assistant::promote(&sid, "Ada", &cwd, false, false).unwrap();
+        first.sever();
+        std::fs::write(
+            profile.dir().join("BRIEFING.md"),
+            "# Today\nBuild passed.\nTwo reviews ready.",
+        )
+        .unwrap();
+        let requests = cluster.server.request_bodies().len();
+        let mut home = crate::app::assistant_home::AssistantHome::default();
+        home.refresh(false);
+        assert_eq!(
+            home.chief.as_ref().unwrap().lines,
+            ["Build passed.", "Two reviews ready."]
+        );
+        assert_eq!(home.rows[0].label, "Talk to Ada");
+        home.page = Some(0);
+        home.invalidate();
+        home.refresh(false);
+        assert!(
+            home.rows
+                .iter()
+                .any(|row| row.label.starts_with("  Ada · "))
+        );
+        assert_eq!(cluster.server.request_bodies().len(), requests);
+        let file = profile
+            .prepare_home_message("Check reviews\nand report")
+            .unwrap();
+        let token = file.path().file_name().unwrap().to_str().unwrap();
+        let message = profile.take_home_message(token).unwrap();
+        assert_eq!(message, "Check reviews\nand report");
+        assert!(profile.take_home_message(token).is_err());
+        assert!(profile.take_home_message("../USER.md").is_err());
+        cluster.server.set_response(format!("{T2} from Home."));
+        let mut terminal = cluster.client("home-return", false).await;
+        terminal.act(Action::LoadSession(sid.clone(), Some(cwd.clone()), false));
+        let effects = dispatch::dispatch_initial_prompt(&mut terminal.app, message);
+        terminal.process_effects(effects);
+        terminal
+            .pump_until("Home prompt completes", |app| {
+                app.agents
+                    .values()
+                    .any(|agent| agent_message_text(agent).contains(T2))
+            })
+            .await;
+        let transcript = agent_message_text(terminal.agent_for_session(&sid));
+        assert_eq!(occurrences(&transcript, T1), 1);
+        assert_eq!(occurrences(&transcript, T2), 1);
+        assert_eq!(terminal.app.agents.len(), 1);
+        let stale = profile.prepare_home_message("Do not send").unwrap();
+        let token = stale.path().file_name().unwrap().to_str().unwrap();
+        assistant::demote(&sid, "").unwrap();
+        assert!(
+            assistant::named("Ada")
+                .unwrap()
+                .take_home_message(token)
+                .is_err()
+        );
+        home.invalidate();
+        home.refresh(true);
+        assert_eq!(home.chief.as_ref().unwrap().status, "Chief changed");
+        home.invalidate();
+        home.refresh(false);
+        assert!(home.chief.is_none() && home.rows.is_empty());
+        terminal.sever();
+    });
+}

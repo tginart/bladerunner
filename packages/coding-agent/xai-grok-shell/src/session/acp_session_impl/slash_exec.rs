@@ -800,10 +800,17 @@ impl SessionActor {
                 );
                 let msg = if enabled && !self.memory.is_enabled() {
                     if let Some(ref params) = self.memory.backend_params {
-                        let storage = crate::session::memory::MemoryStorage::new(
+                        let storage = match crate::assistant::memory_storage(
+                            &self.session_info.id.0,
                             std::path::Path::new(&self.session_info.cwd),
-                            None,
-                        );
+                        ) {
+                            Ok(storage) => storage,
+                            Err(e) => {
+                                self.send_host_turn_slash_command_output(&e.to_string())
+                                    .await;
+                                return ok_end_turn(0, None);
+                            }
+                        };
                         if let Err(e) = storage.ensure_initialized() {
                             tracing::warn!(error = %e, "failed to initialize memory storage on re-enable");
                             format!("Memory could not be enabled: {e}")

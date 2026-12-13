@@ -519,6 +519,10 @@ pub const PAGER_COMMAND_KEYS: &[&str] = &[
     "help",
     "history",
     "home",
+    "promote",
+    "demote",
+    "chief",
+    "assistants",
     "hub",
     "hooks",
     "hooks-add",
@@ -3441,7 +3445,11 @@ mod tests {
             background_workflows: false,
             ..CommandAvailability::all_enabled()
         };
-        assert!(!advertised_names(without_engine).iter().any(|n| n == "n-shot"));
+        assert!(
+            !advertised_names(without_engine)
+                .iter()
+                .any(|n| n == "n-shot")
+        );
         assert!(
             resolve(
                 vec![text_block("/n-shot 2 do it")],
@@ -3807,7 +3815,9 @@ mod tests {
         assert!(matches!(resolve_goal("stop"), BuiltinAction::GoalPause));
         assert!(is_goal_pause_command(&[text_block("/goal STOP")]));
         assert!(!is_goal_pause_command(&[text_block("explain /goal pause")]));
-        assert!(!is_goal_pause_command(&[text_block("/goal pause after deployment")]));
+        assert!(!is_goal_pause_command(&[text_block(
+            "/goal pause after deployment"
+        )]));
     }
     #[test]
     fn goal_resume_resolves_to_resume() {

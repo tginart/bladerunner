@@ -304,6 +304,7 @@ pub(super) fn render_hero_box(
     buf: &mut Buffer,
     theme: &Theme,
     menu_items: &[(&str, &str)],
+    chief: Option<&crate::app::assistant_home::Briefing>,
     selected: Option<usize>,
     mouse_pos: Option<(u16, u16)>,
     announcement: Option<&xai_grok_announcements::RemoteAnnouncement>,
@@ -344,7 +345,14 @@ pub(super) fn render_hero_box(
         buf.set_span(
             layout.hero_subtitle.x,
             layout.hero_subtitle.y,
-            &Span::styled(HERO_SUBTITLE, subtitle_style),
+            &Span::styled(
+                if chief.is_some() {
+                    "Your briefing"
+                } else {
+                    HERO_SUBTITLE
+                },
+                subtitle_style,
+            ),
             layout.hero_subtitle.width,
         );
     }
@@ -412,11 +420,12 @@ pub(super) fn render_hero_box(
     #[cfg(not(feature = "local-workspace"))]
     let menu_area = layout.hero_menu;
 
-    let menu_rects = super::menu::render_menu(
+    let menu_rects = super::menu::render_home_menu(
         menu_area,
         buf,
         theme,
         menu_items,
+        chief,
         selected,
         mouse_pos,
         menu_area.width,

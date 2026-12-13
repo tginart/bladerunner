@@ -23,6 +23,7 @@ pub fn render_prompt(
     pad_left: u16,
     pad_right: u16,
     compact: bool,
+    recipient: Option<&str>,
 ) -> (
     Option<(u16, u16)>,
     Option<crate::terminal::overlay::PostFlush>,
@@ -36,7 +37,11 @@ pub fn render_prompt(
         chrome: true,
         chrome_pad_left: pad_left,
         chrome_pad_right: pad_right,
-        placeholder_override: Some(rust_i18n::t!("welcome.prompt_placeholder")),
+        placeholder_when_focused: recipient.is_some(),
+        placeholder_override: Some(match recipient {
+            Some(name) => format!("Message {name} · Chief of Staff").into(),
+            None => rust_i18n::t!("welcome.prompt_placeholder"),
+        }),
         ..PromptStyle::default()
     };
 
@@ -92,6 +97,7 @@ mod tests {
             2,
             2,
             false,
+            None,
         );
         let mut post_flush = post_flush.expect("welcome clear");
         let mut cursor_bytes = String::new();

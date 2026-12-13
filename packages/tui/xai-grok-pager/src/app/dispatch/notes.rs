@@ -250,6 +250,7 @@ pub(super) fn dispatch_save_remember_note_from_modal(app: &mut AppView) -> Vec<E
         .push_block(RenderBlock::system("Saving memory note...".to_string()));
 
     vec![Effect::SaveMemoryNote {
+        session_id: agent.session.session_id.clone(),
         agent_id: id,
         text: content,
         cwd,

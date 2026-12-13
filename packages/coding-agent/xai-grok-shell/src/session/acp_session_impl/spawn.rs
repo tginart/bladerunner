@@ -322,6 +322,21 @@ pub(crate) async fn spawn_session_actor(
             "max_turns must be greater than 0".to_string(),
         ));
     }
+    let assistant = if startup_hints.is_subagent {
+        None
+    } else {
+        crate::assistant::profile(&session_info.id.0)
+            .map_err(|e| xai_grok_agent::AgentBuildError::InvalidConfig(e.to_string()))?
+    };
+    let memory_config = if let Some(profile) = &assistant {
+        let mut config = memory_config.unwrap_or_default();
+        config.enabled = true;
+        config.flat_memory_root = true;
+        config.root_dir_override = Some(profile.memory());
+        Some(config)
+    } else {
+        memory_config
+    };
     let mut mcp_servers = mcp_servers;
     if !startup_hints.is_subagent {
         crate::session::agent_mcp::apply_agent_mcp_overlay(
@@ -444,6 +459,9 @@ pub(crate) async fn spawn_session_actor(
             if !turns.is_empty() {
                 permissions.set_classifier_transcript(turns);
             }
+        } else if assistant.is_some() && permissions.is_auto_mode() {
+            // The project may default to Auto. A saved Ask session must still ask.
+            permissions.set_auto_mode(false);
         }
         (permissions, permission_events_rx, deny_read_globs)
     };
@@ -1206,7 +1224,7 @@ pub(crate) async fn spawn_session_actor(
     ) {
         tracing::warn!(error = %e, "failed to bind local session toolset");
     }
-    let system_prompt = agent.system_prompt().to_string();
+    let mut system_prompt = agent.system_prompt().to_string();
     let mut prompt_context = agent.prompt_context().clone();
     prompt_context.normalize_for_persistence();
     save_prompt_context(&session_info, &prompt_context);
@@ -1219,6 +1237,25 @@ pub(crate) async fn spawn_session_actor(
         startup_hints.preserve_inherited_system,
         &system_prompt,
     );
+    // A resume retains the original system prompt. Replace only our suffix,
+    // including when an ordinary fork inherits a promoted parent's history.
+    if !is_subagent_spawn && let Some(ConversationItem::System(sys)) = conversation.first_mut() {
+        const PROFILE_HEADER: &str = "\n\n<bladerunner-assistant-profile>\n";
+        let base = sys
+            .content
+            .split_once(PROFILE_HEADER)
+            .map_or(sys.content.as_ref(), |(base, _)| base);
+        if let Some(profile) = &assistant {
+            let instructions = profile
+                .instructions()
+                .map_err(|e| xai_grok_agent::AgentBuildError::InvalidConfig(e.to_string()))?;
+            system_prompt =
+                format!("{base}{PROFILE_HEADER}{instructions}\n</bladerunner-assistant-profile>");
+            sys.content = system_prompt.clone().into();
+        } else if base.len() != sys.content.len() {
+            sys.content = std::sync::Arc::<str>::from(base);
+        }
+    }
     if !startup_hints.preserve_inherited_system
         && !conversation_has_project_instructions(&conversation)
         && let Some(agents_md_reminder) = agent.agents_md_user_reminder()
@@ -2305,6 +2342,7 @@ pub(crate) async fn spawn_session_actor(
     });
     Ok((
         SessionHandle {
+            assistant_generation: assistant.as_ref().map(|a| a.generation),
             context_window_selection: Arc::new(std::sync::atomic::AtomicU64::new(
                 selected_context_window.map_or(0, |window| window.get()),
             )),

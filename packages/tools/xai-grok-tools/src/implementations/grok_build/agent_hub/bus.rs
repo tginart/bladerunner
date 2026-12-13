@@ -184,6 +184,9 @@ struct BusInner {
     peers: BTreeMap<String, LocalPeer>,
     rates: HashMap<String, RateWindow>,
     watcher_started: bool,
+    // Only the private work bus owns these connections. Each has just Main.
+    named: BTreeMap<String, AgentBus>,
+    selected: Option<String>,
 }
 
 /// Hub connection for one root session tree. Clone is cheap (`Arc`).
@@ -207,9 +210,204 @@ impl AgentBus {
                 peers: BTreeMap::new(),
                 rates: HashMap::new(),
                 watcher_started: false,
+                named: BTreeMap::new(),
+                selected: None,
             })),
             notify: Arc::new(Notify::new()),
         })
+    }
+
+    pub fn session_id(&self) -> String {
+        self.lock().root_session_id.clone()
+    }
+
+    pub fn memberships(&self) -> Vec<String> {
+        self.lock().named.keys().cloned().collect()
+    }
+
+    pub fn selected(&self) -> Self {
+        let g = self.lock();
+        g.selected
+            .as_ref()
+            .and_then(|s| g.named.get(s))
+            .cloned()
+            .unwrap_or_else(|| self.clone())
+    }
+
+    pub fn select(&self, name: &str) -> Result<()> {
+        let mut g = self.lock();
+        if name == "@work" {
+            g.selected = None;
+        } else if g.named.contains_key(name) {
+            g.selected = Some(name.into());
+        } else {
+            bail!("not a member of {name}")
+        }
+        g.hub.update_meta(|m| m.selected_hub = Some(name.into()))?;
+        Ok(())
+    }
+
+    /// Purpose: Add one independent membership without moving workers.
+    /// Input: The named hub and desired local handle.
+    /// Output: Main's connection. The private peer table stays intact.
+    pub fn add_membership(
+        &self,
+        name: &str,
+        handle: Option<&str>,
+        default_handle: &str,
+    ) -> Result<JoinOutcome> {
+        let mut g = self.lock();
+        let hub = open_with_suggestion(&g.hubs_root, name)?;
+        let requested = match handle {
+            Some(raw) => store::normalize_handle(raw)
+                .filter(|s| !s.contains('/'))
+                .ok_or_else(|| {
+                    anyhow::anyhow!("invalid handle {raw:?}: use letters, digits, -, _ or .")
+                })?,
+            None => default_handle.to_owned(),
+        };
+        if let Some(existing) = g.named.get(name) {
+            let current = existing.lock().main_handle.clone();
+            if handle.is_some() && requested != current {
+                bail!("already joined as @{current}")
+            }
+            g.selected = Some(name.into());
+            return Ok(JoinOutcome {
+                hub: name.into(),
+                handle: current,
+            });
+        }
+        let id = &g.root_session_id;
+        let local = hub.update_meta(|meta| -> Result<String> {
+            if meta.archived {
+                bail!("hub {name:?} is archived");
+            }
+            let saved = meta
+                .members
+                .iter()
+                .find(|m| m.active && m.session_id.as_ref() == Some(id))
+                .map(|m| m.handle.clone());
+            if meta.assistants && saved.is_none() {
+                bail!("Use /promote to join the assistants hub")
+            }
+            if meta.root_session_id.is_none() {
+                meta.root_session_id = meta
+                    .members
+                    .iter()
+                    .filter(|m| m.active && m.label == "main")
+                    .min_by_key(|m| m.joined_ms)
+                    .and_then(|m| m.session_id.clone())
+                    .or_else(|| Some(id.clone()));
+            }
+            Ok(reserve_member(
+                meta,
+                saved.as_deref().unwrap_or(&requested),
+                "main",
+                id,
+            ))
+        })??;
+        let connection = Self::new(g.hubs_root.clone(), id)?;
+        {
+            let mut child = connection.lock();
+            child.hub = hub;
+            child.main_handle = local.clone();
+        }
+        if let Some(peer) = g.peers.get(MAIN_PEER_ID) {
+            connection.register(MAIN_PEER_ID, "main", peer.wake.clone());
+        }
+        g.named.insert(name.into(), connection);
+        g.selected = Some(name.into());
+        Ok(JoinOutcome {
+            hub: name.into(),
+            handle: local,
+        })
+    }
+
+    /// Purpose: Leave one project and retain the other memberships.
+    /// Input: The project name. Output: A new root or an archived empty project.
+    pub fn remove_membership(&self, name: &str) -> Result<()> {
+        let mut g = self.lock();
+        let bus = g
+            .named
+            .get(name)
+            .ok_or_else(|| anyhow::anyhow!("not in hub {name}"))?;
+        let id = &g.root_session_id;
+        bus.hub().update_meta(|meta| -> Result<()> {
+            if meta.assistants {
+                bail!("Use /demote to leave the assistants hub")
+            }
+            for m in &mut meta.members {
+                if m.session_id.as_ref() == Some(id) {
+                    m.active = false;
+                    m.disconnected = true;
+                }
+            }
+            if meta.root_session_id.as_ref() == Some(id) {
+                meta.root_session_id = meta
+                    .members
+                    .iter()
+                    .filter(|m| m.active && m.label == "main")
+                    .min_by_key(|m| m.joined_ms)
+                    .and_then(|m| m.session_id.clone());
+                if meta.root_session_id.is_none() {
+                    meta.archived = true;
+                }
+            }
+            Ok(())
+        })??;
+        g.named.remove(name);
+        if g.selected.as_deref() == Some(name) {
+            g.selected = None;
+        }
+        Ok(())
+    }
+
+    /// Purpose: Resolve a tool destination. A reply uses the original conversation.
+    /// Input: The caller, optional hub, target and message ID.
+    /// Output: Exactly one authorized connection.
+    pub fn route(
+        &self,
+        id: &str,
+        requested: Option<&str>,
+        to: Option<&str>,
+        reply: Option<&str>,
+    ) -> Result<Self> {
+        if id != MAIN_PEER_ID {
+            if requested.is_some_and(|n| n != "@work") {
+                bail!("workers belong to the private work hub")
+            }
+            return Ok(self.clone());
+        }
+        let named = self.lock().named.clone();
+        if let Some(name) = requested {
+            if name == "@work" {
+                return Ok(self.clone());
+            }
+            return named
+                .get(name)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("not a member of {name}"));
+        }
+        if let (Some(parent), Some(to)) = (reply, to) {
+            for bus in std::iter::once(self).chain(named.values()) {
+                let (hub, handle, _) = bus.peer_context(id)?;
+                let meta = hub.meta()?;
+                if let Ok(conv) = resolve_target(&meta, &handle, to)
+                    && store::resolve_thread_root(&hub.messages(&conv, 0)?, parent).is_some()
+                {
+                    return Ok(bus.clone());
+                }
+            }
+            bail!("reply target not found in any joined hub")
+        }
+        if !named.is_empty()
+            && self.lock().selected.is_none()
+            && to.is_some()
+            && self.hub_meta()?.selected_hub.as_deref() != Some("@work")
+        {
+            bail!("Choose a hub or @work for this destination")
+        }
+        Ok(self.selected())
     }
 
     pub fn hubs_root(&self) -> PathBuf {
@@ -271,6 +469,11 @@ impl AgentBus {
     ) {
         let id = id.into();
         let label = label.into();
+        if id == MAIN_PEER_ID {
+            for bus in self.lock().named.values() {
+                bus.register(MAIN_PEER_ID, "main", wake.clone());
+            }
+        }
         {
             let mut g = self.lock();
             let base = match g.peers.get(&id) {
@@ -318,6 +521,11 @@ impl AgentBus {
     /// Note: A hub delivery can arrive as a user prompt (an idle wake becomes
     ///     a prompt). It is not an assignment, so it keeps the old task too.
     pub fn turn_started(&self, id: &str, task: Option<&str>) {
+        if id == MAIN_PEER_ID {
+            for bus in self.lock().named.values() {
+                bus.turn_started(id, None);
+            }
+        }
         let task = task.filter(|text| parse_delivery(text).is_none());
         self.change_peer(id, |peer| {
             peer.is_turn_running = true;
@@ -329,6 +537,11 @@ impl AgentBus {
 
     /// Report that a turn of a local peer ended. The presence shows `idle`.
     pub fn turn_ended(&self, id: &str) {
+        if id == MAIN_PEER_ID {
+            for bus in self.lock().named.values() {
+                bus.turn_ended(id);
+            }
+        }
         self.change_peer(id, |peer| peer.is_turn_running = false);
     }
 
@@ -413,6 +626,9 @@ impl AgentBus {
     /// Output: All owned members become disconnected, and local wake hooks stop.
     pub fn disconnect(&self) -> Result<()> {
         let mut g = self.lock();
+        for bus in g.named.values() {
+            bus.disconnect()?;
+        }
         let mut targets = vec![(g.main_handle.clone(), g.root_session_id.clone())];
         for (id, peer) in &g.peers {
             targets.push((peer.handle.clone(), g.session_id_for(id)));
@@ -721,6 +937,9 @@ impl AgentBus {
             open_with_suggestion(&hubs_root, name)?
         };
         let meta = hub.meta()?;
+        if meta.assistants {
+            bail!("use /promote to join the assistants hub")
+        }
         if meta.archived {
             bail!("hub {name:?} is archived");
         }
@@ -773,6 +992,9 @@ impl AgentBus {
 
         let is_session_hub = hub.name() == store::session_hub_name(&g.root_session_id);
         let (main_handle, handles) = hub.update_meta(|meta| {
+            if meta.root_session_id.is_none() {
+                meta.root_session_id = Some(g.root_session_id.clone());
+            }
             let main_label = g
                 .peers
                 .get(MAIN_PEER_ID)
@@ -1714,7 +1936,7 @@ pub fn format_join_notice(view: &HubView) -> String {
     format!(
         "{WAKE_SYSTEM_HEADER_OPEN}\n\
          {JOIN_NOTICE_LEAD}{hub}. You are @{handle}. \
-         Your subagents join as @{handle}/<type>. Use {AGENT_HUB_MODEL_NAME} to reach members.\n\
+         Your workers remain in @work. Use {AGENT_HUB_MODEL_NAME} with hub={hub} to reach members.\n\
          Other members: {members}\n\
          Channels: {channels}\n\
          {WAKE_SYSTEM_HEADER_CLOSE}",
@@ -1732,7 +1954,7 @@ pub fn format_leave_notice(left: &str) -> String {
     format!(
         "{WAKE_SYSTEM_HEADER_OPEN}\n\
          {LEAVE_NOTICE_LEAD}{left}. \
-         Its members cannot reach you now. Only your subagents can.\n\
+         Use the hub parameter to reach your other memberships.\n\
          {WAKE_SYSTEM_HEADER_CLOSE}"
     )
 }
@@ -1819,7 +2041,7 @@ fn reserve_member(meta: &mut HubMeta, base: &str, label: &str, session_id: &str)
             None => true,
             Some(member) => {
                 member.kind == MemberKind::Agent
-                    && (!member.is_live() || member.session_id.as_deref() == Some(session_id))
+                    && (!member.active || member.session_id.as_deref() == Some(session_id))
             }
         })
         .expect("an unused handle exists");
