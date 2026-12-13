@@ -2,18 +2,18 @@
 #[allow(unused_imports)]
 use super::common::*;
 
-/// Rewind is SKIPPED when a queued prompt exists: Ctrl+C on the running turn
+/// Rewind is SKIPPED when a queued prompt exists: double Esc on the running turn
 /// is a standard cancel (visible marker, A never mixed into the composer),
 /// the queued B promotes as the next turn, and each of A/B renders exactly
 /// once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
-async fn ctrlc_with_queued_prompt_no_dup() {
+async fn interrupt_with_queued_prompt_no_dup() {
     const PROMPT_A: &str = "alpha primary task";
     const PROMPT_B: &str = "bravo queued follow";
 
-    let content = ContentController::start().await.expect("start content");
-    // Gate turn A's terminal event so the queue + Ctrl+C provably land
+    let content = start_mock_model().await;
+    // Gate turn A's terminal event so the queue + double Esc provably land
     // mid-turn (the cancel abort beats the held completion).
     let mut turn_a = content
         .expect_agent_turn_blocked("running turn A before cancel", slow_turn_text("ALPHARESP"));
@@ -47,7 +47,7 @@ async fn ctrlc_with_queued_prompt_no_dup() {
         .wait_for_text(PROMPT_B, Duration::from_secs(20))
         .expect("B visible as a queued row");
 
-    harness.inject_keys(keys::CTRL_C).expect("Ctrl+C cancel A");
+    interrupt_turn(&mut harness);
     turn_a.release();
 
     // Standard cancel (queued prompts skip the rewind): A is cancelled and B

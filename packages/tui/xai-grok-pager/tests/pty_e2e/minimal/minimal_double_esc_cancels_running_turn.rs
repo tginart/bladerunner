@@ -2,10 +2,10 @@
 #[allow(unused_imports)]
 use crate::common::*;
 
-/// In minimal mode only Ctrl+C stops a running turn.
+/// In minimal mode only double Esc stops a running turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
-async fn minimal_ctrl_c_cancels_running_turn() {
+async fn minimal_double_esc_cancels_running_turn() {
     let content = start_mock_model().await;
     // Paced, long stream so the turn is provably still running when Esc lands.
     let long = format!(
@@ -28,7 +28,7 @@ async fn minimal_ctrl_c_cancels_running_turn() {
     harness.inject_keys(keys::ESC).expect("Esc");
     harness.update(Duration::from_millis(400));
     assert!(!harness.contains_text("Turn cancelled by user"));
-    harness.inject_keys(keys::CTRL_C).expect("stop the turn");
+    harness.inject_keys(keys::ESC).expect("second Esc");
 
     // Full-text: minimal commits the cancel marker to native scrollback, so it
     // may sit above the pinned viewport — check scrollback + screen.

@@ -130,12 +130,6 @@ impl AgentView {
             return self.handle_history_search_key(key);
         }
 
-        // File completion delegates text edits to the widget, where Ctrl+C
-        // can erase the draft. The agent owns the stop shortcut here.
-        if registry.matches_id(ActionId::CancelTurn, key) {
-            return self.handle_agent_action_with_registry(ActionId::CancelTurn, registry);
-        }
-
         // ── File search intercept ───────────────────────────────────────
         // When the @-completion dropdown is visible, the widget handles
         // Tab (accept), Enter (accept), Esc (dismiss), and arrow keys
@@ -499,7 +493,7 @@ impl AgentView {
         }
 
         // 0e. Exit special input mode on empty prompt using per-mode exit keys (Bash/Remember: Backspace/Esc/Ctrl+W/U).
-        //     With non-empty text, Esc falls through to the double-Esc clear shortcut. Mode is preserved for re-focus.
+        //     With non-empty text, Esc falls through to the Esc clear shortcut. Mode is preserved for re-focus.
         if self.prompt_input_mode.is_exit_key(key) && self.prompt.text().is_empty() {
             self.prompt_input_mode = PromptInputMode::Normal;
             return InputOutcome::Changed;
@@ -803,29 +797,25 @@ impl AgentView {
         }
     }
 
-    /// Purpose: Clear a focused draft only after two separate Esc presses.
+    /// Purpose: Clear a focused draft and let a second Esc stop an active turn.
     /// Input: A key that the focused pane and its overlays did not consume.
-    /// Output: A clear request for the app to confirm, or no action.
+    /// Output: A clear action, an interrupt request, or no change.
     pub(super) fn try_handle_esc_policy(&mut self, key: &KeyEvent) -> Option<InputOutcome> {
         if !key!(Esc).matches(key) {
             return None;
         }
-
-        // A subsequent 'd' belongs to the prompt, not the Esc-d log shortcut.
         self.esc_pressed_at = None;
-        if key.kind == KeyEventKind::Repeat
-            || self.active_pane != AgentPane::Prompt
-            || !self.no_input_overlay_pending()
-            || (self.prompt.text().is_empty() && self.prompt.images.is_empty())
-        {
+        if key.kind != KeyEventKind::Press || !self.no_input_overlay_pending() {
             return Some(InputOutcome::Changed);
         }
-
-        Some(InputOutcome::ArmPending {
-            action: Action::ClearPrompt,
-            shortcut: crate::input::key::KeyShortcut::from(*key),
-            label: Some(crate::i18n::tr_or("hints.clear", "clear")),
-            ttl: crate::app::app_view::esc_double_press_ttl(),
+        let clear_draft = self.active_pane == AgentPane::Prompt
+            && (!self.prompt.text().is_empty() || !self.prompt.images.is_empty());
+        Some(if self.can_interrupt_turn() {
+            InputOutcome::ArmInterrupt { clear_draft }
+        } else if clear_draft {
+            InputOutcome::Action(Action::ClearPrompt)
+        } else {
+            InputOutcome::Changed
         })
     }
 

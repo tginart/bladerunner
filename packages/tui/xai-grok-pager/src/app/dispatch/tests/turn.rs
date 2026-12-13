@@ -1536,20 +1536,25 @@ fn cancel_with_newer_draft_skips_no_output_rewind_and_keeps_draft() {
             combined_scrollback_entries: Vec::new(),
             chip_elements: Vec::new(),
         });
-        agent.active_pane = crate::views::agent::ActivePane::Prompt;
+        // Esc in scrollback must leave an unfocused draft intact.
+        agent.active_pane = crate::views::agent::ActivePane::Scrollback;
         agent.prompt.set_text("newer draft");
         sent_id
     };
 
-    let key = crossterm::event::Event::Key(crate::key!('c', CONTROL).to_key_event());
+    let key = crossterm::event::Event::Key(crate::key!(Esc).to_key_event());
+    assert!(matches!(
+        app.handle_input(&key),
+        crate::app::app_view::InputOutcome::Changed
+    ));
     let crate::app::app_view::InputOutcome::Action(action) = app.handle_input(&key) else {
-        panic!("Ctrl+C should stop the turn");
+        panic!("Double Esc should stop the turn");
     };
     let effects = dispatch(action, &mut app);
     assert!(matches!(
         effects.as_slice(),
         [Effect::CancelTurn {
-            trigger: Some(crate::app::actions::CancelTrigger::CtrlC),
+            trigger: Some(crate::app::actions::CancelTrigger::Esc),
             rewind_if_no_output: false,
             ..
         }]

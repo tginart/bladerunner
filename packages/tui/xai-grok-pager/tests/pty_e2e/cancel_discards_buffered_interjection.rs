@@ -6,13 +6,13 @@ use super::common::*;
 /// used to buffer a same-turn interjection that a cancel could discard.)
 /// The chord is now cancel-and-send: text + Ctrl+Enter mid-stream silently
 /// cancels the running turn and delivers the text as its OWN next turn (with
-/// the interjection preamble). A later explicit Ctrl+C still renders
+/// the interjection preamble). A later explicit double Esc still renders
 /// its "Turn cancelled by user" marker — the consumed send-now expectation
 /// must never suppress a real user cancel.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
 async fn cancel_discards_buffered_interjection() {
-    let content = ContentController::start().await.expect("start content");
+    let content = start_mock_model().await;
     content.set_chunk_delay(Some(Duration::from_millis(150)));
     let _cancelled_turn =
         content.expect_agent_turn("turn cancelled by send-now", slow_turn_text("CANCELTURN"));
@@ -59,10 +59,10 @@ async fn cancel_discards_buffered_interjection() {
         harness.screen_contents()
     );
 
-    // Explicit Ctrl+C on the steer turn (still streaming): a REAL cancel,
+    // Explicit double Esc on the steer turn (still streaming): a REAL cancel,
     // whose marker must render — the earlier send-now expectation was
     // consumed and must not silence it.
-    harness.inject_keys(keys::CTRL_C).expect("cancel turn");
+    interrupt_turn(&mut harness);
     harness
         .wait_for_text("Turn cancelled by user", Duration::from_secs(10))
         .expect("explicit cancel marker");

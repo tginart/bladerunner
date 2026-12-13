@@ -212,7 +212,7 @@ pub(super) fn dispatch_send_prompt(app: &mut AppView, text: String) -> Vec<Effec
     )
 }
 
-/// Clear the active prompt and record non-empty text in prompt history (Esc Esc).
+/// Clear the active prompt and record non-empty text in prompt history (Esc).
 pub(super) fn dispatch_clear_prompt(app: &mut AppView) -> Vec<Effect> {
     with_active_agent(app, |agent| {
         let text = agent.prompt.text().to_string();

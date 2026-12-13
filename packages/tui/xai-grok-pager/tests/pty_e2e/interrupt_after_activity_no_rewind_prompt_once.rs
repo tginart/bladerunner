@@ -2,16 +2,16 @@
 #[allow(unused_imports)]
 use super::common::*;
 
-/// The no-rewind boundary: once the server has streamed ANY activity, Ctrl+C
+/// The no-rewind boundary: once the server has streamed ANY activity, double Esc
 /// is a standard cancel — the prompt stays a committed "❯ " block (exactly
 /// once, NOT restored to the composer) and the "Turn cancelled by user"
 /// marker renders.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
-async fn ctrlc_after_activity_no_rewind_prompt_once() {
+async fn interrupt_after_activity_no_rewind_prompt_once() {
     const CANCEL_PROMPT: &str = "cancel after activity";
 
-    let content = ContentController::start().await.expect("start content");
+    let content = start_mock_model().await;
     content.set_chunk_delay(Some(Duration::from_millis(150)));
     let _cancelled_turn = content.expect_agent_turn(
         "turn cancelled after visible activity",
@@ -34,7 +34,7 @@ async fn ctrlc_after_activity_no_rewind_prompt_once() {
         .wait_for_text("CANCELME", Duration::from_secs(30))
         .expect("turn streaming");
 
-    harness.inject_keys(keys::CTRL_C).expect("Ctrl+C cancel");
+    interrupt_turn(&mut harness);
     harness
         .wait_for_text("Turn cancelled by user", Duration::from_secs(10))
         .expect("standard cancel marker");

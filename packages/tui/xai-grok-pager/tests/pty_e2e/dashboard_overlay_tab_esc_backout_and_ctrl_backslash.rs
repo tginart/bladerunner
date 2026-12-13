@@ -35,7 +35,7 @@ fn attach_overlay(h: &mut PtyHarness) {
 ///   - **Ctrl+\** opens the dashboard from a session (and from inside the overlay);
 ///   - **empty-prompt Esc** backs out;
 ///   - **Left on an empty prompt** backs out;
-///   - **a drafted-prompt Esc** does NOT back out — it arms "press again to clear";
+///   - **a drafted-prompt Esc** does NOT back out — it clears the draft;
 ///   - **Tab then a neutral scrollback Esc** backs out.
 /// Each back-out is re-verified against a freshly re-attached overlay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -67,7 +67,7 @@ async fn dashboard_overlay_tab_esc_backout_and_ctrl_backslash() {
         .wait_for_text("+ New Agent", Duration::from_secs(10))
         .expect("Ctrl+\\ opens the dashboard");
 
-    // ── (c) Drafted-prompt Esc must NOT back out (arms "press again to clear")
+    // ── (c) Drafted-prompt Esc must NOT back out
     //    and (d) empty-prompt Esc backs out. Overlay lands on Prompt.
     attach_overlay(&mut harness);
     let draft = "OVLDRAFT";
@@ -76,20 +76,12 @@ async fn dashboard_overlay_tab_esc_backout_and_ctrl_backslash() {
         .wait_for_text(draft, Duration::from_secs(10))
         .expect("draft renders in the overlay prompt");
     harness.inject_keys(keys::ESC).expect("esc with draft");
-    harness.update(Duration::from_millis(300));
-    assert!(
-        harness.contains_text("press again to clear"),
-        "a drafted overlay prompt Esc must arm clear, not back out\nscreen:\n{}",
-        harness.screen_contents()
-    );
+    wait_for_labels_absent(&mut harness, &[draft], Duration::from_secs(5));
     assert!(
         !harness.contains_text("+ New Agent"),
         "a drafted overlay prompt Esc must NOT return to the dashboard\nscreen:\n{}",
         harness.screen_contents()
     );
-    // Wipe the draft (Ctrl+U clears the armed pending then kills the line).
-    harness.inject_keys(b"\x15").expect("ctrl+u clear draft");
-    wait_for_labels_absent(&mut harness, &[draft], Duration::from_secs(5));
     // (d) Empty-prompt Esc now backs out to the dashboard.
     harness.inject_keys(keys::ESC).expect("empty-prompt esc");
     harness

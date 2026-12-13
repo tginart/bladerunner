@@ -1,5 +1,5 @@
 //! E2E: a submitted prompt is durably recorded in the per-CWD
-//! `prompt_history.jsonl` and survives quitting the TUI — via a fast double
+//! `prompt_history.jsonl` and survives quitting the TUI — via a single
 //! Ctrl+C (the reported repro, recalled after a `--continue` resume) and via a
 //! real OS SIGINT routed through the same graceful quit.
 //!
@@ -35,7 +35,7 @@ const ACK: &str = "ACKSENTINEL";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore] // opt-in: spawns the real pager binary in a PTY (CI runs with --ignored)
-async fn prompt_history_durable_after_double_ctrl_c_and_recallable_on_resume() {
+async fn prompt_history_durable_after_ctrl_c_and_recallable_on_resume() {
     run().await.expect("prompt-history durable-quit e2e");
 }
 
@@ -60,16 +60,12 @@ async fn run() -> Result<()> {
     let binary = pager_binary().context("resolve pager binary")?;
 
     // 1) Submit a prompt and let the turn settle (proves the shell reached
-    //    queue_input, where the append happens), then quit with double Ctrl+C.
+    //    queue_input, where the append happens), then quit with Ctrl+C.
     let mut first = submit_and_settle(&binary, &content, project.path(), CANARY)
         .context("submit canary in first pager")?;
 
-    // Double Ctrl+C: first arms the quit confirmation on the empty prompt, the
-    // second confirms -> same graceful Action::Quit as `/exit`.
     let pre = first.raw_output().len();
-    first.inject_keys(keys::CTRL_C).context("ctrl-c arm")?;
-    first.update(Duration::from_millis(250));
-    first.inject_keys(keys::CTRL_C).context("ctrl-c confirm")?;
+    first.inject_keys(keys::CTRL_C).context("Ctrl+C quit")?;
 
     // Drain output until the child exits so the post-`pre` suffix holds the full
     // graceful teardown (incl. the show-cursor restore) for the assertions below.
@@ -77,15 +73,15 @@ async fn run() -> Result<()> {
 
     let exit = first
         .wait_exit_code(Duration::from_secs(10))
-        .context("wait for double-Ctrl+C exit")?;
+        .context("wait for Ctrl+C exit")?;
     assert_eq!(
         exit,
         PtyExitPoll::Exited(0),
-        "double Ctrl+C should exit via the graceful quit (exit 0), got {exit:?}"
+        "Ctrl+C should exit via the graceful quit (exit 0), got {exit:?}"
     );
     assert!(
         terminal_restored(&first, pre),
-        "terminal not restored (no show-cursor after quit) on the double-Ctrl+C path"
+        "terminal not restored (no show-cursor after quit) on the Ctrl+C path"
     );
     drop(first);
 
@@ -148,7 +144,7 @@ async fn run_sigint() -> Result<()> {
         .context("submit canary before SIGINT")?;
 
     // A real SIGINT, not an injected 0x03 key byte (raw mode delivers that as a
-    // key event — the double-Ctrl+C path above), drives the OS-signal path.
+    // key event — the Ctrl+C path above), drives the OS-signal path.
     let pre = first.raw_output().len();
     first.send_signal(libc::SIGINT).context("send SIGINT")?;
 

@@ -1095,7 +1095,7 @@ impl AgentView {
             ActivePane::Catalog => ActivePaneSnapshot::Catalog,
         };
         let outcome_snap = match outcome {
-            InputOutcome::Changed | InputOutcome::ArmPending { .. } => OutcomeSnapshot::Changed,
+            InputOutcome::Changed | InputOutcome::ArmInterrupt { .. } => OutcomeSnapshot::Changed,
             InputOutcome::Unchanged => OutcomeSnapshot::Unchanged,
             InputOutcome::Action(_)
             | InputOutcome::ActionThenForward(_)

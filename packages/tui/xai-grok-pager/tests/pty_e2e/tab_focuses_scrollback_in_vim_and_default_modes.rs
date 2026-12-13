@@ -65,7 +65,7 @@ async fn tab_focuses_scrollback_default_config() {
 
 /// `[ui].simple_mode = true` (non-vim prompt editor) must not change the Esc
 /// policy or the Tab focus key — the policy is independent of `simple_mode`.
-/// Proves on the real binary: idle Esc Esc clears a draft (clear policy), then
+/// Proves on the real binary: one Esc clears an idle draft, then
 /// Tab (not Esc) focuses the scrollback.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
@@ -74,7 +74,6 @@ async fn esc_policy_and_tab_focus_work_in_simple_mode() {
     seed_ui_config(&content, "simple_mode = true");
     content.set_response(format!("{MOCK_RESPONSE_SENTINEL} simple-mode turn."));
 
-    // The idle Esc-Esc below needs the widened double-press window.
     let mut harness = spawn_esc_double_press_pager(&content);
 
     harness
@@ -90,22 +89,16 @@ async fn esc_policy_and_tab_focus_work_in_simple_mode() {
         .wait_for_turn_idle(Duration::from_secs(15))
         .expect("turn idle");
 
-    // Esc policy (clear) works the same under simple_mode; the hint wait keeps
-    // the presses distinct (`ESC ESC` in one write collapses to one `Esc`).
     let draft = "SIMPLEMODEDRAFT";
     harness.inject_keys(draft.as_bytes()).expect("type draft");
     harness
         .wait_for_text(draft, Duration::from_secs(10))
         .expect("draft renders");
-    harness.inject_keys(keys::ESC).expect("first esc");
-    harness
-        .wait_for_text("press again to clear", Duration::from_secs(15))
-        .expect("simple_mode idle Esc must arm the clear confirm");
-    harness.inject_keys(keys::ESC).expect("second esc");
+    harness.inject_keys(keys::ESC).expect("clear draft");
     wait_for_labels_absent(&mut harness, &[draft], Duration::from_secs(5));
     assert!(
         !harness.contains_text(draft),
-        "simple_mode Esc Esc must clear the draft\nscreen:\n{}",
+        "simple_mode Esc must clear the draft\nscreen:\n{}",
         harness.screen_contents()
     );
 
