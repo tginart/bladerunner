@@ -41,6 +41,8 @@ impl AgentView {
             self.file_browser = None;
             self.pull_request = None;
             self.session_binding_epoch = self.session_binding_epoch.wrapping_add(1);
+            self.mode_replay_in_flight = false;
+            self.mode_replay_generation = self.mode_replay_generation.wrapping_add(1);
             self.last_seen_event_id = None;
             self.last_applied_event_seq = None;
             self.last_applied_xai_event_seq = None;
@@ -64,6 +66,8 @@ impl AgentView {
             self.file_browser = None;
             self.pull_request = None;
             self.session_binding_epoch = self.session_binding_epoch.wrapping_add(1);
+            self.mode_replay_in_flight = false;
+            self.mode_replay_generation = self.mode_replay_generation.wrapping_add(1);
             self.clear_minimal_btw_lifecycle();
             effects.extend(self.teardown_review_chat());
             if matches!(
@@ -338,6 +342,9 @@ impl AgentView {
             plan_mode_active: false,
             plan_mode_pending: None,
             deferred_session_mode: None,
+            deferred_permission_mode: None,
+            mode_replay_in_flight: false,
+            mode_replay_generation: 0,
             pending_extensions_fetch: false,
             in_dashboard_overlay: false,
             overlay_can_cycle: false,
@@ -383,7 +390,6 @@ impl AgentView {
             usage_command_visible: true,
             input_log: crate::input_log::InputRingBuffer::new(),
             esc_pressed_at: None,
-            rewind_suppress_deadline: None,
             pending_first_prompt: None,
             replica_picker: Default::default(),
             n_shot: None,
@@ -485,6 +491,8 @@ impl AgentView {
     /// replay-window entry: the fresh/restore load ctor paths and the
     /// reconnect/fork reuse paths.
     pub(crate) fn begin_replay_window(&mut self) {
+        self.mode_replay_in_flight = false;
+        self.mode_replay_generation = self.mode_replay_generation.wrapping_add(1);
         self.clear_minimal_btw_lifecycle();
         self.session.loading_replay = true;
         self.replayed_terminal_prompts.clear();
@@ -1671,6 +1679,7 @@ mod resolve_turn_activity_tests {
             SubagentInfo {
                 subagent_id: Arc::from("sub-id-42"),
                 child_session_id: Arc::from("child-session-xyz"),
+                spawner_session_id: None,
                 description: Arc::from("explore the auth module"),
                 subagent_type: Arc::from("explore"),
                 persona: None,

@@ -169,6 +169,7 @@ impl CompiledPolicy {
                 }
                 Some(ShellFileMode::Read) => &[ShellFileMode::Read],
                 Some(ShellFileMode::Write) => &[ShellFileMode::Write],
+                Some(ShellFileMode::Create) => &[ShellFileMode::Create],
                 None => continue,
             };
             for &token in &candidates {
@@ -311,25 +312,73 @@ pub(crate) fn command_words_write_paths(words: &[String]) -> Vec<String> {
 /// `git --output`, `cp`/`mv` dest, `tee`/`truncate`, in-place `sed`/`rustfmt`,
 /// `uniq` output, ...). No safe-sink filtering — the caller decides.
 pub(crate) fn command_write_paths_in_tree(root: Node<'_>, src: &str) -> Vec<String> {
-    let mut out = Vec::new();
+    let split = command_write_paths_split(root, src);
+    let mut out = split.redirect_paths;
+    out.extend(split.word_paths);
+    out
+}
 
+/// [`command_write_paths_in_tree`] split by provenance: redirect targets (`> f`, `>> f`) vs command-word operands (`touch f`, `sed -i`).
+/// Redirect targets are invisible to allow-rule word matching, while command words are what a rule matches.
+/// The distinction decides whether a narrow allow rule can vouch for the write.
+pub(crate) struct WritePathsSplit {
+    pub redirect_paths: Vec<String>,
+    /// A write redirect had no extractable target (`> $OUT`, `> "$(…)"`).
+    /// Fail-closed signal: the write exists but nothing can vouch for it.
+    pub unextracted_write_redirect: bool,
+    pub word_paths: Vec<String>,
+    /// `mkdir`/`touch` operands (kept out of `word_paths`) for the protected-target floor.
+    pub creation_paths: Vec<String>,
+}
+
+pub(crate) fn command_write_paths_split(root: Node<'_>, src: &str) -> WritePathsSplit {
     // Output redirects (`> f`, `>> f`); fd-dups/heredocs are already skipped.
-    for redirect in shell_redirect_targets(root, src) {
-        if matches!(redirect.mode, ShellFileMode::Write)
-            && let Some(path) = redirect.path
-        {
-            out.push(path);
+    let mut redirect_paths = Vec::new();
+    let mut unextracted_write_redirect = false;
+    for r in shell_redirect_targets(root, src) {
+        if matches!(r.mode, ShellFileMode::Write) {
+            match r.path {
+                Some(path) => redirect_paths.push(path),
+                None => unextracted_write_redirect = true,
+            }
         }
     }
     // Per-command writers, after peeling env/timeout/... wrappers.
+    let mut word_paths = Vec::new();
+    let mut creation_paths = Vec::new();
     for invocation in shell_command_invocations(root, src) {
         let words = InvocationSlice {
             words: &invocation.words,
         }
         .literal_words();
-        out.extend(command_words_write_paths(&words));
+        word_paths.extend(command_words_write_paths(&words));
+        creation_paths.extend(command_words_creation_paths(&words));
     }
-    out
+    WritePathsSplit {
+        redirect_paths,
+        unextracted_write_redirect,
+        word_paths,
+        creation_paths,
+    }
+}
+
+/// The creation set, shared by the write-path classifier and the auto-allow so they can't drift.
+pub(crate) fn is_creation_program(program: &str) -> bool {
+    matches!(program, "mkdir" | "touch")
+}
+
+/// The `Create`-mode operands that [`command_words_write_paths`] omits.
+pub(crate) fn command_words_creation_paths(words: &[String]) -> Vec<String> {
+    let inner = unwrap_wrappers(words);
+    let Some(program) = inner.first().map(|w| shell_program_name(w)) else {
+        return Vec::new();
+    };
+    shell_path_command_operands(&program.to_ascii_lowercase(), inner)
+        .into_iter()
+        .flatten()
+        .filter(|(_, mode)| matches!(mode, ShellFileMode::Create))
+        .map(|(path, _)| path.to_owned())
+        .collect()
 }
 
 /// Safe write sinks that do not touch a real file. Exact match.
@@ -586,6 +635,7 @@ fn resolved_path_is_within_root(resolved_path: &Path, root: &Path) -> bool {
 pub(crate) enum ShellFileMode {
     Read,
     Write,
+    Create,
 }
 
 /// Tools that read/write a file named as an argument. Not exhaustive — redirects
@@ -702,6 +752,11 @@ fn cwd_poison_positions(root: Node<'_>, src: &str) -> Vec<CwdPoison> {
 }
 
 /// Whether an operand runs after a cwd change in its nearest execution scope.
+pub(crate) fn script_has_cwd_change(root: Node<'_>, src: &str) -> bool {
+    !cwd_poison_positions(root, src).is_empty()
+}
+
+/// Whether an operand runs after a cwd change in its nearest execution scope.
 fn cwd_unpinned_before(positions: &[CwdPoison], at: usize, scope: ExecutionScope) -> bool {
     positions
         .iter()
@@ -776,7 +831,7 @@ fn unwrap_invocation_checked(invocation: &ShellInvocation) -> CheckedInvocationP
     }
 }
 
-enum ArgText {
+pub(crate) enum ArgText {
     /// Literal path/word, no runtime expansion.
     Literal(String),
     /// Runtime expansion; unpinnable, so callers prompt.
@@ -860,7 +915,7 @@ fn decode_double_quoted_content(content: &str) -> Option<String> {
     Some(out)
 }
 
-fn shell_node_arg(node: Node<'_>, src: &str) -> Option<ArgText> {
+pub(crate) fn shell_node_arg(node: Node<'_>, src: &str) -> Option<ArgText> {
     let text = || node.utf8_text(src.as_bytes()).ok().map(str::to_owned);
     match node.kind() {
         "variable_assignment" => None,
@@ -1122,7 +1177,7 @@ fn special_file_operands(program: &str, words: &[String]) -> Vec<(String, ShellF
 fn shell_access(mode: ShellFileMode, path: String) -> AccessKind {
     match mode {
         ShellFileMode::Read => AccessKind::Read(Some(path)),
-        ShellFileMode::Write => AccessKind::Edit(path),
+        ShellFileMode::Write | ShellFileMode::Create => AccessKind::Edit(path),
     }
 }
 
@@ -1166,10 +1221,16 @@ fn shell_path_command_operands<'a>(
                     .collect(),
             )
         }
-        "rm" | "rmdir" | "mkdir" | "touch" => Some(
+        "rm" | "rmdir" => Some(
             shell_file_candidates(words)
                 .into_iter()
                 .map(|c| (c, ShellFileMode::Write))
+                .collect(),
+        ),
+        p if is_creation_program(p) => Some(
+            shell_file_candidates(words)
+                .into_iter()
+                .map(|path| (path, ShellFileMode::Create))
                 .collect(),
         ),
         // `uniq [INPUT [OUTPUT]]`: a 2nd positional is the output file (Write);

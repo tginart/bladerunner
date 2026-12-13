@@ -18,6 +18,7 @@ use xai_grok_shell::session::storage::{
 pub struct SubagentInfo {
     pub subagent_id: Arc<str>,
     pub child_session_id: Arc<str>,
+    pub spawner_session_id: Option<Arc<str>>,
     pub description: Arc<str>,
     pub subagent_type: Arc<str>,
     pub persona: Option<Arc<str>>,
@@ -534,6 +535,7 @@ mod tests {
         SubagentInfo {
             subagent_id: "sa-1".into(),
             child_session_id: "cs-1".into(),
+            spawner_session_id: None,
             description: "test task".into(),
             subagent_type: "explore".into(),
             persona: None,

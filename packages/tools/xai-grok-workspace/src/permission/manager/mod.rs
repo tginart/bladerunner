@@ -25,8 +25,8 @@ use crate::permission::gate_preflight::GatePreflight;
 use crate::permission::policy::{CompiledPolicy, ShellWord};
 use crate::permission::prompter::{AcpPrompter, PromptOutcome, PromptOutcomeKind};
 use crate::permission::shell_access::{
-    command_write_paths_in_tree, edit_target_protection, is_safe_write_sink, tree_has_opaque_shell,
-    words_are_opaque_shell,
+    command_write_paths_split, edit_target_protection, is_creation_program, is_safe_write_sink,
+    script_has_cwd_change, tree_has_opaque_shell, words_are_opaque_shell,
 };
 use crate::permission::state::{
     PermissionState, load_state_from_disk, persist_state, replace_state_on_disk,
@@ -117,6 +117,11 @@ fn mcp_pre_decision(
     policy_forced_prompt: bool,
     remember_tool_approvals: bool,
 ) -> Option<Decision> {
+    if state.disallowed_mcp_tools.contains(name) {
+        return Some(Decision::Reject(format!(
+            "User previously rejected `{name}` in this project"
+        )));
+    }
     if policy_forced_prompt && !remember_tool_approvals {
         return None;
     }
@@ -574,6 +579,8 @@ pub(crate) enum SegmentEvaluation {
 /// One request's parsed Bash authorization facts.
 #[derive(Debug)]
 struct BashEvaluation {
+    protected_paths: Vec<String>,
+    has_cwd_change: bool,
     segments: SegmentEvaluation,
     exact_grant: bool,
     all_segments_granted: bool,
@@ -633,14 +640,24 @@ fn evaluate_bash(cmd: &str, state: &PermissionState, honor_safe_lists: bool) -> 
             all_segments_granted: false,
             assessment,
             ambient_segments: None,
+            protected_paths: Vec::new(),
+            has_cwd_change: false,
         };
     };
-    if command_write_paths_in_tree(tree.root_node(), cmd)
-        .into_iter()
-        .any(|path| !is_safe_write_sink(&path))
+    let writes = command_write_paths_split(tree.root_node(), cmd);
+    if writes.unextracted_write_redirect
+        || writes
+            .redirect_paths
+            .iter()
+            .chain(&writes.word_paths)
+            .any(|path| !is_safe_write_sink(path))
     {
         assessment.insert(Finding::FileWrite);
     }
+    let mut protected_paths = writes.creation_paths;
+    protected_paths.extend(writes.word_paths);
+    protected_paths.extend(writes.redirect_paths);
+    let has_cwd_change = script_has_cwd_change(tree.root_node(), cmd);
     let segments = try_parse_word_only_commands_sequence(&tree, cmd);
     if let Some(finding) = env_risk_finding(script_env_risk(
         tree.root_node(),
@@ -650,6 +667,28 @@ fn evaluate_bash(cmd: &str, state: &PermissionState, honor_safe_lists: bool) -> 
         assessment.insert(finding);
     }
     let Some(segments) = segments else {
+        let recovery =
+            crate::permission::bash_permission_script::PermissionScript::analyze(&tree, cmd);
+        if recovery.has_unresolved() {
+            assessment.insert(Finding::UnresolvedArgument);
+        }
+        let projections = recovery.projections();
+        tracing::debug!(
+            recovered_eligible = recovery.is_eligible(),
+            "Recovered permission script evidence"
+        );
+        for words in &projections {
+            let words = unwrap_wrappers(words);
+            if is_dangerous_command_words(words) {
+                assessment.insert(Finding::DangerousCommand);
+            }
+            if rg_has_unsafe_flag(words) {
+                assessment.insert(Finding::SpecialExecSurface);
+            }
+            if segment_exec_facts(words).exec_risk {
+                assessment.insert(Finding::ExecOrAmbientGit);
+            }
+        }
         // WHY: undecomposable dynamic `bash -c "$X"`/`eval` is still opaque shell.
         assessment.insert(Finding::UnparseableShell);
         if tree_has_opaque_shell(tree.root_node(), cmd) {
@@ -659,11 +698,19 @@ fn evaluate_bash(cmd: &str, state: &PermissionState, honor_safe_lists: bool) -> 
             assessment.insert(Finding::ExecOrAmbientGit);
         }
         return BashEvaluation {
-            segments: raw_deny_rejection(cmd, state).unwrap_or(SegmentEvaluation::Unparseable),
+            segments: raw_deny_rejection(cmd, state)
+                .or_else(|| {
+                    projections.iter().find_map(|words| {
+                        raw_deny_rejection(&unwrap_wrappers(words).join(" "), state)
+                    })
+                })
+                .unwrap_or(SegmentEvaluation::Unparseable),
             exact_grant,
             all_segments_granted: false,
             assessment,
             ambient_segments: None,
+            protected_paths,
+            has_cwd_change,
         };
     };
     let mut needs_prompt: Vec<String> = Vec::new();
@@ -712,6 +759,8 @@ fn evaluate_bash(cmd: &str, state: &PermissionState, honor_safe_lists: bool) -> 
                 all_segments_granted,
                 assessment: std::mem::take(&mut assessment),
                 ambient_segments: None,
+                protected_paths: Vec::new(),
+                has_cwd_change: false,
             };
         }
 
@@ -750,7 +799,9 @@ fn evaluate_bash(cmd: &str, state: &PermissionState, honor_safe_lists: bool) -> 
         // 3. Auto-allow conditions. Built-in safe lists count only when
         //    `honor_safe_lists` is set; an explicit user grant always counts.
         let matched_safe = honor_safe_lists
-            && (is_safe_command_words(words) || is_always_safe_command_words(words));
+            && (is_safe_command_words(words)
+                || is_always_safe_command_words(words)
+                || words.first().is_some_and(|word| is_creation_program(word)));
         if matched_grant || matched_safe {
             if matched_grant {
                 via_session_grant = true;
@@ -779,6 +830,8 @@ fn evaluate_bash(cmd: &str, state: &PermissionState, honor_safe_lists: bool) -> 
         all_segments_granted,
         assessment,
         ambient_segments,
+        protected_paths,
+        has_cwd_change,
     }
 }
 
@@ -1153,8 +1206,15 @@ fn classifier_assessment(
     assessment
 }
 
-fn sandbox_may_auto_allow_bash(evaluation: Option<&BashEvaluation>, sandbox_active: bool) -> bool {
-    sandbox_active && !bash_request_floor_requires_prompt(evaluation)
+/// Purpose: This function preserves command confirmation floors under a sandbox.
+/// Input: The command assessment, sandbox state and protected target reason.
+/// Output: True only when the sandbox shortcut can approve the command.
+fn sandbox_may_auto_allow_bash(
+    evaluation: Option<&BashEvaluation>,
+    sandbox_active: bool,
+    protected_edit: Option<crate::permission::ProtectedEditReason>,
+) -> bool {
+    sandbox_active && protected_edit.is_none() && !bash_request_floor_requires_prompt(evaluation)
 }
 
 /// Policy knobs for [`bash_grant_pre_decision`].
@@ -1737,6 +1797,29 @@ fn spawn_permission_manager_with_pin(
                             let resolved = resolve_model_path(cwd.as_path(), None, path);
                             edit_target_protection(&resolved)
                         }
+                        (AccessKind::Bash(_), context) => {
+                            bash_evaluation.as_ref().and_then(|evaluation| {
+                                if evaluation.has_cwd_change
+                                    && evaluation
+                                        .protected_paths
+                                        .iter()
+                                        .any(|path| !std::path::Path::new(path).is_absolute())
+                                {
+                                    return Some(crate::permission::ProtectedEditReason::Sensitive);
+                                }
+                                evaluation.protected_paths.iter().find_map(|path| {
+                                    let resolved = match context {
+                                        Some(context) => resolve_model_path(
+                                            &context.real_cwd,
+                                            context.display_cwd.as_deref(),
+                                            path,
+                                        ),
+                                        None => resolve_model_path(cwd.as_path(), None, path),
+                                    };
+                                    edit_target_protection(&resolved)
+                                })
+                            })
+                        }
                         _ => None,
                     };
 
@@ -1772,6 +1855,18 @@ fn spawn_permission_manager_with_pin(
                         let decision = Decision::PolicyDeny(reason);
                         let event =
                             emit_event(&decision, false, false, None, Some(reasons::POLICY_DENY));
+                        let _ = respond_to.send(PermissionResolution {
+                            decision,
+                            event: Some(event),
+                        });
+                        continue;
+                    }
+
+                    if let Some(decision) =
+                        super::persistent_denies::persistent_deny_pre_decision(&access, &state)
+                    {
+                        let event =
+                            emit_event(&decision, false, false, None, Some(reasons::SESSION_DENY));
                         let _ = respond_to.send(PermissionResolution {
                             decision,
                             event: Some(event),
@@ -2109,6 +2204,7 @@ fn spawn_permission_manager_with_pin(
                         && sandbox_may_auto_allow_bash(
                             bash_evaluation.as_ref(),
                             xai_grok_sandbox::should_auto_allow_bash(),
+                            protected_edit,
                         )
                         && !policy_forced_prompt
                         && !auto_forced_prompt
@@ -2231,7 +2327,9 @@ fn spawn_permission_manager_with_pin(
                             }
                         }
                         AccessKind::Bash(cmd) => {
-                            if bash_request_floor_requires_prompt(bash_evaluation.as_ref()) {
+                            if protected_edit.is_some()
+                                || bash_request_floor_requires_prompt(bash_evaluation.as_ref())
+                            {
                                 None
                             } else if policy_forced_prompt {
                                 // Ask floor: only explicit grants with remember on.
@@ -2442,6 +2540,10 @@ fn spawn_permission_manager_with_pin(
                                     effective_kind = PromptOutcomeKind::AllowOnce;
                                     Decision::Allow
                                 }
+                                PromptOutcome::RejectAlwaysMcpTool(_)
+                                | PromptOutcome::RejectAlwaysDomain(_) => {
+                                    Decision::Reject("User rejected the execution".to_owned())
+                                }
                                 PromptOutcome::RejectOnce => {
                                     Decision::Reject("User rejected the execution".to_owned())
                                 }
@@ -2590,6 +2692,29 @@ fn spawn_permission_manager_with_pin(
                                         }
                                     }
                                     Decision::Allow
+                                }
+                                PromptOutcome::RejectAlwaysMcpTool(_) => {
+                                    if let AccessKind::MCPTool { name, .. } = &access {
+                                        state.disallowed_mcp_tools.insert(name.clone());
+                                        persist_state(&cwd, &state, client_id_ref).await;
+                                    }
+                                    Decision::Reject(
+                                        "User rejected this tool for this project".to_owned(),
+                                    )
+                                }
+                                PromptOutcome::RejectAlwaysDomain(_) => {
+                                    if let AccessKind::WebFetch(url) = &access
+                                        && let Some(domain) =
+                                            super::persistent_denies::web_fetch_deny_key_from_url(
+                                                url,
+                                            )
+                                    {
+                                        state.disallowed_web_fetch_domains.insert(domain);
+                                        persist_state(&cwd, &state, client_id_ref).await;
+                                    }
+                                    Decision::Reject(
+                                        "User rejected this domain for this project".to_owned(),
+                                    )
                                 }
                                 PromptOutcome::RejectAlwaysBashCommand(_) => {
                                     // Not reachable for non-bash access; defensive.
@@ -6171,12 +6296,36 @@ mod tests {
     }
 
     #[test]
+    fn sandbox_auto_allow_keeps_protected_creation_confirmation() {
+        let state = PermissionState::default();
+        for path in ["/work/.grok/config.toml", "/work/.git/hooks/pre-commit"] {
+            let evaluation = evaluate_bash(&format!("touch {path}"), &state, true);
+            let protected = evaluation
+                .protected_paths
+                .iter()
+                .find_map(|path| edit_target_protection(std::path::Path::new(path)));
+            assert!(
+                protected.is_some(),
+                "creation target must be protected: {path}"
+            );
+            assert!(!sandbox_may_auto_allow_bash(
+                Some(&evaluation),
+                true,
+                protected
+            ));
+        }
+        let evaluation = evaluate_bash("touch /work/ordinary.txt", &state, true);
+        assert!(sandbox_may_auto_allow_bash(Some(&evaluation), true, None));
+    }
+
+    #[test]
     fn sandbox_auto_allow_respects_real_file_write_floor() {
         let state = PermissionState::default();
         for cmd in ["cat payload > out", UNSAFE_GIT_STATUS] {
             assert!(!sandbox_may_auto_allow_bash(
                 Some(&evaluate_bash(cmd, &state, true)),
                 true,
+                None,
             ));
         }
         for cmd in [
@@ -6185,7 +6334,7 @@ mod tests {
             "RUST_LOG=debug git status",
         ] {
             assert!(
-                sandbox_may_auto_allow_bash(Some(&evaluate_bash(cmd, &state, true)), true),
+                sandbox_may_auto_allow_bash(Some(&evaluate_bash(cmd, &state, true)), true, None),
                 "sandbox control: {cmd}"
             );
         }
@@ -7880,7 +8029,7 @@ mod tests {
                 "{cmd}"
             );
             assert!(
-                !sandbox_may_auto_allow_bash(Some(&evaluation), true),
+                !sandbox_may_auto_allow_bash(Some(&evaluation), true, None),
                 "{cmd}"
             );
         }
@@ -10202,6 +10351,212 @@ mod tests {
                     0,
                     "dangerous cmd under Block denies within budget, no prompt"
                 );
+            })
+            .await;
+    }
+    #[test]
+    fn creation_operands_are_separate_from_content_writes() {
+        let state = PermissionState::default();
+        for command in [
+            "mkdir -p build/out",
+            "touch notes.md",
+            "mkdir a && touch a/b",
+        ] {
+            let evaluation = evaluate_bash(command, &state, true);
+            assert!(
+                !evaluation
+                    .assessment
+                    .contains(ClassifierSecurityFinding::FileWrite),
+                "{command}"
+            );
+            assert!(
+                matches!(evaluation.segments, SegmentEvaluation::AutoAllow { .. }),
+                "{command}"
+            );
+            assert!(!evaluation.protected_paths.is_empty());
+        }
+        for command in [
+            "touch a > b",
+            "touch a > $OUT",
+            "mkdir \"$(id)\"",
+            "LD_PRELOAD=/x/e.so touch CANARY",
+            "rm -rf build",
+        ] {
+            let evaluation = evaluate_bash(command, &state, true);
+            assert!(
+                bash_request_floor_requires_prompt(Some(&evaluation))
+                    || !matches!(evaluation.segments, SegmentEvaluation::AutoAllow { .. }),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn unresolved_operands_keep_deny_and_exec_evidence() {
+        let mut state = PermissionState::default();
+        state.disallowed_bash_commands.insert("rg".into());
+        for command in [
+            r#"LOG='/tmp/a'; rg -n needle "$LOG""#,
+            r#"rg -n needle -- "$LOG""#,
+        ] {
+            let evaluation = evaluate_bash(command, &state, true);
+            assert!(
+                matches!(evaluation.segments, SegmentEvaluation::Reject(_)),
+                "{command}"
+            );
+            assert!(
+                evaluation
+                    .assessment
+                    .contains(ClassifierSecurityFinding::UnresolvedArgument)
+            );
+        }
+        let evaluation = evaluate_bash(
+            r#"rg --pre=sh needle "./$LOG""#,
+            &PermissionState::default(),
+            true,
+        );
+        assert!(
+            evaluation
+                .assessment
+                .contains(ClassifierSecurityFinding::SpecialExecSurface)
+        );
+        assert!(bash_request_floor_requires_prompt(Some(&evaluation)));
+    }
+
+    #[tokio::test]
+    async fn persistent_denies_survive_reload_and_precede_yolo() {
+        tokio::task::LocalSet::new().run_until(async {
+            let project = tempfile::tempdir().unwrap();
+            let cwd = AbsPathBuf::new(project.path().to_path_buf()).unwrap();
+            let mut state = PermissionState::default();
+            state.allowed_mcp_servers.insert("linear".into());
+            state.allowed_web_fetch_domains.insert("example.com".into());
+            state.disallowed_mcp_tools.insert("linear__delete".into());
+            state.disallowed_web_fetch_domains.insert("example.com".into());
+            persist_state(&cwd, &state, None).await;
+            for yolo in [false, true] {
+                let (manager, _events) = test_manager(&cwd, yolo, None);
+                for access in [
+                    AccessKind::MCPTool { name: "linear__delete".into(), input: serde_json::Value::Null },
+                    AccessKind::WebFetch("https://example.com/path".into()),
+                    AccessKind::WebFetch("https://child.example.com/path".into()),
+                ] {
+                    let decision = manager.request(access, tool_call(), None, None, None).await;
+                    assert!(matches!(decision, Decision::Reject(ref reason) if reason.contains("previously rejected")), "{decision:?}");
+                }
+            }
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn never_allow_selection_persists_only_the_requested_scope() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                for (option, access) in [
+                    (
+                        "reject-always-mcp",
+                        AccessKind::MCPTool {
+                            name: "linear__delete".into(),
+                            input: serde_json::Value::Null,
+                        },
+                    ),
+                    (
+                        "reject-always-domain",
+                        AccessKind::WebFetch("https://www.example.test/x".into()),
+                    ),
+                ] {
+                    let project = tempfile::tempdir().unwrap();
+                    let cwd = AbsPathBuf::new(project.path().to_path_buf()).unwrap();
+                    let (manager, _) = manager_with_recording_client_remember(
+                        &cwd,
+                        None,
+                        NeverAllowClient(option),
+                        ClientType::GrokPager,
+                        true,
+                    );
+                    let decision = manager
+                        .request(access.clone(), tool_call(), None, None, None)
+                        .await;
+                    assert!(matches!(decision, Decision::Reject(_)));
+                    let saved = load_state_from_disk(&cwd, None).await;
+                    assert!(
+                        saved.allowed_mcp_tools.is_empty()
+                            && saved.allowed_mcp_servers.is_empty()
+                            && saved.allowed_web_fetch_domains.is_empty()
+                    );
+                    assert!(
+                        super::super::persistent_denies::persistent_deny_pre_decision(
+                            &access, &saved
+                        )
+                        .is_some()
+                    );
+                }
+            })
+            .await;
+    }
+
+    struct NeverAllowClient(&'static str);
+
+    #[async_trait::async_trait(?Send)]
+    impl acp::Client for NeverAllowClient {
+        async fn request_permission(
+            &self,
+            request: acp::RequestPermissionRequest,
+        ) -> acp::Result<acp::RequestPermissionResponse> {
+            assert!(
+                request
+                    .options
+                    .iter()
+                    .any(|option| option.option_id.0.as_ref() == self.0)
+            );
+            Ok(acp::RequestPermissionResponse::new(
+                acp::RequestPermissionOutcome::Selected(acp::SelectedPermissionOutcome::new(
+                    acp::PermissionOptionId::new(self.0),
+                )),
+            ))
+        }
+        async fn session_notification(&self, _: acp::SessionNotification) -> acp::Result<()> {
+            Ok(())
+        }
+    }
+    #[tokio::test]
+    async fn forged_hub_denial_scope_saves_only_the_prompted_access() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                for (scope, access) in [
+                    (
+                        serde_json::json!({ "kind": "tool_scope", "value": "other__tool" }),
+                        AccessKind::MCPTool {
+                            name: "actual__tool".into(),
+                            input: serde_json::Value::Null,
+                        },
+                    ),
+                    (
+                        serde_json::json!({ "kind": "domain", "value": "other.test" }),
+                        AccessKind::WebFetch("https://actual.test/x".into()),
+                    ),
+                ] {
+                    let project = tempfile::tempdir().unwrap();
+                    let cwd = AbsPathBuf::new(project.path().to_path_buf()).unwrap();
+                    let transport =
+                        fake_hub(serde_json::json!({ "outcome": "always_reject", "scope": scope }));
+                    let (manager, _) = test_manager_with_hub(&cwd, transport);
+                    assert!(matches!(
+                        manager
+                            .request(access.clone(), tool_call(), None, None, None)
+                            .await,
+                        Decision::Reject(_)
+                    ));
+                    let saved = load_state_from_disk(&cwd, None).await;
+                    assert!(
+                        super::super::persistent_denies::persistent_deny_pre_decision(
+                            &access, &saved
+                        )
+                        .is_some()
+                    );
+                    assert!(!saved.disallowed_mcp_tools.contains("other__tool"));
+                    assert!(!saved.disallowed_web_fetch_domains.contains("other.test"));
+                }
             })
             .await;
     }

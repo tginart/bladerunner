@@ -723,8 +723,11 @@ pub enum SessionUpdate {
     SubagentSpawned {
         /// Unique subagent identifier (same as child session ID).
         subagent_id: String,
-        /// The parent session that spawned this subagent.
+        /// The root session that owns the subagent.
         parent_session_id: String,
+        /// The immediate spawner when another subagent launched this child.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spawner_session_id: Option<String>,
         /// The parent prompt/turn that spawned this subagent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_prompt_id: Option<String>,
@@ -1697,6 +1700,7 @@ mod tests {
         let spawned = serde_json::to_value(SessionUpdate::SubagentSpawned {
             subagent_id: "s".into(),
             parent_session_id: "p".into(),
+            spawner_session_id: None,
             parent_prompt_id: None,
             child_session_id: "c".into(),
             subagent_type: "explore".into(),
@@ -1807,6 +1811,7 @@ mod tests {
         let spawned = SessionUpdate::SubagentSpawned {
             subagent_id: "sa-budget".into(),
             parent_session_id: "parent".into(),
+            spawner_session_id: None,
             parent_prompt_id: None,
             child_session_id: "child".into(),
             subagent_type: "oracle".into(),

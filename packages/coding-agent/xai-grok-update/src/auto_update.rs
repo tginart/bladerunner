@@ -743,8 +743,7 @@ pub async fn run_update_if_available(
     #[cfg(feature = "community-build")]
     {
         let _ = update_config;
-        return crate::community::run_update_if_available(run_mode, interactive, trigger)
-            .await;
+        return crate::community::run_update_if_available(run_mode, interactive, trigger).await;
     }
 
     let Some(inst) = get_installer().await else {
@@ -3863,6 +3862,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "community-build"))]
     #[test]
     fn test_reinstall_hint_internal_mentions_platform_installer() {
         let hint = reinstall_hint("internal", "stable");
@@ -3889,6 +3889,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "community-build"))]
     #[test]
     fn test_reinstall_hint_internal_alpha_sets_channel() {
         let hint = reinstall_hint("internal", "alpha");
@@ -3906,6 +3907,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "community-build"))]
     #[test]
     fn test_reinstall_hint_enterprise_uses_enterprise_script() {
         // Enterprise ships via its own bootstrap script (channel hardcoded
@@ -3919,6 +3921,23 @@ mod tests {
             !hint.contains("GROK_CHANNEL"),
             "enterprise script needs no channel env: {hint}"
         );
+    }
+
+    #[cfg(feature = "community-build")]
+    #[test]
+    fn reinstall_hint_community_stays_on_the_public_installer() {
+        for channel in ["stable", "alpha", "enterprise", "invalid channel"] {
+            let hint = reinstall_hint("community-github", channel);
+            assert!(hint.contains("gh repo clone tginart/bladerunner"), "{hint}");
+            let script = if cfg!(windows) {
+                "./install.ps1"
+            } else {
+                "./install.sh"
+            };
+            assert!(hint.contains(script), "{hint}");
+            assert!(!hint.contains("https://x.ai/"), "{hint}");
+            assert!(!hint.contains("GROK_CHANNEL"), "{hint}");
+        }
     }
 
     #[test]

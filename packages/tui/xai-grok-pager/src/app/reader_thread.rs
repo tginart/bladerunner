@@ -74,7 +74,7 @@ mod tests {
             let _ = release_rx.recv();
         });
         drop(ReaderThread::new(handle, stop));
-        let outcome = super::super::finish_terminal_restore(Ok(()), status());
+        let outcome = super::super::finish_terminal_restore(Ok(()), Ok(()), status());
         assert_eq!(outcome.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
         release_tx.send(()).unwrap();
         // Restore the test fixture's process-wide state after the assertion.

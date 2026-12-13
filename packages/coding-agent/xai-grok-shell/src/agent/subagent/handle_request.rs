@@ -992,6 +992,7 @@ pub(crate) async fn run_shell_child(
             subagent_id: subagent_id.clone(),
             child_session_id: child_session_id.0.to_string(),
             parent_session_id: ctx.parent_session_id.clone(),
+            spawner_session_id: request.runtime_overrides.spawner_session_id.clone(),
             parent_prompt_id: request.parent_prompt_id.clone(),
             subagent_type: request.subagent_type.clone(),
             description: request.description.clone(),
