@@ -360,6 +360,15 @@ pub trait TerminalBackend: Send + Sync {
         false
     }
 
+    /// Transfer this owner's foreground commands to background and return their tool call IDs.
+    /// None means unsupported. Some(empty) means this owner has no live foreground command.
+    async fn background_foreground_commands(
+        &self,
+        _owner_session_id: Option<&str>,
+    ) -> Option<Vec<String>> {
+        None
+    }
+
     /// Wait for a background task to complete, with optional timeout.
     ///
     /// # Panics / overflow

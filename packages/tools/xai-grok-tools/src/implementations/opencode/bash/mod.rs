@@ -396,8 +396,11 @@ impl xai_tool_runtime::Tool for BashTool {
             auto_background_on_timeout: false, // OpenCode doesn't support auto-backgrounding
             foreground_block_budget: None,
             kind: crate::computer::types::TaskKind::Bash,
-            // OpenCode doesn't use shared terminal backends.
-            owner_session_id: None,
+            owner_session_id: resources
+                .lock()
+                .await
+                .get::<crate::types::resources::OwnerSessionId>()
+                .map(|owner| owner.0.clone()),
             description: None,
         };
 
@@ -1026,8 +1029,13 @@ mod tests {
         }
     }
 
+    /*
+    Purpose: This test preserves the session owner and output cap in the actual terminal request.
+    Input: A synthetic OpenCode tool context and a terminal backend that captures the request.
+    Output: The request carries the session identity needed for scoped command transfer.
+    */
     #[tokio::test]
-    async fn truncation_cfg_override() {
+    async fn foreground_request_preserves_truncation_and_session_owner() {
         use crate::types::context::TruncationConfig;
         use std::sync::Mutex;
 
@@ -1100,6 +1108,9 @@ mod tests {
         cfg.per_tool_max_output_bytes
             .insert("bash".to_string(), 1000);
         resources.insert(TruncationCfg(cfg));
+        resources.insert(crate::types::resources::OwnerSessionId(
+            "opencode-session".into(),
+        ));
 
         let tool = BashTool;
         let result = xai_tool_runtime::Tool::run(
@@ -1116,6 +1127,7 @@ mod tests {
             .as_ref()
             .expect("request should have been captured");
         assert_eq!(req.output_byte_limit, 1000);
+        assert_eq!(req.owner_session_id.as_deref(), Some("opencode-session"));
     }
 
     #[tokio::test]

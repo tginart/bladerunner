@@ -1,0 +1,35 @@
+name: idle-ctrl-c-preserves-draft
+description: Ctrl+C leaves an idle draft intact.
+terminal:
+  rows: 32
+  cols: 100
+environment:
+  env:
+    - key: GROK_CONTEXTUAL_HINTS
+      value: "1"
+mock:
+  response: "unused"
+steps:
+  - action: wait_for_text
+    text: Quit
+    timeout_ms: 20000
+  - action: focus_prompt
+  - action: type_text
+    text: "bbbbbbbbbbbbbbbbbbbbbbbbb"
+  - action: wait
+    millis: 400
+  - action: assert_contains
+    text: "bbbbbbbbbb"
+  - action: keys
+    keys: "<C-c>"
+  - action: wait
+    millis: 250
+  - action: assert_contains
+    text: "bbbbbbbbbb"
+  - action: assert_not_contains
+    text: "again to quit"
+  - action: assert_not_contains
+    text: panicked
+  - action: screenshot
+    name: idle-ctrl-c-preserves-draft
+    note: The prompt still contains the draft after Ctrl+C.

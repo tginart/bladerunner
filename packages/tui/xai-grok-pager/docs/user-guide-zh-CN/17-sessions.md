@@ -128,7 +128,7 @@ grok --resume <session-id>
 /rewind
 ```
 
-当你运行 `/rewind`（或在空闲、提示为空且已有对话消息时，在 800ms 内按 **Esc Esc**），Grok 会：
+当你运行 `/rewind`，Grok 会：
 
 1. 显示回退点列表（每个用户提示对应一个）
 2. 让你选择要回退到的点

@@ -281,8 +281,23 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
             ..
         } => {
             if agent.session.loading_replay {
-                agent.replayed_terminal_prompts.insert(prompt_id);
-                false
+                let first_terminal = agent.replayed_terminal_prompts.insert(prompt_id.clone());
+                if stop_reason == "interrupted" && first_terminal {
+                    crate::app::turn_completion::push_turn_terminal_marker(
+                        agent,
+                        Some(crate::scrollback::blocks::SessionEvent::TurnFailed {
+                            error: agent_result.unwrap_or_else(|| {
+                                xai_grok_shell::session::interrupted_turn::INTERRUPTED_MESSAGE
+                                    .to_string()
+                            }),
+                            elapsed: None,
+                        }),
+                        Some(&prompt_id),
+                    );
+                    true
+                } else {
+                    false
+                }
             } else if is_wake_prompt(&prompt_id) {
                 if agent
                     .running_wake_turn
@@ -376,6 +391,7 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
             }
         }
         XaiSessionUpdate::SubagentSpawned {
+            spawner_session_id,
             subagent_id,
             child_session_id,
             subagent_type,
@@ -422,6 +438,7 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
                 SubagentInfo {
                     subagent_id: Arc::from(subagent_id),
                     child_session_id: Arc::from(child_session_id.clone()),
+                    spawner_session_id: spawner_session_id.map(Arc::from),
                     description: Arc::from(description.clone()),
                     subagent_type: Arc::from(subagent_type.clone()),
                     persona: persona.map(Arc::from),
@@ -1213,6 +1230,8 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
             if meta.is_replay || agent.session.loading_replay {
                 false
             } else {
+                // A short tool call must not join two responses in the live window.
+                agent.turn_speed.reset_live();
                 if let (Some(usage), Some(tokens_per_sec)) = (usage.as_ref(), tokens_per_sec) {
                     agent
                         .turn_speed

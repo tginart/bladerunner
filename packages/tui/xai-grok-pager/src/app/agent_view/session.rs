@@ -390,7 +390,6 @@ impl AgentView {
             usage_command_visible: true,
             input_log: crate::input_log::InputRingBuffer::new(),
             esc_pressed_at: None,
-            rewind_suppress_deadline: None,
             pending_first_prompt: None,
             replica_picker: Default::default(),
             n_shot: None,
@@ -1680,6 +1679,7 @@ mod resolve_turn_activity_tests {
             SubagentInfo {
                 subagent_id: Arc::from("sub-id-42"),
                 child_session_id: Arc::from("child-session-xyz"),
+                spawner_session_id: None,
                 description: Arc::from("explore the auth module"),
                 subagent_type: Arc::from("explore"),
                 persona: None,
