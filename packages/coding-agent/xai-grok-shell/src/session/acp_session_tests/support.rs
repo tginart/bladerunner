@@ -235,6 +235,10 @@ pub(crate) async fn create_test_actor_with_terminal(
     let chat_state_handle = xai_chat_state::ChatStateActor::spawn(
         vec![],
         xai_grok_sampling_types::SamplingConfig {
+            selected_context_window: None,
+            max_request_bytes: None,
+            reasoning_summary: None,
+            rate_limit_retry_threshold: None,
             base_url: "http://localhost".to_string(),
             model: "test".to_string(),
             max_completion_tokens: None,
@@ -264,6 +268,7 @@ pub(crate) async fn create_test_actor_with_terminal(
         },
         auth_method_id: test_auth_method_id("test-auth"),
         model_auth_memo: std::cell::RefCell::new(None),
+        catalog_model_id: std::cell::RefCell::new(None),
         attribution_callback: None,
         auth_manager: None,
         is_chat_kind: false,

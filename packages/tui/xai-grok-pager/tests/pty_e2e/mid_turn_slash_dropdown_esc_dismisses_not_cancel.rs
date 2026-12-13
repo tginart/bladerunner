@@ -2,14 +2,11 @@
 #[allow(unused_imports)]
 use super::common::*;
 
-/// Overlay-steal precedence: while a turn is streaming, opening the slash
-/// dropdown and pressing **Esc dismisses the dropdown and does NOT cancel the
-/// turn** (it never reaches the mid-turn Esc policy). The pane-level slash
-/// handler returns `Changed` before `try_handle_esc_policy` ever runs.
+/// Esc dismisses the slash dropdown and leaves the turn active.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
 async fn mid_turn_slash_dropdown_esc_dismisses_not_cancel() {
-    let content = ContentController::start().await.expect("start content");
+    let content = start_mock_model().await;
     let long_response = format!(
         "{MOCK_RESPONSE_SENTINEL} {}",
         "streaming filler words while the dropdown is open. ".repeat(120)

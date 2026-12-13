@@ -723,8 +723,11 @@ pub enum SessionUpdate {
     SubagentSpawned {
         /// Unique subagent identifier (same as child session ID).
         subagent_id: String,
-        /// The parent session that spawned this subagent.
+        /// The root session that owns the subagent.
         parent_session_id: String,
+        /// The immediate spawner when another subagent launched this child.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spawner_session_id: Option<String>,
         /// The parent prompt/turn that spawned this subagent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_prompt_id: Option<String>,
@@ -871,7 +874,9 @@ pub enum SessionUpdate {
         subagent_id: Option<String>,
     },
     /// A scheduled task was deleted/cancelled.
-    ScheduledTaskDeleted { task_id: String },
+    ScheduledTaskDeleted {
+        task_id: String,
+    },
     /// A monitor event (stdout line from a monitor background process).
     MonitorEvent {
         task_id: String,
@@ -907,6 +912,8 @@ pub enum SessionUpdate {
         /// does not support reasoning effort or no effort override was applied.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning_effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_window: Option<u64>,
     },
     /// Streaming chunk of a tool call's arguments.
     ///
@@ -936,9 +943,13 @@ pub enum SessionUpdate {
     },
     /// Prompt images dropped before send (integrity / upscale-cap). The
     /// model is told via a system-reminder; this surfaces them to the UI.
-    ImageDropped { notes: Vec<String> },
+    ImageDropped {
+        notes: Vec<String>,
+    },
     /// Memory file listing for the pager's /memory modal.
-    MemoryFiles { files: Vec<MemoryFileInfo> },
+    MemoryFiles {
+        files: Vec<MemoryFileInfo>,
+    },
     WorkflowUpdated {
         run_id: String,
         #[serde(default)]
@@ -1100,7 +1111,9 @@ pub enum SessionUpdate {
     /// A previously-pending reverse-request **resolved** (answered, cancelled,
     /// or errored). Fire-and-forget, **never persisted**. Subscribers clear the
     /// pending ⏳ for this `tool_call_id`.
-    InteractionResolved { tool_call_id: String },
+    InteractionResolved {
+        tool_call_id: String,
+    },
     /// The durable, replayable signal that a turn reached its terminal
     /// outcome. Rides the persisted `_x.ai/session/update` rail (unlike the
     /// fire-and-forget `x.ai/session/prompt_complete` notification), so a
@@ -1697,6 +1710,7 @@ mod tests {
         let spawned = serde_json::to_value(SessionUpdate::SubagentSpawned {
             subagent_id: "s".into(),
             parent_session_id: "p".into(),
+            spawner_session_id: None,
             parent_prompt_id: None,
             child_session_id: "c".into(),
             subagent_type: "explore".into(),
@@ -1807,6 +1821,7 @@ mod tests {
         let spawned = SessionUpdate::SubagentSpawned {
             subagent_id: "sa-budget".into(),
             parent_session_id: "parent".into(),
+            spawner_session_id: None,
             parent_prompt_id: None,
             child_session_id: "child".into(),
             subagent_type: "oracle".into(),
@@ -2431,6 +2446,7 @@ mod tests {
     #[test]
     fn model_changed_serializes_snake_case_with_optional_effort() {
         let with_effort = SessionUpdate::ModelChanged {
+            context_window: None,
             model_id: "grok-4".into(),
             reasoning_effort: Some("high".into()),
         };
@@ -2440,6 +2456,7 @@ mod tests {
         assert_eq!(json["reasoning_effort"], "high");
 
         let without_effort = SessionUpdate::ModelChanged {
+            context_window: None,
             model_id: "grok-3".into(),
             reasoning_effort: None,
         };
@@ -2461,6 +2478,7 @@ mod tests {
     #[test]
     fn model_changed_roundtrips_through_json() {
         let original = SessionUpdate::ModelChanged {
+            context_window: None,
             model_id: "grok-4".into(),
             reasoning_effort: Some("medium".into()),
         };
@@ -2482,6 +2500,7 @@ mod tests {
         let notif = SessionNotification {
             session_id: acp::SessionId::new("sess-abc"),
             update: SessionUpdate::ModelChanged {
+                context_window: None,
                 model_id: "grok-4".into(),
                 reasoning_effort: None,
             },

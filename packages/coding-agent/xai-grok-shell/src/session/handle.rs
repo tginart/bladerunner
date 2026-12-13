@@ -86,6 +86,7 @@ pub const SCHEDULER_BACKGROUND_LOOPS_META_KEY: &str = "x.ai/schedulerBackgroundL
 /// and should be stored/managed by the caller.
 #[derive(Clone)]
 pub struct SessionHandle {
+    pub context_window_selection: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub cmd_tx: mpsc::UnboundedSender<SessionCommand>,
     /// Persistence channel shared with the actor (used by extension handlers).
     pub(crate) persistence_tx: mpsc::UnboundedSender<PersistenceMsg>,

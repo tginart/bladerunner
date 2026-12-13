@@ -222,6 +222,7 @@ fn switch(model_id: acp::ModelId, effort: Option<ReasoningEffort>) -> DeferredMo
     DeferredModelSwitch {
         model_id,
         effort,
+        context_window: None,
         prev_model_id: None,
     }
 }

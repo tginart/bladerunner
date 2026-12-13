@@ -85,6 +85,7 @@ async fn update_current_model_persists_leaves_and_clears_reasoning_effort() {
             &model,
             None,
             Some(Some(ReasoningEffort::High)),
+            None,
         )
         .await
         .unwrap();
@@ -99,7 +100,7 @@ async fn update_current_model_persists_leaves_and_clears_reasoning_effort() {
             "model-only update must not wipe the persisted effort",
         );
     adapter
-        .update_current_model_and_agent(&info, &model, None, Some(None))
+        .update_current_model_and_agent(&info, &model, None, Some(None), None)
         .await
         .unwrap();
     assert_eq!(
@@ -592,6 +593,7 @@ async fn test_subagent_notifications_round_trip() {
         update: XaiSessionUpdateType::SubagentSpawned {
             subagent_id: "child-001".to_string(),
             parent_session_id: "parent-session".to_string(),
+            spawner_session_id: Some("lead".into()),
             parent_prompt_id: Some("turn-123".to_string()),
             child_session_id: "child-001".to_string(),
             subagent_type: "general-purpose".to_string(),
@@ -650,12 +652,14 @@ async fn test_subagent_notifications_round_trip() {
             match &notification.update {
                 XaiSessionUpdateType::SubagentSpawned {
                     subagent_id,
+                    spawner_session_id,
                     child_session_id,
                     description,
                     subagent_type,
                     ..
                 } => {
                     assert_eq!(subagent_id, "child-001");
+                    assert_eq!(spawner_session_id.as_deref(), Some("lead"));
                     assert_eq!(child_session_id, "child-001");
                     assert_eq!(description, "Read README.md");
                     assert_eq!(subagent_type, "general-purpose");
@@ -734,6 +738,7 @@ async fn test_subagent_spawned_resumed_roundtrip() {
         update: XaiSessionUpdateType::SubagentSpawned {
             subagent_id: "child-resumed".to_string(),
             parent_session_id: "resume-parent".to_string(),
+            spawner_session_id: None,
             parent_prompt_id: Some("turn-5".to_string()),
             child_session_id: "child-resumed".to_string(),
             subagent_type: "general-purpose".to_string(),
@@ -1239,6 +1244,7 @@ fn write_test_summary(
     let session_dir = root.join("sessions").join(cwd_encoded).join(session_id);
     std::fs::create_dir_all(&session_dir).unwrap();
     let summary = Summary {
+        context_window_selection: None,
         info: Info {
             id: acp::SessionId::new(session_id),
             cwd: urlencoding::decode(cwd_encoded).unwrap().into_owned(),
@@ -2274,6 +2280,10 @@ async fn retry_after_lost_ack_converges_memory_and_disk_to_authoritative_item() 
     let chat = xai_chat_state::ChatStateActor::spawn(
         vec![],
         xai_grok_sampling_types::SamplingConfig {
+            selected_context_window: None,
+            max_request_bytes: None,
+            reasoning_summary: None,
+            rate_limit_retry_threshold: None,
             base_url: String::new(),
             model: String::new(),
             max_completion_tokens: None,
@@ -2512,4 +2522,20 @@ async fn explicit_session_dir_does_not_tighten_parent() {
             0o755,
             "caller-owned parent must not be chmod'd in Explicit mode"
         );
+}
+
+#[tokio::test]
+async fn selected_context_window_persists_survives_model_only_writes_and_can_clear() {
+    let directory = TempDir::new().unwrap();
+    let adapter = JsonlStorageAdapter::with_root(directory.path().to_path_buf());
+    let info = create_test_info();
+    let model = default_model_id();
+    adapter.init_session(&info, model.clone()).await.unwrap();
+    let window = std::num::NonZeroU64::new(128000);
+    adapter.update_current_model_and_agent(&info, &model, None, None, Some(window)).await.unwrap();
+    assert_eq!(adapter.read_summary_sync(&info).unwrap().context_window_selection, window);
+    adapter.update_current_model(&info, &model).await.unwrap();
+    assert_eq!(adapter.read_summary_sync(&info).unwrap().context_window_selection, window);
+    adapter.update_current_model_and_agent(&info, &model, None, None, Some(None)).await.unwrap();
+    assert_eq!(adapter.read_summary_sync(&info).unwrap().context_window_selection, None);
 }

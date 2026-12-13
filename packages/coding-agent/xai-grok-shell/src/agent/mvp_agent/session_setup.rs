@@ -1076,11 +1076,13 @@ impl MvpAgent {
                 session_id = %session_id.0,
                 "Skipping session replay (session/resume, or a noReplay load)"
             );
-            (
-                Self::extract_initial_tokens_from_updates(&updates_file_path),
-                Vec::new(),
-                Vec::new(),
-            )
+            let tokens = updates_file_path.as_deref().and_then(|path| {
+                crate::session::storage::read_last_context_tokens(path)
+                    .inspect_err(|error| tracing::debug!(%error, "could not restore context usage"))
+                    .ok()
+                    .flatten()
+            });
+            (tokens.unwrap_or(0), Vec::new(), Vec::new())
         } else {
             let (tokens, replay_end_offset, unfinished_subagents) = self
                 .replay_session_updates(
@@ -1322,11 +1324,25 @@ impl MvpAgent {
         );
         {
             let _timer = crate::instrumentation_timer!("session.restore_model");
-            let restore_meta = reasoning_effort::reasoning_effort_meta(summary.reasoning_effort);
+            let mut restore_meta =
+                reasoning_effort::reasoning_effort_meta(summary.reasoning_effort)
+                    .unwrap_or_default();
+            if let Some(window) = summary.context_window_selection {
+                // Ignore a saved choice removed from the refreshed catalog.
+                if self
+                    .resolve_model_id(&model_id)
+                    .is_ok_and(|model| model.info().supports_context_window(window))
+                {
+                    restore_meta.insert(
+                        xai_grok_sampling_types::CONTEXT_WINDOW_META_KEY.to_owned(),
+                        xai_grok_sampling_types::context_window_meta_value(window),
+                    );
+                }
+            }
             let _ = crate::agent::handlers::model_switch::apply(
                 self,
                 acp::SetSessionModelRequest::new(session_id.to_owned(), model_id)
-                    .meta(restore_meta),
+                    .meta(Some(restore_meta)),
             )
             .await;
         }

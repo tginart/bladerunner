@@ -18,7 +18,7 @@ use crate::session::helpers::compaction_context::to_system_reminder;
 use crate::session::helpers::session_compact::{
     CompactOutput, CompactionOutcome, build_compaction_chat_history,
     build_two_pass_compaction_prompt, generate_session_compact, is_context_length_error,
-    verify_compaction_images,
+    prepare_remote_compaction_history, verify_compaction_images,
 };
 use crate::session::persistence::PersistenceMsg;
 use crate::session::two_pass::{
@@ -653,18 +653,7 @@ impl SessionActor {
             span.record("error", e.to_string().as_str());
             return Err(e);
         }
-        use crate::extensions::notification::SessionUpdate as XaiSessionUpdate;
-        let tokens_after = self.chat_state_handle.get_total_tokens().await;
-        let span = tracing::Span::current();
-        span.record("post_tokens", tokens_after as i64);
-        span.record("success", true);
-        self.send_xai_notification(XaiSessionUpdate::AutoCompactCompleted {
-            tokens_before: Some(total_tokens),
-            tokens_after,
-            elapsed_ms: None,
-            summary_preview: None,
-        })
-        .await;
+        self.report_compaction_completed(total_tokens, None).await;
         Ok(())
     }
 
@@ -739,17 +728,35 @@ impl SessionActor {
             xai_grok_telemetry::events::CompactionTrigger::Manual,
         )
         .await?;
+        self.report_compaction_completed(tokens_before, None).await;
+        Ok(())
+    }
+
+    /// Purpose: Save the compaction count before the client can close the session.
+    /// Input: The previous context size and optional elapsed time.
+    /// Output: A completion notification with the new context size.
+    async fn report_compaction_completed(&self, tokens_before: u64, elapsed_ms: Option<i64>) {
         let tokens_after = self.chat_state_handle.get_total_tokens().await;
+        let signals = self.signals_handle();
+        signals.record_compaction(tokens_before);
+        if let Some(snapshot) = signals.snapshot().await {
+            let _ = self
+                .notifications
+                .persistence_tx
+                .send(PersistenceMsg::Signals(snapshot));
+        }
+        let span = tracing::Span::current();
+        span.record("post_tokens", tokens_after as i64);
+        span.record("success", true);
         self.send_xai_notification(
             crate::extensions::notification::SessionUpdate::AutoCompactCompleted {
                 tokens_before: Some(tokens_before),
                 tokens_after,
-                elapsed_ms: None,
+                elapsed_ms,
                 summary_preview: None,
             },
         )
         .await;
-        Ok(())
     }
     async fn emit_compact_cancelled(&self, auto_trigger: bool) -> Result<(), acp::Error> {
         if auto_trigger {
@@ -1051,7 +1058,6 @@ impl SessionActor {
         let (cancel, _cancel_scope) = self.compaction.cancel.enter();
         let tokens_before = self.chat_state_handle.get_total_tokens().await;
         tracing::Span::current().record("compaction_tokens_before", tokens_before as i64);
-        self.signals_handle().record_compaction(tokens_before);
         let trigger_str = match trigger {
             xai_grok_telemetry::events::CompactionTrigger::Manual => "manual",
             xai_grok_telemetry::events::CompactionTrigger::Auto => "auto",
@@ -1207,8 +1213,23 @@ impl SessionActor {
         );
         if sampling_config.api_backend == ApiBackend::CodexResponses && user_context.is_none() {
             let prompt_index_at_compaction = self.chat_state_handle.get_prompt_index().await;
+            let remote_instructions = system_message.text_content();
+            let remote_history = prepare_remote_compaction_history(
+                remote_compact_conversation.clone(),
+                &compaction_tools,
+                &compaction_hosted_tools,
+                &remote_instructions,
+                sampling_config
+                    .max_request_bytes
+                    .unwrap_or_else(|| sampling_config.api_backend.default_max_request_bytes()),
+            );
+            tracing::debug!(
+                evicted_images = remote_history.image_budget.evicted,
+                request_history_bytes = remote_history.image_budget.body_bytes_after,
+                "remote compaction image budget"
+            );
             let remote_request = ConversationRequest {
-                items: remote_compact_conversation.clone(),
+                items: remote_history.items,
                 tools: compaction_tools.clone(),
                 hosted_tools: compaction_hosted_tools.clone(),
                 model: Some(sampling_config.model.clone()),
@@ -1222,7 +1243,7 @@ impl SessionActor {
                 ..Default::default()
             };
             match sampling_client
-                .compact_conversation(remote_request, system_message.text_content())
+                .compact_conversation(remote_request, remote_instructions)
                 .await
             {
                 Ok(Some(remote_items)) => {
@@ -1562,13 +1583,21 @@ impl SessionActor {
         }
         let telemetry = observer.into_telemetry();
         if two_pass_output.is_none() {
-            let request_chat_history = build_compaction_chat_history(
-                request_turns,
-                user_context.as_deref(),
-                use_short_prompt,
-            );
+            let request_chat_history =
+                build_compaction_chat_history(
+                    request_turns,
+                    user_context.as_deref(),
+                    use_short_prompt,
+                    Some(sampling_config.max_request_bytes.unwrap_or_else(|| {
+                        sampling_config.api_backend.default_max_request_bytes()
+                    })),
+                    super::helpers::session_compact::compaction_tool_bytes(
+                        &compaction_tools,
+                        &compaction_hosted_tools,
+                    ),
+                );
             self.persist_compaction_request_artifact(
-                request_chat_history,
+                request_chat_history.items,
                 compaction_tools,
                 user_context.as_deref(),
                 use_short_prompt,
@@ -2441,8 +2470,6 @@ impl SessionActor {
             tokens_before: trigger_info.tokens_used,
             percentage: trigger_info.percentage,
         });
-        self.signals_handle()
-            .record_compaction(trigger_info.tokens_used);
         self.send_xai_notification(XaiSessionUpdate::AutoCompactStarted {
             tokens_used: trigger_info.tokens_used,
             context_window: trigger_info.context_window,
@@ -2467,17 +2494,8 @@ impl SessionActor {
         let elapsed_ms = compact_start.elapsed().as_millis() as i64;
         match result {
             Ok(()) => {
-                let tokens_after = self.chat_state_handle.get_total_tokens().await;
-                let span = tracing::Span::current();
-                span.record("post_tokens", tokens_after as i64);
-                span.record("success", true);
-                self.send_xai_notification(XaiSessionUpdate::AutoCompactCompleted {
-                    tokens_before: Some(trigger_info.tokens_used),
-                    tokens_after,
-                    elapsed_ms: Some(elapsed_ms),
-                    summary_preview: None,
-                })
-                .await;
+                self.report_compaction_completed(trigger_info.tokens_used, Some(elapsed_ms))
+                    .await;
                 Ok(())
             }
             Err(e) => {
@@ -2691,6 +2709,10 @@ mod inline_auto_compact_flow_tests {
         let chat_state_handle = xai_chat_state::ChatStateActor::spawn(
             vec![],
             xai_grok_sampling_types::SamplingConfig {
+                selected_context_window: None,
+                max_request_bytes: None,
+                reasoning_summary: None,
+                rate_limit_retry_threshold: None,
                 base_url: "http://localhost".to_string(),
                 model: "test".to_string(),
                 max_completion_tokens: None,
@@ -2721,6 +2743,7 @@ mod inline_auto_compact_flow_tests {
             },
             auth_method_id: test_auth_method_id("test-auth"),
             model_auth_memo: std::cell::RefCell::new(None),
+            catalog_model_id: std::cell::RefCell::new(None),
             attribution_callback: None,
             auth_manager: None,
             is_chat_kind: false,

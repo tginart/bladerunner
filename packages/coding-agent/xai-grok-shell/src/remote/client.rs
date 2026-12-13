@@ -845,10 +845,23 @@ pub(crate) fn parse_remote_model_value(
         .or_else(|| get_string(obj, "base_url"))
         .unwrap_or_else(|| default_base_url.to_owned());
     let name = get_string(obj, "name").or_else(|| Some(model.clone()));
+    let model_field = |camel: &str, snake: &str| {
+        obj.get(camel)
+            .or_else(|| obj.get(snake))
+            .or_else(|| meta.and_then(|meta| meta.get(camel).or_else(|| meta.get(snake))))
+    };
+    let context_windows: Vec<std::num::NonZeroU64> =
+        model_field("contextWindows", "context_windows")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_u64().and_then(std::num::NonZeroU64::new))
+            .collect();
     let context_window = get_u64(obj, "contextWindow")
         .or_else(|| get_u64(obj, "context_window"))
         .or_else(|| meta.and_then(|m| get_u64(m, "contextWindow")))
         .or_else(|| meta.and_then(|m| get_u64(m, "totalContextTokens")))
+        .or_else(|| context_windows.first().map(|window| window.get()))
         .unwrap_or(DEFAULT_CONTEXT_WINDOW);
     let context_window = std::num::NonZeroU64::new(context_window)?;
     let agent_type = get_string(obj, "systemPromptType")
@@ -880,6 +893,11 @@ pub(crate) fn parse_remote_model_value(
         .and_then(|v| v.as_bool())
         .unwrap_or(api_backend == crate::sampling::ApiBackend::CodexResponses);
     Some(crate::agent::config::ModelEntryConfig {
+        context_windows,
+        max_request_bytes: model_field("maxRequestBytes", "max_request_bytes").and_then(|value| value.as_u64()).and_then(std::num::NonZeroU64::new),
+        rate_limit_retry_threshold: model_field("rateLimitRetryThreshold", "rate_limit_retry_threshold").and_then(|value| value.as_u64()).and_then(|value| u32::try_from(value).ok()),
+        reasoning_summary: model_field("reasoningSummary", "reasoning_summary").and_then(|value| serde_json::from_value(value.clone()).ok()),
+        variants: model_field("variants", "variants").and_then(|value| value.as_array()).into_iter().flatten().filter_map(|value| serde_json::from_value(value.clone()).ok()).collect(),
         id,
         model,
         base_url,
@@ -1559,6 +1577,32 @@ mod tests {
         let result = parse_remote_model_value(&disabled, "https://codex.example/v1").unwrap();
         assert!(!result.supports_backend_search);
     }
+    #[test]
+    fn parse_reads_model_controls_from_remote_metadata() {
+        let value = serde_json::json!({"id":"custom", "model":"wire-model", "_meta":{
+            "contextWindows":[128000,0,256000], "maxRequestBytes":4096,
+            "rateLimitRetryThreshold":2, "reasoningSummary":"none",
+            "variants":[{"effort":"high","model_id":"wire-high"}]
+        }});
+        let parsed = parse_remote_model_value(&value, "https://provider.test/v1").unwrap();
+        assert_eq!(parsed.context_window.get(), 128000);
+        assert_eq!(
+            parsed
+                .context_windows
+                .iter()
+                .map(|window| window.get())
+                .collect::<Vec<_>>(),
+            vec![128000, 256000]
+        );
+        assert_eq!(parsed.max_request_bytes.unwrap().get(), 4096);
+        assert_eq!(parsed.rate_limit_retry_threshold, Some(2));
+        assert_eq!(
+            parsed.reasoning_summary,
+            Some(xai_grok_sampling_types::ReasoningSummary::None)
+        );
+        assert_eq!(parsed.variants[0].model_id, "wire-high");
+    }
+
     #[test]
     fn parse_reads_reasoning_effort_fields() {
         use xai_grok_sampling_types::ReasoningEffort;

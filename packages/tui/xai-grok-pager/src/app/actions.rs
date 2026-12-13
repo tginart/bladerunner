@@ -33,6 +33,8 @@ pub enum SwitchModelError {
         /// (if any). Used to roll back `models.current` when the user
         /// declines to start a new session.
         prev_model_id: Option<acp::ModelId>,
+        /// Requested context choice retained by the new-session recovery dialog.
+        context_window: Option<std::num::NonZeroU64>,
     },
     /// Any other failure (network, auth, server error, etc.).
     Other(String),
@@ -44,6 +46,13 @@ pub enum SwitchModelError {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum Action {
+    SetContextWindow {
+        model_id: acp::ModelId,
+        effort: Option<ReasoningEffort>,
+        window: std::num::NonZeroU64,
+        scope: ModelSwitchScope,
+    },
+
     /// Quit the application.
     Quit,
     /// Restart the binary to pick up a downloaded update.
@@ -320,7 +329,7 @@ pub enum Action {
     FocusPrompt,
     /// Focus the scrollback pane (leave prompt).
     FocusScrollback,
-    /// Clear the prompt (history-aware). Armed by idle Esc double-press via
+    /// Clear the prompt (history-aware). Armed by Esc double-press via
     /// [`super::app_view::InputOutcome::ArmPending`] (no ActionDef; not a keybinding).
     ClearPrompt,
     /// Focus the scrollback pane and open an incremental search over it.
@@ -918,6 +927,7 @@ pub enum Action {
         start_new: bool,
         model_id: acp::ModelId,
         effort: Option<ReasoningEffort>,
+        context_window: Option<std::num::NonZeroU64>,
     },
     DoctorFixConfirmed {
         target: DoctorFixTarget,
@@ -1305,8 +1315,7 @@ impl PlanModeKind {
 /// as a stop, so new variants need no shell change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelTrigger {
-    /// Wire value `"esc"` (bare Esc mid-turn cancel in minimal / non-vim
-    /// mode, plus the Esc cancel-retry while TurnCancelling).
+    /// Legacy wire value "esc" for older clients.
     Esc,
     /// `Ctrl+C` pressed (the default cancel keybinding).
     CtrlC,
@@ -1543,6 +1552,15 @@ pub enum AfterSessionDelete {
 /// [`TaskResult`] as `Action::TaskComplete`.
 #[derive(Debug)]
 pub enum Effect {
+    SetContextWindow {
+        agent_id: AgentId,
+        session_id: acp::SessionId,
+        model_id: acp::ModelId,
+        effort: Option<ReasoningEffort>,
+        window: std::num::NonZeroU64,
+        scope: ModelSwitchScope,
+    },
+
     FetchPullRequest {
         agent_id: AgentId,
         request_id: uuid::Uuid,
@@ -1729,7 +1747,7 @@ pub enum Effect {
     CancelTurn {
         session_id: acp::SessionId,
         cancel_subagents: bool,
-        /// What user gesture triggered the cancel (ESC / Ctrl+C / mouse), sent
+        /// The gesture that triggered the cancel, sent
         /// on `session/cancel` as `_meta.cancelTrigger` so the agent's
         /// `mid_turn_abort` telemetry can distinguish them. `None` for
         /// programmatic cancels (login/reauth flows).
@@ -2497,6 +2515,15 @@ impl TaskResult {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum TaskResult {
+    SetContextWindowComplete {
+        agent_id: AgentId,
+        model_id: acp::ModelId,
+        effort: Option<ReasoningEffort>,
+        window: std::num::NonZeroU64,
+        scope: ModelSwitchScope,
+        result: Result<(), SwitchModelError>,
+    },
+
     PullRequestLoaded {
         agent_id: AgentId,
         request_id: uuid::Uuid,

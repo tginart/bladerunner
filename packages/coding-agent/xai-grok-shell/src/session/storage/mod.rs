@@ -1316,7 +1316,7 @@ pub trait StorageAdapter: Send + Sync {
     /// Update the current model in summary (delegates to
     /// `update_current_model_and_agent` with `agent_name = None`).
     async fn update_current_model(&self, info: &Info, model_id: &acp::ModelId) -> io::Result<()> {
-        self.update_current_model_and_agent(info, model_id, None, None)
+        self.update_current_model_and_agent(info, model_id, None, None, None)
             .await
     }
 
@@ -1331,6 +1331,7 @@ pub trait StorageAdapter: Send + Sync {
         model_id: &acp::ModelId,
         agent_name: Option<&str>,
         reasoning_effort: Option<Option<ReasoningEffort>>,
+        context_window_selection: Option<Option<std::num::NonZeroU64>>,
     ) -> io::Result<()>;
 
     /// Update the collection ID for telemetry tracing
@@ -1540,7 +1541,10 @@ pub use replay::{
     PreparedReplay, ReplayEmission, ReplayPathHint, load_updates_for_replay, prepare_replay_lines,
     stream_replay_updates_at, stream_replay_updates_at_hinted,
 };
-pub(crate) use replay::{ReplayToolCollapser, filter_delta_replay_lines};
+pub(crate) use replay::{
+    ReplayToolCollapser, completed_compaction_usage, filter_delta_replay_lines,
+    read_last_context_tokens,
+};
 
 /// Extracts `method` and raw `params` from an updates.jsonl envelope
 /// without parsing the notification payload.

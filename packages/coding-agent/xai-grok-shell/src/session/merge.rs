@@ -456,6 +456,7 @@ mod tests {
 
     fn make_summary(id: &str, title: &str, updated: &str) -> Summary {
         Summary {
+            context_window_selection: None,
             info: Info {
                 id: acp::SessionId::new(id),
                 cwd: "/test".into(),

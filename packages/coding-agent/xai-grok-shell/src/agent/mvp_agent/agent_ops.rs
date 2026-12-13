@@ -3,11 +3,15 @@
 //! Inherent [`MvpAgent`] helpers (MCP/clients/gateway, settings/models, session ops, spawn).
 //! Co-located child of `mvp_agent` (`use super::*`).
 use super::*;
+use crate::agent::models::resolve_catalog_model;
 use xai_grok_sampling_types::ReasoningEffort;
 use crate::auth::PreferredAuthMethod;
 use crate::session::helpers::session_summary::TitleContext;
 use xai_grok_tools::implementations::grok_build::task::backend::SubagentBackend;
 use xai_tty_utils::ProcessScope;
+#[cfg(test)]
+#[path = "profile_model_override_tests.rs"]
+mod profile_model_override_tests;
 /// `preferred` model, else catalog `current`, else first with own credentials.
 fn byok_from_models(
     models: &indexmap::IndexMap<String, ModelEntry>,
@@ -1964,9 +1968,18 @@ impl MvpAgent {
         &self,
         requested: &acp::ModelId,
     ) -> Result<ModelEntry, acp::Error> {
+        self.resolve_model_with_catalog_id(requested).map(|(_, entry)| entry)
+    }
+    /// Purpose: Resolve a supported wire alias and its stable catalog identity together.
+    /// Input: A catalog key, base wire ID, or effort wire ID.
+    /// Output: The canonical catalog ID and its entry from the same catalog snapshot.
+    pub(crate) fn resolve_model_with_catalog_id(
+        &self,
+        requested: &acp::ModelId,
+    ) -> Result<(acp::ModelId, ModelEntry), acp::Error> {
         let requested_str = requested.0.as_ref();
         let models = self.models_manager.models();
-        let Some(catalog_key) = resolve_catalog_key(&models, requested) else {
+        let Some((catalog_key, entry)) = resolve_catalog_model(&models, requested) else {
             tracing::debug!(
                 requested = %requested_str,
                 model_count = models.len(),
@@ -1974,9 +1987,6 @@ impl MvpAgent {
             );
             return Err(acp::Error::invalid_params().data("unknown model id"));
         };
-        let entry = models
-            .get(catalog_key.0.as_ref())
-            .expect("resolve_catalog_key returns a key present in models");
         let match_kind = if catalog_key.0.as_ref() == requested_str {
             "map key"
         } else {
@@ -1988,7 +1998,7 @@ impl MvpAgent {
             requested_str,
             entry.info.model
         );
-        Ok(entry.clone())
+        Ok((catalog_key, entry))
     }
     pub(crate) fn prepare_sampling_config_for_model(
         &self,
@@ -2097,12 +2107,32 @@ impl MvpAgent {
             c
         }
     }
-    /// Resolve `AgentDefinition.model` override for the parent session.
-    /// Apply a profile's pinned-model override to the session's sampling config.
-    ///
-    /// `pinned_model` is resolved once by the caller (shared with harness
-    /// inheritance). `None` — no override, or model not in catalog — keeps the
-    /// session defaults.
+    /// Purpose: Resolve a profile model pin before the session records its identity.
+    /// Input: The agent definition with an optional model override.
+    /// Output: The canonical catalog ID and selected entry, or no valid pin.
+    fn resolve_agent_model_override(
+        &self,
+        definition: &xai_grok_agent::AgentDefinition,
+    ) -> Option<(acp::ModelId, ModelEntry)> {
+        let xai_grok_agent::config::ModelOverride::Override(id) = &definition.model else {
+            return None;
+        };
+        let requested = acp::ModelId::new(id.clone());
+        match self.resolve_model_with_catalog_id(&requested) {
+            Ok(resolved) => Some(resolved),
+            Err(_) => {
+                tracing::warn!(
+                    agent = %definition.name,
+                    model = %id,
+                    "agent profile model not in catalog, keeping session default"
+                );
+                None
+            }
+        }
+    }
+    /// Purpose: Apply a resolved profile pin to the session model and sampler.
+    /// Input: The optional pin, session defaults, and request origin.
+    /// Output: The selected catalog ID and sampler, or the unchanged session defaults.
     fn apply_agent_model_override(
         &self,
         pinned_model: Option<&(acp::ModelId, ModelEntry)>,
@@ -3318,6 +3348,12 @@ impl MvpAgent {
             );
             info.meta = Some(map);
         }
+        if let Some(window) = session_id.and_then(|id| self.resident_handle(id))
+            .and_then(|handle| std::num::NonZeroU64::new(handle.context_window_selection.load(std::sync::atomic::Ordering::Relaxed)))
+            && let Some(info) = available_models.iter_mut().find(|info| info.model_id == model_id)
+        {
+            info.meta.get_or_insert_with(Default::default).insert(xai_grok_sampling_types::CONTEXT_WINDOW_META_KEY.to_owned(), xai_grok_sampling_types::context_window_meta_value(window));
+        }
         acp::SessionModelState::new(model_id, available_models)
     }
     /// Resolve the session model and effort once for both option formats.
@@ -4275,25 +4311,7 @@ impl MvpAgent {
                 );
             }
         }
-        let pinned_model: Option<(acp::ModelId, ModelEntry)> = match &agent_definition
-            .model
-        {
-            xai_grok_agent::config::ModelOverride::Override(id) => {
-                let mid = acp::ModelId::new(Arc::from(id.as_str()));
-                match self.resolve_model_id(&mid) {
-                    Ok(entry) => Some((mid, entry)),
-                    Err(_) => {
-                        tracing::warn!(
-                            agent = %agent_definition.name,
-                            model = %id,
-                            "agent profile model not in catalog, keeping session default"
-                        );
-                        None
-                    }
-                }
-            }
-            xai_grok_agent::config::ModelOverride::Inherit => None,
-        };
+        let pinned_model = self.resolve_agent_model_override(&agent_definition);
         if let Some(template) = inherited_harness_template(
             &agent_definition.user_message_template,
             pinned_model.as_ref().map(|(_, e)| e.info().agent_type.as_str()),
@@ -4313,7 +4331,7 @@ impl MvpAgent {
                 origin_client.clone(),
             );
         self.models_manager
-            .apply_supported_effort(&mut sampling_config, initial_reasoning_effort);
+            .apply_supported_effort(&mut sampling_config, session_model_id.0.as_ref(), initial_reasoning_effort);
         let max_turns = {
             let cfg = self.cfg.borrow();
             cfg.cli_agent_overrides
@@ -4574,6 +4592,7 @@ impl MvpAgent {
                     model_id: session_model_id.clone(),
                     agent_name: Some(agent_definition.name.clone()),
                     reasoning_effort: initial_reasoning_effort,
+                    context_window_selection: None,
                     title_context: TitleContext::new(&self.models_manager, &sampling_config),
                 });
             let acp_mcp_servers = crate::session::acp_mcp::parse_acp_mcp_servers(

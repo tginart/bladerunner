@@ -2493,6 +2493,11 @@ async fn cancel_pending_at_promote_removes_fresh_worktree_preserves_resumed() {
 fn test_model_entry(model_id: &str) -> crate::agent::config::ModelEntry {
     crate::agent::config::ModelEntry {
         info: crate::agent::config::ModelInfo {
+            context_windows: Vec::new(),
+            max_request_bytes: None,
+            rate_limit_retry_threshold: None,
+            reasoning_summary: None,
+            variants: Vec::new(),
             user_selectable: true,
             id: None,
             model: model_id.to_string(),
@@ -2800,6 +2805,10 @@ fn normalize_forked_context_short_conversation() {
 fn test_sampling_config(model_slug: &str) -> xai_grok_sampling_types::SamplingConfig {
     use std::num::NonZeroU64;
     xai_grok_sampling_types::SamplingConfig {
+        selected_context_window: None,
+        max_request_bytes: None,
+        reasoning_summary: None,
+        rate_limit_retry_threshold: None,
         base_url: "https://api.test/v1".to_string(),
         model: model_slug.to_string(),
         max_completion_tokens: None,

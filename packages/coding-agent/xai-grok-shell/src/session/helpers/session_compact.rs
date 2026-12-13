@@ -209,23 +209,115 @@ fn classify_response_event_error(code: Option<&str>, message: &str) -> CompactFa
     }
     CompactFailure::Transient(acp_err)
 }
-/// Build the chat history that will be sent to the compaction model.
-///
-/// Appends the summarization prompt (selected by `use_short_prompt` and
-/// optionally splicing in the user-provided `/compact <text>` context) as
-/// the final `User` item.
-///
-/// Pure function — no I/O. Extracted so callers can persist the exact payload
-/// that will be sent (for offline prompt iteration) without duplicating the
-/// prompt-building logic that lives in `generate_session_compact`.
+/// Purpose: Keep one image transformation for the wire request and diagnostic artifact.
+/// Input: The already selected compaction history.
+/// Output: Owned request items and exact image-budget accounting.
+pub(crate) struct PreparedCompactionHistory {
+    pub(crate) items: Vec<ConversationItem>,
+    pub(crate) image_budget: xai_chat_state::image_budget::ImageBudgetOutcome,
+}
+
+pub(crate) enum CompactionHistoryInput {
+    Raw(Vec<ConversationItem>),
+    Prepared(PreparedCompactionHistory),
+}
+
+impl From<Vec<ConversationItem>> for CompactionHistoryInput {
+    fn from(items: Vec<ConversationItem>) -> Self {
+        Self::Raw(items)
+    }
+}
+
+impl From<PreparedCompactionHistory> for CompactionHistoryInput {
+    fn from(history: PreparedCompactionHistory) -> Self {
+        Self::Prepared(history)
+    }
+}
+
+impl CompactionHistoryInput {
+    fn prepare(
+        self,
+        cap: Option<std::num::NonZeroU64>,
+        reserved_bytes: usize,
+    ) -> PreparedCompactionHistory {
+        match self {
+            Self::Prepared(history) => history,
+            Self::Raw(items) => prepare_compaction_items(items, cap, reserved_bytes),
+        }
+    }
+}
+
+/// Purpose: Produce one request copy for both compaction transport and its diagnostic artifact.
+/// Input: Conversation items, the summary prompt choice, provider cap, and non-conversation bytes.
+/// Output: Image-budgeted history that must not receive a second budget pass.
 pub(crate) fn build_compaction_chat_history(
     mut chat_history: Vec<ConversationItem>,
     user_context: Option<&str>,
     use_short_prompt: bool,
-) -> Vec<ConversationItem> {
+    max_request_bytes: Option<std::num::NonZeroU64>,
+    reserved_bytes: usize,
+) -> PreparedCompactionHistory {
     let prompt = build_compaction_prompt(user_context, use_short_prompt);
     chat_history.push(ConversationItem::user(prompt));
-    chat_history
+    prepare_compaction_items(chat_history, max_request_bytes, reserved_bytes)
+}
+
+/// Purpose: Reserve tool-definition bytes before image eviction.
+/// Input: Effective function tools and hosted tools for this request.
+/// Output: A conservative JSON byte reserve. The sampler checks the exact wire size.
+pub(crate) fn compaction_tool_bytes(tools: &[ToolSpec], hosted_tools: &[HostedTool]) -> usize {
+    let hosted: Vec<serde_json::Value> = hosted_tools
+        .iter()
+        .map(|tool| match tool {
+            HostedTool::WebSearch { options } => {
+                serde_json::json!({"type": "web_search", "options": options})
+            }
+            HostedTool::XSearch { options } => {
+                serde_json::json!({"type": "x_search", "options": options})
+            }
+        })
+        .collect();
+    serde_json::to_vec(&(tools, hosted))
+        .expect("tool definitions must serialize")
+        .len()
+}
+
+/*
+Purpose: This function removes excess images from an owned remote compact request copy.
+Input: Conversation items, effective tools, instructions, and the provider request byte cap.
+Output: Prepared history with space reserved for tools, escaped instructions, and the request envelope.
+Note: The caller retains the source history for fallback and recovery.
+*/
+pub(crate) fn prepare_remote_compaction_history(
+    items: Vec<ConversationItem>,
+    tools: &[ToolSpec],
+    hosted_tools: &[HostedTool],
+    instructions: &str,
+    max_request_bytes: std::num::NonZeroU64,
+) -> PreparedCompactionHistory {
+    let instructions_bytes = serde_json::to_vec(instructions)
+        .expect("compaction instructions must serialize")
+        .len();
+    let reserved_bytes =
+        compaction_tool_bytes(tools, hosted_tools).saturating_add(instructions_bytes);
+    prepare_compaction_items(items, Some(max_request_bytes), reserved_bytes)
+}
+
+fn prepare_compaction_items(
+    items: Vec<ConversationItem>,
+    cap: Option<std::num::NonZeroU64>,
+    reserved_bytes: usize,
+) -> PreparedCompactionHistory {
+    let (trigger, target) = xai_chat_state::image_budget::image_budget_limits(cap);
+    let budgeted = xai_chat_state::image_budget::apply_image_budget_with_limits(
+        items,
+        trigger.saturating_sub(reserved_bytes),
+        target.saturating_sub(reserved_bytes),
+    );
+    PreparedCompactionHistory {
+        items: budgeted.items,
+        image_budget: budgeted.outcome,
+    }
 }
 /// Build the bare summarization prompt text (no chat history). See
 /// [`build_compaction_chat_history`] for the wrapper that appends this to a
@@ -471,7 +563,7 @@ mod compact_cancel_await_tests {
 /// auth errors) while still retrying transient ones (5xx,
 /// network blips, rate limits).
 pub(crate) async fn generate_session_compact(
-    chat_history: Vec<ConversationItem>,
+    chat_history: impl Into<CompactionHistoryInput>,
     tools: Vec<ToolSpec>,
     hosted_tools: Vec<HostedTool>,
     client: OaiCompatClient,
@@ -485,6 +577,20 @@ pub(crate) async fn generate_session_compact(
     if cancel.is_cancelled() {
         return Err(CompactFailure::Cancelled);
     }
+    let prepared = chat_history.into().prepare(
+        Some(
+            sampling_config
+                .max_request_bytes
+                .unwrap_or_else(|| sampling_config.api_backend.default_max_request_bytes()),
+        ),
+        compaction_tool_bytes(&tools, &hosted_tools),
+    );
+    tracing::debug!(
+        evicted_images = prepared.image_budget.evicted,
+        request_history_bytes = prepared.image_budget.body_bytes_after,
+        "compaction image budget"
+    );
+    let chat_history = prepared.items;
     let num_messages = chat_history.len();
     let conversation_tool_choice = match tool_choice {
         crate::util::config::CompactionToolChoice::Auto => ConversationToolChoice::Auto,
@@ -1876,6 +1982,10 @@ mod reasoning_compaction_regression_tests {
     }
     fn test_config(base_url: &str) -> SamplerConfig {
         SamplerConfig {
+            selected_context_window: None,
+            max_request_bytes: None,
+            reasoning_summary: None,
+            rate_limit_retry_threshold: None,
             api_key: Some("test-api-key".to_string()),
             base_url: base_url.to_string(),
             model: "test-model".to_string(),
@@ -2678,3 +2788,175 @@ mod reasoning_compaction_regression_tests {
 #[cfg(test)]
 #[path = "session_compact_images_tests.rs"]
 mod images_tests;
+
+#[cfg(test)]
+mod prepared_history_tests {
+    use super::*;
+    use xai_grok_sampling_types::ContentPart;
+
+    /*
+    Purpose: This test sends remote compaction after image eviction with the effective request cap.
+    Input: A stored image, large escaped instructions, function tools, and a hosted tool.
+    Output: The real HTTP request fits the cap and the complete source history remains intact.
+    */
+    #[tokio::test]
+    async fn remote_compact_budgets_request_images_and_preserves_source_history() {
+        use axum::{Json, Router, body::Bytes, routing::post};
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use xai_grok_sampler::{SamplerConfig, SamplingClient};
+
+        let captured = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let handler_capture = captured.clone();
+        let app = Router::new().route("/v1/responses/compact", post(move |body: Bytes| {
+            let captured = handler_capture.clone();
+            async move {
+                captured.lock().unwrap().push(body.to_vec());
+                Json(json!({"output": [{"type": "compaction", "encrypted_content": "compact-state"}]}))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cap = std::num::NonZeroU64::new(10_000).unwrap();
+        let client = SamplingClient::new(SamplerConfig {
+            api_key: Some("test-key".into()),
+            base_url: format!("http://{address}/v1"),
+            model: "gpt-test".into(),
+            api_backend: ApiBackend::CodexResponses,
+            max_request_bytes: Some(cap),
+            ..SamplerConfig::default()
+        })
+        .unwrap();
+        let source = vec![
+            ConversationItem::system("system instructions"),
+            ConversationItem::user_with_parts(vec![
+                ContentPart::Text {
+                    text: "preserve this user text".into(),
+                },
+                ContentPart::Image {
+                    url: format!("data:image/png;base64,{}", "A".repeat(3_000)).into(),
+                },
+            ]),
+        ];
+        let original = serde_json::to_value(&source).unwrap();
+        let tools = vec![ToolSpec {
+            name: "read_file".into(),
+            description: Some("tool description".repeat(50)),
+            parameters: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        }];
+        let hosted_tools = vec![HostedTool::WebSearch { options: None }];
+        let instructions = "large \"instruction\"\n".repeat(300);
+        assert_eq!(
+            prepare_compaction_items(source.clone(), Some(cap), 0)
+                .image_budget
+                .evicted,
+            0,
+            "instructions and tools must trigger eviction that history alone does not need"
+        );
+        let unbudgeted = client
+            .compact_conversation(
+                ConversationRequest {
+                    items: source.clone(),
+                    tools: tools.clone(),
+                    hosted_tools: hosted_tools.clone(),
+                    ..Default::default()
+                },
+                instructions.clone(),
+            )
+            .await
+            .expect_err("the stored images exceed the exact remote wire cap");
+        assert!(unbudgeted.is_payload_too_large());
+        assert!(captured.lock().unwrap().is_empty());
+        let prepared = prepare_remote_compaction_history(
+            source.clone(),
+            &tools,
+            &hosted_tools,
+            &instructions,
+            cap,
+        );
+        assert_eq!(prepared.image_budget.evicted, 1);
+        let request = ConversationRequest {
+            items: prepared.items,
+            tools: tools.clone(),
+            hosted_tools: hosted_tools.clone(),
+            ..Default::default()
+        };
+        let compacted = client
+            .compact_conversation(request, instructions.clone())
+            .await
+            .expect("removable images must not block remote compact")
+            .expect("supported endpoint");
+        assert!(matches!(&compacted[0], ConversationItem::Compaction(_)));
+        {
+            let requests = captured.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert!(requests[0].len() <= cap.get() as usize);
+            let body: serde_json::Value = serde_json::from_slice(&requests[0]).unwrap();
+            assert_eq!(body["instructions"], instructions);
+            assert_eq!(body["tools"].as_array().unwrap().len(), 2);
+            assert!(body.to_string().contains("preserve this user text"));
+            assert!(!body.to_string().contains("data:image/"));
+        }
+        assert_eq!(original, serde_json::to_value(&source).unwrap());
+
+        let non_image_error = client
+            .compact_conversation(
+                ConversationRequest {
+                    items: vec![ConversationItem::user("ordinary text")],
+                    tools,
+                    hosted_tools,
+                    ..Default::default()
+                },
+                "non-image instructions".repeat(1_000),
+            )
+            .await
+            .expect_err("non-image excess must retain the exact wire cap");
+        assert!(non_image_error.is_payload_too_large());
+        assert_eq!(
+            captured.lock().unwrap().len(),
+            1,
+            "oversize non-image requests must fail before HTTP"
+        );
+        server.abort();
+    }
+
+    #[test]
+    fn prepared_history_keeps_wire_and_artifact_identical_without_a_second_eviction() {
+        let source = vec![
+            ConversationItem::tool_result_with_images(
+                "call-1",
+                "tool result",
+                vec![ContentPart::Image {
+                    url: format!("data:image/png;base64,{}", "A".repeat(4000)).into(),
+                }],
+            ),
+            ConversationItem::user("latest query"),
+        ];
+        let original = serde_json::to_value(&source).unwrap();
+        let prepared = build_compaction_chat_history(
+            source.clone(),
+            None,
+            true,
+            std::num::NonZeroU64::new(2500),
+            100,
+        );
+        assert_eq!(prepared.image_budget.evicted, 1);
+        assert_eq!(
+            prepared.image_budget.body_bytes_after,
+            serde_json::to_vec(&prepared.items).unwrap().len()
+        );
+        let artifact = serde_json::to_value(&prepared.items).unwrap();
+        let prepared = CompactionHistoryInput::Prepared(prepared)
+            .prepare(std::num::NonZeroU64::new(1), usize::MAX);
+        assert_eq!(artifact, serde_json::to_value(&prepared.items).unwrap());
+        assert_eq!(original, serde_json::to_value(&source).unwrap());
+        assert!(
+            matches!(&prepared.items[0], ConversationItem::ToolResult(result) if result.tool_call_id == "call-1" && result.images.is_empty())
+        );
+        assert!(matches!(
+            prepared.items.last(),
+            Some(ConversationItem::User(_))
+        ));
+    }
+}
