@@ -1629,6 +1629,13 @@ pub(crate) fn execute(
                     TaskResult::CancelComplete
                 });
         }
+        Effect::ApplyInitialModes { agent_id, session_id, replay_generation, mode, permission_mode } => {
+            let tx = acp_tx.clone();
+            tasks.spawn(async move {
+                let result = apply_initial_modes(&session_id, mode.as_ref(), permission_mode, &tx).await;
+                TaskResult::InitialModesApplied { agent_id, session_id, replay_generation, mode, permission_mode, result }
+            });
+        }
         Effect::SetSessionMode { session_id, mode_id } => {
             let tx = acp_tx.clone();
             tasks

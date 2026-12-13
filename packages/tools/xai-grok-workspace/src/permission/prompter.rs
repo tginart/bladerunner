@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use crate::permission::{
     bash_command_splitting::{BashCommandHighlights, primary_command_from_script},
+    persistent_denies::web_fetch_deny_key_from_url,
     types::{AccessKind, ClientType},
 };
 use agent_client_protocol::{self as acp, Client as _};
@@ -302,6 +303,8 @@ pub enum PromptOutcome {
     AllowAlwaysMcpServer(String),
     RejectOnce,
     RejectAlwaysBashCommand(String),
+    RejectAlwaysMcpTool(String),
+    RejectAlwaysDomain(String),
     Cancelled,
     // If the user provided a followup message instead of an action, the string here will
     // have it
@@ -329,6 +332,8 @@ crate::permission::wire_enum! {
         AllowAlwaysMcpServer => "allow_always_mcp_server",
         RejectOnce => "reject_once",
         RejectAlwaysBash => "reject_always_bash",
+        RejectAlwaysMcpTool => "reject_always_mcp_tool",
+        RejectAlwaysDomain => "reject_always_domain",
         Cancelled => "cancelled",
         Followup => "followup",
         Error => "error",
@@ -352,6 +357,8 @@ impl PromptOutcome {
             Self::AllowAlwaysMcpServer(_) => PromptOutcomeKind::AllowAlwaysMcpServer,
             Self::RejectOnce => PromptOutcomeKind::RejectOnce,
             Self::RejectAlwaysBashCommand(_) => PromptOutcomeKind::RejectAlwaysBash,
+            Self::RejectAlwaysMcpTool(_) => PromptOutcomeKind::RejectAlwaysMcpTool,
+            Self::RejectAlwaysDomain(_) => PromptOutcomeKind::RejectAlwaysDomain,
             Self::Cancelled => PromptOutcomeKind::Cancelled,
             Self::FollowupMessage(_) => PromptOutcomeKind::Followup,
             Self::Error(_) => PromptOutcomeKind::Error,
@@ -388,7 +395,9 @@ const REMEMBER_TOOL_APPROVALS_GATED_IDS: &[&str] = &[
     "allow-always-command",
     "reject-always-command",
     "allow-always-mcp",
+    "reject-always-mcp",
     "allow-always-domain",
+    "reject-always-domain",
     "always-allow",
     "reject-always",
 ];
@@ -703,7 +712,7 @@ impl AcpPrompter {
                     acp::PermissionOptionId::new("allow-always-domain"),
                     acp::PermissionOption::new(
                         "allow-always-domain",
-                        format!("Yes, always allow {domain} this session"),
+                        format!("Yes, always allow {domain} for this project"),
                         acp::PermissionOptionKind::AllowAlways,
                     ),
                 );
@@ -721,6 +730,16 @@ impl AcpPrompter {
                         "reject-once",
                         REJECT_ONCE_LABEL.to_owned(),
                         acp::PermissionOptionKind::RejectOnce,
+                    ),
+                );
+                let deny_domain =
+                    web_fetch_deny_key_from_url(url).unwrap_or_else(|| domain.clone());
+                options.insert(
+                    acp::PermissionOptionId::new("reject-always-domain"),
+                    acp::PermissionOption::new(
+                        "reject-always-domain",
+                        format!("No, never allow {deny_domain} for this project"),
+                        acp::PermissionOptionKind::RejectAlways,
                     ),
                 );
                 options
@@ -752,7 +771,7 @@ impl AcpPrompter {
                                 serde_json::to_value(McpToolPermission {
                                     prompt_prefix: "Always allow:".to_owned(),
                                     tool_name: tool_name.clone(),
-                                    server_prefix,
+                                    server_prefix: server_prefix.clone(),
                                 })
                                 .ok()
                                 .and_then(|v| v.as_object().cloned()),
@@ -772,6 +791,17 @@ impl AcpPrompter {
                                 "reject-once",
                                 REJECT_ONCE_LABEL.to_owned(),
                                 acp::PermissionOptionKind::RejectOnce,
+                            ),
+                        );
+                        options.insert(
+                            acp::PermissionOptionId::new("reject-always-mcp"),
+                            acp::PermissionOption::new(
+                                "reject-always-mcp",
+                                format!(
+                                    "Never allow: {}",
+                                    mcp_tool_display_name(tool_name, server_prefix.as_deref())
+                                ),
+                                acp::PermissionOptionKind::RejectAlways,
                             ),
                         );
                         options
@@ -912,6 +942,8 @@ fn permission_decision_for_outcome(outcome: &PromptOutcome) -> PermissionDecisio
         | PromptOutcome::AllowAlwaysMcpServer(_) => PermissionDecision::Allow,
         PromptOutcome::RejectOnce
         | PromptOutcome::RejectAlwaysBashCommand(_)
+        | PromptOutcome::RejectAlwaysMcpTool(_)
+        | PromptOutcome::RejectAlwaysDomain(_)
         | PromptOutcome::Error(_) => PermissionDecision::Deny,
         PromptOutcome::Cancelled => PermissionDecision::Cancelled,
         PromptOutcome::FollowupMessage(_) => PermissionDecision::Followup,
@@ -1050,6 +1082,20 @@ fn map_selected_outcome(
                     } else {
                         PromptOutcome::RejectOnce
                     }
+                } else if option_id.to_string() == "reject-always-mcp" {
+                    if let AccessKind::MCPTool { name, .. } = access {
+                        PromptOutcome::RejectAlwaysMcpTool(name.clone())
+                    } else {
+                        PromptOutcome::RejectOnce
+                    }
+                } else if option_id.to_string() == "reject-always-domain" {
+                    if let AccessKind::WebFetch(url) = access
+                        && let Some(domain) = web_fetch_deny_key_from_url(url)
+                    {
+                        PromptOutcome::RejectAlwaysDomain(domain)
+                    } else {
+                        PromptOutcome::RejectOnce
+                    }
                 } else {
                     PromptOutcome::RejectOnce
                 }
@@ -1105,6 +1151,14 @@ mod tests {
             (
                 PromptOutcome::RejectAlwaysBashCommand(String::new()),
                 "reject_always_bash",
+            ),
+            (
+                PromptOutcome::RejectAlwaysMcpTool(String::new()),
+                "reject_always_mcp_tool",
+            ),
+            (
+                PromptOutcome::RejectAlwaysDomain(String::new()),
+                "reject_always_domain",
             ),
             (PromptOutcome::Cancelled, "cancelled"),
             (PromptOutcome::FollowupMessage(String::new()), "followup"),
@@ -1186,6 +1240,7 @@ mod tests {
         };
         let opts = p.build_options(&access);
         assert!(!has_option(&opts, "allow-always-mcp"));
+        assert!(!has_option(&opts, "reject-always-mcp"));
         assert!(has_option(&opts, "allow-once"));
         assert!(has_option(&opts, "reject-once"));
     }
@@ -1207,6 +1262,7 @@ mod tests {
         let access = AccessKind::WebFetch("https://example.com/x".to_owned());
         let opts = p.build_options(&access);
         assert!(!has_option(&opts, "allow-always-domain"));
+        assert!(!has_option(&opts, "reject-always-domain"));
         assert!(has_option(&opts, "allow-once"));
         assert!(has_option(&opts, "reject-once"));
     }
