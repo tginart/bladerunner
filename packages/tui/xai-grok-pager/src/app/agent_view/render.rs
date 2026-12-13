@@ -933,7 +933,7 @@ impl AgentView {
                 || self.active_modal.is_some())
         {
             self.inline_media_active = false;
-            xai_grok_shell::util::with_locked_stderr(|stderr| {
+            crate::render::draw::with_queued_stderr(|stderr| {
                 for &id in self.inline_media_ids.values() {
                     let clear = crate::terminal::image::clear_kitty_image(id);
                     let _ = std::io::Write::write_all(stderr, clear.as_bytes());
@@ -944,7 +944,7 @@ impl AgentView {
         }
         if let Some(ref child_sid) = self.active_subagent.clone() {
             if let Some(esc) = self.take_own_inline_media_clear_escapes() {
-                xai_grok_shell::util::with_locked_stderr(|stderr| {
+                crate::render::draw::with_queued_stderr(|stderr| {
                     let _ = std::io::Write::write_all(stderr, esc.as_bytes());
                 });
             }
@@ -963,7 +963,7 @@ impl AgentView {
             );
         }
         if let Some(esc) = self.take_subagent_inline_media_clear_escapes() {
-            xai_grok_shell::util::with_locked_stderr(|stderr| {
+            crate::render::draw::with_queued_stderr(|stderr| {
                 let _ = std::io::Write::write_all(stderr, esc.as_bytes());
             });
         }

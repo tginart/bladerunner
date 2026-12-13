@@ -413,7 +413,7 @@ pub fn spool_for_stdin(data: &[u8]) -> anyhow::Result<std::fs::File> {
 /// Build the OSC 52 clipboard-set byte sequence. When `tmux_passthrough` is
 /// true, wrap in the tmux DCS passthrough envelope (only correct when tmux is
 /// the IMMEDIATE terminal); otherwise emit a plain OSC 52.
-fn osc52_sequence(text: &str, tmux_passthrough: bool) -> Vec<u8> {
+pub fn osc52_sequence(text: &str, tmux_passthrough: bool) -> Vec<u8> {
     use base64::Engine as _;
     let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
     if tmux_passthrough {

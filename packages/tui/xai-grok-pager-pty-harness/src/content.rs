@@ -122,6 +122,7 @@ impl ContentController {
     /// `GET /v1/models`. Use [`MockModel::with_agent_type`] to configure
     /// models with different harness types for agent-type-mismatch tests.
     pub async fn start_with_models(models: Vec<MockModel>) -> Result<Self> {
+        let default_model = models.first().map(|model| model.id.clone());
         let server = MockInferenceServer::start_with_models(models)
             .await
             .context("start mock inference server")?;
@@ -138,11 +139,17 @@ impl ContentController {
         // PTY assertions match English chrome ("Quit", "request changes", …).
         // Force UI language so host OS locale (e.g. zh-CN) cannot flip labels.
         std::fs::create_dir_all(sandbox.grok_home()).context("create sandbox grok home")?;
-        std::fs::write(
-            sandbox.grok_home().join("config.toml"),
-            "[ui]\nlanguage = \"en\"\n",
-        )
-        .context("write English UI language for hermetic PTY tests")?;
+        // Install the fixture before launch. Typeahead can submit before remote discovery ends.
+        let mut config = "[ui]\nlanguage = \"en\"\n".to_string();
+        if let Some(model) = default_model {
+            let model = serde_json::to_string(&model)?;
+            let base_url = serde_json::to_string(&server.url())?;
+            config.push_str(&format!(
+                "\n[models]\ndefault = {model}\nallowed_models = []\n[model.{model}]\nmodel = {model}\nbase_url = {base_url}\napi_key = \"test-key\"\n"
+            ));
+        }
+        std::fs::write(sandbox.grok_home().join("config.toml"), config)
+            .context("write English UI language for hermetic PTY tests")?;
 
         Ok(Self { server, sandbox })
     }
