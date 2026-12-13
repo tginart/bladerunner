@@ -751,6 +751,12 @@ impl MvpAgent {
             goal_mode_state: _persisted_goal_mode,
             workflow_runs: persisted_workflow_runs,
         } = persistence_info;
+        if !self.is_resident(&session_id)
+            && let Some(path) = updates_file_path.as_deref()
+        {
+            crate::session::interrupted_turn::record(&session_id, &summary, path, &persistence)
+                .await?;
+        }
         let restored =
             RestoredSignals::read(persisted_signals.as_ref(), persisted_plan_mode.as_ref());
         self.set_turn_number(&session_id, summary.next_trace_turn);
@@ -1070,11 +1076,13 @@ impl MvpAgent {
                 session_id = %session_id.0,
                 "Skipping session replay (session/resume, or a noReplay load)"
             );
-            (
-                Self::extract_initial_tokens_from_updates(&updates_file_path),
-                Vec::new(),
-                Vec::new(),
-            )
+            let tokens = updates_file_path.as_deref().and_then(|path| {
+                crate::session::storage::read_last_context_tokens(path)
+                    .inspect_err(|error| tracing::debug!(%error, "could not restore context usage"))
+                    .ok()
+                    .flatten()
+            });
+            (tokens.unwrap_or(0), Vec::new(), Vec::new())
         } else {
             let (tokens, replay_end_offset, unfinished_subagents) = self
                 .replay_session_updates(

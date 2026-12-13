@@ -225,6 +225,18 @@
     }
 
     #[test]
+    fn forced_confirmation_for_yolo_agent_stays_queued() {
+        let mut app = make_app_with_agent("sess-A");
+        app.agents.get_mut(&AgentId(0)).unwrap().session.yolo_mode = true;
+        let (mut msg, mut rx) = make_permission_message("sess-A");
+        let AcpClientMessage::RequestPermission(args) = &mut msg else { panic!("permission message") };
+        xai_grok_workspace::permission::ForcedConfirmation::new().attach(&mut args.request.tool_call);
+        assert!(handle(msg, &mut app));
+        assert_eq!(app.agents[&AgentId(0)].permission_queue.len(), 1);
+        assert!(matches!(rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+    }
+
+    #[test]
     fn permission_for_unknown_session_id_is_cancelled() {
         // No agent owns the session and the active agent already has a
         // session_id (so the race-window fallback does not fire). The

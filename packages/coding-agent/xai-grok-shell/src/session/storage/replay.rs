@@ -9,7 +9,7 @@
 //!   typed materialize-all reference for tests.
 
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, BufRead, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use agent_client_protocol as acp;
@@ -22,7 +22,7 @@ use super::{
 use crate::extensions::notification::SessionNotification;
 use crate::extensions::notification::SessionUpdate as XaiUpdate;
 use crate::session::wire_tags::{
-    AVAILABLE_COMMANDS_UPDATE, TOOL_CALL_STATUS_IN_PROGRESS, TOOL_CALL_UPDATE,
+    AVAILABLE_COMMANDS_UPDATE, REWIND_MARKER, TOOL_CALL_STATUS_IN_PROGRESS, TOOL_CALL_UPDATE,
 };
 
 // `_meta` protocol field names (not enum discriminants).
@@ -379,9 +379,27 @@ pub(crate) fn line_is_dropped_on_replay(line: &str) -> bool {
     line_is_available_commands_update(line) || line_is_in_progress_tool_call_update(line)
 }
 
-/// Extract `_meta.totalTokens` from a persisted update line without allocating a
-/// `serde_json::Value`. Returns `None` when the line carries no token count.
+/// Usage before and after a completed compaction. Older logs omit the former.
+pub(crate) fn completed_compaction_usage(line: &str) -> Option<(Option<u64>, u64)> {
+    if line.contains(r#""tokens_after""#)
+        && let Ok(SessionUpdate::Xai(notification)) = SessionUpdateEnvelope::from_str(line)
+        && let XaiUpdate::AutoCompactCompleted {
+            tokens_before,
+            tokens_after,
+            ..
+        } = notification.update
+    {
+        return Some((tokens_before, tokens_after));
+    }
+    None
+}
+
+/// Compaction records the new context size in its payload. Ordinary updates
+/// carry the current estimate in notification metadata.
 fn line_total_tokens(line: &str) -> Option<u64> {
+    if let Some((_, after)) = completed_compaction_usage(line) {
+        return Some(after);
+    }
     if !line.contains(TOTAL_TOKENS_KEY) {
         return None;
     }
@@ -393,6 +411,41 @@ fn line_total_tokens(line: &str) -> Option<u64> {
     serde_json::from_str::<TokensPeek>(line_meta(line)?.get())
         .ok()
         .and_then(|t| t.total_tokens)
+}
+
+/// Purpose: Restore the latest context size when the client skips transcript replay.
+/// Input: The path to the session update log.
+/// Output: The last surviving token count, if the log contains one.
+pub(crate) fn read_last_context_tokens(path: &Path) -> io::Result<Option<u64>> {
+    const TAIL_BYTES: u64 = 64 * 1024;
+    let file = std::fs::File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(TAIL_BYTES);
+    let mut reader = io::BufReader::new(file);
+    if start > 0 {
+        reader.seek(SeekFrom::Start(start - 1))?;
+        reader.skip_until(b'\n')?;
+    }
+    let mut contents = String::new();
+    reader.read_to_string(&mut contents)?;
+    for line in contents.lines().rev() {
+        if line.contains(&*REWIND_MARKER) {
+            break;
+        }
+        if let Some(tokens) = line_total_tokens(line) {
+            return Ok(Some(tokens));
+        }
+    }
+    // A rewind can refer to a prompt before the tail. Large trailing updates
+    // can also push the last token count outside it.
+    if start > 0 {
+        reader.rewind()?;
+        contents.clear();
+        reader.read_to_string(&mut contents)?;
+    }
+    Ok(rewind_filtered_live(&contents)
+        .into_iter()
+        .rev()
+        .find_map(line_total_tokens))
 }
 
 /// This line's `_meta.eventId`, if any. Cheap peek (no `Value`).

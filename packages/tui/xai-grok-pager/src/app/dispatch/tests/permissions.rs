@@ -781,3 +781,63 @@ fn retyped_same_text_is_still_glob() {
         "dirty editor is a glob even when text matches pre-fill"
     );
 }
+
+#[test]
+fn yolo_transition_preserves_forced_confirmation_until_manual_selection() {
+    let mut app = test_app_with_agent();
+    let mut response_rx = push_synthetic_permission(
+        app.agents.get_mut(&AgentId(0)).unwrap(),
+        71,
+        vec![("allow", "Allow")],
+    );
+    let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+    let permission = agent.permission_queue.front_mut().unwrap();
+    let confirmation = xai_grok_workspace::permission::ForcedConfirmation::new();
+    confirmation.attach(&mut permission.request.request.tool_call);
+    let _ = dispatch(Action::SetYoloMode(true), &mut app);
+    assert_eq!(app.agents[&AgentId(0)].permission_queue.len(), 1);
+    assert!(matches!(
+        response_rx.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    let agent = app.agents.get(&AgentId(0)).unwrap();
+    let permission = agent.permission_queue.front().unwrap();
+    let option_id = permission
+        .options
+        .iter()
+        .find(|option| option.kind == acp::PermissionOptionKind::AllowOnce)
+        .unwrap()
+        .option_id
+        .clone();
+    let _ = dispatch(Action::PermissionSelect(option_id), &mut app);
+    let response = response_rx
+        .try_recv()
+        .expect("manual selection must reply")
+        .unwrap();
+    assert!(
+        confirmation.accepts(response.meta.as_ref()),
+        "only a manual selection returns the nonce"
+    );
+    assert!(app.agents[&AgentId(0)].permission_queue.is_empty());
+}
+
+#[test]
+fn forced_confirmation_survives_mixed_yolo_drain_without_previous_scope_editor() {
+    let mut app = test_app_with_agent();
+    let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+    let mut ordinary = push_synthetic_permission(agent, 1, vec![("allow", "Allow")]);
+    let mut forced = push_synthetic_permission(agent, 2, vec![("allow", "Allow")]);
+    let permission = agent.permission_queue.back_mut().unwrap();
+    xai_grok_workspace::permission::ForcedConfirmation::new()
+        .attach(&mut permission.request.request.tool_call);
+    agent.permission_pattern_edit = Some(dirty_pattern_edit("old command"));
+    let _ = dispatch(Action::SetYoloMode(true), &mut app);
+    assert!(ordinary.try_recv().unwrap().is_ok());
+    assert!(matches!(
+        forced.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    let agent = &app.agents[&AgentId(0)];
+    assert_eq!(agent.permission_queue.front().unwrap().id, 2);
+    assert!(agent.permission_pattern_edit.is_none());
+}

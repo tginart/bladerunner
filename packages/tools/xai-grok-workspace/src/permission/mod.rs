@@ -1,17 +1,17 @@
 pub mod auto_mode;
 pub mod bash_command_splitting;
+mod bash_permission_script;
 pub mod claude_settings;
 mod exec_risk;
 mod gate_preflight;
 mod hub_permission;
 mod manager;
+mod persistent_denies;
 mod policy;
 mod prompter;
 pub mod resolution;
 pub mod rules;
 mod shell_access;
-mod persistent_denies;
-mod bash_permission_script;
 mod state;
 pub mod types;
 
@@ -91,5 +91,7 @@ pub use shell_access::{ProtectedEditPermission, ProtectedEditReason};
 pub use state::PermissionState;
 pub use state::cleanup_stale_permission_state;
 pub use types::{
-    AccessKind, ClientType, Decision, PermissionCommand, PermissionEvent, PermissionResolution,
+    AccessKind, ClientType, Decision, FORCED_CONFIRMATION_ACK_META_KEY,
+    FORCED_CONFIRMATION_META_KEY, ForcedConfirmation, HOOK_ASK_META_KEY, HookAsk,
+    PermissionCommand, PermissionEvent, PermissionResolution,
 };

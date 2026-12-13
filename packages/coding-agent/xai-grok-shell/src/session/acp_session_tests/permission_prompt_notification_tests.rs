@@ -92,15 +92,23 @@ fn spawn_gateway_loop(
                                 tokio::task::yield_now().await;
                             }
                         }
-                        let _ = args
-                            .response_tx
-                            .send(Ok(acp::RequestPermissionResponse::new(
-                                acp::RequestPermissionOutcome::Selected(
-                                    acp::SelectedPermissionOutcome::new(
-                                        acp::PermissionOptionId::new("allow-once"),
-                                    ),
-                                ),
-                            )));
+                        let mut response = acp::RequestPermissionResponse::new(
+                            acp::RequestPermissionOutcome::Selected(
+                                acp::SelectedPermissionOutcome::new(acp::PermissionOptionId::new(
+                                    "allow-once",
+                                )),
+                            ),
+                        );
+                        // This fixture represents the explicit user answer, not an automatic allow.
+                        if let Some(confirmation) =
+                            xai_grok_workspace::permission::ForcedConfirmation::from_tool_call(
+                                &args.request.tool_call,
+                            )
+                        {
+                            confirmation
+                                .acknowledge(response.meta.get_or_insert_with(Default::default));
+                        }
+                        let _ = args.response_tx.send(Ok(response));
                     });
                 }
                 xai_acp_lib::AcpClientMessage::ExtNotification(args) => {
@@ -111,6 +119,20 @@ fn spawn_gateway_loop(
                             permission_prompt_hooks.fetch_add(1, Ordering::SeqCst);
                         }
                     }
+                }
+                xai_acp_lib::AcpClientMessage::ExtMethod(args) => {
+                    let params: serde_json::Value =
+                        serde_json::from_str(args.request.params.get()).unwrap();
+                    let decision = if params["hookCallbackId"] == "cb_hook_ask" {
+                        "ask"
+                    } else {
+                        "defer"
+                    };
+                    let raw = serde_json::value::to_raw_value(
+                        &serde_json::json!({"decision": decision, "systemMessage":"confirm hook"}),
+                    )
+                    .unwrap();
+                    let _ = args.response_tx.send(Ok(acp::ExtResponse::new(raw.into())));
                 }
                 xai_acp_lib::AcpClientMessage::SessionNotification(args) => {
                     let _ = args.response_tx.send(Ok(()));
@@ -285,4 +307,36 @@ async fn yolo_tool_does_not_fire_permission_prompt_notification() {
             );
         })
         .await;
+}
+
+/*
+Purpose: This test drives a client hook decision through real tool preparation and the permission actor.
+Input: A safe read under YOLO with an ask or defer callback.
+Output: Ask opens exactly one prompt. Defer preserves the ordinary silent allow.
+*/
+#[tokio::test(flavor = "current_thread")]
+async fn client_hook_ask_under_yolo_prompts_and_defer_uses_normal_permissions() {
+    for (callback, expected_prompts) in [("cb_hook_ask", 1), ("cb_hook_defer", 0)] {
+        let (actor, hooks, local) = setup_actor(true, true).await;
+        actor.client_hooks.borrow_mut().insert(
+            xai_grok_hooks::event::HookEventName::PreToolUse,
+            vec![crate::extensions::hooks::ClientHookGroup {
+                matcher: None,
+                callback_ids: vec![callback.into()],
+                timeout: None,
+            }],
+        );
+        local
+            .run_until(async {
+                let result = prepare(&actor, read_call("hook_read")).await;
+                assert!(
+                    result.is_ok(),
+                    "approved request must prepare: {:?}",
+                    result.err()
+                );
+                drain_permission_prompt_hook_chain().await;
+                assert_eq!(hooks.load(Ordering::SeqCst), expected_prompts, "{callback}");
+            })
+            .await;
+    }
 }
