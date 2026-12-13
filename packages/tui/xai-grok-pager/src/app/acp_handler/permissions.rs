@@ -21,6 +21,11 @@ pub(super) fn handle_permission_request(
     perm: xai_acp_lib::AcpArgs<acp::RequestPermissionRequest>,
     app: &mut AppView,
 ) -> bool {
+    if perm.response_tx.is_closed() || super::sandbox_permissions::has_invalid_prompt(&perm.request)
+    {
+        cancel_permission(perm);
+        return false;
+    }
     // 1. Look up the owning agent by session_id (root or subagent view).
     let matched = match find_session_match(app, &perm.request.session_id) {
         Some(m) => m,
@@ -137,7 +142,10 @@ fn enqueue_permission(
 
     // 2. Build subagent provenance label.
     //    If session_id differs from the root session, look up subagent info.
-    let subagent_label = resolve_subagent_label(agent, &perm.request.session_id);
+    let owner = super::sandbox_permissions::prompt(&perm.request)
+        .map(|prompt| acp::SessionId::new(prompt.owner_session_id));
+    let subagent_label =
+        resolve_subagent_label(agent, owner.as_ref().unwrap_or(&perm.request.session_id));
 
     // 3. Build title and description from the tool call.
     let (title, description, bash_command_raw) = build_permission_display(
@@ -195,7 +203,7 @@ fn enqueue_permission(
         mcp_scope,
         title,
         description,
-        args_expanded: false,
+        args_expanded: owner.is_some(),
         desc_scroll: 0,
         subagent_label,
         options_area_height: 0,
@@ -256,6 +264,13 @@ fn build_permission_display(
     bash_highlights: Option<&BashCommandHighlights>,
     session_local_workspace: bool,
 ) -> (String, Vec<String>, Option<String>) {
+    if let Some(prompt) = super::sandbox_permissions::prompt(req) {
+        return (
+            "Allow sandbox access?".into(),
+            super::sandbox_permissions::description_lines(&prompt),
+            Some(prompt.command),
+        );
+    }
     let ask = hook_ask(req);
     let requested_title = req.tool_call.fields.title.as_deref().map(|title| {
         ask.as_ref()

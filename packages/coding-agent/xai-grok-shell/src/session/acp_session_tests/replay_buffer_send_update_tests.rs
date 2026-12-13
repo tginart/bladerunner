@@ -1277,6 +1277,7 @@ async fn reasoning_only_doomloop_turn_captures_every_generation_as_segments() {
                 codebase_indexes,
                 std::path::PathBuf::from("/tmp"),
                 crate::session::fs_watch::FsWatchCapabilities::none(),
+                None,
             ));
             let (respond_to, capture_rx) = tokio::sync::oneshot::channel();
             cmd_tx

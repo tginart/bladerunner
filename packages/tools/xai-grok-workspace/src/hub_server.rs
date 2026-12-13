@@ -643,7 +643,21 @@ impl WorkspaceRpcHandler {
             }
             <LoadEnvrcReq as WorkspaceRpc>::METHOD => {
                 let cwd = self.workspace.root_cwd()?;
-                let env = crate::envrc::spawn_envrc_load(cwd, true).join().await;
+                let sandbox = self
+                    .workspace
+                    .shared
+                    .session_factory
+                    .command_sandbox_router()
+                    .map(|router| {
+                        router as std::sync::Arc<dyn xai_grok_tools::sandbox_launch::SandboxLaunch>
+                    });
+                let env = if sandbox.is_some() {
+                    crate::envrc::spawn_envrc_load_with_sandbox(cwd, true, sandbox)
+                        .join()
+                        .await
+                } else {
+                    crate::envrc::spawn_envrc_load(cwd, true).join().await
+                };
                 serde_json::to_value(env).map_err(|e| WorkspaceError::HubError(e.to_string()))
             }
             <InstallPluginReq as WorkspaceRpc>::METHOD => {

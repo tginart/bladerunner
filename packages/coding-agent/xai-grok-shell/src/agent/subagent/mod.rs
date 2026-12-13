@@ -101,6 +101,10 @@ impl AutoCompactThresholdTiers {
 /// Avoids passing `&MvpAgent` (which would require the coordinator to know
 /// about the full agent struct). Built by `MvpAgent::build_subagent_spawn_context()`.
 pub(crate) struct SubagentSpawnContext {
+    pub command_sandbox: Option<(
+        Arc<xai_grok_workspace::command_sandbox::CommandSandbox>,
+        Arc<xai_grok_workspace::command_sandbox::CommandSandboxRouter>,
+    )>,
     /// Parent's LSP runtime — inherited via ToolContext, same as fs/terminal.
     pub lsp: Option<std::sync::Arc<dyn xai_grok_tools::implementations::lsp::LspBackend>>,
     /// Root session's process scope, inherited so the subagent's own child

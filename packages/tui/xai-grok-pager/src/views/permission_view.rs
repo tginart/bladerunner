@@ -438,7 +438,19 @@ impl PermissionViewState {
             .options
             .iter()
             .any(|o| o.option_id.0.as_ref() == ALLOW_EDITS_SESSION_OPTION_ID);
-        let mcp_args = !self.description.is_empty() && !has_bash_body && !is_edit_prompt;
+        let sandbox_details = self
+            .request
+            .request
+            .tool_call
+            .meta
+            .as_ref()
+            .is_some_and(|meta| {
+                meta.contains_key(
+                    xai_grok_workspace::sandbox_permission::SANDBOX_PERMISSION_META_KEY,
+                )
+            });
+        let mcp_args =
+            !self.description.is_empty() && (!has_bash_body || sandbox_details) && !is_edit_prompt;
         mcp_args || self.has_collapsible_bash(content_w)
     }
 }

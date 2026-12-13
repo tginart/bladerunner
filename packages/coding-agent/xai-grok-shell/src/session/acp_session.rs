@@ -1875,6 +1875,7 @@ mod tool_meta_stamp_tests {
                 );
                 let (perm_tx, mut perm_rx) = mpsc::unbounded_channel();
                 fixture.actor.permissions = PermissionHandle::Actor {
+                    sandbox_guard: Arc::default(),
                     cmd_tx: perm_tx,
                     yolo_state: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     auto_state: Arc::new(std::sync::atomic::AtomicBool::new(false)),

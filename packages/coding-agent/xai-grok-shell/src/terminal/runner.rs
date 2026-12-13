@@ -13,6 +13,7 @@ pub enum TerminalError {
     CommandNotQuoted,
 }
 
+#[derive(Clone)]
 pub struct TerminalRunRequest {
     pub tool_call_id: acp::ToolCallId,
     pub command: String,

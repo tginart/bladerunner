@@ -1,5 +1,6 @@
 pub mod acp_types;
 pub mod announcement_state;
+pub(crate) mod command_sandbox;
 pub mod commands;
 pub(crate) mod compaction_config;
 pub mod handle;

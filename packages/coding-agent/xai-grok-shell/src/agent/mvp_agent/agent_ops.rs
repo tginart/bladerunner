@@ -3947,6 +3947,7 @@ impl MvpAgent {
         spec: SessionSpawnOptions<'_>,
     ) -> Result<(), acp::Error> {
         let SessionSpawnOptions {
+            command_sandbox_pinned,
             session_info,
             cwd,
             mcp_servers,
@@ -3984,13 +3985,15 @@ impl MvpAgent {
             spawn_remote_settings.as_ref(),
             false,
         );
+        let sandbox_cli_rules = self.cfg.borrow().cli_agent_overrides.permission_rules.clone();
+        let command_boundary = crate::session::command_sandbox::open(&persistence, &cwd, sandbox_cli_rules, command_sandbox_pinned).await?;
         let load_envrc = self.cfg.borrow().session.load_envrc.unwrap_or(true);
         let project_env_trusted = folder_trust::project_scope_allowed(cwd.as_path());
-        let envrc = envrc
-            .unwrap_or_else(|| xai_grok_workspace::envrc::spawn_envrc_load(
-                cwd.as_path().to_path_buf(),
-                load_envrc && project_env_trusted,
-            ));
+        let envrc = if let Some(envrc) = envrc { envrc } else if let Some((_, router)) = &command_boundary {
+            xai_grok_workspace::envrc::spawn_envrc_load_with_sandbox(cwd.as_path().to_path_buf(), load_envrc && project_env_trusted, Some(router.clone()))
+        } else {
+            xai_grok_workspace::envrc::spawn_envrc_load(cwd.as_path().to_path_buf(), load_envrc && project_env_trusted)
+        };
         let use_acp_fs = client_fs_read && client_fs_write;
         let fs_notify_config = init
             .client_capabilities
@@ -4040,7 +4043,7 @@ impl MvpAgent {
         let gateway_enabled = std::sync::Arc::new(
             std::sync::atomic::AtomicBool::new(true),
         );
-        let terminal: std::sync::Arc<dyn crate::terminal::AsyncTerminalRunner> = if client_terminal {
+        let terminal: std::sync::Arc<dyn crate::terminal::AsyncTerminalRunner> = if client_terminal && command_boundary.is_none() {
             std::sync::Arc::new(AcpTerminalRunner {
                 gateway: self.gateway.clone(),
                 session_id: session_info.id.clone(),
@@ -4054,7 +4057,9 @@ impl MvpAgent {
                     gateway_enabled.clone(),
                 ),
             );
-            std::sync::Arc::new(TerminalRunner::new(notifier, session_info.id.clone()))
+            let runner = TerminalRunner::new(notifier, session_info.id.clone());
+            let runner = if let Some((_, router)) = &command_boundary { runner.with_sandbox_launch(xai_grok_tools::sandbox_launch::SandboxLaunchHook::new(router.clone())) } else { runner };
+            std::sync::Arc::new(runner)
         };
         let startup_hints = startup_hints_from_meta(session_meta, init.meta.as_ref());
         let hunk_plan = plan_hunk_tracking(
@@ -4162,6 +4167,10 @@ impl MvpAgent {
                 session_env,
             )
             .with_hunk_tracking_enabled(hunk_tracking_enabled);
+        if let Some((runtime, router)) = command_boundary {
+            tool_ctx.command_sandbox = Some(runtime);
+            tool_ctx.sandbox_router = Some(router);
+        }
         tool_ctx.process_scope = Some(ProcessScope::new());
         let workspace_ops = self
             .resolve_workspace_ops()

@@ -398,6 +398,11 @@ impl Default for ForcedConfirmation {
 
 #[allow(clippy::large_enum_variant)]
 pub enum PermissionCommand {
+    Sandbox {
+        request: crate::command_sandbox::permission::SandboxPermissionRequest,
+        cwd: xai_grok_paths::AbsPathBuf,
+        respond_to: oneshot::Sender<crate::command_sandbox::permission::SandboxPermissionDecision>,
+    },
     Request {
         access: AccessKind,
         tool_call_update: acp::ToolCallUpdate,
