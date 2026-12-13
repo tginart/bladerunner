@@ -87,12 +87,13 @@ Because hooks are unified under folder-trust, a `--trust` / `/hooks-trust` grant
 |-------|---------------|-----------|
 | `SessionStart` | A session starts. | No |
 | `UserPromptSubmit` | You submit a prompt. | No |
-| `PreToolUse` | A tool is about to run. | Yes — can deny |
-| `PostToolUse` | A tool completes successfully. | No |
+| `PreToolUse` | A tool is about to run. | Yes — can deny or request confirmation |
+| `PostToolUse` | A tool completes successfully. | Can add model feedback and context |
 | `PostToolUseFailure` | A tool fails. | No |
 | `PermissionDenied` | The permission system denies a tool call. | No |
 | `Stop` | An agent turn ends on a genuine completion (not on a user interrupt). | Yes — can block the stop |
 | `StopFailure` | A turn ends because of an API error. | No |
+| `StopCancelled` | A turn stops after interruption, permission refusal, a turn limit, or no progress. | No |
 | `Notification` | User-attention events (`idle_prompt`, `permission_prompt`, `task_complete`, …). | No |
 | `SubagentStart` | A subagent starts. | No |
 | `SubagentStop` | A subagent's turn ends (fires once, in the subagent, with stop decision control). | Yes — can block the stop |
@@ -100,7 +101,7 @@ Because hooks are unified under folder-trust, a `--trust` / `/hooks-trust` grant
 | `PostCompact` | Conversation compaction completes. | No |
 | `SessionEnd` | The session ends. | No |
 
-`SubagentEnd` is accepted as an alias for `SubagentStop`. `PreToolUse` can block a tool call, and `Stop`/`SubagentStop` can block the agent from stopping (see [Stop Decision Control](#stop-decision-control)); every other event is passive.
+`SubagentEnd` is accepted as an alias for `SubagentStop`. `PreToolUse` can block a tool call, and `Stop`/`SubagentStop` can block the agent from stopping (see [Stop Decision Control](#stop-decision-control)); `PostToolUse` can contribute feedback after execution. Other events are passive.
 
 ### Cursor Hook Compatibility
 
@@ -239,6 +240,10 @@ For `PreToolUse` hooks, write JSON to **stdout**:
 
 - **Allow**: `{"decision": "allow"}`
 - **Deny**: `{"decision": "deny", "reason": "Unsafe command detected"}`
+- **Ask**: `{"decision": "ask", "reason": "Confirm this command"}` requires explicit permission confirmation, including in YOLO or auto mode. Existing policy and remembered denies still win.
+- **Defer**: `{"decision": "defer"}` contributes no grant, rewrite, or context. Ordinary permission checks continue. A later allow or defer does not erase another hook's ask.
+
+Command, HTTP, and client hooks support these decisions. `hookSpecificOutput.permissionDecision` and `permissionDecisionReason` are also accepted for pre-tool decisions. A valid `updatedInput` remains subject to normal parsing and permission checks.
 
 ### Exit Codes
 
@@ -248,7 +253,15 @@ For `PreToolUse` hooks, write JSON to **stdout**:
 | `2` | Explicit deny (`PreToolUse`) or block-stop with stderr as feedback (`Stop`/`SubagentStop`) |
 | Other | Fail-open — the failure is recorded but nothing is blocked. For `PreToolUse`, a `deny` decision in stdout JSON is honored regardless of exit code. For `Stop`/`SubagentStop`, a valid decision JSON on stdout wins over the exit code (matching Claude Code); the exit code decides only when stdout has no usable JSON, in which case exit 2 blocks with stderr as the feedback. |
 
-### Stop Decision Control
+### Completed-tool feedback
+
+A `PostToolUse` command or HTTP hook can return `{"decision":"block","reason":"Fix the failed check"}`. This supplies feedback to the model after the original tool result. It cannot undo the completed action. Add non-error context with `{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"Run the focused test next"}}`. Command exit2 supplies stderr as feedback; crashes and transport failures contribute no model instruction. Each text contribution is clipped to8192characters plus a truncation marker.
+
+Client `PostToolUse` callbacks use an awaited `x.ai/hooks/run` request. A `block`/`deny` supplies `systemMessage` as feedback, and `additionalContext` supplies context. The same callback receives no duplicate observe notification. Client pre-tool and post-tool callbacks default to30-second response deadlines.
+
+`StopCancelled` is observe-only. Its payload identifies `reason`, `cancelledBy`, the optional `cancelTrigger`, and bounded details. Reasons are `user_interrupt`, `permission_rejected`, `permission_cancelled`, `max_turns`, `no_progress`, or `unknown`. Send-now, rewind, and session teardown do not masquerade as user interruption. A parent interruption does not produce a duplicate child interrupt event. Terminal hooks run outside the cancelled prompt task; session teardown waits a bounded interval and logs if a hook outlives it.
+
+## Stop Decision Control
 
 `Stop` and `SubagentStop` hooks run when the agent is about to finish its turn and can keep it working (Claude Code-compatible). Write JSON to **stdout**:
 
@@ -301,7 +314,7 @@ registered as `{ "type": "command", "command": "bin/stop-gate.sh", "timeout": 30
 
 ### Passive Hooks
 
-For events like `SessionStart` or `PostToolUse`, stdout is ignored. Just exit 0 on success.
+For observe-only events such as `SessionStart` and `StopCancelled`, stdout is ignored. Just exit0 on success.
 
 ### Environment Variables
 
@@ -478,3 +491,17 @@ echo '{"decision": "allow"}'
 - **Project hooks ignored?** The folder may be untrusted. Run `/hooks-trust` (or relaunch with `--trust`).
 - **Script not found?** Check the path is relative to the `.json` file and executable (`chmod +x`).
 - **See errors?** Capture logs by launching with `RUST_LOG=debug GROK_LOG_FILE=/tmp/bladerunner.log bladerunner`, then check `/tmp/bladerunner.log`.
+
+## Run only managed-policy hooks
+
+Set `allow_managed_hooks_only = true` at the top level of user `config.toml`, `managed_config.toml`, or `requirements.toml`. The vendor managed-settings JSON spelling `allowManagedHooksOnly` is also supported. A true value in any global layer pins the policy; a false value in another layer cannot release it. A malformed non-boolean value also pins it. Project config cannot set this policy.
+
+When selected, file, plugin, user-config and client-registered hooks do not run. Only hooks with the existing OS-protected managed-policy provenance remain active. The hooks view uses the same skip rule, and enable actions cannot bypass it. Managed-policy hooks remain protected against per-hook disabling. Existing hook muting and folder trust retain their separate behavior.
+
+This policy adapts xai-org/grok-build commit `2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8` (Apache-2.0).
+
+Explicit hook confirmation uses a request nonce and a manual-selection acknowledgement.
+The current TUI returns this acknowledgement after a user selects a permission option.
+YOLO mode does not drain these requests. Headless mode cancels them.
+Older ACP clients and the hub permission route cannot authorize these requests without this protocol support.
+Normal permission prompts keep their existing behavior.

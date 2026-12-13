@@ -285,9 +285,35 @@ pub async fn run_http_hook(
     let result = match mode {
         GateKind::Tool => parse_http_blocking_result(&response_text, status, &spec.name),
         GateKind::Stop => parse_http_stop_result(&response_text, status, &spec.name),
+        GateKind::PostTool => parse_http_post_tool_use_result(&response_text, status, &spec.name),
         GateKind::Observe => HookRunnerResult::Success,
     };
     (result, elapsed, http_info)
+}
+
+/*
+Purpose: This function accepts completed-tool feedback only from a successful HTTP hook.
+Input: The response body, HTTP status, and hook name.
+Output: Bounded model feedback or a visible hook failure.
+*/
+fn parse_http_post_tool_use_result(
+    response_text: &str,
+    status: reqwest::StatusCode,
+    hook_name: &str,
+) -> HookRunnerResult {
+    if !status.is_success() {
+        return HookRunnerResult::Failed(format!("HTTP status {status}"));
+    }
+    if !response_text.trim_start().starts_with('{') {
+        return HookRunnerResult::PostToolUse(Default::default());
+    }
+    match serde_json::from_str::<super::PostToolUseHookJson>(response_text)
+        .map_err(|error| error.to_string())
+        .and_then(|json| super::post_tool_use_json_to_outcome(json, hook_name))
+    {
+        Ok(outcome) => HookRunnerResult::PostToolUse(outcome),
+        Err(error) => HookRunnerResult::Failed(error),
+    }
 }
 
 /// HTTP analogue of `command::parse_stop_result`: a 2xx JSON body is parsed for
@@ -338,7 +364,9 @@ fn parse_http_blocking_result(
     match serde_json::from_str::<super::GateHookJson>(response_text) {
         Ok(output) => {
             match super::gate_json_to_result(output, hook_name, /* fallback_reason */ None) {
-                Ok(result) => result,
+                Ok(result @ HookRunnerResult::Decision(HookDecision::Deny { .. })) => result,
+                Ok(result) if status.is_success() => result,
+                Ok(_) => HookRunnerResult::Failed(format!("HTTP status {status}")),
                 Err(err) => HookRunnerResult::Failed(err),
             }
         }
@@ -857,5 +885,42 @@ mod tests {
         // Url::parse rejects the literal `${` (`{` is not a valid URL character).
         let result = validate_hook_url(&expanded).await;
         assert!(result.is_err(), "expected invalid URL error, got Ok");
+    }
+}
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::*;
+
+    #[test]
+    fn http_ask_defer_and_unhealthy_response_semantics() {
+        for decision in ["ask", "defer"] {
+            let body = format!(r#"{{"decision":"{decision}"}}"#);
+            assert!(!matches!(
+                parse_http_blocking_result(&body, reqwest::StatusCode::OK, "guard"),
+                HookRunnerResult::Failed(_)
+            ));
+            assert!(matches!(
+                parse_http_blocking_result(
+                    &body,
+                    reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                    "guard"
+                ),
+                HookRunnerResult::Failed(_)
+            ));
+        }
+        let body = r#"{"decision":"block","reason":"feedback","hookSpecificOutput":{"additionalContext":"context"}}"#;
+        assert!(matches!(
+            parse_http_post_tool_use_result(body, reqwest::StatusCode::OK, "guard"),
+            HookRunnerResult::PostToolUse(_)
+        ));
+        assert!(matches!(
+            parse_http_post_tool_use_result(
+                body,
+                reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                "guard"
+            ),
+            HookRunnerResult::Failed(_)
+        ));
     }
 }

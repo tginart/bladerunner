@@ -138,6 +138,8 @@ impl SessionActor {
                 WakeBarrier::Clear
             };
         }
+        let terminal_reason = super::turn_end_hooks::cancel_reason_for_options(&options);
+        let terminal_epoch = self.turn_report.epoch();
         let crate::session::CancelOptions {
             cancel_subagents,
             kill_background_tasks,
@@ -215,6 +217,7 @@ impl SessionActor {
                 let state = self.state.lock().await;
                 if let Some(task) = state.running_task.as_ref() {
                     task.abort();
+                    self.turn_report.release_aborted(terminal_epoch);
                 }
             }
             // Then cancel every non-workflow session child (incl. prior turns)
@@ -239,6 +242,7 @@ impl SessionActor {
             // Stop the producer before the transfer so it cannot spawn a new foreground command afterward.
             if let Some(task) = self.state.lock().await.running_task.as_ref() {
                 task.abort();
+                self.turn_report.release_aborted(terminal_epoch);
             }
             let backgrounded = self
                 .agent
@@ -339,6 +343,7 @@ impl SessionActor {
             let rewound_input = if rewind_if_no_output && state.rewindable && front_is_user_row {
                 if let Some(task) = state.running_task.take() {
                     task.abort();
+                    self.turn_report.release_aborted(terminal_epoch);
                 }
                 if let Some(gate) = &self.tool_context.task_wake_suppressed {
                     gate.set(false);
@@ -516,7 +521,25 @@ impl SessionActor {
 
         if let Some(running_task) = running_task {
             running_task.abort();
+            self.turn_report.release_aborted(terminal_epoch);
         }
+        if rewound_input.is_none()
+            && let (Some(reason), Some(prompt_id)) =
+                (terminal_reason, cancelled_prompt_id.as_deref())
+        {
+            let last_assistant_message = self.last_assistant_message_for_cancel().await;
+            self.claim_and_queue(
+                prompt_id,
+                terminal_epoch,
+                super::turn_end_hooks::TurnEnd::Cancelled {
+                    reason,
+                    trigger: trigger.as_ref().map(|trigger| trigger.as_str().to_owned()),
+                    reason_details: None,
+                    last_assistant_message,
+                },
+            );
+        }
+
         if let Some(is_turn_active) = &self.tool_context.is_turn_active {
             is_turn_active.store(false, std::sync::atomic::Ordering::Relaxed);
         }

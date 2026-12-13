@@ -276,6 +276,126 @@ pub struct RequestPathContext {
     pub real_cwd: std::path::PathBuf,
     pub display_cwd: Option<std::path::PathBuf>,
 }
+/*
+Purpose: This value requests explicit user confirmation after a hook asks.
+Input: The hook identity and an optional bounded reason.
+Output: A prompt annotation that cannot override a permission deny.
+*/
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookAsk {
+    pub hook_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl HookAsk {
+    /*
+    Purpose: This method makes a single safe display line for a hook confirmation.
+    Input: The hook identity and optional reason.
+    Output: A bounded identity and a reason without control-line breaks.
+    */
+    pub fn ask_line(&self) -> String {
+        let hook_name: String = self
+            .hook_name
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(128)
+            .collect();
+        let reason = self
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if reason.is_empty() {
+            format!("hook '{hook_name}' requests confirmation")
+        } else {
+            format!("hook '{hook_name}' asks: {reason}")
+        }
+    }
+
+    pub fn prompt_header(&self, action: &str) -> String {
+        format!("{action} — {}", self.ask_line())
+    }
+
+    pub fn strip_prompt_header<'a>(&self, title: &'a str) -> &'a str {
+        title
+            .strip_suffix(self.ask_line().as_str())
+            .and_then(|action| action.strip_suffix(" — "))
+            .unwrap_or(title)
+    }
+}
+
+pub const HOOK_ASK_META_KEY: &str = "hookAsk";
+pub const FORCED_CONFIRMATION_META_KEY: &str = "forcedConfirmation";
+pub const FORCED_CONFIRMATION_ACK_META_KEY: &str = "forcedConfirmationAck";
+
+/*
+Purpose: This value binds an explicit client confirmation to one permission request.
+Input: A fresh nonce carried by the request and returned by a manual selection.
+Output: Positive replies from unsupported or automatic clients fail closed.
+Note: This value proves protocol support. The client must attach it only after a manual selection.
+*/
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForcedConfirmation {
+    nonce: String,
+}
+
+impl ForcedConfirmation {
+    pub fn new() -> Self {
+        Self {
+            nonce: uuid::Uuid::new_v4().to_string(),
+        }
+    }
+
+    pub fn is_required(tool_call: &acp::ToolCallUpdate) -> bool {
+        tool_call
+            .meta
+            .as_ref()
+            .is_some_and(|meta| meta.contains_key(FORCED_CONFIRMATION_META_KEY))
+    }
+
+    pub fn from_tool_call(tool_call: &acp::ToolCallUpdate) -> Option<Self> {
+        serde_json::from_value(
+            tool_call
+                .meta
+                .as_ref()?
+                .get(FORCED_CONFIRMATION_META_KEY)?
+                .clone(),
+        )
+        .ok()
+    }
+
+    pub fn attach(&self, tool_call: &mut acp::ToolCallUpdate) {
+        tool_call
+            .meta
+            .get_or_insert_with(Default::default)
+            .insert(FORCED_CONFIRMATION_META_KEY.into(), serde_json::json!(self));
+    }
+
+    pub fn acknowledge(&self, meta: &mut acp::Meta) {
+        meta.insert(
+            FORCED_CONFIRMATION_ACK_META_KEY.into(),
+            serde_json::json!(self),
+        );
+    }
+
+    pub fn accepts(&self, meta: Option<&acp::Meta>) -> bool {
+        meta.and_then(|meta| meta.get(FORCED_CONFIRMATION_ACK_META_KEY))
+            .and_then(|value| serde_json::from_value::<Self>(value.clone()).ok())
+            .is_some_and(|ack| ack == *self)
+    }
+}
+
+impl Default for ForcedConfirmation {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
 pub enum PermissionCommand {
     Request {
@@ -290,6 +410,7 @@ pub enum PermissionCommand {
         subagent_type: Option<String>,
         /// Subagent description if this request is from a child.
         subagent_description: Option<String>,
+        hook_ask: Option<HookAsk>,
     },
     /// Set the YOLO mode (auto-approve all permissions)
     SetYoloMode(bool),

@@ -682,3 +682,45 @@ async fn prompt_ack_failure_also_bounds_final_log_flush() {
     .await
     .expect("a wedged shell cannot hold timeout exit in the final log flush");
 }
+
+#[test]
+fn headless_yolo_cancels_forced_confirmation_but_allows_ordinary_permissions() {
+    for forced in [false, true] {
+        let mut call = acp::ToolCallUpdate::new(
+            acp::ToolCallId::new("forced"),
+            acp::ToolCallUpdateFields::default(),
+        );
+        if forced {
+            xai_grok_workspace::permission::ForcedConfirmation::new().attach(&mut call);
+        }
+        let request = acp::RequestPermissionRequest::new(
+            acp::SessionId::new("s"),
+            call,
+            vec![acp::PermissionOption::new(
+                "allow",
+                "Allow",
+                acp::PermissionOptionKind::AllowOnce,
+            )],
+        );
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let msg = xai_acp_lib::AcpClientMessage::RequestPermission(xai_acp_lib::AcpArgs {
+            request,
+            response_tx: tx,
+        });
+        let mut emitter = super::HeadlessEmitter::new(super::OutputFormat::Json, false);
+        super::handle_headless_acp_message(
+            msg.boxed(),
+            &mut emitter,
+            std::time::Instant::now(),
+            &mut false,
+            true,
+            &mut std::collections::HashSet::new(),
+            &mut std::collections::HashSet::new(),
+        );
+        let response = rx.try_recv().unwrap().unwrap();
+        assert_eq!(
+            matches!(response.outcome, acp::RequestPermissionOutcome::Cancelled),
+            forced
+        );
+    }
+}
