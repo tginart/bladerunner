@@ -2,7 +2,7 @@
 //! Input: A stash chord, a clear action, or a confirmed submit.
 //! Output: An empty composer or the restored draft.
 //! Adapted from xai-org/grok-build 2bdd1d6 (Apache-2.0).
-//! One composer draft set aside for later, stashed by Ctrl+S / Alt+S or by a double-Esc clear.
+//! One composer draft set aside for later, stashed by Ctrl+S / Alt+S or by an Esc clear.
 //! The chord on an empty composer brings it back, and a chord stash also returns on its own after the next prompt is sent.
 //! Ctrl+Z pressed right after the stash pops it.
 //!
@@ -17,7 +17,7 @@ use crossterm::event::KeyEvent;
 pub enum StashCause {
     /// Stashed with Ctrl+S or Alt+S: restores automatically.
     Chord,
-    /// Cleared with double-Esc: only the chord brings it back.
+    /// Cleared with Esc: only the chord brings it back.
     ClearedDraft,
 }
 

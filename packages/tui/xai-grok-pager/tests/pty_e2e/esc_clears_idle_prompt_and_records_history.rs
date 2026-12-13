@@ -2,17 +2,10 @@
 #[allow(unused_imports)]
 use super::common::*;
 
-/// Esc double-press policy (idle, non-empty prompt): the **first Esc shows
-/// "press again to clear"** and the **second Esc clears the prompt**, recording
-/// the cleared text into prompt history (recallable via the Up-arrow history
-/// panel). Proves `try_handle_esc_policy`'s idle clear arm +
-/// `dispatch_clear_prompt` end-to-end on the real binary.
-///
-/// Uses [`spawn_esc_double_press_pager`] so a slow inter-press round-trip
-/// can't expire the arm.
+/// One Esc clears the draft. Up recalls the cleared text from history.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
-async fn esc_esc_clears_idle_prompt_and_records_history() {
+async fn esc_clears_idle_prompt_and_records_history() {
     let content = start_mock_model().await;
     content.set_response(format!("{MOCK_RESPONSE_SENTINEL} done."));
 
@@ -40,28 +33,13 @@ async fn esc_esc_clears_idle_prompt_and_records_history() {
         .wait_for_text(draft, Duration::from_secs(10))
         .expect("draft renders in the composer");
 
-    // Wait for the confirm hint between the presses: it proves the arm landed,
-    // and a single `ESC ESC` byte pair collapses to one `Esc` in crossterm.
-    harness.inject_keys(keys::ESC).expect("first esc");
-    harness
-        .wait_for_text("press again to clear", Duration::from_secs(15))
-        .expect("first idle Esc must show the clear confirm hint");
-
-    // Second Esc fires the clear.
-    harness.inject_keys(keys::ESC).expect("second esc");
+    harness.inject_keys(keys::ESC).expect("clear draft");
     wait_for_labels_absent(&mut harness, &[draft], Duration::from_secs(5));
     assert!(
         !harness.contains_text(draft),
-        "second Esc must clear the draft\nscreen:\n{}",
+        "one Esc must clear the draft\nscreen:\n{}",
         harness.screen_contents()
     );
-    // The confirm hint must be gone once the pending fired.
-    assert!(
-        !harness.contains_text("press again to clear"),
-        "clear-confirm hint must clear after the second Esc fires\nscreen:\n{}",
-        harness.screen_contents()
-    );
-
     // The cleared text was recorded into prompt history: Up on the now-empty
     // prompt opens the history panel, whose list surfaces the cleared draft.
     harness.inject_keys(keys::UP).expect("open history panel");
@@ -75,5 +53,5 @@ async fn esc_esc_clears_idle_prompt_and_records_history() {
         harness.screen_contents()
     );
 
-    harness.quit().expect("clean quit");
+    quit_with_ctrl_c(&mut harness);
 }

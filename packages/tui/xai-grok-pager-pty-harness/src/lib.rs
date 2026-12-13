@@ -517,7 +517,7 @@ impl PtyHarness {
             timeout,
             Duration::from_millis(250),
             |h| {
-                !h.contains_text("Ctrl+c:cancel")
+                !h.contains_text("Esc Esc:cancel")
                     && !h.contains_text("Waiting for response")
                     && !h.contains_text("Responding")
             },

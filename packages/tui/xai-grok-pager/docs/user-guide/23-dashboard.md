@@ -92,7 +92,7 @@ The dispatch input uses the same prompt chrome as the agent view. Press
 | `Ctrl+X` | Cancel a running turn, or press twice within 2s to permanently delete |
 | Hover + click `[✗]` | Permanently delete an idle/done row (click again to confirm) |
 | `Shift+↑` / `Shift+↓` | Reorder pinned rows |
-| `Esc` | Step back: cancel search → close peek → clear filter → unfocus dispatch → unselect row → exit. Never clears a typed dispatch draft (`Ctrl+U` / `Ctrl+C` for that) |
+| `Esc` | Step back: cancel search → close peek → clear filter → unfocus dispatch → unselect row → exit. Never clears a typed dispatch draft (use `Ctrl+U` for that) |
 | `Ctrl+\` | Return from details view, or exit dashboard |
 | `Ctrl+.` (alt: `?`) | Keyboard shortcuts cheatsheet. Footer shows `?` when `Ctrl+.` cannot be delivered. Bare `?` opens help when list-focused or the draft is empty |
 
@@ -106,13 +106,13 @@ until you quit.
 Opening a row shows the agent's conversation in the **details view**: a top
 header (agent name; `{i}/{n}` cycle chips and `[Dashboard]` on the right)
 above a full-width conversation — no bordered modal — so padding matches the
-list view. Keys go to the attached agent; `Esc` / `Ctrl+\` (or `[Dashboard]`)
-return to the dashboard; `[‹]` / `[›]` cycle agents. The shortcuts bar shows
-`Ctrl+\: back to dashboard`. Gotcha: `Esc` only returns; `/exit` inside the
-agent closes the session (dashboard toast: "Session closed").
+list view. Use `Ctrl+\` or `[Dashboard]` to return to the dashboard and
+`[‹]` / `[›]` to cycle agents. At an empty idle prompt, `Esc` also returns
+to the dashboard. During a turn, double Esc interrupts the turn. Use
+`/exit` to close the session.
 
 `Ctrl+X` in the details view is state-dependent. While a **turn is running**
-it cancels the turn (same as `Ctrl+C`, including the keep-subagents prompt)
+it cancels the turn (same as double Esc, including the keep-subagents prompt)
 and never closes the session. Otherwise — **idle**, a slash command in
 flight, or a cancel still pending — `Ctrl+X` arms a confirmation: press again
 within 2 seconds to close the session and return to the dashboard. Any other

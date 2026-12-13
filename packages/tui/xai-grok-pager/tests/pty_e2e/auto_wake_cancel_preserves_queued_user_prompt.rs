@@ -1,5 +1,5 @@
 //! PTY: a user prompt queued behind a running auto-wake turn must survive a
-//! Ctrl+C cancel — it runs next and is durable across `--continue`.
+//! double Esc cancel — it runs next and is durable across `--continue`.
 //!
 //! The failure chain this guards: a background task completes while the agent
 //! is idle, so the shell injects a synthetic `task-completed-<id>` prompt
@@ -8,15 +8,15 @@
 //! `pending_inputs`, which must NOT delete the running auto-wake turn's own
 //! front slot. If it does, a user prompt queued behind it (the pager doesn't
 //! adopt synthetic turns, so a typed message dispatches immediately) shifts to
-//! the front, and the next Ctrl+C resolves THE USER'S prompt as Cancelled: it
+//! the front, and the next double Esc resolves THE USER'S prompt as Cancelled: it
 //! never reaches the model, and — since user messages are only persisted when
 //! their turn starts — it is silently gone after a `--continue` resume.
 //!
 //! Set `GROK_PTY_CAST_DIR` to also dump asciinema casts of both pager runs
 //! (written before the final asserts so a failing run still produces them).
 //!
-//! The scenario body is shared with the Esc-then-Ctrl+C and [stop]-click tests (see
-//! `auto_wake_esc_then_ctrl_c_…` / `auto_wake_cancel_via_stop_click_…`) via
+//! The scenario body is shared with the delayed double Esc and [stop]-click tests (see
+//! `auto_wake_delayed_double_esc_…` / `auto_wake_cancel_via_stop_click_…`) via
 //! [`run_wake_cancel_scenario`].
 #[allow(unused_imports)]
 use super::common::*;
@@ -39,21 +39,21 @@ const UNWANTED_AUTO_WAKE_SENTINEL: &str = "UNWANTED_AUTO_WAKE_SENTINEL_XYZ";
 const BG_SLEEP_SECS: &str = "6";
 
 /// Foreground sleep that holds the auto-wake turn deterministically running
-/// while the user message and Ctrl+C are injected. Never runs to completion —
+/// while the user message and double Esc are injected. Never runs to completion —
 /// the cancel kills it on both the broken and fixed paths — so a generous
 /// bound costs nothing and removes the settle-before-cancel race.
 #[cfg(unix)]
 const HOLD_SLEEP_SECS: &str = "15";
 
 /// Which cancel gesture the scenario drives. All three ride the same
-/// `session/cancel` wire; only the input path differs. EscThenCtrlC and StopClick
+/// `session/cancel` wire; only the input path differs. DelayedDoubleEsc and StopClick
 /// also gate on the wake stop affordance ([stop] while the pane is idle),
 /// which only exists with the wake-turn cancel support.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum WakeCancelGesture {
-    CtrlC,
-    EscThenCtrlC,
+    DoubleEsc,
+    DelayedDoubleEsc,
     StopClick,
 }
 
@@ -61,7 +61,7 @@ pub(crate) enum WakeCancelGesture {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored (see Cargo.toml)"]
 async fn auto_wake_cancel_preserves_queued_user_prompt() {
-    run_wake_cancel_scenario(WakeCancelGesture::CtrlC, "auto_wake_repro").await;
+    run_wake_cancel_scenario(WakeCancelGesture::DoubleEsc, "auto_wake_repro").await;
 }
 
 /// Run the same wake scenario for each gesture. Use a separate cast file
@@ -129,7 +129,7 @@ pub(crate) async fn run_wake_cancel_scenario(gesture: WakeCancelGesture, cast_pr
     // Enqueue the auto-wake turn's scripts BEFORE the background sleep
     // completes: first a task-output poll (whose completed result triggers the
     // consumed-completion sweep), then a foreground sleep that pins the turn
-    // running while the user message and Ctrl+C land.
+    // running while the user message and double Esc land.
     let poll_args = json!({ "task_ids": [task_id.clone()] }).to_string();
     let _poll_turn = expect_tool_turn(
         &content,
@@ -175,7 +175,7 @@ pub(crate) async fn run_wake_cancel_scenario(gesture: WakeCancelGesture, cast_pr
     // Esc / StopClick gate on the wake stop affordance first: the pane is
     // still idle here (nothing typed), so a rendered [stop] is the wake
     // turn's, and it does not exist without the wake-turn cancel support.
-    if !matches!(gesture, WakeCancelGesture::CtrlC) {
+    if !matches!(gesture, WakeCancelGesture::DoubleEsc) {
         harness
             .wait_for_text("[stop]", Duration::from_secs(10))
             .unwrap_or_else(|_| {
@@ -202,15 +202,15 @@ pub(crate) async fn run_wake_cancel_scenario(gesture: WakeCancelGesture, cast_pr
     // One cancel gesture: must cancel the auto-wake turn (killing the held
     // sleep), not the queued user prompt.
     match gesture {
-        WakeCancelGesture::CtrlC => {
-            harness.inject_keys(keys::CTRL_C).expect("press ctrl+c");
+        WakeCancelGesture::DoubleEsc => {
+            interrupt_turn(&mut harness);
         }
-        WakeCancelGesture::EscThenCtrlC => {
+        WakeCancelGesture::DelayedDoubleEsc => {
             harness.inject_keys(keys::ESC).expect("press esc");
             harness.update(Duration::from_millis(400));
             assert!(!harness.contains_text("Turn cancelled by user"));
             assert!(harness.contains_text("[stop]"));
-            harness.inject_keys(keys::CTRL_C).expect("press ctrl+c");
+            harness.inject_keys(keys::ESC).expect("second Esc");
         }
         WakeCancelGesture::StopClick => {
             harness
@@ -397,7 +397,7 @@ async fn cancel_before_task_completion_defers_auto_wake_until_user_prompt() {
         dump_non_system_messages(&content.request_bodies())
     );
 
-    harness.inject_keys(keys::CTRL_C).expect("press ctrl+c");
+    interrupt_turn(&mut harness);
     harness
         .wait_for_text("Turn cancelled by user", Duration::from_secs(15))
         .expect("ordinary turn cancelled");

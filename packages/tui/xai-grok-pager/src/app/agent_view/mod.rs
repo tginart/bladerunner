@@ -18,11 +18,10 @@
 //!         Space/i → FocusPrompt
 //!         registry.lookup(key, ScrollbackFocused) → navigation, view, etc.
 //!   → 2. agent level (if pane returned Unchanged):
-//!       registry.lookup(key, AgentScreen) → CancelTurn (Ctrl+C), ToggleYolo, NextModel
-//!       Ctrl+C stops or retries a turn and leaves the draft intact.
+//!       registry.lookup(key, AgentScreen) → ToggleYolo, NextModel
 //!   → 3. Esc after overlays, dropdowns and selection:
-//!       focused draft → double Esc clears the prompt and saves text in history
-//!       otherwise → consume Esc without action
+//!       Esc clears the focused draft and saves text in history.
+//!       A second Esc interrupts the turn.
 //!   → 4. return Unchanged → bubbles to app_view for global actions (quit)
 //! ```
 //!

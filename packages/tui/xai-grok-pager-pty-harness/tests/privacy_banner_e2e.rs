@@ -88,7 +88,7 @@ async fn run_opt_out() -> Result<()> {
     // The config write is async — poll for it.
     wait_for_ack_on_disk(&mut pager, content.home(), Duration::from_secs(10))?;
 
-    quit_via_double_ctrl_c(&mut pager)?;
+    quit_via_ctrl_c(&mut pager)?;
     drop(pager);
 
     // Relaunch with the same sandbox: the acked banner must not re-show.
@@ -223,24 +223,12 @@ fn wait_for_ack_on_disk(pager: &mut PtyHarness, home: &Path, timeout: Duration) 
     }
 }
 
-/// First Ctrl+C arms the quit confirmation on the empty prompt, the second
-/// confirms; retry the pair in case an overlay swallowed the first one.
-fn quit_via_double_ctrl_c(pager: &mut PtyHarness) -> Result<()> {
-    for _ in 0..3 {
-        pager.inject_keys(keys::CTRL_C).context("ctrl-c arm")?;
-        pager.update(Duration::from_millis(250));
-        pager.inject_keys(keys::CTRL_C).context("ctrl-c confirm")?;
-        pager.update(Duration::from_millis(250));
-        match pager.wait_exit_code(Duration::from_secs(5))? {
-            PtyExitPoll::Exited(code) => {
-                assert_eq!(code, 0, "graceful quit should exit 0, got {code}");
-                return Ok(());
-            }
-            _ => continue,
-        }
-    }
-    bail!(
-        "pager did not exit after repeated double Ctrl+C\nscreen:\n{}",
-        pager.screen_contents()
-    )
+fn quit_via_ctrl_c(pager: &mut PtyHarness) -> Result<()> {
+    pager.inject_keys(keys::CTRL_C).context("Ctrl+C quit")?;
+    pager.update(Duration::from_millis(250));
+    assert_eq!(
+        pager.wait_exit_code(Duration::from_secs(5))?,
+        PtyExitPoll::Exited(0)
+    );
+    Ok(())
 }

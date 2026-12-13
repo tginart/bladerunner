@@ -489,6 +489,22 @@ api_key = "test"
     content
 }
 
+/// Separate the bytes so the terminal parser receives two physical presses.
+pub(crate) fn interrupt_turn(harness: &mut PtyHarness) {
+    harness.inject_keys(keys::ESC).expect("first Esc");
+    harness.update(Duration::from_millis(100));
+    harness.inject_keys(keys::ESC).expect("second Esc");
+}
+
+pub(crate) fn quit_with_ctrl_c(harness: &mut PtyHarness) {
+    harness.inject_keys(keys::CTRL_C).expect("Ctrl+C");
+    assert_eq!(
+        wait_for_exit_status(harness, Duration::from_secs(10)).expect("exit status"),
+        PtyExitPoll::Exited(0),
+        "one Ctrl+C must exit cleanly"
+    );
+}
+
 /// Widens the pager's Esc double-press window (bounded by
 /// `esc_double_press_ttl` in `app_view.rs`) so a loaded shard's inter-press
 /// render round-trip can't expire the arm.

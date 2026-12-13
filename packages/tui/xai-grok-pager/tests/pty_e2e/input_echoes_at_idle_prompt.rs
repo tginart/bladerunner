@@ -13,7 +13,7 @@ use super::common::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
 async fn input_echoes_at_idle_prompt() {
-    let content = ContentController::start().await.expect("start content");
+    let content = start_mock_model().await;
     content.set_response(format!("{MOCK_RESPONSE_SENTINEL} short idle reply."));
 
     let binary = pager_binary().expect("resolve pager binary");
@@ -52,5 +52,25 @@ async fn input_echoes_at_idle_prompt() {
         );
     }
 
-    harness.quit().expect("clean quit");
+    quit_with_ctrl_c(&mut harness);
+}
+
+/// Ctrl+C must exit without a second key while the server still has work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn ctrl_c_quits_during_stream() {
+    let content = start_mock_model().await;
+    let _turn = content.expect_agent_turn_blocked("active turn", "QUITWHILEBUSY");
+    let binary = pager_binary().expect("current binary");
+    let mut harness =
+        PtyHarness::spawn_with_content(&binary, DEFAULT_ROWS, DEFAULT_COLS, &content, &[])
+            .expect("spawn pager");
+    harness
+        .wait_for_text(WELCOME_SCREEN_SENTINEL, WELCOME_TIMEOUT)
+        .expect("welcome");
+    harness.inject_keys(b"go\r").expect("submit prompt");
+    harness
+        .wait_for_text("QUITWHILEBUSY", Duration::from_secs(30))
+        .expect("active turn");
+    quit_with_ctrl_c(&mut harness);
 }

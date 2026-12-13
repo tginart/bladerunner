@@ -3,7 +3,7 @@
 use super::common::*;
 
 /// 25. **Leader reattach — cancellation round-trips through the durable log.**
-/// A turn driven on leader client A is Ctrl+C-cancelled mid-stream; the leader
+/// Client A interrupts a turn with double Esc. The leader
 /// must persist a `turn_completed` terminal with `stop_reason == cancelled`
 /// (the producer fail-before). A FRESH client must replay the cancelled
 /// transcript through the same leader and land clean — running, no panic, and
@@ -45,8 +45,9 @@ async fn leader_reattach_cancellation_roundtrips_durable_log() {
     a.wait_for_text(&turn_sentinel(1), STREAM_TIMEOUT)
         .expect("A turn streaming");
 
-    // Ctrl+C on an empty prompt cancels while streaming.
-    a.inject_keys(keys::CTRL_C).expect("A press ctrl+c");
+    a.inject_keys(keys::ESC).expect("first Esc");
+    a.update(Duration::from_millis(100));
+    a.inject_keys(keys::ESC).expect("second Esc");
     a.update(Duration::from_millis(200));
     // Generous budget: the heavy multi-client leader cluster drains the paced
     // cancel slower than the single-client path, so match the test's other

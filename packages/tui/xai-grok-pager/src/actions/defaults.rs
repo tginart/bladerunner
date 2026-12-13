@@ -518,16 +518,16 @@ pub(super) fn default_actions(
         ActionDef {
             id: ActionId::CancelTurn,
             label: "cancel",
-            description: "Cancel turn",
-            default_key: key!('c', CONTROL),
+            description: "Interrupt turn",
+            default_key: key!(Esc),
             alt_keys: vec![],
             category: Category::GettingStarted,
             context: When::AgentScreen,
             hint_priority: None,
-            hint_key_display: None,
-            requires_confirmation: false,
+            hint_key_display: Some("Esc Esc"),
+            requires_confirmation: true,
             long_help: Some(
-                "Ctrl+C stops the current turn and keeps your draft. It does nothing when the agent is idle.\nPress Esc twice within 800 ms to clear the draft. Use /rewind to revisit an earlier turn.",
+                "Esc clears the draft.\nPress Esc twice within 800 ms to interrupt the turn.\nCtrl+C quits Bladerunner.",
             ),
         },
         ActionDef {
@@ -785,18 +785,16 @@ pub(super) fn default_actions(
                 key!('q', CONTROL)
             },
             alt_keys: if in_vscode {
-                vec![]
+                vec![key!('c', CONTROL)]
             } else {
-                vec![key!('d', CONTROL)]
+                vec![key!('d', CONTROL), key!('c', CONTROL)]
             },
             category: Category::GettingStarted,
             context: When::Always,
             hint_priority: Some(10),
             hint_key_display: None,
             requires_confirmation: true,
-            long_help: Some(
-                "Exits the app. Requires confirmation: press twice in quick succession;\na lone press is treated as a stray key and ignored.\nBound to Ctrl+Q, with Ctrl+D as an alias (Ctrl+D is primary in VS Code's terminal).",
-            ),
+            long_help: Some("Press Ctrl+C once to quit.\nCtrl+Q and Ctrl+D require two presses."),
         },
         ActionDef {
             id: ActionId::CommandPalette,

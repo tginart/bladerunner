@@ -386,7 +386,7 @@ impl ActionRegistry {
         for def in actions.iter_mut() {
             if def.id == ActionId::Quit {
                 def.default_key = key!('q', CONTROL);
-                def.alt_keys = vec![key!('d', CONTROL)];
+                def.alt_keys = vec![key!('d', CONTROL), key!('c', CONTROL)];
             }
             if def.id == ActionId::HalfPageDown {
                 def.default_key = key!('d', CONTROL);
@@ -733,6 +733,10 @@ mod tests {
         assert_eq!(registry.lookup(&ctrl_q, When::ScrollbackFocused), None);
         assert_eq!(registry.lookup(&ctrl_q, When::AgentScreen), None);
 
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(registry.lookup(&ctrl_c, When::Always), Some(ActionId::Quit));
+        assert_eq!(registry.lookup(&ctrl_c, When::AgentScreen), None);
+
         // Ctrl-D is HalfPageDown at scrollback level, Quit at global level
         let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
         assert_eq!(
@@ -904,14 +908,13 @@ mod tests {
     #[test]
     fn cancel_at_agent_level() {
         let registry = ActionRegistry::defaults();
-        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(
-            registry.lookup(&ctrl_c, When::AgentScreen),
+            registry.lookup(&esc, When::AgentScreen),
             Some(ActionId::CancelTurn)
         );
-        // Not at scrollback or global level
-        assert_eq!(registry.lookup(&ctrl_c, When::ScrollbackFocused), None);
-        assert_eq!(registry.lookup(&ctrl_c, When::Always), None);
+        assert_eq!(registry.lookup(&esc, When::ScrollbackFocused), None);
+        assert_eq!(registry.lookup(&esc, When::Always), None);
     }
 
     #[test]
@@ -958,10 +961,11 @@ mod tests {
     }
 
     #[test]
-    fn cancel_does_not_require_confirmation() {
+    fn cancel_requires_double_esc() {
         let registry = ActionRegistry::defaults();
         let def = registry.find(ActionId::CancelTurn).unwrap();
-        assert!(!def.requires_confirmation);
+        assert!(def.requires_confirmation);
+        assert_eq!(def.hint_key_display, Some("Esc Esc"));
     }
 
     #[test]
