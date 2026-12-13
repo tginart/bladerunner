@@ -126,6 +126,8 @@ pub(crate) use laziness::*;
 #[path = "acp_session_impl/prompt_queue.rs"]
 mod prompt_queue;
 pub(super) use prompt_queue::QueueInputRequest;
+#[path = "acp_session_impl/computer_use.rs"]
+mod computer_use;
 #[path = "acp_session_impl/hooks_plugins.rs"]
 mod hooks_plugins;
 #[path = "acp_session_impl/mcp.rs"]
@@ -134,8 +136,6 @@ mod mcp;
 mod model_switch;
 #[path = "acp_session_impl/slash_exec.rs"]
 mod slash_exec;
-#[path = "acp_session_impl/computer_use.rs"]
-mod computer_use;
 use super::PromptOrigin;
 use super::acp_types;
 use super::chat_persistence;
@@ -152,12 +152,12 @@ use session_mode::*;
 #[path = "acp_session_impl/sampler_turn.rs"]
 mod sampler_turn;
 use sampler_turn::*;
-#[path = "acp_session_impl/transient_retry.rs"]
-mod transient_retry;
 #[path = "acp_session_impl/goal_retry.rs"]
 mod goal_retry;
 #[path = "acp_session_impl/length_salvage.rs"]
 mod length_salvage;
+#[path = "acp_session_impl/transient_retry.rs"]
+mod transient_retry;
 use transient_retry::*;
 #[path = "acp_session_impl/rate_limit_waits.rs"]
 mod rate_limit_waits;
@@ -748,7 +748,7 @@ pub(crate) struct SessionActor {
     /// `UpdateMcpServers` sent by the same resident load. The frozen
     /// `startup_hints.non_interactive` keeps governing spawn-time structure
     /// (system prompt variant, user-message prefix, git-status mode).
-    pub(crate) attach_non_interactive: std::cell::Cell<bool>,
+    pub(crate) attach_non_interactive: std::rc::Rc<std::cell::Cell<bool>>,
     /// Verbatim mirror-fork override: when `Some`, every turn sends this exact
     /// parent tool schema instead of the locally-built toolset, keeping the
     /// child's request prefix byte-identical to the parent for radix cache reuse.
@@ -958,7 +958,7 @@ pub(crate) struct SessionActor {
     pub(crate) managed_mcp_handle: crate::session::managed_mcp::ManagedMcpStateHandle,
     /// Original client-provided MCP servers from session creation.
     /// Retained for re-merge during plugin reload.
-    pub(crate) initial_client_mcp_servers: Vec<acp::McpServer>,
+    pub(crate) initial_client_mcp_servers: std::cell::RefCell<Vec<acp::McpServer>>,
     /// Shared MCP tool metadata for the BM25 search index. Updated after MCP init.
     pub(crate) tool_metadata_snapshot:
         Arc<std::sync::Mutex<crate::session::tool_index::ToolMetadataSnapshot>>,
@@ -1488,11 +1488,11 @@ fn load_prompt_context_from_dir(
         .ok()
 }
 #[cfg(test)]
-#[path = "acp_session_tests/plugin_hooks_tests.rs"]
-mod plugin_hooks_tests;
-#[cfg(test)]
 #[path = "acp_session_tests/client_hooks_tests.rs"]
 mod client_hooks_tests;
+#[cfg(test)]
+#[path = "acp_session_tests/plugin_hooks_tests.rs"]
+mod plugin_hooks_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/replace_system_prompt_tests.rs"]
 mod replace_system_prompt_tests;
@@ -1939,9 +1939,6 @@ mod auth_error_no_retry_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/turn/auth_retry_budget_tests.rs"]
 mod auth_retry_budget_tests;
-#[cfg(test)]
-#[path = "acp_session_tests/turn/turn_recovery_loop_tests.rs"]
-mod turn_recovery_loop_tests;
 /// Regression coverage for the auto-wake suppression sweep + shutdown
 /// drain. These exercise the helpers added to fix the trailing
 /// `<system-reminder>` chat history bug.
@@ -1961,11 +1958,11 @@ mod cancel_running_task_tests;
 #[path = "acp_session_tests/turn/chat_history_integrity_tests.rs"]
 mod chat_history_integrity_tests;
 #[cfg(test)]
-#[path = "acp_session_tests/turn/embedded_image_persistence_tests.rs"]
-mod embedded_image_persistence_tests;
-#[cfg(test)]
 #[path = "acp_session_tests/turn/disk_full_tests.rs"]
 mod disk_full_tests;
+#[cfg(test)]
+#[path = "acp_session_tests/turn/embedded_image_persistence_tests.rs"]
+mod embedded_image_persistence_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/feedback_turn_lookup_tests.rs"]
 mod feedback_turn_lookup_tests;
@@ -2011,6 +2008,9 @@ mod tool_layer_images_bridge_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/turn/turn_end_guard_tests.rs"]
 mod turn_end_guard_tests;
+#[cfg(test)]
+#[path = "acp_session_tests/turn/turn_recovery_loop_tests.rs"]
+mod turn_recovery_loop_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/wait_for_mcp_prefix_tests.rs"]
 mod wait_for_mcp_prefix_tests;

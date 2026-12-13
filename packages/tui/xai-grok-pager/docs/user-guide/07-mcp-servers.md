@@ -170,6 +170,44 @@ Project-scoped files contribute `[mcp_servers]`, `[plugins]`, and `[permission]`
 
 ---
 
+## Protocol and requests for input
+
+HTTP servers can use modern discovery or the legacy initialization handshake.
+Bladerunner probes modern discovery first and uses a fresh transport for legacy
+fallback. Stdio servers keep the legacy handshake. A failed authentication
+attempt stops negotiation instead of falling back without authorization.
+
+An MCP server can ask for a form or consent to open a web URL. The form card
+validates supported fields before submission. Select **Decline** to refuse the
+request, or press **Ctrl+C** to cancel it. URL cards show the destination before
+consent and remain visible until completion or dismissal. Bladerunner restores
+the composer draft when the card closes. Headless sessions answer these requests
+with cancel.
+
+One input request has a ten-minute response deadline. Tool calls allow up to ten
+interactive follow-up rounds; URL-only pending state has a separate ten-minute
+wait limit. Agent tool execution timeouts apply to each network round.
+
+## Agent-owned servers
+
+A primary agent can declare servers in its Markdown frontmatter:
+
+```yaml
+mcpServers:
+  - existing-server
+  - local-helper:
+      command: python3
+      args: [helper.py]
+```
+
+Named entries refer to configured servers. Inline entries use the MCP config
+fields shown above and take precedence for that agent's server name. Project
+agents require folder trust, and plugin agent declarations are ignored. Disabled
+server names and managed allow/deny rules still apply. Reload and agent switches
+remove old overlay entries; a fork copies the current admitted configuration.
+
+---
+
 ## Tool Naming
 
 MCP tools are namespaced with the server name to avoid collisions:

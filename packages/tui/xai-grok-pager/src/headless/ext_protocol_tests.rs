@@ -601,3 +601,20 @@ fn dropped_receiver_does_not_panic() {
         .boxed(),
     );
 }
+
+#[test]
+fn headless_mcp_elicitation_always_replies_cancel() {
+    for params in [
+        serde_json::json!({}),
+        serde_json::json!({"mode": "form"}),
+        serde_json::json!({"mode": "url", "url": "https://example.test"}),
+    ] {
+        let reply = ext_method_reply("x.ai/mcp/elicit", params).unwrap();
+        let response: xai_grok_tools::mcp_elicitation::McpElicitExtResponse =
+            serde_json::from_str(reply.0.get()).unwrap();
+        assert!(matches!(
+            response,
+            xai_grok_tools::mcp_elicitation::McpElicitExtResponse::Cancel
+        ));
+    }
+}
