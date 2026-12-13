@@ -2633,7 +2633,7 @@ impl AppView {
 impl AppView {
     /// Route desktop input to the session that owns the visible surface.
     pub(super) fn desktop_input(&mut self, ev: &Event) -> Option<InputOutcome> {
-        if self.tutorial.is_some() || matches!(ev, Event::Resize(..)) {
+        if self.is_scroll_blocking_modal_open() || matches!(ev, Event::Resize(..)) {
             return None;
         }
         let ActiveView::Agent(id) = self.active_view else {
@@ -10837,6 +10837,35 @@ pub(crate) mod tests {
         let _ = app.handle_input(&scroll_event(MouseEventKind::ScrollUp, 7, 3));
         assert_eq!(app.last_scroll_pos, Some((7, 3)));
     }
+    /*
+    Purpose: Verify that a modal above the desktop owns both mouse and key events.
+    Input: A session desktop and an import modal.
+    Output: The modal receives Escape and the desktop ignores the mouse click.
+    */
+    #[test]
+    fn import_modal_takes_input_before_the_desktop() {
+        use crate::views::desktop::Desktop;
+        use crate::views::import_claude_modal::ImportClaudeModalState;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut app = test_app_with_agent();
+        let desktop = Desktop::open("input", root.path(), root.path().join("profile")).unwrap();
+        app.agents.get_mut(&AgentId(0)).unwrap().desktop = Some(desktop);
+        let click = left_mouse(MouseEventKind::Down(MouseButton::Left), 3, 4);
+        assert!(app.desktop_input(&click).is_some());
+
+        app.import_claude_modal = Some(ImportClaudeModalState::new(
+            Default::default(),
+            root.path().to_owned(),
+        ));
+        assert!(app.desktop_input(&click).is_none());
+        let esc = key_event(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(matches!(
+            app.handle_input(&esc),
+            InputOutcome::Action(Action::ImportClaudeCancel)
+        ));
+    }
+
     #[test]
     fn scroll_event_does_not_stash_when_blocking_modal_open() {
         let mut app = test_app();
