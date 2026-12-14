@@ -4121,18 +4121,18 @@ fn openai_codex_catalog_efforts(
     );
     // Base ladder shared by gpt-5.2 … gpt-5.5.
     let base = [LOW, MEDIUM, HIGH, XHIGH];
-    // GPT-6 and GPT-5.6 add max; Astra and Sol also add ultra.
+    // GPT-6 and GPT-5.6 add max. Astra, Sol, and Terra also support ultra.
     let with_max = [LOW, MEDIUM, HIGH, XHIGH, MAX];
     let with_ultra = [LOW, MEDIUM, HIGH, XHIGH, MAX, ULTRA];
 
     let (default, rows) = match model {
-        // Codex catalog (2026): all GPT-6 models default to medium.
-        "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6-sol" | "gpt-6.1-terra" => {
-            (E::Medium, with_ultra.as_slice())
-        }
-        "gpt-6-luna" => (E::Medium, with_max.as_slice()),
+        // Preserve Blade Runner's medium default for the existing 6.1 models.
+        "gpt-6.1-sol" | "gpt-6.1-terra" | "gpt-6.3-astra" => (E::Medium, with_ultra.as_slice()),
+        "gpt-6.2-sol" => (E::Low, with_ultra.as_slice()),
         // Older explicit model ids retain their effort menus, even though they
         // are no longer in the built-in model picker.
+        "gpt-6-astra" | "gpt-6-sol" => (E::Medium, with_ultra.as_slice()),
+        "gpt-6-luna" => (E::Medium, with_max.as_slice()),
         "gpt-5.6-sol" => (E::Low, with_ultra.as_slice()),
         "gpt-5.6-terra" => (E::Medium, with_ultra.as_slice()),
         "gpt-5.6-luna" => (E::Medium, with_max.as_slice()), // max yes, ultra no
@@ -8641,66 +8641,28 @@ reasoning_effort = "low"
         }
     }
 
-    /// GPT-6 Astra/Sol expose max+ultra; Luna max only — matches Codex
-    /// `models.json` `supported_reasoning_levels`.
     #[test]
     fn openai_codex_builtin_exposes_codex_catalog_effort_menu() {
+        use ReasoningEffort as E;
+
         let mut catalog = IndexMap::new();
         inject_moonshot_builtin_models(&mut catalog);
-        let sol = catalog
-            .get("openai-codex/gpt-6.1-sol")
-            .expect("sol builtin present");
-        assert!(sol.info.supports_reasoning_effort);
-        assert_eq!(sol.info.reasoning_effort, Some(ReasoningEffort::Medium));
-        let values: Vec<_> = sol.info.reasoning_efforts.iter().map(|o| o.value).collect();
-        let mut expected = vec![
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-            ReasoningEffort::Xhigh,
-            ReasoningEffort::Max,
-        ];
+        let mut expected = vec![E::Low, E::Medium, E::High, E::Xhigh, E::Max];
         if !cfg!(feature = "bladerunner-product") {
-            expected.push(ReasoningEffort::Ultra);
+            expected.push(E::Ultra);
         }
-        assert_eq!(values, expected);
-        let astra = catalog
-            .get("openai-codex/gpt-6-astra")
-            .expect("astra present");
-        assert_eq!(
-            astra
-                .info
-                .reasoning_efforts
-                .iter()
-                .any(|o| o.value == ReasoningEffort::Ultra),
-            !cfg!(feature = "bladerunner-product")
-        );
-        let luna = catalog
-            .get("openai-codex/gpt-6-luna")
-            .expect("luna present");
-        let luna_vals: Vec<_> = luna
-            .info
-            .reasoning_efforts
-            .iter()
-            .map(|o| o.value)
-            .collect();
-        assert!(luna_vals.contains(&ReasoningEffort::Max));
-        assert!(
-            !luna_vals.contains(&ReasoningEffort::Ultra),
-            "Luna has max but not ultra in Codex catalog"
-        );
-        let terra = catalog
-            .get("openai-codex/gpt-6.1-terra")
-            .expect("terra present");
-        assert_eq!(terra.info.reasoning_effort, Some(ReasoningEffort::Medium));
-        assert!(
-            terra
-                .info
-                .reasoning_efforts
-                .iter()
-                .any(|o| o.value == ReasoningEffort::Max)
-        );
-        assert!(!catalog.contains_key("openai-codex/gpt-5.6-terra"));
+        for (id, default) in [
+            ("openai-codex/gpt-6.1-sol", E::Medium),
+            ("openai-codex/gpt-6.2-sol", E::Low),
+            ("openai-codex/gpt-6.3-astra", E::Medium),
+            ("openai-codex/gpt-6.1-terra", E::Medium),
+        ] {
+            let info = &catalog[id].info;
+            assert!(info.supports_reasoning_effort, "{id}");
+            assert_eq!(info.reasoning_effort, Some(default), "{id}");
+            let values: Vec<_> = info.reasoning_efforts.iter().map(|o| o.value).collect();
+            assert_eq!(values, expected, "{id}");
+        }
     }
 
     /// Kimi K3 menu is low/high/max (not the Grok or Codex ladder).
