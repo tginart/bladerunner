@@ -197,6 +197,8 @@ pub enum StringValidator {
 pub enum SettingKind {
     /// Opens the searchable model and effort picker.
     TitleModel,
+    /// Open the Claude import dialog. No preference value belongs to this row.
+    ImportClaude,
     Bool {
         default: bool,
     },
@@ -235,6 +237,12 @@ pub enum SettingKind {
     Group {
         children: &'static [SettingKey],
     },
+}
+
+impl SettingKind {
+    pub(crate) fn is_navigation(&self) -> bool {
+        matches!(self, Self::Group { .. } | Self::ImportClaude)
+    }
 }
 
 /// One row in the registry. Pure metadata — no function pointers, no
@@ -877,9 +885,8 @@ pub fn default_value_for(meta: &SettingMeta) -> SettingValue {
         SettingKind::Int { default, .. } => SettingValue::Int(*default),
         // `DynamicEnum` widens to `String` for runtime catalog values.
         SettingKind::DynamicEnum { default, .. } => SettingValue::String((*default).to_string()),
-        // Group rows carry no scalar value; the render/reset paths special-case
-        // them before calling this, so the returned value is never observed.
-        SettingKind::Group { .. } => SettingValue::Bool(false),
+        // Navigation rows have no scalar value. Render and reset skip them.
+        SettingKind::Group { .. } | SettingKind::ImportClaude => SettingValue::Bool(false),
     }
 }
 
@@ -901,8 +908,8 @@ mod tests {
             if meta.owner == SettingOwner::Pager {
                 continue;
             }
-            // Group rows have no scalar default to compare.
-            if matches!(meta.kind, SettingKind::Group { .. }) {
+            // Navigation rows have no scalar default to compare.
+            if meta.kind.is_navigation() {
                 continue;
             }
             match (meta.key, &meta.kind) {
@@ -1416,7 +1423,7 @@ mod tests {
         let reg = SettingsRegistry::defaults();
         let pager = PagerLocalSnapshot::default();
         for meta in reg.all() {
-            if meta.owner != SettingOwner::Pager {
+            if meta.owner != SettingOwner::Pager || meta.kind.is_navigation() {
                 continue;
             }
             match (meta.key, &meta.kind) {
@@ -1465,8 +1472,8 @@ mod tests {
         let ui = UiConfig::default();
         let pager = PagerLocalSnapshot::default();
         for meta in reg.all() {
-            // Group rows carry no scalar value; they are not read via this path.
-            if matches!(meta.kind, SettingKind::Group { .. }) {
+            // Navigation rows carry no scalar value; they are not read via this path.
+            if meta.kind.is_navigation() {
                 continue;
             }
             let value = current_value_for(meta.key, &ui, &pager).unwrap_or_else(|| {
@@ -1806,8 +1813,8 @@ mod tests {
     fn default_value_for_returns_kind_default() {
         let reg = SettingsRegistry::defaults();
         for meta in reg.all() {
-            // Group rows have no meaningful scalar default (sentinel only).
-            if matches!(meta.kind, SettingKind::Group { .. }) {
+            // Navigation rows have no meaningful scalar default (sentinel only).
+            if meta.kind.is_navigation() {
                 continue;
             }
             let v = default_value_for(meta);

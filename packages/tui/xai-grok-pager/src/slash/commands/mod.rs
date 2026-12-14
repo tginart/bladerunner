@@ -538,7 +538,8 @@ mod tests {
         };
         let cmd = model::ModelCommand;
         let items = cmd.suggest_args(&ctx, "").expect("should have suggestions");
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[2].insert_text, "--shortlist ");
         assert!(
             items
                 .iter()
@@ -551,7 +552,7 @@ mod tests {
         );
     }
     #[test]
-    fn model_suggest_args_empty_models_returns_none() {
+    fn model_shortlist_is_available_even_without_a_catalog() {
         let models = ModelState::default();
         let ctx = crate::slash::command::AppCtx {
             models: &models,
@@ -564,7 +565,9 @@ mod tests {
             current_title: None,
         };
         let cmd = model::ModelCommand;
-        assert!(cmd.suggest_args(&ctx, "").is_none());
+        let items = cmd.suggest_args(&ctx, "").expect("shortlist action");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].insert_text, "--shortlist ");
     }
     #[test]
     fn remember_no_args_enters_remember_mode() {

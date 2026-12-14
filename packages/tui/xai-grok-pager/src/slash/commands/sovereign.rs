@@ -4,7 +4,7 @@
 //! - `/sovereign up [name]`       — start a sovereign and wait until it serves
 //! - `/sovereign down [name]`     — stop a sovereign
 //! - `/sovereign status [name]`   — show whether one sovereign serves
-//! - `/tailnet`                   — show which machines are on the tailnet
+//! - `/sovereign tailnet`         — list network machines (shortcut `/tailnet`)
 //!
 //! Adding a sovereign stays on the command line (`bladerunner sovereign add`).
 //! Set `[sovereign] show_commands = false` in config.toml to unlist both commands.
@@ -17,6 +17,7 @@ const VERBS: &[(&str, &str)] = &[
     ("up", "Start a sovereign and wait until it serves"),
     ("down", "Stop a sovereign"),
     ("status", "Show whether a sovereign serves"),
+    ("tailnet", "List machines on your tailnet"),
 ];
 
 pub struct SovereignCommand;
@@ -27,11 +28,11 @@ impl SlashCommand for SovereignCommand {
     }
 
     fn description(&self) -> &str {
-        "Start, stop or check a model served from your own hardware"
+        "Manage local model servers and list tailnet machines"
     }
 
     fn usage(&self) -> &str {
-        "/sovereign [up|down|status] [name]"
+        "/sovereign [up|down|status] [name] or tailnet"
     }
 
     fn visible(&self, _ctx: &AppCtx) -> bool {
@@ -47,7 +48,7 @@ impl SlashCommand for SovereignCommand {
     }
 
     fn arg_placeholder(&self) -> Option<&str> {
-        Some("[up|down|status] [name]")
+        Some("[up|down|status] [name] or tailnet")
     }
 
     fn suggest_args(&self, _ctx: &AppCtx, args_query: &str) -> Option<Vec<ArgItem>> {
@@ -105,8 +106,10 @@ fn parse_task(args: &str) -> Result<SovereignTask, String> {
         "up" | "start" => Ok(SovereignTask::Up(name)),
         "down" | "stop" => Ok(SovereignTask::Down(name)),
         "status" => Ok(SovereignTask::Status(name)),
+        "tailnet" if name.is_none() => Ok(SovereignTask::Tailnet),
+        "tailnet" => Err("Usage: /sovereign tailnet".to_string()),
         other => Err(format!(
-            "Unknown /sovereign command `{other}`. Use: /sovereign [up|down|status] [name]"
+            "Unknown /sovereign command `{other}`. Use: /sovereign [up|down|status] [name] or tailnet"
         )),
     }
 }
@@ -137,6 +140,8 @@ mod tests {
             parse_task("status spark"),
             Ok(SovereignTask::Status(Some("spark".into())))
         );
+        assert_eq!(parse_task("tailnet"), Ok(SovereignTask::Tailnet));
+        assert!(parse_task("tailnet extra").is_err());
         assert!(parse_task("explode").is_err());
     }
 }

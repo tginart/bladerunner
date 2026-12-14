@@ -1255,7 +1255,10 @@ fn every_setting_has_action_for_reset_arm() {
     with_theme_test_env(|| {
         let reg = crate::settings::SettingsRegistry::defaults();
         for meta in reg.all() {
-            if matches!(meta.kind, crate::settings::SettingKind::Group { .. }) {
+            if meta.kind.is_navigation() {
+                assert!(
+                    action_for_reset(meta.key, &crate::settings::default_value_for(meta)).is_none()
+                );
                 continue;
             }
             let default_value = crate::settings::default_value_for(meta);

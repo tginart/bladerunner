@@ -26,6 +26,22 @@ fn make_state() -> SettingsModalState {
     )
 }
 
+#[test]
+fn import_claude_opens_a_dialog_and_has_no_reset_value() {
+    let mut state = make_state();
+    assert!(state.focus_key("import_claude"));
+    let reset = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE);
+    assert!(matches!(
+        handle_settings_key(&mut state, &reset),
+        SettingsKeyOutcome::Unchanged
+    ));
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(matches!(
+        handle_settings_key(&mut state, &enter),
+        SettingsKeyOutcome::ActionThenClose(Action::ImportClaudeSettings)
+    ));
+}
+
 /// The contextual-hints group renders as a single top-level row (children
 /// hidden); Enter opens the sub-sheet, Space there toggles the focused
 /// child via the typed action, and Esc returns to Browse.

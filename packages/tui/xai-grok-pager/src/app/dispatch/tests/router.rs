@@ -2156,7 +2156,7 @@ fn pager_registry_default_matches_agent_view_new_initializer() {
         .expect("test_app_with_agent must create AgentId(0)");
     let reg = SettingsRegistry::defaults();
     for meta in reg.all() {
-        if meta.owner != SettingOwner::Pager {
+        if meta.owner != SettingOwner::Pager || meta.kind.is_navigation() {
             continue;
         }
         match (meta.key, &meta.kind) {

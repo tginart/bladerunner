@@ -21,7 +21,7 @@ Agents and personas both customize behavior, but they operate at different level
 
 An agent defines the session itself. A persona shapes how a subagent behaves within a session. A subagent always runs as an agent type (for example, `general-purpose`), and resolution can layer a persona on top.
 
-Manage both in the agents modal. Open it with `/config-agents` (alias `/agents`), or open the Personas tab directly with `/personas`. The modal has two tabs: **Agents** and **Personas**.
+Manage both in the agents modal. Open it with `/agents` (alias `/config-agents`), or open the Personas tab directly with `/personas`. The modal has two tabs: **Agents** and **Personas**.
 
 ---
 
@@ -358,7 +358,7 @@ Bladerunner shows running and finished work in side panes on the agent screen:
 - Press `Ctrl+G` to toggle the tasks pane, which lists active and completed subagents and background commands with their status.
 - Press `Ctrl+T` to toggle the separate todo pane.
 
-To view the available agent types and personas, open the command palette with `Ctrl+P` and choose **Manage Agents** (`/config-agents`).
+To view the available agent types and personas, open the command palette with `Ctrl+P` and choose **Manage Agents** (`/agents`).
 
 Subagents appear at the top of the tasks pane in their own collapsible "Subagents" group. Running rows show elapsed time (and the wall-clock limit when configured), live tool calls against their limit, and current context tokens. Finished rows switch to cumulative model usage and show trustworthy reported cost when available. Runtime-driven endings are labeled with reasons such as `tool limit`, `time limit`, or `budget finalized`.
 

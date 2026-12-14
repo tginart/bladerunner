@@ -14,7 +14,7 @@ Bladerunner separates the harness from the model provider. The community build h
 | Restrict usable models | `[models] allowed_models = […]` |
 | Set the fast-cycle shortlist | `[models] enabled_models = […]` |
 | Hide picker entries | `[models] hidden_models = […]` |
-| Manage the shortlist | `/scoped-models` |
+| Manage the shortlist | `/model --shortlist` |
 
 Model identifiers are catalog keys or routing slugs. Use the identifiers shown by `/model`; do not assume that a provider's marketing name is its runtime slug.
 
@@ -70,14 +70,14 @@ Scoped models are a convenience shortlist, not a permission boundary.
 
 - `Alt+]`: next shortlisted model
 - `Alt+[`: previous shortlisted model
-- `/scoped-models`: inspect or change the shortlist
+- `/model --shortlist` or `/scoped-models` to inspect or change the shortlist
 - `/model`: open the full permitted picker
 
 ```text
-/scoped-models add openai-codex/*
-/scoped-models add grok-*
-/scoped-models remove *-legacy
-/scoped-models clear
+/model --shortlist add openai-codex/*
+/model --shortlist add grok-*
+/model --shortlist remove *-legacy
+/model --shortlist clear
 ```
 
 When the shortlist is empty, cycling walks all currently usable models. `allowed_models` still applies.

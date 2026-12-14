@@ -208,6 +208,18 @@ fn handle_picking_enum(state: &mut SettingsModalState, key: &KeyEvent) -> Settin
     }
 }
 
+/// Import has its own modal. Close Settings first so focus follows the new dialog.
+fn open_setting_dialog(state: &SettingsModalState) -> Option<SettingsKeyOutcome> {
+    let (_, meta) = state.focused_setting()?;
+    match meta.kind {
+        SettingKind::TitleModel => Some(SettingsKeyOutcome::Action(Action::OpenTitleModelPicker)),
+        SettingKind::ImportClaude => Some(SettingsKeyOutcome::ActionThenClose(
+            Action::ImportClaudeSettings,
+        )),
+        _ => None,
+    }
+}
+
 /// Group sub-sheet key routing. Up/Down moves between the child toggles;
 /// Space/Enter toggles the focused child in place (the sheet stays open);
 /// Esc returns to Browse.
@@ -697,9 +709,8 @@ fn handle_browse(state: &mut SettingsModalState, key: &KeyEvent) -> SettingsKeyO
             }
         }
         KeyCode::Enter => {
-            if matches!(state.focused_setting(), Some((_, meta)) if matches!(meta.kind, SettingKind::TitleModel))
-            {
-                return SettingsKeyOutcome::Action(Action::OpenTitleModelPicker);
+            if let Some(outcome) = open_setting_dialog(state) {
+                return outcome;
             }
             // Group row → open its sub-sheet of child toggles.
             if state.try_enter_picking_group() {
@@ -743,10 +754,8 @@ fn handle_browse(state: &mut SettingsModalState, key: &KeyEvent) -> SettingsKeyO
             // out either way, and the dispatch arm shows an
             // "Already at default" toast on idempotent confirm.
             match state.focused_setting() {
-                // Group rows have no scalar default to reset.
-                Some((_, meta)) if matches!(meta.kind, SettingKind::Group { .. }) => {
-                    SettingsKeyOutcome::Unchanged
-                }
+                // Navigation rows have no default to reset.
+                Some((_, meta)) if meta.kind.is_navigation() => SettingsKeyOutcome::Unchanged,
                 // A locked row isn't the user's to change, by `d` any more
                 // than by Enter (which `try_enter_picking_enum` refuses).
                 // The dispatch-time guard would catch it either way, but
@@ -1044,9 +1053,8 @@ pub fn handle_settings_mouse(
                 return SettingsKeyOutcome::Changed;
             }
 
-            if matches!(state.focused_setting(), Some((_, meta)) if matches!(meta.kind, SettingKind::TitleModel))
-            {
-                return SettingsKeyOutcome::Action(Action::OpenTitleModelPicker);
+            if let Some(outcome) = open_setting_dialog(state) {
+                return outcome;
             }
             if on_value || was_selected_already {
                 if state.try_enter_picking_group() {
