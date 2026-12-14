@@ -38,6 +38,7 @@ pub mod picker;
 pub mod plan_approval_view;
 pub mod privacy_banner;
 pub mod progress_bar;
+pub(crate) mod task_progress;
 pub mod prompt_suggestion;
 pub mod prompt_widget;
 pub mod pull_request;

@@ -386,13 +386,20 @@ async fn remove_queued_prompt_resolves_rpc_cancelled() {
 /// runs the new text when the prompt is eventually drained.
 #[tokio::test]
 async fn edit_queued_prompt_replaces_text_and_bumps_version() {
+    use xai_grok_tools::implementations::grok_build::task_progress::{MODE_KEY, ProgressMode};
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
             let (actor, _rx) = build_actor().await;
             {
                 let mut state = actor.state.lock().await;
-                state.pending_inputs.push_back(user_item("p1", "alice"));
+                let mut item = user_item("p1", "alice");
+                let acp::ContentBlock::Text(text) = &mut item.prompt_blocks[0] else {
+                    panic!("expected a text prompt");
+                };
+                text.meta.get_or_insert_with(acp::Meta::new)
+                    .insert(MODE_KEY.into(), "on_request".into());
+                state.pending_inputs.push_back(item);
             }
 
             actor
@@ -417,6 +424,10 @@ async fn edit_queued_prompt_replaces_text_and_bumps_version() {
 
             // Underlying prompt_blocks was rebuilt with the new text.
             assert_eq!(item.prompt_blocks.len(), 1);
+            assert_eq!(
+                SessionActor::prompt_progress_mode(&item.prompt_blocks),
+                Some(ProgressMode::OnRequest)
+            );
             match &item.prompt_blocks[0] {
                 acp::ContentBlock::Text(t) => assert_eq!(t.text, "edited"),
                 other => panic!("expected text block, got {other:?}"),

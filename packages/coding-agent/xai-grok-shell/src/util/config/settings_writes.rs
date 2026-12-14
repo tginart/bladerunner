@@ -382,6 +382,10 @@ pub async fn set_render_mermaid(value: String) -> Result<()> {
     update_config(|cfg| cfg.ui.render_mermaid = Some(value)).await
 }
 
+pub async fn set_intelligent_progress_bars(value: String) -> Result<()> {
+    update_config(|cfg| cfg.ui.intelligent_progress_bars = Some(value)).await
+}
+
 /// Persist `[ui].hunk_tracker_mode` via `update_config`. Value is one of the
 /// canonical strings `agent_only` | `all_dirty` | `off`.
 /// Restart-required: the mode is read once at connect time.

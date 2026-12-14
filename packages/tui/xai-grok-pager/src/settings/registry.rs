@@ -696,6 +696,7 @@ pub fn current_value_for(
             crate::appearance::cache::load_prompt_suggestions(),
         )),
         "respect_manual_folds" => Some(SettingValue::Bool(pager.respect_manual_folds)),
+        "intelligent_progress_bars" => Some(SettingValue::Enum(super::progress_mode(ui).as_str())),
         // SHELL — canonicalized from `[ui].hunk_tracker_mode`.
         "hunk_tracker_mode" => Some(SettingValue::Enum(canonical_hunk_tracker_mode(
             ui.hunk_tracker_mode.as_deref(),
@@ -1230,6 +1231,9 @@ mod tests {
                         canonical_voice_stt_language(ui.voice_stt_language.as_deref()),
                         "voice_stt_language default drifts from UiConfig::default()",
                     );
+                }
+                ("intelligent_progress_bars", SettingKind::Enum { default, .. }) => {
+                    assert_eq!(*default, super::super::progress_mode(&ui).as_str());
                 }
                 // hunk_tracker_mode: Option<String>; None → "agent_only".
                 ("hunk_tracker_mode", SettingKind::Enum { default, .. }) => {

@@ -331,6 +331,7 @@ pub(crate) struct SessionFlags {
     /// telemetry. `None` (key omitted) only under `Default` in tests; real
     /// launches always know their mode.
     pub screen_mode_label: Option<&'static str>,
+    pub progress_mode: crate::settings::ProgressMode,
     /// Active auth is API key (not OAuth/session). Drives rate-limit copy in
     /// `format_acp_error`. Default `false` (OAuth copy) for tests.
     pub is_api_key_auth: bool,
@@ -1407,6 +1408,14 @@ pub(crate) async fn persist_setting(
                 return Err(kind_mismatch("render_mermaid", "Enum", &value));
             };
             xai_grok_shell::util::config::set_render_mermaid(s.to_string())
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "intelligent_progress_bars" => {
+            let SettingValue::Enum(s) = value else {
+                return Err(kind_mismatch("intelligent_progress_bars", "Enum", &value));
+            };
+            xai_grok_shell::util::config::set_intelligent_progress_bars(s.to_string())
                 .await
                 .map_err(|e| e.to_string())
         }

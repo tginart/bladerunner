@@ -33,6 +33,7 @@ pub mod search_replace;
 pub(crate) mod storage;
 pub mod task;
 pub mod task_output;
+pub mod task_progress;
 pub mod todo;
 pub mod update_goal;
 pub mod video_gen;
@@ -72,6 +73,7 @@ pub use scheduler::list::SchedulerListTool;
 pub use search_replace::SearchReplaceTool;
 pub use task::{TaskTool, is_task_tool_id};
 pub use task_output::{GetTerminalCommandOutputTool, TaskOutputTool, WaitTasksTool};
+pub use task_progress::ReportProgressTool;
 pub use todo::TodoWriteTool;
 pub use update_goal::{UPDATE_GOAL_TOOL_NAME, UpdateGoalTool};
 pub use video_gen::{

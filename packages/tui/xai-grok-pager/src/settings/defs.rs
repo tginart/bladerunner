@@ -1627,6 +1627,38 @@ pub fn default_settings() -> Vec<SettingMeta> {
             hidden_in_minimal: false,
         },
         SettingMeta {
+            key: "intelligent_progress_bars",
+            category: SettingCategory::Agent,
+            owner: SettingOwner::Shell,
+            label: "Intelligent progress bars",
+            description: "When the agent should report task progress and ETA in fullscreen. \
+                          Applies on the next prompt. Built-in indicators stay unchanged.",
+            keywords: &["eta", "task", "progress", "plan", "steps", "time"],
+            kind: SettingKind::Enum {
+                default: "auto",
+                choices: &[
+                    EnumChoice {
+                        canonical: "auto",
+                        display: "Auto",
+                        description: "For long jobs with milestones or when requested.",
+                    },
+                    EnumChoice {
+                        canonical: "on_request",
+                        display: "On request",
+                        description: "Only when you ask the agent for a progress bar.",
+                    },
+                    EnumChoice {
+                        canonical: "off",
+                        display: "Off",
+                        description: "Hide the bar and remove the tool from future prompts.",
+                    },
+                ],
+                supports_preview: false,
+            },
+            restart_required: false,
+            hidden_in_minimal: true,
+        },
+        SettingMeta {
             key: SUBAGENT_MAX_DEPTH_KEY,
             category: SettingCategory::Agent,
             owner: SettingOwner::Shell,

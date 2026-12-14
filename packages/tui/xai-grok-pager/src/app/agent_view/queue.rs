@@ -475,6 +475,7 @@ impl AgentView {
                 {
                     self.last_seen_event_id = Some(id);
                 }
+                self.task_progress.observe(&update);
                 self.session
                     .handle_update(update, &meta, &mut self.scrollback);
             }

@@ -3,6 +3,7 @@
 use super::*;
 use crate::util::dual_clock::DualClock;
 use xai_grok_tools::implementations::grok_build::LoopFireMode;
+use xai_grok_tools::implementations::grok_build::task_progress::ProgressMode;
 /// Synthetic tool the model calls to return its schema-constrained final answer
 /// on backends that can't constrain output natively (Messages API). Intercepted
 /// in the loop, never executed as a real tool.
@@ -313,6 +314,16 @@ impl SessionActor {
         parsed_prompt_tx: Option<oneshot::Sender<ParsedPromptInfo>>,
     ) -> PromptTurnResult {
         let handle_prompt_start = std::time::Instant::now();
+        // Read the client's preference at promotion, so a queued prompt cannot
+        // change the tool list in the middle of the current turn.
+        let progress_mode = Self::prompt_progress_mode(&prompt_blocks);
+        // Internal wake turns inherit the last preference. A client that only
+        // advertises its screen mode cannot display progress reports.
+        if progress_mode.is_some() || prompt_screen_mode.is_some() {
+            self.tool_bridge_handle()
+                .update_resource(progress_mode.unwrap_or(ProgressMode::Off))
+                .await;
+        }
         let prompt_length: usize = prompt_blocks
             .iter()
             .map(|b| match b {

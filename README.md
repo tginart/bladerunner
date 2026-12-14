@@ -89,6 +89,18 @@ request retry budget, so total recovery time includes both layers.
 starts a fresh retry budget after a pause. Authentication, configuration, and
 invalid-request errors pause the goal immediately.
 
+## Intelligent progress bars
+
+In fullscreen, try “Run both scripts, then have two agents review the results.
+Show one progress bar with an ETA.” Click the bar in the top right or type
+`/progress` to see the current step. Drag the title bar or use the arrow keys
+to move it. Press Esc to minimize or `x` to hide. Use `/progress` to reopen it.
+
+Under **/settings → Agent & Approval → Intelligent progress bars**, choose **Auto** (default)
+for longer jobs with measurable milestones, **On request** to ask explicitly, or
+**Off** to disable agent reports. Built-in progress indicators keep their own
+behavior. See [task progress](docs/task-progress.md) for plans and examples.
+
 ## Terminal desktop
 
 Type `/desktop` in a fullscreen session to open floating terminal apps, browse

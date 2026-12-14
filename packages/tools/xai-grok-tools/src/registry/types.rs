@@ -692,6 +692,7 @@ impl ToolRegistryBuilder {
         b.register::<grok_build::KillTaskTool>();
         b.register::<grok_build::KillTerminalCommandTool>();
         b.register::<grok_build::TodoWriteTool>();
+        b.register::<grok_build::ReportProgressTool>();
         b.register::<grok_build::AgentHubTool>();
         b.register::<grok_build::HubReadTool>();
         b.register::<grok_build::DapDebugTool>();
