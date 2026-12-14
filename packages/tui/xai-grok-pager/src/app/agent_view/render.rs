@@ -38,6 +38,7 @@ use std::time::Instant;
 /// `Default` and override only what they exercise.
 #[derive(Default)]
 pub struct AppRenderParams<'a> {
+    pub hide_task_progress: bool,
     /// Voice feature available (shows the mic affordances).
     pub voice_available: bool,
     /// Mic open and streaming on the active surface — drives the recording
@@ -955,6 +956,7 @@ impl AgentView {
         Option<crate::terminal::overlay::PostFlush>,
     ) {
         let AppRenderParams {
+            hide_task_progress,
             voice_available,
             voice_listening,
             voice_interim,
@@ -986,6 +988,7 @@ impl AgentView {
                 .is_some_and(|(owner, _, _)| !crate::views::announcements::is_dismissible(owner));
         self.frame_occluder_rects.clear();
         self.replica_picker.clear_hits();
+        self.task_progress.clear_hits();
         if let Some(pr) = &mut self.pull_request {
             pr.summary.clear_hits();
         }
@@ -4748,6 +4751,24 @@ impl AgentView {
             }
             self.frame_occluder_rects.push(covered);
         }
+        if !hide_task_progress
+            && !dropdown_active
+            && self.browser_area_available()
+            && !is_browser_full
+        {
+            let mut bounds = layout.scrollback_content;
+            // Leave the top row to a minimized pull request.
+            if self.pull_request.as_ref().is_some_and(|viewer| {
+                viewer.summary.display == crate::views::pull_request::summary::Display::Chip
+            }) && bounds.height > 0
+            {
+                bounds.y += 1;
+                bounds.height -= 1;
+            }
+            if let Some(covered) = self.task_progress.draw(buf, bounds, &theme, Instant::now()) {
+                self.frame_occluder_rects.push(covered);
+            }
+        }
         if self.show_goal_detail
             && let Some(ref goal) = self.goal_state
         {
@@ -4902,7 +4923,8 @@ impl AgentView {
                 }
             }
         }
-        let cursor = if self.pr_column_focused()
+        let cursor = if self.task_progress.expanded()
+            || self.pr_column_focused()
             || self.file_browser_can_draw()
                 && self
                     .file_browser

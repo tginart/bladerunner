@@ -608,6 +608,7 @@ fn rows_contain_categories_and_settings_through_pr_14() {
             &SettingCategory::Mouse,
             &SettingCategory::Editor,
             &SettingCategory::Agent,
+            #[cfg(not(feature = "community-build"))]
             &SettingCategory::Privacy,
             &SettingCategory::Models,
             // The Session category has no registered settings, so its
@@ -707,6 +708,8 @@ fn rows_contain_categories_and_settings_through_pr_14() {
             "toolset.ask_user_question.timeout_enabled",
             // PAGER-owned plan_mode (Agent category).
             "plan_mode",
+            "intelligent_progress_bars",
+            "subagents.max_depth",
             "deadline.enabled",
             "deadline.default",
             "deadline.by_effort.low",
@@ -714,6 +717,7 @@ fn rows_contain_categories_and_settings_through_pr_14() {
             "deadline.by_effort.high",
             "deadline.by_effort.xhigh",
             // SHELL-owned coding_data_sharing (Privacy category).
+            #[cfg(not(feature = "community-build"))]
             "coding_data_sharing",
             // SHELL-owned default_model (Models category).
             "default_model",
@@ -723,8 +727,8 @@ fn rows_contain_categories_and_settings_through_pr_14() {
             // not exposed in the modal.
             // Advanced category.
             "show_tips",
-            // Per-tip contextual-hints GROUP row, repositioned right after
-            // `show_tips`. Its 3 child toggles
+            "import_claude",
+            // Per-tip contextual-hints GROUP row. Its child toggles
             // (`contextual_hints.{undo,plan_mode,image_input}`) are hidden
             // from the top-level list and reached via the sub-sheet.
             "contextual_hints",

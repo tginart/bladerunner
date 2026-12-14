@@ -255,6 +255,10 @@ pub(super) fn finalize_turn_from_terminal(
             agent_result,
             cancel_trigger,
         ) {
+            // The RPC can be lost. The reconcile guard already checked the prompt ID.
+            if !agent.bash_turn {
+                agent.task_progress.on_turn_end(stop_reason);
+            }
             return TerminalApply::ReconcileArmed;
         }
         return TerminalApply::Ignored;
@@ -278,6 +282,11 @@ pub(super) fn finalize_turn_from_terminal(
         .clone()
         .or_else(|| prompt_id.map(str::to_string));
 
+    if !agent.bash_turn
+        && prompt_id.is_none_or(|pid| pid.is_empty() || Some(pid) == ending_prompt_id.as_deref())
+    {
+        agent.task_progress.on_turn_end(stop_reason);
+    }
     agent.session.finish_turn(&mut agent.scrollback);
 
     // Wire meta wins; else the client-side expectation (older-shell fallback).

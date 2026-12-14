@@ -86,6 +86,9 @@ pub struct UiConfig {
     /// it). `off` disables hunk tracking entirely.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hunk_tracker_mode: Option<String>,
+    /// Agent-reported progress only. Defaults to auto.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intelligent_progress_bars: Option<String>,
     /// Voice capture chord behavior: `toggle` or `hold` (hold-to-talk; needs a
     /// Kitty-protocol terminal, else falls back to toggle). Written by the
     /// settings modal; unset defaults to `hold`.
@@ -313,6 +316,7 @@ impl Default for UiConfig {
             vim_mode: None,
             render_mermaid: None,
             hunk_tracker_mode: None,
+            intelligent_progress_bars: None,
             voice_capture_mode: None,
             voice_stt_language: None,
             voice_keybind_enabled: None,

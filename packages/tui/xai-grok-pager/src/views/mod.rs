@@ -55,6 +55,7 @@ pub mod slash_dropdown;
 pub mod status_bar;
 pub mod subagent_catalog_pane;
 pub mod suggestion_controller;
+pub(crate) mod task_progress;
 pub mod tasks_pane;
 pub(crate) mod terminal_pane;
 pub mod timeline;

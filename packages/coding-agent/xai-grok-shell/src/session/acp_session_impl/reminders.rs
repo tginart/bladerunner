@@ -533,6 +533,31 @@ impl SessionActor {
         self.push_system_reminder(INTERRUPT_REMINDER);
         tracing::debug!("Injected prior-turn interrupt reminder");
     }
+    /// Purpose: Ask for a revised ETA only when the model can report one.
+    /// Input: The next request's tools and the monotonic clock.
+    /// Output: At most one system reminder. This does not start a model request.
+    pub(super) async fn maybe_inject_progress_reminder(
+        &self,
+        tools: &[ToolSpec],
+        now: std::time::Instant,
+    ) {
+        use xai_grok_tools::implementations::grok_build::task_progress::{
+            ProgressTiming, TOOL_NAME,
+        };
+        if !tools.iter().any(|tool| tool.name == TOOL_NAME) {
+            return;
+        }
+        let shared = self.tool_bridge_handle().shared_resources().await;
+        let reminder = shared
+            .lock()
+            .await
+            .get_mut::<ProgressTiming>()
+            .and_then(|timing| timing.take_reminder(now));
+        if let Some(text) = reminder {
+            self.push_system_reminder(&text);
+        }
+    }
+
     /// Push a `<system-reminder>`-wrapped user message into the conversation.
     pub(super) fn push_system_reminder(&self, content: &str) {
         self.push_system_reminder_with_tag(content, "system-reminder");

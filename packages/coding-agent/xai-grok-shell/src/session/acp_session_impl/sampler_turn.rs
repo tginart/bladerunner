@@ -2,6 +2,10 @@
 //! facts/gates and retry, sampler config reconstruction, sampling-failure
 //! recovery, and per-response usage recording.
 use super::*;
+use xai_grok_tools::implementations::grok_build::task_progress::{
+    ProgressMode, TOOL_NAME as REPORT_PROGRESS,
+};
+
 /// Auth-failure detector for tool errors. Matches strictly on HTTP 401
 /// when the error carries a structured status code, mirroring
 /// `SamplingError::is_auth_error` in xai-grok-sampling-types: 403 is
@@ -133,9 +137,8 @@ impl SessionActor {
     /// (`acp_session_impl/turn.rs`) and the `SnapshotToolDefinitions` handler, so
     /// a verbatim-fork child's tool prefix can never silently drift from what the
     /// parent turn actually sends. `defs` is the already-resolved tool list
-    /// (`prepare_tool_definitions_*`); this applies only the `web_search` drop
-    /// (under backend search, or while `/web-search` has no local provider)
-    /// and the `ToolSpec::from` mapping.
+    /// (prepare_tool_definitions_*). Apply the web search and progress modes
+    /// here so side calls and snapshots share the same tool prefix.
     pub(crate) async fn turn_base_tool_specs(&self, defs: &[ToolDefinition]) -> Vec<ToolSpec> {
         let hosted_web_search_active = self
             .projected_hosted_tools()
@@ -147,12 +150,24 @@ impl SessionActor {
             .await
             .is_some_and(|selection| !selection.local.is_enabled());
         let hide_local_web_search = hosted_web_search_active || local_web_search_off;
-        defs.iter()
+        let mut tools = defs
+            .iter()
             .filter(|td| !hide_local_web_search || td.function.name != "web_search")
             .cloned()
             .map(ToolSpec::from)
-            .collect()
+            .collect();
+        self.apply_task_progress_mode(&mut tools).await;
+        tools
     }
+
+    pub(super) async fn apply_task_progress_mode(&self, tools: &mut Vec<ToolSpec>) {
+        let mode = self
+            .tool_bridge_handle()
+            .read_resource::<ProgressMode>()
+            .await;
+        configure_task_progress(tools, mode.unwrap_or(ProgressMode::Off));
+    }
+
     /// Project the agent's provider-agnostic hosted-tool candidates onto the
     /// route that is active now. This must be request-time state: model
     /// switching updates chat state without rebuilding the agent.
@@ -2397,5 +2412,69 @@ mod configured_cutoff_tests {
             let inherited = super::resolve_configured_cutoff(seed.clone(), base.as_ref());
             assert_eq!(wire_echo, inherited, "seed={seed:?} base={base:?}");
         }
+    }
+}
+
+/// Purpose: Offer the progress tool only to a client that can display it.
+/// Input: The tools for this request and the terminal preference.
+/// Output: The request has the selected instruction or omits the tool.
+fn configure_task_progress(tools: &mut Vec<ToolSpec>, mode: ProgressMode) {
+    tools.retain_mut(|tool| {
+        if tool.name != REPORT_PROGRESS {
+            return true;
+        }
+        let Some(instruction) = mode.instruction() else {
+            return false;
+        };
+        let description = tool.description.get_or_insert_with(String::new);
+        *description = format!("{instruction} {description}");
+        true
+    });
+}
+
+#[cfg(test)]
+mod task_progress_tests {
+    use super::*;
+    use crate::session::acp_conversion::{acp_plan_update, acp_tool_update};
+    use crate::session::acp_session::support::test_agent_with_tools;
+    use xai_grok_tools::implementations::grok_build::ReportProgressTool;
+    use xai_grok_tools::registry::types::ToolConfig;
+
+    #[tokio::test]
+    async fn prompt_respects_mode_and_tool_reports_progress_without_a_plan_update() {
+        let agent = test_agent_with_tools(vec![
+            ToolConfig::from_id("GrokBuild:todo_write"),
+            ToolConfig::for_tool::<ReportProgressTool>(),
+        ])
+        .await;
+        let bridge = agent.tool_bridge();
+        let defs = bridge.tool_definitions_builtins_only().await;
+        for mode in [
+            ProgressMode::Auto,
+            ProgressMode::OnRequest,
+            ProgressMode::Off,
+        ] {
+            let mut tools: Vec<_> = defs.iter().cloned().map(ToolSpec::from).collect();
+            configure_task_progress(&mut tools, mode);
+            assert!(tools.iter().any(|tool| tool.name == "todo_write"));
+            let progress = tools.iter().find(|tool| tool.name == REPORT_PROGRESS);
+            if mode == ProgressMode::Off {
+                assert!(progress.is_none());
+                continue;
+            }
+            let description = progress.unwrap().description.as_deref().unwrap();
+            assert!(description.starts_with(mode.instruction().unwrap()));
+        }
+        let args = serde_json::json!({
+            "title": "Release", "percent": 75, "etaSeconds": 30
+        });
+        let result = bridge.call(REPORT_PROGRESS, args, "call-1").await.unwrap();
+        let update = acp_tool_update(&result.output, "call-1", None, None).unwrap();
+        assert_eq!(update.fields.status, Some(acp::ToolCallStatus::Completed));
+        let raw = update.fields.raw_output.unwrap();
+        assert_eq!(raw["type"], "TaskProgress");
+        assert_eq!(raw["percent"], 75);
+        assert_eq!(raw["etaSeconds"], 30);
+        assert!(acp_plan_update(&result.output).is_none());
     }
 }

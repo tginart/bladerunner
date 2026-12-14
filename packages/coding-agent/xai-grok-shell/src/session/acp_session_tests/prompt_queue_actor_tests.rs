@@ -69,6 +69,32 @@ fn bash_item(id: &str, owner: &str, command: &str) -> InputItem {
 }
 
 #[test]
+fn combine_front_stops_at_a_task_progress_mode_change() {
+    use xai_grok_tools::implementations::grok_build::task_progress::{MODE_KEY, ProgressMode};
+
+    let mut pending = std::collections::VecDeque::new();
+    for (id, mode) in [("p1", "off"), ("p2", "off"), ("p3", "auto"), ("p4", "off")] {
+        let mut item = user_item(id, "A");
+        let acp::ContentBlock::Text(text) = &mut item.prompt_blocks[0] else {
+            panic!("expected text");
+        };
+        text.meta
+            .get_or_insert_with(acp::Meta::new)
+            .insert(MODE_KEY.into(), mode.into());
+        pending.push_back(item);
+    }
+
+    SessionActor::combine_front_pending_inputs(&mut pending, &[]);
+    assert_eq!(pending.len(), 3);
+    assert_eq!(pending[1].prompt_id, "p3");
+    assert_eq!(
+        SessionActor::prompt_progress_mode(&pending[1].prompt_blocks),
+        Some(ProgressMode::Auto)
+    );
+    assert_eq!(pending[2].prompt_id, "p4");
+}
+
+#[test]
 fn combine_front_merges_consecutive_plain_prompts() {
     use crate::session::commands::{PromptCompletionKind, PromptTurnOk};
 
@@ -386,13 +412,21 @@ async fn remove_queued_prompt_resolves_rpc_cancelled() {
 /// runs the new text when the prompt is eventually drained.
 #[tokio::test]
 async fn edit_queued_prompt_replaces_text_and_bumps_version() {
+    use xai_grok_tools::implementations::grok_build::task_progress::{MODE_KEY, ProgressMode};
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
             let (actor, _rx) = build_actor().await;
             {
                 let mut state = actor.state.lock().await;
-                state.pending_inputs.push_back(user_item("p1", "alice"));
+                let mut item = user_item("p1", "alice");
+                let acp::ContentBlock::Text(text) = &mut item.prompt_blocks[0] else {
+                    panic!("expected a text prompt");
+                };
+                text.meta
+                    .get_or_insert_with(acp::Meta::new)
+                    .insert(MODE_KEY.into(), "on_request".into());
+                state.pending_inputs.push_back(item);
             }
 
             actor
@@ -417,6 +451,10 @@ async fn edit_queued_prompt_replaces_text_and_bumps_version() {
 
             // Underlying prompt_blocks was rebuilt with the new text.
             assert_eq!(item.prompt_blocks.len(), 1);
+            assert_eq!(
+                SessionActor::prompt_progress_mode(&item.prompt_blocks),
+                Some(ProgressMode::OnRequest)
+            );
             match &item.prompt_blocks[0] {
                 acp::ContentBlock::Text(t) => assert_eq!(t.text, "edited"),
                 other => panic!("expected text block, got {other:?}"),
@@ -2375,13 +2413,26 @@ async fn bash_turn_sets_committed_flag_before_running_the_command() {
             let actor = std::sync::Arc::new(actor);
             actor.state.lock().await.front_message_committed = false;
 
+            use xai_grok_tools::implementations::grok_build::task_progress::ProgressMode;
+            let bridge = actor.tool_bridge_handle();
+            bridge.update_resource(ProgressMode::OnRequest).await;
             let bash_actor = actor.clone();
             let bash_turn = tokio::task::spawn_local(async move {
+                let item = bash_item("bash-1", "A", "sleep 30");
                 bash_actor
-                    .handle_direct_bash_command(
-                        "bash-1",
-                        "sleep 30".to_string(),
-                        &[acp::ContentBlock::Text(acp::TextContent::new("!sleep 30"))],
+                    .handle_prompt(
+                        &item.prompt_id,
+                        item.prompt_blocks,
+                        item.prompt_mode,
+                        None,
+                        None,
+                        item.client_identifier,
+                        Some("fullscreen".into()),
+                        item.verbatim,
+                        item.send_now,
+                        None,
+                        None,
+                        None,
                     )
                     .await
             });
@@ -2397,6 +2448,11 @@ async fn bash_turn_sets_committed_flag_before_running_the_command() {
             assert!(
                 !bash_turn.is_finished(),
                 "the command never finishes, so the flag was set mid-run"
+            );
+            assert_eq!(
+                bridge.read_resource::<ProgressMode>().await,
+                Some(ProgressMode::OnRequest),
+                "a direct Bash command must preserve the mode for the next wake"
             );
             bash_turn.abort();
         })

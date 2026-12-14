@@ -694,6 +694,7 @@ pub enum ToolOutput {
     ListDir(ListDirOutput),
     SearchReplace(SearchReplaceOutput),
     Todo(TodoWriteOutput),
+    TaskProgress(crate::implementations::grok_build::task_progress::ProgressReport),
     WebSearch(WebSearchOutput),
     WebFetch(WebFetchOutput),
     MCP(MCPOutput),
@@ -1073,6 +1074,7 @@ impl ToolOutput {
                     serde_json::to_string_pretty(&o.tasks).unwrap_or_default()
                 }
             }
+            ToolOutput::TaskProgress(o) => format!("{}: {}%", o.title, o.percent),
             ToolOutput::UpdateGoal(o) => o.summary.clone(),
             ToolOutput::Workflow(o) => o.message.clone(),
             ToolOutput::NShot(o) => o.message.clone(),

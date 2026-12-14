@@ -453,6 +453,7 @@ pub(crate) fn handle(msg: AcpClientMessage, app: &mut AppView) -> bool {
 
                         // Feed the live tok/s readout from fresh stream text only.
                         if !meta.is_replay && !agent.session.loading_replay {
+                            agent.task_progress.observe(&notif.request.update);
                             let stream_chars = stream_text_chars(&notif.request.update);
                             if stream_chars > 0 {
                                 agent

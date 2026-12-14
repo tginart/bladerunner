@@ -67,6 +67,18 @@ const ALL_SETTINGS_EXERCISED: &[&str] = &[
     "show_inference_speed",
     "respect_manual_folds",
     "hunk_tracker_mode",
+    "intelligent_progress_bars",
+    "import_claude",
+    #[cfg(target_os = "macos")]
+    "turn_complete_sound",
+    "session_summary",
+    "subagents.max_depth",
+    "deadline.enabled",
+    "deadline.default",
+    "deadline.by_effort.low",
+    "deadline.by_effort.medium",
+    "deadline.by_effort.high",
+    "deadline.by_effort.xhigh",
     "voice_keybind_enabled",
     "voice_capture_mode",
     "voice_stt_language",
@@ -1814,6 +1826,8 @@ fn registry_kind_membership_through_pr_14() {
             SettingKind::Int { .. } => "Int",
 
             SettingKind::DynamicEnum { .. } => "DynamicEnum",
+            SettingKind::TitleModel => "TitleModel",
+            SettingKind::ImportClaude => "ImportClaude",
             SettingKind::Group { .. } => "Group",
             other => panic!(
                 "registry_kind_membership: setting `{}` has unknown kind {:?} — \
@@ -1852,6 +1866,7 @@ fn registry_kind_membership_through_pr_14() {
             "remember_tool_approvals",
             "toolset.ask_user_question.timeout_enabled",
             "auto_update",
+            "deadline.enabled",
             "show_tips",
             "voice_keybind_enabled",
             // Per-tip contextual-hint children (hidden from the top-level list,
@@ -1880,6 +1895,7 @@ fn registry_kind_membership_through_pr_14() {
             "coding_data_sharing",
             "default_selected_permission",
             "hunk_tracker_mode",
+            "intelligent_progress_bars",
             "keep_text_selection",
             "language",
             "permission_mode",
@@ -1896,11 +1912,17 @@ fn registry_kind_membership_through_pr_14() {
         "Enum kind membership drift",
     );
 
-    let string_keys = by_kind.remove("String").unwrap_or_default();
-    assert!(
-        string_keys.is_empty(),
-        "no String-kind settings should remain — `default_model` + `fork_secondary_model` \
-         migrated to DynamicEnum; got: {string_keys:?}",
+    assert_eq!(by_kind.remove("TitleModel").unwrap(), ["session_summary"]);
+    assert_eq!(by_kind.remove("ImportClaude").unwrap(), ["import_claude"]);
+    assert_eq!(
+        by_kind.remove("String").unwrap(),
+        [
+            "deadline.by_effort.high",
+            "deadline.by_effort.low",
+            "deadline.by_effort.medium",
+            "deadline.by_effort.xhigh",
+            "deadline.default",
+        ],
     );
 
     let dynamic_enum_keys = by_kind.remove("DynamicEnum").unwrap_or_default();
@@ -1915,7 +1937,12 @@ fn registry_kind_membership_through_pr_14() {
     sorted_int.sort();
     assert_eq!(
         sorted_int,
-        vec!["max_thoughts_width", "scroll_lines", "scroll_speed"],
+        vec![
+            "max_thoughts_width",
+            "scroll_lines",
+            "scroll_speed",
+            "subagents.max_depth"
+        ],
         "Int kind membership drift (PR 8)",
     );
 
@@ -1952,6 +1979,7 @@ fn enum_settings_membership_through_pr_14() {
             "coding_data_sharing",
             "default_selected_permission",
             "hunk_tracker_mode",
+            "intelligent_progress_bars",
             "keep_text_selection",
             "language",
             "permission_mode",
@@ -2027,6 +2055,18 @@ fn defaults_round_trip_through_registry() {
             "coding_data_sharing" => SettingValue::Enum("opt-out"),
             "default_selected_permission" => SettingValue::Enum("always_allow_all_sessions"),
             "hunk_tracker_mode" => SettingValue::Enum("agent_only"),
+            "intelligent_progress_bars" => SettingValue::Enum("auto"),
+            "turn_complete_sound" => SettingValue::Enum("glass"),
+            "session_summary" => SettingValue::TitleModel(None),
+            "subagents.max_depth" => SettingValue::Int(i64::from(
+                xai_grok_shell::config::SubagentsConfig::DEFAULT_MAX_DEPTH,
+            )),
+            "deadline.enabled" => SettingValue::Bool(false),
+            "deadline.default" | "deadline.by_effort.medium" => SettingValue::String("20m".into()),
+            "deadline.by_effort.low" => SettingValue::String("5m".into()),
+            "deadline.by_effort.high" | "deadline.by_effort.xhigh" => {
+                SettingValue::String("60m".into())
+            }
             "voice_keybind_enabled" => SettingValue::Bool(true),
             "voice_capture_mode" => SettingValue::Enum("hold"),
             "voice_stt_language" => SettingValue::Enum("en"),
@@ -2055,8 +2095,11 @@ fn defaults_round_trip_through_registry() {
     };
 
     for meta in reg.all() {
-        // Group rows carry no scalar value/default to round-trip.
-        if matches!(meta.kind, SettingKind::Group { .. }) {
+        // Navigation rows have no scalar default.
+        if matches!(
+            meta.kind,
+            SettingKind::Group { .. } | SettingKind::ImportClaude
+        ) {
             continue;
         }
         let live_value = current_value_for(meta.key, &ui, &pager)
@@ -8150,4 +8193,76 @@ fn show_inference_speed_renders_under_appearance_below_hooks_muted() {
         "show_inference_speed must be immediately below hooks_muted; \
          Appearance order: {keys:?}"
     );
+}
+
+#[test]
+fn intelligent_progress_bars_keyboard_commit() {
+    let mut s = make_state();
+    navigate_to(&mut s, "intelligent_progress_bars");
+    let _ = handle_settings_key(&mut s, &press(KeyCode::Enter));
+    let _ = handle_settings_key(&mut s, &press(KeyCode::Down));
+    let outcome = handle_settings_key(&mut s, &press(KeyCode::Enter));
+    assert!(matches!(
+        outcome,
+        SettingsKeyOutcome::Action(Action::SetProgressBars(mode))
+            if mode.as_str() == "on_request"
+    ));
+}
+
+#[test]
+fn registered_rows_open_from_keyboard_and_mouse() {
+    for key in [
+        "intelligent_progress_bars",
+        "import_claude",
+        #[cfg(target_os = "macos")]
+        "turn_complete_sound",
+        "session_summary",
+        "subagents.max_depth",
+        "deadline.enabled",
+        "deadline.default",
+        "deadline.by_effort.low",
+        "deadline.by_effort.medium",
+        "deadline.by_effort.high",
+        "deadline.by_effort.xhigh",
+    ] {
+        for mouse in [false, true] {
+            let mut s = make_state();
+            let outcome = if mouse {
+                synth_rects(&mut s);
+                let y = row_idx_for(&s, key) as u16;
+                handle_settings_mouse(
+                    &mut s,
+                    MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                    72,
+                    y,
+                )
+            } else {
+                navigate_to(&mut s, key);
+                handle_settings_key(&mut s, &press(KeyCode::Enter))
+            };
+            let opened = match key {
+                "import_claude" => matches!(
+                    outcome,
+                    SettingsKeyOutcome::ActionThenClose(Action::ImportClaudeSettings)
+                ),
+                "session_summary" => matches!(
+                    outcome,
+                    SettingsKeyOutcome::Action(Action::OpenTitleModelPicker)
+                ),
+                "deadline.enabled" => matches!(
+                    outcome,
+                    SettingsKeyOutcome::Action(Action::SetDeadlineEnabled(true))
+                ),
+                "turn_complete_sound" | "intelligent_progress_bars" => matches!(
+                    s.mode(),
+                    SettingsModalMode::PickingEnum { key: selected, .. } if selected == key
+                ),
+                _ => matches!(
+                    s.mode(),
+                    SettingsModalMode::EditingValue { key: selected } if selected == key
+                ),
+            };
+            assert!(opened, "{key} mouse={mouse}");
+        }
+    }
 }
