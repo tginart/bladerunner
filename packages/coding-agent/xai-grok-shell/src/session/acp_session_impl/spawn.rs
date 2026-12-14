@@ -1098,6 +1098,11 @@ pub(crate) async fn spawn_session_actor(
         prompt_audience,
         role_instructions: role_instructions.clone(),
         persona_instructions: persona_instructions.clone(),
+        assistant_instructions: assistant
+            .as_ref()
+            .map(crate::assistant::Assistant::instructions)
+            .transpose()
+            .map_err(|e| xai_grok_agent::AgentBuildError::InvalidConfig(e.to_string()))?,
         skills_config: skills_config.clone(),
         compat,
         context_window_tokens,
@@ -1225,7 +1230,7 @@ pub(crate) async fn spawn_session_actor(
     ) {
         tracing::warn!(error = %e, "failed to bind local session toolset");
     }
-    let mut system_prompt = agent.system_prompt().to_string();
+    let system_prompt = agent.system_prompt().to_string();
     let mut prompt_context = agent.prompt_context().clone();
     prompt_context.normalize_for_persistence();
     save_prompt_context(&history_info, &prompt_context);
@@ -1238,24 +1243,11 @@ pub(crate) async fn spawn_session_actor(
         startup_hints.preserve_inherited_system,
         &system_prompt,
     );
-    // A resume retains the original system prompt. Replace only our suffix,
-    // including when an ordinary fork inherits a promoted parent's history.
+    // A resume keeps the original template. A mirror fork keeps the entire head.
     if !is_subagent_spawn && let Some(ConversationItem::System(sys)) = conversation.first_mut() {
-        const PROFILE_HEADER: &str = "\n\n<bladerunner-assistant-profile>\n";
-        let base = sys
-            .content
-            .split_once(PROFILE_HEADER)
-            .map_or(sys.content.as_ref(), |(base, _)| base);
-        if let Some(profile) = &assistant {
-            let instructions = profile
-                .instructions()
-                .map_err(|e| xai_grok_agent::AgentBuildError::InvalidConfig(e.to_string()))?;
-            system_prompt =
-                format!("{base}{PROFILE_HEADER}{instructions}\n</bladerunner-assistant-profile>");
-            sys.content = system_prompt.clone().into();
-        } else if base.len() != sys.content.len() {
-            sys.content = std::sync::Arc::<str>::from(base);
-        }
+        sys.content = rebuild_spec
+            .apply_assistant_profile(sys.content.to_string())
+            .into();
     }
     if !startup_hints.preserve_inherited_system
         && !conversation_has_project_instructions(&conversation)

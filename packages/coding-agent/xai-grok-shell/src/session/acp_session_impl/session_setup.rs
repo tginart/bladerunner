@@ -35,6 +35,7 @@ impl SessionActor {
     pub(super) async fn initialize(&self, system_prompt: String) {
         let bridge = self.agent.borrow().tool_bridge().clone();
         bridge.on_skill_discovery_clear().await;
+        let system_prompt = self.rebuild_spec.apply_assistant_profile(system_prompt);
         save_system_prompt(self.history_info(), &system_prompt);
         let system_message = ConversationItem::system(system_prompt);
         let mut messages = vec![system_message];

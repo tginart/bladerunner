@@ -104,6 +104,7 @@ impl SessionActor {
             } else {
                 String::from(self.agent.borrow().system_prompt())
             };
+            let system_prompt = self.rebuild_spec.apply_assistant_profile(system_prompt);
             // Swap the head inside the chat-state actor. A read-modify-write of
             // the whole conversation here would undo a compaction that lands
             // between the read and the write.
@@ -118,6 +119,8 @@ impl SessionActor {
                     model_id = %model_id.0,
                     "handle_set_session_model: chat-state actor unavailable; prompt not rewritten"
                 );
+            } else if self.rebuild_spec.assistant_instructions.is_some() {
+                save_system_prompt(self.history_info(), &system_prompt);
             }
         } else if !apply_prompt_override {
             tracing::info!(
@@ -198,7 +201,9 @@ impl SessionActor {
                     "rebuild_agent: build failed for agent_type={new_agent_name}: {e}"
                 ))
             })?;
-        let new_system_prompt = new_agent.system_prompt().to_string();
+        let new_system_prompt = self
+            .rebuild_spec
+            .apply_assistant_profile(new_agent.system_prompt().to_string());
         let mut new_prompt_context = new_agent.prompt_context().clone();
         new_prompt_context.normalize_for_persistence();
         if let Some(handle) = self.compaction.prefire.take_handle() {
@@ -375,6 +380,7 @@ impl SessionActor {
             );
             return;
         }
+        let system_prompt = self.rebuild_spec.apply_assistant_profile(system_prompt);
         let Some(changed) = self
             .chat_state_handle
             .replace_system_head(&system_prompt)
