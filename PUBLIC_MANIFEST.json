@@ -4168,8 +4168,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/assistant/service.rs",
-      "bytes": 21913,
-      "sha256": "0a8a446f55fa5e261e5930ff9100238951b88a195bef03cca7ec57b17f7ec94d",
+      "bytes": 24311,
+      "sha256": "60815de0ead1cff39099789b14ecfc585fa16f23de0ef8626f56c382e2ebf701",
       "mode": "0644"
     },
     {
@@ -4918,8 +4918,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/leader/mod.rs",
-      "bytes": 109391,
-      "sha256": "73211efdebd0b5f51cfa061c5788ff48fd0737a853d2a34d2ba989b875f7d4a2",
+      "bytes": 109548,
+      "sha256": "18f6b428f97678d9f78cda61589f1f050b0f838c6aad36eb5c03b11542e08f01",
       "mode": "0644"
     },
     {
@@ -4930,8 +4930,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/leader/server.rs",
-      "bytes": 326806,
-      "sha256": "56415e447cfe1ea3907eb442434e17959304791e079194f414deaa19d63be86e",
+      "bytes": 326857,
+      "sha256": "e69cdfc54e2817e76703550b5dbd4ef12dae90650db9d01f03cb364c1cff2fa8",
       "mode": "0644"
     },
     {
@@ -10624,8 +10624,8 @@
     },
     {
       "path": "packages/tools/xai-grok-tools/src/implementations/grok_build/agent_hub/bus.rs",
-      "bytes": 161070,
-      "sha256": "7ff695839e1136a767434c9f4acb11a777250af976b9c60605b4eed56025ea3a",
+      "bytes": 163686,
+      "sha256": "c3c5ca2e1001e1b089d64fd324bb6588c0260c1626243b69213a225e05dc85c6",
       "mode": "0644"
     },
     {

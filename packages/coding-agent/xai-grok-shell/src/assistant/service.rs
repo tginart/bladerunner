@@ -2,7 +2,7 @@
 //! Input: The registry, local ACP events and editable schedules.
 //! Output: Turns in the original session, with its normal tool permissions.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -19,6 +19,8 @@ use xai_grok_tools::implementations::grok_build::{
 use super::{Assistant, list, lock_file, root, write};
 use crate::leader::{
     ClientCapabilities, ClientMode, LeaderConnection, LeaderEnvUrls, connect_or_spawn,
+    extract_interaction_resolved_tool_call_id, extract_interaction_tool_call_id,
+    extract_session_id, is_interaction_request,
 };
 
 const POLL: Duration = Duration::from_secs(2);
@@ -228,7 +230,7 @@ async fn wait_for(
         loop {
             let msg = receive(conn).await?;
             if msg.get("method").is_some() {
-                driver.observe(session, &msg, handle_request(conn, &msg)?);
+                driver.handle_message(conn, session, &msg)?;
             } else if msg["id"] == id {
                 if let Some(error) = msg.get("error") {
                     bail!("Leader refused request: {error}");
@@ -240,30 +242,6 @@ async fn wait_for(
     .await?
 }
 
-/// The leader replays pending interactions to an attaching terminal. A service
-/// reply would win the race with that terminal and discard the user's choice.
-fn handle_request(conn: &LeaderConnection, msg: &Value) -> Result<bool> {
-    let Some(id) = msg.get("id") else {
-        return Ok(false);
-    };
-    let method = msg["params"]["method"]
-        .as_str()
-        .or_else(|| msg["method"].as_str())
-        .unwrap_or("");
-    if matches!(
-        method.trim_start_matches('_'),
-        "session/request_permission"
-            | "x.ai/ask_user_question"
-            | "x.ai/exit_plan_mode"
-            | "x.ai/mcp/elicit"
-    ) {
-        return Ok(true);
-    }
-    let response = json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"No interactive terminal"}});
-    conn.send(response.to_string())?;
-    Ok(false)
-}
-
 /// Purpose: Keep one foreground request in flight and one entry per other task.
 /// Input: Leader notifications during attachment and normal operation.
 /// Output: A queue that survives attachment but never replays after disconnect.
@@ -272,24 +250,53 @@ struct Driver {
     pending: VecDeque<(String, Value)>,
     active_task: Option<String>,
     request_id: Option<u64>,
-    blocked: bool,
+    pending_interactions: HashSet<(String, String)>,
 }
 
 impl Driver {
-    /// Purpose: Accept both direct and wrapped leader notifications.
-    /// Input: The target session, message and permission request state.
-    /// Output: A change to the approval state or the scheduled prompt queue.
-    fn observe(&mut self, session: &str, msg: &Value, needs_approval: bool) {
-        let outer = &msg["params"];
-        let params = outer.get("params").unwrap_or(outer);
-        if needs_approval {
-            self.blocked = true;
+    /// Purpose: Leave approvals for an interactive terminal and reject other requests.
+    /// Input: A leader message for the assistant or one of its workers.
+    /// Output: Updated driver state or an error response to the leader.
+    fn handle_message(
+        &mut self,
+        conn: &LeaderConnection,
+        session: &str,
+        msg: &Value,
+    ) -> Result<()> {
+        if let Some(id) = msg.get("id")
+            && !is_interaction_request(msg)
+        {
+            let response = json!({
+                "jsonrpc":"2.0", "id":id,
+                "error":{"code":-32601, "message":"No interactive terminal"}
+            });
+            conn.send(response.to_string())?;
+        } else {
+            self.observe(session, msg);
         }
-        if params["sessionId"] != session {
+        Ok(())
+    }
+
+    /// Purpose: Match approvals across the session tree and queue only the root's tasks.
+    /// Input: The root session ID and a notification or interaction request.
+    /// Output: The set of open interactions and the scheduled prompt queue.
+    fn observe(&mut self, session: &str, msg: &Value) {
+        if msg.get("id").is_some() {
+            if let Some(key) = extract_session_id(msg).zip(extract_interaction_tool_call_id(msg)) {
+                self.pending_interactions.insert(key);
+            }
             return;
         }
-        if params["update"]["sessionUpdate"] == "interaction_resolved" {
-            self.blocked = false;
+        if let Some(call) = extract_interaction_resolved_tool_call_id(msg)
+            && let Some(owner) = extract_session_id(msg)
+        {
+            self.pending_interactions.remove(&(owner, call));
+            return;
+        }
+        let outer = &msg["params"];
+        let params = outer.get("params").unwrap_or(outer);
+        if params["sessionId"] != session {
+            return;
         }
         let method = outer.get("method").unwrap_or(&msg["method"]).as_str();
         if !matches!(
@@ -316,8 +323,12 @@ impl Driver {
         self.pending.push_back((id.into(), params));
     }
 
+    fn blocked(&self) -> bool {
+        !self.pending_interactions.is_empty()
+    }
+
     fn idle(&self) -> bool {
-        self.request_id.is_none() && !self.blocked
+        self.request_id.is_none() && !self.blocked()
     }
 
     fn next_scheduled(&mut self) -> Option<Value> {
@@ -352,7 +363,7 @@ async fn drive(a: &Assistant, conn: &mut LeaderConnection, mut driver: Driver) -
     if interrupted.exists() {
         status = "Reconnected · review interrupted work".into();
     }
-    if driver.blocked {
+    if driver.blocked() {
         status = "Blocked · approval required".into();
     }
     let mut published = Instant::now();
@@ -369,10 +380,10 @@ async fn drive(a: &Assistant, conn: &mut LeaderConnection, mut driver: Driver) -
             event = receive(conn) => {
                 let msg = event?;
                 if msg.get("method").is_some() {
-                    let was_blocked = driver.blocked;
-                    driver.observe(&a.id, &msg, handle_request(conn, &msg)?);
-                    if driver.blocked != was_blocked {
-                        status = if driver.blocked {
+                    let was_blocked = driver.blocked();
+                    driver.handle_message(conn, &a.id, &msg)?;
+                    if driver.blocked() != was_blocked {
+                        status = if driver.blocked() {
                             "Blocked · approval required"
                         } else if driver.idle() {
                             "Online"
@@ -383,7 +394,7 @@ async fn drive(a: &Assistant, conn: &mut LeaderConnection, mut driver: Driver) -
                     }
                 } else if driver.complete(&msg) {
                     fs::remove_file(&interrupted)?;
-                    if !driver.blocked {
+                    if !driver.blocked() {
                         status = match msg.get("error") {
                             Some(error) => format!("Check failed · {error}"),
                             None => "Online".into(),
@@ -542,9 +553,9 @@ mod tests {
                 }}
             })
         };
-        driver.observe("other", &inject("ignored"), false);
-        driver.observe("ada", &inject("first"), false);
-        driver.observe("ada", &inject("first"), false);
+        driver.observe("other", &inject("ignored"));
+        driver.observe("ada", &inject("first"));
+        driver.observe("ada", &inject("first"));
         let params = driver.next_scheduled().unwrap();
         assert_eq!(params["prompt"][0]["_meta"]["displayAsCron"], true);
         assert_eq!(params["prompt"][0]["_meta"]["displayText"], "check status");
@@ -561,11 +572,17 @@ mod tests {
                 .starts_with("scheduler-fired-")
         );
         driver.request_id = Some(3);
-        driver.observe("ada", &json!({"method":"session/request_permission"}), true);
+        driver.observe(
+            "ada",
+            &json!({
+                "id": 7, "method":"session/request_permission",
+                "params":{"sessionId":"ada","toolCall":{"toolCallId":"edit"}}
+            }),
+        );
         for id in ["first", "second", "second"] {
-            driver.observe("ada", &inject(id), false);
+            driver.observe("ada", &inject(id));
         }
-        assert!(driver.blocked);
+        assert!(driver.blocked());
         assert_eq!(driver.pending.len(), 1);
         assert!(!driver.complete(&json!({"id":4})));
         assert!(driver.complete(&json!({"id":3})));
@@ -573,12 +590,57 @@ mod tests {
         driver.observe(
             "ada",
             &json!({"method":"x.ai/session_notification",
-            "params":{"sessionId":"ada","update":{"sessionUpdate":"interaction_resolved"}}}),
-            false,
+            "params":{"sessionId":"ada","update":{
+                "sessionUpdate":"interaction_resolved","tool_call_id":"edit"
+            }}}),
         );
         assert!(driver.next_scheduled().is_some());
         assert_eq!(driver.active_task.as_deref(), Some("second"));
         assert!(driver.pending.is_empty());
+    }
+
+    #[test]
+    fn worker_approvals_resume_queued_work_only_after_the_last_resolution() {
+        let mut driver = Driver::default();
+        let ask = |owner: &str, call: &str| {
+            json!({
+                "id": 8, "method":"_x.ai/ask_user_question",
+                "params":{"method":"x.ai/ask_user_question","params":{
+                    "sessionId":owner,"toolCallId":call
+                }}
+            })
+        };
+        let resolve = |owner: &str, call: &str| {
+            json!({
+                "method":"_x.ai/session_notification",
+                "params":{"method":"x.ai/session_notification","params":{
+                    "sessionId":owner,"update":{
+                        "sessionUpdate":"interaction_resolved","tool_call_id":call
+                    }
+                }}
+            })
+        };
+        driver.observe("ada", &ask("worker", "a"));
+        driver.observe("ada", &ask("worker", "a"));
+        driver.observe("ada", &ask("worker", "b"));
+        driver.observe("ada", &ask("ada", "a"));
+        for owner in ["worker", "ada"] {
+            driver.observe(
+                "ada",
+                &json!({
+                    "method":"x.ai/scheduled_task_inject_prompt",
+                    "params":{"sessionId":owner,"taskId":owner,"prompt":"report"}
+                }),
+            );
+        }
+        assert_eq!(driver.pending.len(), 1);
+        driver.observe("ada", &resolve("ada", "a"));
+        driver.observe("ada", &resolve("worker", "b"));
+        driver.observe("ada", &resolve("sibling", "a"));
+        assert!(driver.next_scheduled().is_none());
+        driver.observe("ada", &resolve("worker", "a"));
+        assert!(driver.next_scheduled().is_some());
+        assert_eq!(driver.active_task.as_deref(), Some("ada"));
     }
 
     #[test]

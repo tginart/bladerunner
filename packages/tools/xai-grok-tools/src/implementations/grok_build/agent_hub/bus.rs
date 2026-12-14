@@ -481,11 +481,21 @@ impl AgentBus {
                 None => g.handle_base_for(&id, &label),
             };
             let session_id = g.session_id_for(&id);
-            let handle = match g
-                .hub
-                .update_meta(|meta| reserve_member(meta, &base, &label, &session_id))
-            {
-                Ok(handle) => handle,
+            let handle = match g.hub.update_meta(|meta| {
+                // Only a promotion can restore a demoted assistant's membership.
+                if meta.assistants
+                    && (meta.archived
+                        || !meta
+                            .members
+                            .iter()
+                            .any(|m| m.active && m.session_id.as_deref() == Some(&session_id)))
+                {
+                    return None;
+                }
+                Some(reserve_member(meta, &base, &label, &session_id))
+            }) {
+                Ok(Some(handle)) => handle,
+                Ok(None) => return,
                 Err(e) => {
                     tracing::warn!(error = %e, hub = g.hub.name(), "agent_hub: register failed");
                     return;
@@ -1275,6 +1285,10 @@ fn deliver(hub: &Hub, targets: &[(String, PeerWakeFn)]) -> Result<()> {
             continue;
         }
         let meta = hub.meta()?;
+        // The roster can change while the watcher reads the channel logs.
+        if !can_receive(&meta, handle) {
+            continue;
+        }
         let agents_only = pending
             .iter()
             .all(|m| member_kind(&meta, &m.from) == MemberKind::Agent);
@@ -1304,6 +1318,11 @@ fn deliver(hub: &Hub, targets: &[(String, PeerWakeFn)]) -> Result<()> {
     Ok(())
 }
 
+// A separate CLI process can demote an assistant after the watcher took its snapshot.
+fn can_receive(meta: &HubMeta, handle: &str) -> bool {
+    !meta.assistants || (!meta.archived && meta.member(handle).is_some_and(Member::is_live))
+}
+
 /// Purpose: Find the DMs and mentions for `handle` after its notify cursor.
 /// Input: The hub and the member handle.
 /// Output: The messages to deliver, oldest first per conversation, and the
@@ -1313,6 +1332,9 @@ fn deliver(hub: &Hub, targets: &[(String, PeerWakeFn)]) -> Result<()> {
 ///     bytes are read. A cursor without an offset scans from line 0 once.
 fn collect_pending(hub: &Hub, handle: &str) -> Result<(Vec<Message>, Option<Cursors>)> {
     let meta = hub.meta()?;
+    if !can_receive(&meta, handle) {
+        return Ok((Vec::new(), None));
+    }
     let joined_ms = meta.member(handle).map(|m| m.joined_ms).unwrap_or(0);
     let before = hub.cursors(handle)?;
     let mut cursors = before.clone();
@@ -3623,6 +3645,44 @@ mod tests {
         let meta = hub.meta().unwrap();
         assert!(meta.member("worker").unwrap().is_live());
         assert_eq!(meta.member("worker").unwrap().joined_ms, joined_ms);
+    }
+
+    #[test]
+    fn demotion_stops_assistant_wakes_even_with_a_live_watcher() {
+        let root = tempfile::tempdir().unwrap();
+        let hub = Hub::assistants(root.path(), "chief").unwrap();
+        hub.update_meta(|meta| {
+            reserve_member(meta, "chief", "main", "chief");
+            reserve_member(meta, "ada", "main", "worker");
+        })
+        .unwrap();
+        let bus = session_bus(root.path(), "worker");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake: PeerWakeFn = Arc::new(move |body, _| tx.send(body).unwrap());
+        bus.register(MAIN_PEER_ID, "main", Some(wake.clone()));
+        bus.add_membership("assistants", None, "ada").unwrap();
+        let team = bus.selected();
+        let (_, targets) = team.lock().delivery_snapshot();
+        post_as_person(&hub, "user", "#general", "@here before", &[]).unwrap();
+        deliver(&hub, &targets).unwrap();
+        assert!(rx.try_recv().unwrap().contains("@here before"));
+
+        hub.update_meta(|meta| {
+            let ada = meta.members.iter_mut().find(|m| m.handle == "ada").unwrap();
+            ada.active = false;
+            ada.disconnected = true;
+        })
+        .unwrap();
+        post_as_person(&hub, "user", "#general", "@here after", &[]).unwrap();
+        deliver(&hub, &targets).unwrap();
+        assert!(rx.try_recv().is_err());
+        assert!(team.inbox(MAIN_PEER_ID).unwrap().is_empty());
+        bus.register(MAIN_PEER_ID, "main", Some(wake));
+        assert!(!hub.meta().unwrap().member("ada").unwrap().active);
+        assert_eq!(
+            texts(&collect_pending(&hub, "chief").unwrap().0),
+            vec!["@here before", "@here after"]
+        );
     }
 
     #[test]
