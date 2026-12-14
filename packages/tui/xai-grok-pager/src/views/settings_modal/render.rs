@@ -630,11 +630,11 @@ pub(super) fn render_rows(
                 let is_selected = row_idx == state.selected;
                 let is_expanded = expanded_snapshot.contains(key);
 
-                // Group rows carry no scalar value; render a chevron row that
+                // Navigation rows carry no scalar value; render a chevron row that
                 // opens the sub-sheet (skips the value/edited machinery below).
-                if matches!(meta.kind, SettingKind::Group { .. }) {
+                if meta.kind.is_navigation() {
                     let is_hovered = hover_row_snapshot == Some(row_idx);
-                    let value_rect = render_setting_group_row(
+                    let value_rect = render_navigation_row(
                         buf,
                         label_rect,
                         meta,
@@ -819,9 +819,9 @@ fn compute_filtered_row_heights(state: &SettingsModalState, area_width: u16) -> 
                     heights.push(1);
                     continue;
                 };
-                // Group rows carry no value; height = chevron row + the expanded
+                // Navigation rows carry no value; height = chevron row + the expanded
                 // description (cap 8), agreeing with the forward render loop.
-                if matches!(meta.kind, SettingKind::Group { .. }) {
+                if meta.kind.is_navigation() {
                     let mut h: u16 = 1;
                     if state.expanded_keys.contains(key) {
                         h = h.saturating_add(wrapped_description_height(meta, None, area_width, 8));
@@ -2751,10 +2751,10 @@ fn render_setting_row_no_value(
     );
 }
 
-/// Render a `Group` row in the Browse list: a triangle-prefixed label with a
+/// Render a navigation row in the Browse list: a triangle-prefixed label with a
 /// trailing chevron (opens the sub-sheet). Carries no value column. Returns the
 /// chevron hit-rect so a click on it opens the sub-sheet like an Enum row.
-fn render_setting_group_row(
+fn render_navigation_row(
     buf: &mut Buffer,
     area: Rect,
     meta: &SettingMeta,
@@ -2780,7 +2780,7 @@ fn render_setting_group_row(
     // Triangle prefix mirrors normal rows: "▾" expanded, "▸" collapsed
     // (the group's description expands inline via Right/l like other rows).
     let triangle = if is_expanded { "\u{25BE}" } else { "\u{25B8}" };
-    let label_text = format!("{triangle} {}", meta.label);
+    let label_text = format!("{triangle} {}", meta.label_l10n());
     let label_cap = chevron_x.saturating_sub(area.x).saturating_sub(1);
     let label_w = (label_text.width() as u16).min(label_cap);
     if label_w > 0 {
@@ -2818,7 +2818,11 @@ pub(super) fn build_shortcuts(state: &SettingsModalState) -> Vec<Shortcut<'stati
             let locked = state
                 .focused_setting()
                 .is_some_and(|(key, _)| state.row_lock(key).is_some());
+            let navigation = state
+                .focused_setting()
+                .is_some_and(|(_, meta)| meta.kind.is_navigation());
             let enter_label = match state.focused_setting() {
+                _ if navigation => rust_i18n::t!("footer.enter_open"),
                 Some((_, meta)) if matches!(meta.kind, SettingKind::Bool { .. }) => {
                     rust_i18n::t!("footer.enter_toggle")
                 }
@@ -2836,12 +2840,14 @@ pub(super) fn build_shortcuts(state: &SettingsModalState) -> Vec<Shortcut<'stati
                     id: 0,
                 },
             ];
-            if !locked {
+            if !locked && !navigation {
                 shortcuts.push(Shortcut {
                     label: rust_i18n::t!("footer.space_toggle"),
                     clickable: false,
                     id: 0,
                 });
+            }
+            if !locked {
                 shortcuts.push(Shortcut {
                     label: enter_label,
                     clickable: false,
@@ -2860,7 +2866,7 @@ pub(super) fn build_shortcuts(state: &SettingsModalState) -> Vec<Shortcut<'stati
                     id: 0,
                 },
             ]);
-            if !locked {
+            if !locked && !navigation {
                 shortcuts.push(Shortcut {
                     label: rust_i18n::t!("footer.d_reset"),
                     clickable: false,

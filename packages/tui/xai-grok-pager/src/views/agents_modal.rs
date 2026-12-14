@@ -1,6 +1,6 @@
 //! Agents modal popup — lists all agent definitions (built-in, user, project, bundled).
 //!
-//! Opened by `/config-agents` (alias `/agents`). Uses the shared
+//! Opened by `/agents` (alias `/config-agents`). Uses the shared
 //! [`ModalWindow`](super::modal_window) chrome. Blocks all input until
 //! closed with `Esc`.
 use crate::app::bundle::{BundleState, PersonaDetail};

@@ -16,7 +16,7 @@ impl SlashCommand for HelpCommand {
     }
 
     fn description(&self) -> &str {
-        "Browse commands and keyboard shortcuts"
+        "Browse commands, shortcuts, guides and the tutorial"
     }
 
     fn usage(&self) -> &str {

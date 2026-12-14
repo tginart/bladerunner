@@ -492,11 +492,6 @@ pub(crate) fn default_palette_entries(
             command: PaletteCommand::SlashCommand("/always-approve".into()),
         },
         PaletteEntry {
-            label: crate::i18n::tr_or("palette.multiline_input", "Multiline Input").into(),
-            shortcut: "/multiline".into(),
-            command: PaletteCommand::SlashCommand("/multiline".into()),
-        },
-        PaletteEntry {
             label: crate::i18n::tr_or(
                 "palette.edit_prompt_external",
                 "Edit Prompt in External Editor",
@@ -553,7 +548,7 @@ pub(crate) fn default_palette_entries(
         },
         PaletteEntry {
             label: crate::i18n::tr_or("palette.manage_agents", "Manage Agents").into(),
-            shortcut: "/config-agents".into(),
+            shortcut: "/agents".into(),
             command: PaletteCommand::OpenAgentsModal,
         },
         // ── Other ──
@@ -1413,6 +1408,25 @@ mod palette_sharing_tests {
             );
         }
     }
+    #[test]
+    fn help_offers_guides_tutorial_and_settings() {
+        let ctrl = slash(crate::app::ScreenMode::Fullscreen);
+        let entries = default_palette_entries(true, &ctrl);
+        assert!(
+            entries
+                .iter()
+                .any(|row| matches!(row.command, PaletteCommand::HowTo))
+        );
+        assert!(entries.iter().any(|row| matches!(&row.command,
+            PaletteCommand::SlashCommand(cmd) if cmd == "/tutorial")));
+        assert!(
+            entries
+                .iter()
+                .any(|row| matches!(row.command, PaletteCommand::OpenSettings))
+        );
+        assert!(!entries.iter().any(|row| row.shortcut == "/multiline"));
+    }
+
     #[test]
     fn every_palette_slash_row_resolves_to_a_registered_command() {
         let builtins = crate::slash::commands::builtin_commands();

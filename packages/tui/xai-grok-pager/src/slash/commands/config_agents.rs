@@ -1,4 +1,4 @@
-//! `/config-agents` -- open the agents modal.
+//! `/agents` opens the agent and persona editor. `/config-agents` is an alias.
 
 use crate::app::actions::Action;
 use crate::slash::command::{CommandExecCtx, CommandResult, SlashCommand};
@@ -8,19 +8,19 @@ pub struct ConfigAgentsCommand;
 
 impl SlashCommand for ConfigAgentsCommand {
     fn name(&self) -> &str {
-        "config-agents"
+        "agents"
     }
 
     fn aliases(&self) -> &[&str] {
-        &["agents"]
+        &["config-agents"]
     }
 
     fn description(&self) -> &str {
-        "Manage agent definitions"
+        "Manage agents and personas"
     }
 
     fn usage(&self) -> &str {
-        "/config-agents"
+        "/agents"
     }
 
     fn run(&self, _ctx: &mut CommandExecCtx, _args: &str) -> CommandResult {

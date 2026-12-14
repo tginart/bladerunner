@@ -33,6 +33,28 @@ pub use command::{
 };
 pub use mode_support::{ModeSupport, Remedy};
 
+// These shortcuts have a permanent home in a parent menu. Keep them in search
+// so aliases, argument completion and direct dispatch all work as before.
+const GROUPED_BUILTINS: &[&str] = &[
+    // Settings
+    "compact-mode",
+    "timestamps",
+    "timeline",
+    "vim-mode",
+    "multiline",
+    "import-claude",
+    // Help
+    "docs",
+    "tutorial",
+    // Plugins and agents
+    "marketplace",
+    "hooks",
+    "personas",
+    // Model and sovereign
+    "scoped-models",
+    "tailnet",
+];
+
 /// Maximum number of visible rows in the dropdown (scroll beyond this).
 pub const MAX_VISIBLE_SUGGESTIONS: usize = 6;
 
@@ -918,9 +940,16 @@ impl SlashController {
     fn command_suggestions(&mut self, query: &str, models: &ModelState) -> Vec<SuggestionRow> {
         let ctx = self.app_ctx(models);
         let hide_session = self.hide_session_scoped;
+        let trimmed = query.trim();
         let visible_indices: HashSet<usize> = (0..self.registry.triggers().len())
             .filter(|i| {
                 let trigger = &self.registry.triggers()[*i];
+                if trimmed.is_empty()
+                    && trigger.source == CommandSource::Builtin
+                    && GROUPED_BUILTINS.contains(&trigger.canonical.as_str())
+                {
+                    return false;
+                }
                 self.registry
                     .commands_by_index(trigger.command_index)
                     .is_some_and(|cmd| command_offered(cmd.as_ref(), &ctx, hide_session))
@@ -957,7 +986,6 @@ impl SlashController {
             })
             .map(|(_, t)| t.command_index)
             .collect();
-        let trimmed = query.trim();
         if trimmed.is_empty() {
             // Show all unique commands (deduplicate by command_index).
             // No cap here -- the dropdown renderer handles scrolling.
@@ -1770,6 +1798,92 @@ mod tests {
         assert_eq!(cmd.name(), "debug");
     }
 
+    /// Purpose: Keep the slash menu stable and support previous shortcuts.
+    /// Input: The initial menu, exact names, aliases and the Settings catalog.
+    /// Output: Each shortcut resolves and only parent commands appear in the initial menu.
+    #[test]
+    fn grouped_commands_are_searchable_but_absent_from_the_initial_menu() {
+        let mut ctrl = SlashController::with_builtins(std::path::PathBuf::from("."));
+        ctrl.set_screen_mode(crate::app::ScreenMode::Fullscreen);
+        let models = ModelState::default();
+        let menu = ctrl.command_suggestions("", &models);
+        for parent in ["help", "settings", "plugins", "agents", "model", "compact"] {
+            assert!(
+                menu.iter().any(|row| row.command_name() == parent),
+                "{parent}"
+            );
+        }
+        for name in [
+            "docs",
+            "tutorial",
+            "compact-mode",
+            "timestamps",
+            "timeline",
+            "vim-mode",
+            "multiline",
+            "marketplace",
+            "personas",
+            "hooks",
+            "import-claude",
+            "tailnet",
+            "scoped-models",
+            "ml",
+            "howto",
+            "tour",
+            "config-agents",
+            "enabled-models",
+        ] {
+            assert!(!menu.iter().any(|row| row.command_name() == name), "{name}");
+            let command = ctrl.registry().get_for_dispatch(name).expect(name);
+            if command.visible(&ctrl.app_ctx(&models)) {
+                let matches = ctrl.command_suggestions(name, &models);
+                assert_eq!(matches.first().unwrap().command_name(), name);
+            }
+        }
+        assert_eq!(
+            ctrl.registry().get("config-agents").unwrap().name(),
+            "agents"
+        );
+        let settings = crate::settings::SettingsRegistry::defaults();
+        for key in [
+            "compact_mode",
+            "show_timestamps",
+            "show_timeline",
+            "vim_mode",
+            "multiline_mode",
+            "import_claude",
+        ] {
+            assert!(settings.find(key).is_some(), "{key}");
+        }
+    }
+
+    #[test]
+    fn model_shortlist_and_grouped_shortcuts_complete_arguments() {
+        let mut ctrl = SlashController::with_builtins(std::path::PathBuf::from("."));
+        let state = SlashState::default();
+        let mut models = ModelState::default();
+        let id = acp::ModelId::new("example");
+        models
+            .available
+            .insert(id.clone(), acp::ModelInfo::new(id, "Example".to_string()));
+        for (text, expected) in [
+            ("/model ", "--shortlist "),
+            ("/model --shortlist ", "--shortlist add "),
+            ("/model --shortlist add ", "--shortlist add example"),
+            ("/m --shortlist ", "--shortlist list"),
+            ("/scoped-models ", "list"),
+            ("/hooks ", "mute"),
+            ("/docs ", "how-to"),
+        ] {
+            ctrl.refresh(&state, text, text.len(), &models);
+            let snap = state.snapshot();
+            assert!(
+                snap.matches.iter().any(|row| row.insert_text == expected),
+                "{text:?} must offer {expected:?}"
+            );
+        }
+    }
+
     #[test]
     fn controller_suggests_partial_command() {
         let mut ctrl = SlashController::with_builtins(std::path::PathBuf::from("."));
@@ -2136,9 +2250,7 @@ mod tests {
             .map(|r| r.display.as_str())
             .collect();
 
-        // Pager-global commands stay, plus session-scoped opt-ins
-        // (`offered_when_session_less`): `/model`/`/plan` stage the next
-        // spawn; `/multiline` toggles compose on the dashboard inputs.
+        // Model and plan stage the next session. Multiline lives in Settings.
         for keep in [
             "/quit",
             "/new",
@@ -2148,15 +2260,15 @@ mod tests {
             "/resume",
             "/model",
             "/plan",
-            "/multiline",
         ] {
             assert!(
                 names.contains(&keep),
                 "{keep} should remain on the dashboard, got {names:?}"
             );
         }
-        // Session-scoped commands without a session-less opt-in are gone.
+        // Grouped shortcuts and commands that require a session are absent.
         for hide in [
+            "/multiline",
             "/compact",
             "/fork",
             "/rewind",
