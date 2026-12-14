@@ -173,7 +173,13 @@ fn verb_items() -> Vec<ArgItem> {
         ("clear", "Clear shortlist (cycle all usable)"),
     ]
     .into_iter()
-    .map(|(name, desc)| ArgItem::new(name, name, name, desc))
+    .map(|(name, desc)| {
+        let insert = match name {
+            "add" | "remove" | "set" => format!("{name} "),
+            _ => name.to_string(),
+        };
+        ArgItem::new(name, name, insert, desc)
+    })
     .collect()
 }
 
@@ -206,7 +212,7 @@ fn render_status(models: &ModelState) -> String {
     let patterns = crate::config_toml_edit::enabled_model_ids();
     let candidates = crate::scoped_models::cycle_candidates(models, &patterns);
     let mut out = String::new();
-    out.push_str("Scoped models (cycle with Alt+] / Alt+[)\n");
+    out.push_str("Model shortlist (cycle with Alt+] / Alt+[)\n");
     out.push_str("— soft shortlist; full picker remains /model and Ctrl+M\n\n");
     if patterns.is_empty() {
         out.push_str("enabled_models: (empty — cycling all usable models)\n");
@@ -239,8 +245,8 @@ fn render_status(models: &ModelState) -> String {
         }
     }
     out.push_str(
-        "\nCommands:\n  /scoped-models add <id|glob>\n  /scoped-models remove <id|glob>\n  \
-         /scoped-models set <ids…>\n  /scoped-models clear\n",
+        "\nCommands:\n  /model --shortlist add <id|glob>\n  /model --shortlist remove <id|glob>\n  \
+         /model --shortlist set <ids…>\n  /model --shortlist clear\n",
     );
     out
 }

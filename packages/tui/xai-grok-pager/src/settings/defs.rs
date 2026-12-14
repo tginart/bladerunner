@@ -1737,6 +1737,17 @@ pub fn default_settings() -> Vec<SettingMeta> {
             restart_required: true,
             hidden_in_minimal: false,
         },
+        SettingMeta {
+            key: "import_claude",
+            category: SettingCategory::Advanced,
+            owner: SettingOwner::Pager,
+            label: "Import Claude settings",
+            description: "Review Claude settings and choose which ones to import.",
+            keywords: &["import", "claude", "import-claude", "migration"],
+            kind: SettingKind::ImportClaude,
+            restart_required: false,
+            hidden_in_minimal: false,
+        },
         // Contextual hints: one Advanced row that opens a sub-sheet of per-tip
         // toggles. Applies live (restart_required: false); the group carries no
         // value and its children are hidden from the top-level list.

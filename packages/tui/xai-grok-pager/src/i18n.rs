@@ -761,7 +761,6 @@ mod tests {
         "palette.mcp_servers",
         "palette.memory",
         "palette.model_input",
-        "palette.multiline_input",
         "palette.new_session",
         "palette.new_session_in_worktree",
         "palette.other",

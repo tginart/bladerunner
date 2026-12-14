@@ -6,6 +6,21 @@
 
 下列命令在有别名时会列出别名。部分命令仅在功能或会话状态启用时出现，文中会注明。
 
+## 命令分组
+
+输入 `/` 可以查看主要命令。继续输入快捷命令的名称即可直接搜索和使用它。
+
+| 入口 | 功能 | 快捷命令 |
+|---|---|---|
+| `/settings` → 外观 | 紧凑模式、时间戳、时间线侧栏、Vim 回滚导航 | `/compact-mode`、`/timestamps`、`/timeline`、`/vim-mode` |
+| `/settings` → 编辑器与输入 | 多行输入 | `/multiline`、`/ml` |
+| `/settings` → 高级 | 导入 Claude 设置 | `/import-claude` |
+| `/help` | 操作指南和教程 | `/docs`、`/tutorial` |
+| `/plugins` | 市场和钩子 | `/marketplace`、`/hooks` |
+| `/agents` | 人设 | `/personas` |
+| `/model --shortlist` | 管理轮换模型列表 | `/scoped-models` |
+| `/sovereign tailnet` | 列出网络上的设备 | `/tailnet` |
+
 ---
 
 ## 会话管理
@@ -388,9 +403,9 @@ shell 还支持子命令（`/plugins list`、`/plugins install <source>`、`/plu
 
 ## 智能体与人设
 
-### `/config-agents`
+### `/agents`
 
-打开智能体模态，查看与管理智能体定义、设置默认并切换活动智能体。别名：`/agents`。
+打开智能体模态，查看与管理智能体定义、设置默认并切换活动智能体。别名：`/config-agents`。
 
 ### `/personas`
 

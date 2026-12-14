@@ -17,6 +17,9 @@ use crate::acp::model_state::{ModelState, platform_lock};
 use crate::app::actions::Action;
 use crate::slash::command::{AppCtx, ArgItem, CommandExecCtx, CommandResult, SlashCommand};
 use crate::slash::commands::effort_levels::build_effort_arg_items;
+use crate::slash::commands::scoped_models::ScopedModelsCommand;
+
+const SHORTLIST: &str = "--shortlist";
 
 /// Switch the active model (and optionally its reasoning effort).
 pub struct ModelCommand;
@@ -31,7 +34,7 @@ impl SlashCommand for ModelCommand {
     }
 
     fn description(&self) -> &str {
-        "Switch the active model"
+        "Switch models or manage the cycling list with --shortlist"
     }
 
     fn session_scoped(&self) -> bool {
@@ -45,7 +48,7 @@ impl SlashCommand for ModelCommand {
     }
 
     fn usage(&self) -> &str {
-        "/model <name> [context-window] [effort]"
+        "/model <name> [context-window] [effort] | /model --shortlist [list|add|remove|set|clear]"
     }
 
     fn takes_args(&self) -> bool {
@@ -61,6 +64,18 @@ impl SlashCommand for ModelCommand {
     }
 
     fn suggest_args(&self, ctx: &AppCtx, args_query: &str) -> Option<Vec<ArgItem>> {
+        if args_query == SHORTLIST {
+            return None;
+        }
+        if let Some(rest) = shortlist_args(args_query) {
+            let mut items = ScopedModelsCommand.suggest_args(ctx, rest)?;
+            for item in &mut items {
+                item.insert_text.insert_str(0, "--shortlist ");
+                item.match_text = item.insert_text.trim_end().to_string();
+            }
+            return Some(items);
+        }
+
         let refreshed = match crate::app::model_config_reload::refreshed_model_state(ctx.models) {
             Ok(models) => models,
             Err(error) => {
@@ -68,10 +83,6 @@ impl SlashCommand for ModelCommand {
                 ctx.models.clone()
             }
         };
-        if refreshed.is_empty() {
-            return None;
-        }
-
         if let Some((id, prefix, tail)) = model_prefix(&refreshed, args_query) {
             let options = refreshed.context_window_options_for(&id);
             if options.len() > 1 && locked_model(&refreshed, &id).is_none() {
@@ -121,10 +132,22 @@ impl SlashCommand for ModelCommand {
         if let Some(model_id) = detect_effort_phase(&refreshed, args_query) {
             return Some(build_effort_items(&refreshed, &model_id));
         }
-        Some(build_model_items(&refreshed))
+        let mut items = build_model_items(&refreshed);
+        if SHORTLIST.starts_with(args_query.trim_start()) {
+            items.push(ArgItem::new(
+                "Model shortlist",
+                SHORTLIST,
+                format!("{SHORTLIST} "),
+                "Manage models for Alt+[ and Alt+]",
+            ));
+        }
+        Some(items)
     }
 
     fn run(&self, ctx: &mut CommandExecCtx, args: &str) -> CommandResult {
+        if let Some(rest) = shortlist_args(args) {
+            return ScopedModelsCommand.run(ctx, rest);
+        }
         let refreshed = match crate::app::model_config_reload::refreshed_model_state(ctx.models) {
             Ok(models) => models,
             Err(error) => return CommandResult::Error(error),
@@ -221,6 +244,12 @@ impl SlashCommand for ModelCommand {
 
         CommandResult::Error(format!("Unknown model: {trimmed}"))
     }
+}
+
+/// Only reserve the standalone flag. A model ID may contain the same prefix.
+fn shortlist_args(args: &str) -> Option<&str> {
+    let rest = args.trim_start().strip_prefix(SHORTLIST)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim_start())
 }
 
 /// Purpose: Find the longest complete model token before optional context and effort tokens.
@@ -603,6 +632,18 @@ mod tests {
     }
 
     #[test]
+    fn shortlist_uses_the_existing_command_without_switching_models() {
+        let models = ModelState::default();
+        let mut ctx = dummy_exec_ctx(&models);
+        let CommandResult::Message(message) = ModelCommand.run(&mut ctx, "--shortlist list") else {
+            panic!("shortlist must show status");
+        };
+        assert!(message.contains("Model shortlist"));
+        assert_eq!(shortlist_args("--shortlist-other"), None);
+        assert_eq!(shortlist_args(" --shortlist  add a*"), Some("add a*"));
+    }
+
+    #[test]
     fn chained_model_context_and_effort_use_the_catalog_menu() {
         let mut state = ModelState::default();
         let (id, mut info) = model_with_reasoning("reasoning-x", "Reasoning X");
@@ -654,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_query_returns_one_row_per_logical_model() {
+    fn empty_query_returns_each_model_and_the_shortlist() {
         let mut state = ModelState::default();
         let (rid, rinfo) = model_with_reasoning("reasoning-x", "Reasoning X");
         let (pid, pinfo) = plain_model("grok-4.5", "Grok 4.5");
@@ -673,7 +714,9 @@ mod tests {
             current_title: None,
         };
         let items = cmd.suggest_args(&ctx, "").unwrap();
-        assert_eq!(items.len(), 2, "model phase: one row per logical model");
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[2].insert_text, "--shortlist ");
+        assert!(items[2].action_id.is_none());
 
         // Reasoning model has trailing space in insert_text -- this is the
         // signal the prompt widget reads to keep the dropdown open after
@@ -927,7 +970,8 @@ mod tests {
             current_title: None,
         };
         let items = cmd.suggest_args(&ctx, "").unwrap();
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[2].insert_text, "--shortlist ");
         // Usable model first, locked row last.
         assert_eq!(items[0].match_text, "Grok 4.5");
         assert!(!items[0].locked);
@@ -1042,7 +1086,8 @@ mod tests {
             current_title: None,
         };
         let items = cmd.suggest_args(&ctx, "").unwrap();
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[2].insert_text, "--shortlist ");
 
         let zai = items
             .iter()
@@ -1172,7 +1217,8 @@ mod tests {
             current_title: None,
         };
         let items = cmd.suggest_args(&ctx, "").unwrap();
-        assert_eq!(items.len(), 1);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1].insert_text, "--shortlist ");
         assert_eq!(items[0].display, "GLM-5.2");
         assert_eq!(items[0].description, "Z.AI Coding Plan (CN)");
         assert_eq!(items[0].insert_text, "zai-coding-cn/glm-5.2 ");
@@ -1202,7 +1248,8 @@ mod tests {
             current_title: None,
         };
         let items = cmd.suggest_args(&ctx, "").unwrap();
-        assert_eq!(items.len(), 1);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1].insert_text, "--shortlist ");
         assert_eq!(items[0].display, "Corp Coder");
         assert_eq!(items[0].description, "MyCorp");
     }

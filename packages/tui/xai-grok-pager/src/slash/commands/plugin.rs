@@ -80,7 +80,7 @@ impl SlashCommand for PluginsCommand {
     }
 
     fn description(&self) -> &str {
-        "View plugins"
+        "Manage plugins, marketplace and hooks"
     }
 
     fn usage(&self) -> &str {

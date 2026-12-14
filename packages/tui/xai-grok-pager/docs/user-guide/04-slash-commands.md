@@ -6,6 +6,23 @@ Commands come from two places: **shell builtins**, handled by the agent backend 
 
 Every command below lists its aliases where it has them. A few commands only appear when a feature or session state enables them; those cases are called out inline. The menu is also filtered by render mode — see [`/minimal` and `/fullscreen`](#minimal-and-fullscreen).
 
+## Where to find grouped commands
+
+Type `/` to see the main commands. Type part of a shortcut to find it directly.
+For example, `/compact` compresses the conversation. To change the spacing
+between messages, use **Settings → Appearance → Compact mode** or type `/compact-mode`.
+
+| Open | Choose | Direct shortcuts |
+|---|---|---|
+| `/settings` → Appearance | Compact mode, Show timestamps, Timeline sidebar, Vim scrollback navigation | `/compact-mode`, `/timestamps`, `/timeline`, `/vim-mode` |
+| `/settings` → Editor & Input | Multiline | `/multiline`, `/ml` |
+| `/settings` → Advanced | Import Claude settings | `/import-claude` |
+| `/help` | How-to Guides or Tutorial | `/docs`, `/tutorial` |
+| `/plugins` | Marketplace or Hooks | `/marketplace`, `/hooks` |
+| `/agents` | Personas | `/personas` |
+| `/model` | Model shortlist | `/scoped-models` |
+| `/sovereign` | `tailnet` to list network machines | `/tailnet` |
+
 ---
 
 ## Session Management
@@ -97,7 +114,7 @@ Open the session picker to reload a previous session from disk.
 
 Open the [Agent Dashboard](23-dashboard.md): live roster of top-level sessions in this pager (peek, reply, dispatch, pin, rename, stop, attach). Aliases: `/agents-dashboard`, `/sessions`.
 
-Not `/config-agents` (alias `/agents`), which manages agent *definitions* and personas. Hidden in minimal mode; disable with `GROK_AGENT_DASHBOARD=0` or `[dashboard].enabled = false`.
+Use `/agents` to manage agent definitions and personas. The dashboard is hidden in minimal mode. Disable it with `GROK_AGENT_DASHBOARD=0` or `[dashboard].enabled = false`.
 
 ### `/compact [context]`
 
@@ -196,15 +213,19 @@ A normal switch keeps the portable transcript (user messages, visible assistant 
 
 You do not need to compact before every switch. Before the next model call, Bladerunner checks the transcript against the target model's context window and can auto-compact when required. When the existing context is already about 85% of the target window, the TUI adds a capacity warning; run `/compact <what to preserve>` first only when you want to guide the summary yourself.
 
-### `/scoped-models`
+### `/model --shortlist`
 
-Manage the **scoped shortlist** used by **Alt+]** / **Alt+[** model cycling (Pi-style). Soft list only — full picker stays `/model` and Ctrl+M. Persists to `[models].enabled_models`. Aliases: `/scoped`, `/enabled-models`.
+Choose the models to cycle through with **Alt+]** and **Alt+[**. You can still
+select any model with `/model` or Ctrl+M. Blade Runner saves the list in
+`[models].enabled_models`. The shortcuts `/scoped-models`, `/scoped`,
+`/scope-models` and `/enabled-models` accept the same arguments.
 
 ```
-/scoped-models
-/scoped-models add grok-*
-/scoped-models set grok-4.5 openrouter/anthropic/*
-/scoped-models clear
+/model --shortlist list
+/model --shortlist add grok-*
+/model --shortlist remove grok-*
+/model --shortlist set grok-4.5 openrouter/anthropic/*
+/model --shortlist clear
 ```
 
 See [Models, Providers, Scoped Selection](29-models-providers-and-scoped-selection.md).
@@ -426,11 +447,11 @@ Open the Claude import modal to bring over `~/.claude` settings: permissions, en
 
 ## Agents and Personas
 
-### `/config-agents`
+### `/agents`
 
-Open the agents modal to view and manage agent definitions, set the default, and switch the active one. Alias: `/agents`.
+Open the agents modal to view and manage agent definitions, set the default, and switch the active one. You can also type `/config-agents`.
 
-Not the live multi-session [Agent Dashboard](23-dashboard.md) (`/dashboard` / `Ctrl+\`).
+Use the [Agent Dashboard](23-dashboard.md) to switch between live sessions.
 
 ### `/personas`
 
