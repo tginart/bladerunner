@@ -84,3 +84,18 @@ events. The terminal does not parse script output. The ETA refers to the whole
 job and can change with each report. Omit it when unknown. If the estimate
 expires, the percentage stays fixed until the next report. Send 100% on the
 last step after verification, or set `stopped` to true if work ends early.
+
+## When the ETA looks wrong
+
+The harness measures wall time between reports, including model calls and
+verification. At a new milestone, it compares the agent's ETA with the time
+remaining at the observed pace. For example, if the first 30% took 21 seconds,
+the next 70% would take about 49 seconds at that pace. An estimate of 28
+seconds would trigger a reminder.
+
+The harness sends a private reminder when the difference is at least 10 seconds
+and more than 25% of the reported ETA, or when the ETA expires. It adds the
+reminder to the next normal model request. A long command can therefore run
+past its ETA before the agent receives the reminder. The harness sends at most
+one reminder per estimate and at most one per minute for the current job.
+The agent can revise or clear the ETA. Only a new report can advance the bar.

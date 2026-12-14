@@ -4760,12 +4760,12 @@ impl AgentView {
             // Leave the top row to a minimized pull request.
             if self.pull_request.as_ref().is_some_and(|viewer| {
                 viewer.summary.display == crate::views::pull_request::summary::Display::Chip
-            }) && bounds.height > 0 {
+            }) && bounds.height > 0
+            {
                 bounds.y += 1;
                 bounds.height -= 1;
             }
-            if let Some(covered) = self.task_progress.draw(buf, bounds, &theme, Instant::now())
-            {
+            if let Some(covered) = self.task_progress.draw(buf, bounds, &theme, Instant::now()) {
                 self.frame_occluder_rects.push(covered);
             }
         }

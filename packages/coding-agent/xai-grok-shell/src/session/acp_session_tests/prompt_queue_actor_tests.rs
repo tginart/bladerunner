@@ -397,7 +397,8 @@ async fn edit_queued_prompt_replaces_text_and_bumps_version() {
                 let acp::ContentBlock::Text(text) = &mut item.prompt_blocks[0] else {
                     panic!("expected a text prompt");
                 };
-                text.meta.get_or_insert_with(acp::Meta::new)
+                text.meta
+                    .get_or_insert_with(acp::Meta::new)
                     .insert(MODE_KEY.into(), "on_request".into());
                 state.pending_inputs.push_back(item);
             }

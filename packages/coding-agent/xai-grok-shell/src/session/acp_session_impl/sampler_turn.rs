@@ -2444,7 +2444,11 @@ mod task_progress_tests {
         .await;
         let bridge = agent.tool_bridge();
         let defs = bridge.tool_definitions_builtins_only().await;
-        for mode in [ProgressMode::Auto, ProgressMode::OnRequest, ProgressMode::Off] {
+        for mode in [
+            ProgressMode::Auto,
+            ProgressMode::OnRequest,
+            ProgressMode::Off,
+        ] {
             let mut tools: Vec<_> = defs.iter().cloned().map(ToolSpec::from).collect();
             configure_task_progress(&mut tools, mode);
             assert!(tools.iter().any(|tool| tool.name == "todo_write"));

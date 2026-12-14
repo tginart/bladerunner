@@ -27,6 +27,14 @@ between messages, use **Settings → Appearance → Compact mode** or type `/com
 
 ## Session Management
 
+### `/progress`
+
+Open the latest agent progress report in fullscreen. Click the corner bar to
+open the same window. Drag its title bar or use the arrow keys to move it.
+Press Esc to minimize or `x` to hide it. The job continues in either case.
+Choose **Settings → Agent & Approval → Intelligent progress bars** to change
+when the agent reports progress. This setting leaves built-in indicators alone.
+
 ### `/computer-use [on|off|status|install]`
 
 Toggle browser and desktop control through [Cua Driver](https://cua.ai/docs/cua-driver/quickstart).

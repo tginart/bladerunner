@@ -5307,7 +5307,8 @@ impl AppView {
                                     &self.active_announcements,
                                     &self.hidden_announcement_ids,
                                 );
-                            let hide_task_progress = self.screen_mode != super::ScreenMode::Fullscreen
+                            let hide_task_progress = self.screen_mode
+                                != super::ScreenMode::Fullscreen
                                 || crate::settings::progress_mode(&self.current_ui)
                                     == crate::settings::ProgressMode::Off;
                             let privacy_banner = privacy_banner_agent;

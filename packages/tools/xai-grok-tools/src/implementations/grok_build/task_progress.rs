@@ -2,6 +2,9 @@
 //! Input: A task percentage or a step percentage and relative step weights.
 //! Output: A complete snapshot for the terminal on each successful call.
 
+mod eta;
+
+pub use eta::ProgressTiming;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use xai_tool_runtime::{Tool, ToolCallContext, ToolError};
@@ -69,7 +72,8 @@ pub struct ProgressInput {
     /// at 0. Without step, report the overall task percentage.
     #[schemars(range(min = 0, max = 100))]
     pub percent: u8,
-    /// Estimated seconds left for the whole task. Omit if unknown.
+    /// Seconds left for the whole job, including model calls and verification.
+    /// Omit if unknown.
     pub eta_seconds: Option<u32>,
     /// Short description of the current activity or result.
     pub detail: Option<String>,
@@ -165,7 +169,16 @@ impl Tool for ReportProgressTool {
         let resources = shared_resources(&ctx)?;
         let mut resources = resources.lock().await;
         let plan = resources.get_or_default::<ProgressPlan>();
-        plan.report(input).map_err(ToolError::invalid_arguments)
+        let report = plan.report(input).map_err(ToolError::invalid_arguments)?;
+        let previous = resources.remove::<ProgressTiming>();
+        if !report.finished() {
+            resources.insert(ProgressTiming::observe(
+                previous,
+                &report,
+                std::time::Instant::now(),
+            ));
+        }
+        Ok(report)
     }
 }
 

@@ -68,6 +68,7 @@ const ALL_SETTINGS_EXERCISED: &[&str] = &[
     "respect_manual_folds",
     "hunk_tracker_mode",
     "intelligent_progress_bars",
+    "import_claude",
     #[cfg(target_os = "macos")]
     "turn_complete_sound",
     "session_summary",
@@ -1826,6 +1827,7 @@ fn registry_kind_membership_through_pr_14() {
 
             SettingKind::DynamicEnum { .. } => "DynamicEnum",
             SettingKind::TitleModel => "TitleModel",
+            SettingKind::ImportClaude => "ImportClaude",
             SettingKind::Group { .. } => "Group",
             other => panic!(
                 "registry_kind_membership: setting `{}` has unknown kind {:?} — \
@@ -1911,6 +1913,7 @@ fn registry_kind_membership_through_pr_14() {
     );
 
     assert_eq!(by_kind.remove("TitleModel").unwrap(), ["session_summary"]);
+    assert_eq!(by_kind.remove("ImportClaude").unwrap(), ["import_claude"]);
     assert_eq!(
         by_kind.remove("String").unwrap(),
         [
@@ -1934,7 +1937,12 @@ fn registry_kind_membership_through_pr_14() {
     sorted_int.sort();
     assert_eq!(
         sorted_int,
-        vec!["max_thoughts_width", "scroll_lines", "scroll_speed", "subagents.max_depth"],
+        vec![
+            "max_thoughts_width",
+            "scroll_lines",
+            "scroll_speed",
+            "subagents.max_depth"
+        ],
         "Int kind membership drift (PR 8)",
     );
 
@@ -2087,8 +2095,11 @@ fn defaults_round_trip_through_registry() {
     };
 
     for meta in reg.all() {
-        // Group rows carry no scalar value/default to round-trip.
-        if matches!(meta.kind, SettingKind::Group { .. }) {
+        // Navigation rows have no scalar default.
+        if matches!(
+            meta.kind,
+            SettingKind::Group { .. } | SettingKind::ImportClaude
+        ) {
             continue;
         }
         let live_value = current_value_for(meta.key, &ui, &pager)
@@ -8202,6 +8213,7 @@ fn intelligent_progress_bars_keyboard_commit() {
 fn registered_rows_open_from_keyboard_and_mouse() {
     for key in [
         "intelligent_progress_bars",
+        "import_claude",
         #[cfg(target_os = "macos")]
         "turn_complete_sound",
         "session_summary",
@@ -8229,6 +8241,10 @@ fn registered_rows_open_from_keyboard_and_mouse() {
                 handle_settings_key(&mut s, &press(KeyCode::Enter))
             };
             let opened = match key {
+                "import_claude" => matches!(
+                    outcome,
+                    SettingsKeyOutcome::ActionThenClose(Action::ImportClaudeSettings)
+                ),
                 "session_summary" => matches!(
                     outcome,
                     SettingsKeyOutcome::Action(Action::OpenTitleModelPicker)

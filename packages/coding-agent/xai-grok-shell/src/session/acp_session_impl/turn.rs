@@ -3,7 +3,7 @@
 use super::*;
 use crate::util::dual_clock::DualClock;
 use xai_grok_tools::implementations::grok_build::LoopFireMode;
-use xai_grok_tools::implementations::grok_build::task_progress::ProgressMode;
+use xai_grok_tools::implementations::grok_build::task_progress::{ProgressMode, ProgressTiming};
 /// Synthetic tool the model calls to return its schema-constrained final answer
 /// on backends that can't constrain output natively (Messages API). Intercepted
 /// in the loop, never executed as a real tool.
@@ -320,9 +320,11 @@ impl SessionActor {
         // Internal wake turns inherit the last preference. A client that only
         // advertises its screen mode cannot display progress reports.
         if progress_mode.is_some() || prompt_screen_mode.is_some() {
-            self.tool_bridge_handle()
-                .update_resource(progress_mode.unwrap_or(ProgressMode::Off))
-                .await;
+            let shared = self.tool_bridge_handle().shared_resources().await;
+            let mut resources = shared.lock().await;
+            resources.insert(progress_mode.unwrap_or(ProgressMode::Off));
+            // A fresh prompt must not inherit a cancelled or abandoned job's ETA.
+            resources.remove::<ProgressTiming>();
         }
         let prompt_length: usize = prompt_blocks
             .iter()
@@ -2550,6 +2552,8 @@ impl SessionActor {
                     parameters: schema,
                 });
             }
+            self.maybe_inject_progress_reminder(&effective_tools, std::time::Instant::now())
+                .await;
             let build_req_start = std::time::Instant::now();
             let request = self
                 .chat_state_handle

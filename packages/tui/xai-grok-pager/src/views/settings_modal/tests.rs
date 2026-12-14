@@ -727,8 +727,8 @@ fn rows_contain_categories_and_settings_through_pr_14() {
             // not exposed in the modal.
             // Advanced category.
             "show_tips",
-            // Per-tip contextual-hints GROUP row, repositioned right after
-            // `show_tips`. Its 3 child toggles
+            "import_claude",
+            // Per-tip contextual-hints GROUP row. Its child toggles
             // (`contextual_hints.{undo,plan_mode,image_input}`) are hidden
             // from the top-level list and reached via the sub-sheet.
             "contextual_hints",

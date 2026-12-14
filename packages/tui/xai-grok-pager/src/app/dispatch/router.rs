@@ -1734,7 +1734,10 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::ShowTaskProgress => {
             let disabled = crate::settings::progress_mode(&app.current_ui)
                 == crate::settings::ProgressMode::Off;
-            if let Some(agent) = app.visible_agent_id().and_then(|id| app.agents.get_mut(&id)) {
+            if let Some(agent) = app
+                .visible_agent_id()
+                .and_then(|id| app.agents.get_mut(&id))
+            {
                 if disabled {
                     agent.show_toast("Enable Intelligent progress bars in /settings.");
                 } else if !agent.task_progress.open() {
