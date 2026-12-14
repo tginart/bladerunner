@@ -135,7 +135,7 @@ impl SessionActor {
         if !is_cursor {
             if !images.is_empty() {
                 let persisted =
-                    crate::session::persistence::ensure_owner_only_session_dir(&self.session_info)
+                    crate::session::persistence::ensure_owner_only_session_dir(self.history_info())
                         .and_then(|session_dir| {
                             crate::session::image_describe::persist_and_prepend_image_files(
                                 &session_dir,

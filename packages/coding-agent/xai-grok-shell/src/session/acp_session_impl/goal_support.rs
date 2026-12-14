@@ -1469,7 +1469,7 @@ impl SessionActor {
 
         // The strategist reads the run's traces itself (transcript + verdict
         // history) instead of a pre-assembled gaps/diff packet.
-        let session_traces_dir = crate::session::persistence::session_dir(&self.session_info);
+        let session_traces_dir = crate::session::persistence::session_dir(self.history_info());
         let scratch_root = crate::session::goal_tracker::goal_scratch_root(&verifier_id);
 
         let model_id = self
@@ -1586,7 +1586,7 @@ impl SessionActor {
             )
         };
 
-        let session_traces_dir = crate::session::persistence::session_dir(&self.session_info);
+        let session_traces_dir = crate::session::persistence::session_dir(self.history_info());
         let model_id = self
             .chat_state_handle
             .get_sampling_config()

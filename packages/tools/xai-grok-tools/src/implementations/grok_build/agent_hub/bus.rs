@@ -388,12 +388,12 @@ impl AgentBus {
                 .cloned()
                 .ok_or_else(|| anyhow::anyhow!("not a member of {name}"));
         }
-        if let (Some(parent), Some(to)) = (reply, to) {
+        if let (Some(parent), Some(to)) = (reply.map(str::trim).filter(|s| !s.is_empty()), to) {
             for bus in std::iter::once(self).chain(named.values()) {
                 let (hub, handle, _) = bus.peer_context(id)?;
                 let meta = hub.meta()?;
                 if let Ok(conv) = resolve_target(&meta, &handle, to)
-                    && store::resolve_thread_root(&hub.messages(&conv, 0)?, parent).is_some()
+                    && canonical_reply_to(&hub, &meta, &handle, &conv, parent)?.is_some()
                 {
                     return Ok(bus.clone());
                 }
@@ -1569,7 +1569,10 @@ fn post(hub: &Hub, from: &str, draft: &Draft<'_>) -> Result<String> {
     }
     let conv = resolve_target(&meta, from, draft.to)?;
     let reply_to = match draft.reply_to.map(str::trim).filter(|id| !id.is_empty()) {
-        Some(parent) => Some(canonical_reply_to(hub, &meta, from, &conv, parent)?),
+        Some(parent) => Some(
+            canonical_reply_to(hub, &meta, from, &conv, parent)?
+                .ok_or_else(|| anyhow::anyhow!("unknown reply_to {parent:?}"))?,
+        ),
         None => None,
     };
     if draft.pin {
@@ -1649,23 +1652,23 @@ fn resolve_target(meta: &HubMeta, from: &str, to: &str) -> Result<String> {
 ///     threads stay flat. The parent id when the parent is in another
 ///     conversation that the sender can read.
 /// Note: A parent that does not exist and a parent in a DM that the sender
-///     cannot read give the same error, so a reply cannot probe a private DM.
+///     cannot read both return None, so a reply cannot probe a private DM.
 fn canonical_reply_to(
     hub: &Hub,
     meta: &HubMeta,
     from: &str,
     conv: &str,
     parent: &str,
-) -> Result<String> {
+) -> Result<Option<String>> {
     if let Some(root) = store::resolve_thread_root(&hub.messages(conv, 0)?, parent) {
-        return Ok(root);
+        return Ok(Some(root));
     }
     for other in agent_convs(hub, meta, from)? {
         if other != conv && hub.messages(&other, 0)?.iter().any(|m| m.id == parent) {
-            return Ok(parent.to_string());
+            return Ok(Some(parent.to_string()));
         }
     }
-    bail!("unknown reply_to {parent:?}");
+    Ok(None)
 }
 
 /// Purpose: Decide if an agent can read a conversation.
@@ -2033,7 +2036,7 @@ fn peer_handle_base(is_session_hub: bool, main_handle: &str, id: &str, label: &s
 /// Purpose: Select and reserve an agent handle in one metadata transaction.
 /// Input: The locked metadata, preferred handle, label, and owner session id.
 /// Output: The reserved handle. Person handles are never reassigned to agents.
-fn reserve_member(meta: &mut HubMeta, base: &str, label: &str, session_id: &str) -> String {
+pub fn reserve_member(meta: &mut HubMeta, base: &str, label: &str, session_id: &str) -> String {
     let handle = std::iter::once(store::handle_candidate(base, ""))
         .chain((2..).map(|n| store::handle_candidate(base, &format!("-{n}"))))
         .filter(|handle| handle != HERE_MENTION && handle != BOT_HANDLE)
@@ -2578,8 +2581,15 @@ mod tests {
                 .unwrap_err();
             assert_eq!(reason, format!("unknown reply_to {parent:?}"));
         }
-        // A DM can point at a channel message, and keeps that id.
-        let dm = delivered(bus.send(MAIN_PEER_ID, "a", "about that", Some(&status), &[]));
+        // Resolve the hub before delivery, just as the tool does.
+        assert!(
+            bus.route(MAIN_PEER_ID, None, Some("a"), Some(&private))
+                .is_err()
+        );
+        let route = bus
+            .route(MAIN_PEER_ID, None, Some("a"), Some(&status))
+            .unwrap();
+        let dm = delivered(route.send(MAIN_PEER_ID, "a", "about that", Some(&status), &[]));
         let dm = stored(&hub, &store::dm_conv(MAIN_PEER_ID, "a"), &dm);
         assert_eq!(dm.reply_to.as_deref(), Some(status.as_str()));
         // A member of the private DM can point at it from another DM.

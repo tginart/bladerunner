@@ -246,11 +246,11 @@ pub(crate) fn downgrade_displayed_auto_if_gated(app: &mut AppView) {
 /// / `SessionFlags`). The `auto_mode_gate` check is defense-in-depth so a stale
 /// `current_ui == "auto"` can never seed a new session into Auto when gated off.
 pub(super) fn inherit_auto_mode(app: &AppView) -> bool {
-    app.auto_mode_gate
-        && effective_auto(
-            app.default_yolo,
-            app.current_ui.permission_mode.as_deref() == Some("auto"),
-        )
+    let default_auto = app
+        .active_agent()
+        .and_then(|agent| agent.auto_before_assistant)
+        .unwrap_or_else(|| app.current_ui.permission_mode.as_deref() == Some("auto"));
+    app.auto_mode_gate && effective_auto(app.default_yolo, default_auto)
 }
 
 /// Keep the active session's `auto_mode` display flag in lockstep with the

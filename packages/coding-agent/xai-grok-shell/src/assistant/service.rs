@@ -2,7 +2,7 @@
 //! Input: The registry, local ACP events and editable schedules.
 //! Output: Turns in the original session, with its normal tool permissions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -110,7 +110,15 @@ pub async fn run() -> Result<()> {
     loop {
         let all = list()?;
         running.retain(|_, (profile, task)| {
-            if task.is_finished() || !all.contains(profile) {
+            if task.is_finished()
+                || !all.iter().any(|current| {
+                    current.id == profile.id
+                        && current.active
+                        && current.generation == profile.generation
+                        && current.yolo == profile.yolo
+                        && current.auto == profile.auto
+                })
+            {
                 task.abort();
                 return false;
             }
@@ -175,15 +183,16 @@ async fn subscribe(a: &Assistant) -> Result<()> {
         json!({"protocolVersion":1,"clientCapabilities":{},
         "_meta":{"clientType":"bladerunner-assistant","clientVersion":env!("CARGO_PKG_VERSION")}}),
     )?;
-    wait_for(&mut conn, 1).await?;
+    let mut driver = Driver::default();
+    wait_for(&mut conn, 1, &a.id, &mut driver).await?;
     request(
         &conn,
         2,
         "session/load",
-        json!({"sessionId":a.id,"cwd":a.original,"mcpServers":[],
+        json!({"sessionId":a.id,"cwd":a.cwd,"mcpServers":[],
         "_meta":{"noReplay":true,"yoloMode":a.yolo,"autoMode":a.auto,"assistantGeneration":a.generation}}),
     )?;
-    let (response, blocked) = wait_for(&mut conn, 2).await?;
+    let response = wait_for(&mut conn, 2, &a.id, &mut driver).await?;
     let actual = &response["_meta"]["assistant"];
     ensure!(
         actual["sessionId"] == a.id
@@ -193,7 +202,7 @@ async fn subscribe(a: &Assistant) -> Result<()> {
             && actual["auto"] == a.auto,
         "The leader did not confirm the assistant, working directory and permissions. Check the leader version and permission settings."
     );
-    drive(a, &mut conn, blocked).await
+    drive(a, &mut conn, driver).await
 }
 
 fn request(conn: &LeaderConnection, id: u64, method: &str, params: Value) -> Result<()> {
@@ -206,18 +215,25 @@ async fn receive(conn: &mut LeaderConnection) -> Result<Value> {
     Ok(serde_json::from_str(&line)?)
 }
 
-async fn wait_for(conn: &mut LeaderConnection, id: u64) -> Result<(Value, bool)> {
-    let mut blocked = false;
+/// Purpose: Preserve driver-only notifications until the leader confirms attachment.
+/// Input: The connection, request and session IDs, and driver state.
+/// Output: The response and any queued work in the same driver.
+async fn wait_for(
+    conn: &mut LeaderConnection,
+    id: u64,
+    session: &str,
+    driver: &mut Driver,
+) -> Result<Value> {
     timeout(Duration::from_secs(45), async {
         loop {
             let msg = receive(conn).await?;
             if msg.get("method").is_some() {
-                blocked |= handle_request(conn, &msg)?;
+                driver.observe(session, &msg, handle_request(conn, &msg)?);
             } else if msg["id"] == id {
                 if let Some(error) = msg.get("error") {
                     bail!("Leader refused request: {error}");
                 }
-                return Ok((msg["result"].clone(), blocked));
+                return Ok(msg["result"].clone());
             }
         }
     })
@@ -248,77 +264,151 @@ fn handle_request(conn: &LeaderConnection, msg: &Value) -> Result<bool> {
     Ok(false)
 }
 
+/// Purpose: Keep one foreground request in flight and one entry per other task.
+/// Input: Leader notifications during attachment and normal operation.
+/// Output: A queue that survives attachment but never replays after disconnect.
+#[derive(Default)]
+struct Driver {
+    pending: VecDeque<(String, Value)>,
+    active_task: Option<String>,
+    request_id: Option<u64>,
+    blocked: bool,
+}
+
+impl Driver {
+    /// Purpose: Accept both direct and wrapped leader notifications.
+    /// Input: The target session, message and permission request state.
+    /// Output: A change to the approval state or the scheduled prompt queue.
+    fn observe(&mut self, session: &str, msg: &Value, needs_approval: bool) {
+        let outer = &msg["params"];
+        let params = outer.get("params").unwrap_or(outer);
+        if needs_approval {
+            self.blocked = true;
+        }
+        if params["sessionId"] != session {
+            return;
+        }
+        if params["update"]["sessionUpdate"] == "interaction_resolved" {
+            self.blocked = false;
+        }
+        let method = outer.get("method").unwrap_or(&msg["method"]).as_str();
+        if !matches!(
+            method,
+            Some("x.ai/scheduled_task_inject_prompt" | "_x.ai/scheduled_task_inject_prompt")
+        ) {
+            return;
+        }
+        let Some(prompt) = params["prompt"].as_str().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let id = params["taskId"].as_str().unwrap_or("unknown");
+        if self.active_task.as_deref() == Some(id) || self.pending.iter().any(|(key, _)| key == id)
+        {
+            return;
+        }
+        let schedule = params["humanSchedule"].as_str().unwrap_or("unknown");
+        let text = xai_grok_tools::reminders::format_scheduled_task_prompt(prompt, id, schedule);
+        let params = json!({
+            "sessionId":session,
+            "prompt":[{"type":"text", "text":text, "_meta":{"displayText":prompt, "displayAsCron":true}}],
+            "_meta":{"promptId":format!("scheduler-fired-{}", uuid::Uuid::new_v4())}
+        });
+        self.pending.push_back((id.into(), params));
+    }
+
+    fn idle(&self) -> bool {
+        self.request_id.is_none() && !self.blocked
+    }
+
+    fn next_scheduled(&mut self) -> Option<Value> {
+        if !self.idle() {
+            return None;
+        }
+        let (id, params) = self.pending.pop_front()?;
+        self.active_task = Some(id);
+        Some(params)
+    }
+
+    fn complete(&mut self, msg: &Value) -> bool {
+        if self.request_id.is_none() || self.request_id != msg["id"].as_u64() {
+            return false;
+        }
+        self.request_id = None;
+        self.active_task = None;
+        true
+    }
+}
+
 /// Purpose: Run each due prompt once and record blocked work.
 /// Input: The leader stream and the current checklist. Output: Session turns.
 /// Note: Never replay an interrupted command after the connection breaks.
-async fn drive(a: &Assistant, conn: &mut LeaderConnection, blocked: bool) -> Result<()> {
+async fn drive(a: &Assistant, conn: &mut LeaderConnection, mut driver: Driver) -> Result<()> {
     let mut tasks = HashMap::new();
     let mut tick = tokio::time::interval(POLL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut next_id = 3u64;
-    let mut outstanding = std::collections::HashSet::new();
     let mut status = "Online".to_string();
     let interrupted = a.dir().join("in-flight");
     if interrupted.exists() {
         status = "Reconnected · review interrupted work".into();
     }
-    if blocked {
+    if driver.blocked {
         status = "Blocked · approval required".into();
     }
     let mut published = Instant::now();
     write(&a.dir().join("status"), status.as_bytes())?;
     loop {
-        let prompt = tokio::select! {
+        tokio::select! {
             _ = tick.tick() => {
                 a.check_folder()?;
                 if published.elapsed().as_secs() >= 10 {
                     write(&a.dir().join("status"), status.as_bytes())?;
                     published = Instant::now();
                 }
-                if !outstanding.is_empty() || status.starts_with("Blocked") {
-                    continue;
-                }
-                match take_assignment(a)? {
-                    Some(task) => Some(task),
-                    None => next_check(&a.dir(), &mut tasks)?,
-                }
             }
             event = receive(conn) => {
                 let msg = event?;
-                if let Some(method) = msg["method"].as_str() {
-                    let params = &msg["params"];
-                    let params = params.get("params").unwrap_or(params);
-                    if handle_request(conn, &msg)? {
-                        status = format!("Blocked · {method} needs a terminal");
+                if msg.get("method").is_some() {
+                    let was_blocked = driver.blocked;
+                    driver.observe(&a.id, &msg, handle_request(conn, &msg)?);
+                    if driver.blocked != was_blocked {
+                        status = if driver.blocked {
+                            "Blocked · approval required"
+                        } else if driver.idle() {
+                            "Online"
+                        } else {
+                            "Working"
+                        }.into();
                         write(&a.dir().join("status"), status.as_bytes())?;
                     }
-                    if params["update"]["sessionUpdate"] == "interaction_resolved" {
-                        status = if outstanding.is_empty() { "Online" } else { "Working" }.into();
+                } else if driver.complete(&msg) {
+                    fs::remove_file(&interrupted)?;
+                    if !driver.blocked {
+                        status = match msg.get("error") {
+                            Some(error) => format!("Check failed · {error}"),
+                            None => "Online".into(),
+                        };
                         write(&a.dir().join("status"), status.as_bytes())?;
                     }
-                    if !method.ends_with("scheduled_task_inject_prompt")
-                        || params["sessionId"] != a.id
-                    {
-                        continue;
-                    }
-                    params["prompt"].as_str().map(str::to_owned)
-                } else {
-                    if let Some(id) = msg["id"].as_u64() && outstanding.remove(&id) {
-                        if let Some(error) = msg.get("error") {
-                            status = format!("Check failed · {error}");
-                        } else if status == "Working" {
-                            status = "Online".into();
-                        }
-                        if outstanding.is_empty() {
-                            fs::remove_file(&interrupted)?;
-                        }
-                        write(&a.dir().join("status"), status.as_bytes())?;
-                    }
-                    None
+                }
+                if driver.pending.is_empty() {
+                    continue;
                 }
             }
+        }
+        if !driver.idle() {
+            continue;
+        }
+        let params = if let Some(params) = driver.next_scheduled() {
+            params
+        } else {
+            let prompt = match take_assignment(a)? {
+                Some(task) => Some(task),
+                None => next_check(&a.dir(), &mut tasks)?,
+            };
+            let Some(prompt) = prompt else { continue };
+            json!({"sessionId":a.id, "prompt":[{"type":"text","text":prompt}]})
         };
-        let Some(prompt) = prompt else { continue };
         let lock = lock_file(&root(), "registry.lock")?;
         lock.lock()?;
         if !list()?.iter().any(|current| {
@@ -328,14 +418,8 @@ async fn drive(a: &Assistant, conn: &mut LeaderConnection, blocked: bool) -> Res
         }
         a.check_folder()?;
         write(&interrupted, next_id.to_string().as_bytes())?;
-        request(
-            conn,
-            next_id,
-            "session/prompt",
-            json!({"sessionId":a.id,
-            "prompt":[{"type":"text","text":prompt}]}),
-        )?;
-        outstanding.insert(next_id);
+        request(conn, next_id, "session/prompt", params)?;
+        driver.request_id = Some(next_id);
         next_id += 1;
         status = "Working".into();
         write(&a.dir().join("status"), status.as_bytes())?;
@@ -446,6 +530,56 @@ pub async fn activate(a: &Assistant) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_prompts_survive_attach_and_coalesce_until_completion() {
+        let mut driver = Driver::default();
+        let inject = |task: &str| {
+            json!({
+                "method":"_x.ai/scheduled_task_inject_prompt",
+                "params":{"method":"x.ai/scheduled_task_inject_prompt","params":{
+                    "sessionId":"ada", "taskId":task, "prompt":"check status", "humanSchedule":"every minute"
+                }}
+            })
+        };
+        driver.observe("other", &inject("ignored"), false);
+        driver.observe("ada", &inject("first"), false);
+        driver.observe("ada", &inject("first"), false);
+        let params = driver.next_scheduled().unwrap();
+        assert_eq!(params["prompt"][0]["_meta"]["displayAsCron"], true);
+        assert_eq!(params["prompt"][0]["_meta"]["displayText"], "check status");
+        assert!(
+            params["prompt"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("first")
+        );
+        assert!(
+            params["_meta"]["promptId"]
+                .as_str()
+                .unwrap()
+                .starts_with("scheduler-fired-")
+        );
+        driver.request_id = Some(3);
+        driver.observe("ada", &json!({"method":"session/request_permission"}), true);
+        for id in ["first", "second", "second"] {
+            driver.observe("ada", &inject(id), false);
+        }
+        assert!(driver.blocked);
+        assert_eq!(driver.pending.len(), 1);
+        assert!(!driver.complete(&json!({"id":4})));
+        assert!(driver.complete(&json!({"id":3})));
+        assert!(driver.next_scheduled().is_none());
+        driver.observe(
+            "ada",
+            &json!({"method":"x.ai/session_notification",
+            "params":{"sessionId":"ada","update":{"sessionUpdate":"interaction_resolved"}}}),
+            false,
+        );
+        assert!(driver.next_scheduled().is_some());
+        assert_eq!(driver.active_task.as_deref(), Some("second"));
+        assert!(driver.pending.is_empty());
+    }
 
     #[test]
     fn empty_heartbeat_is_idle_and_missed_checks_do_not_accumulate() -> Result<()> {

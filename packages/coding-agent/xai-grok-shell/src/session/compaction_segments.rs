@@ -48,7 +48,7 @@ impl SessionActor {
             CompactionMode::Summary => None,
             CompactionMode::Transcript => self.get_transcript_path(),
             CompactionMode::Segments(_) => Some(
-                crate::session::persistence::session_dir(&self.session_info)
+                crate::session::persistence::session_dir(self.history_info())
                     .join(COMPACTION_DIR)
                     .to_string_lossy()
                     .into_owned(),

@@ -1060,6 +1060,7 @@ pub(crate) async fn run(
     // poll the leader roster (see the roster-poll arm below).
     app.leader_mode = connection.leader_status_rx.is_some();
     app.assistant_incompatible = args.no_leader
+        || args.disable_web_search
         || !args.allow_rules.is_empty()
         || !args.deny_rules.is_empty()
         || args.no_memory

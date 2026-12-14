@@ -146,6 +146,7 @@ impl AgentView {
             queue: QueuePane::new(),
             shared_queue: Vec::new(),
             attached_as_viewer: false,
+            auto_before_assistant: None,
             self_originated_prompt_ids: VecDeque::new(),
             rewound_prompt_ids: VecDeque::new(),
             last_applied_event_seq: None,

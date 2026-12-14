@@ -209,7 +209,7 @@ impl SessionActor {
             // Keep disk aligned after compaction/rewind so resume does not
             // re-load a watermark above current main turns.
             session_recap::save_recap_watermark(
-                &crate::session::persistence::session_dir(&self.session_info),
+                &crate::session::persistence::session_dir(self.history_info()),
                 healed,
             );
             healed
@@ -426,7 +426,7 @@ impl SessionActor {
             self.last_recap_main_turn.set(main_turns);
             self.recap_in_flight.set(false);
             crate::session::helpers::session_recap::save_recap_watermark(
-                &crate::session::persistence::session_dir(&self.session_info),
+                &crate::session::persistence::session_dir(self.history_info()),
                 main_turns,
             );
             true

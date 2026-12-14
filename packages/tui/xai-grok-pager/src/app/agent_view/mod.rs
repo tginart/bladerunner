@@ -799,6 +799,8 @@ pub struct AgentView {
     /// client drives (e.g. a `/loop` cron, or a plain prompt typed in another
     /// pane), so this flag is no longer a one-way latch.
     pub attached_as_viewer: bool,
+    /// The Auto default for other sessions before this assistant applied its own mode.
+    pub(crate) auto_before_assistant: Option<bool>,
     /// Prompt ids of turns THIS client originated (sent to the agent as the
     /// turn driver). The ACP gate consults this to keep `attached_as_viewer`
     /// per-turn accurate: a prompt id present here is this client's own turn

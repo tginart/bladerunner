@@ -2178,6 +2178,7 @@ async fn assistant_command(
                 && args.allow_rules.is_empty()
                 && args.deny_rules.is_empty()
                 && !args.no_memory
+                && !args.disable_web_search
                 && !args.no_leader,
             "The leader cannot preserve these launch flags"
         );
@@ -2219,6 +2220,7 @@ async fn assistant_command(
         [name] | [name, "from-home", _] => {
             let a = assistant::named(name)?;
             if a.active {
+                a.check_launch_mode(args.yolo, args.permission_mode_flag.as_deref())?;
                 a.check_folder()?;
                 service::start()?;
             }
@@ -2292,28 +2294,18 @@ async fn async_main(args: PagerArgs) -> Result<()> {
         && let Some(a) = xai_grok_shell::assistant::profile(id)?
     {
         if a.active {
+            a.check_launch_mode(args.yolo, args.permission_mode_flag.as_deref())?;
             anyhow::ensure!(
                 !args.no_leader
                     && !args.no_memory
+                    && !args.disable_web_search
                     && args.sandbox.as_deref().is_none_or(|mode| mode == "off")
                     && args.allow_rules.is_empty()
                     && args.deny_rules.is_empty(),
                 "An active assistant requires its leader and saved permission mode"
             );
+            // The leader restores the profile on session/load. Keep /new at launch defaults.
             args.leader = true;
-        }
-        if a.active || (!args.yolo && args.permission_mode_flag.is_none()) {
-            args.yolo = a.yolo;
-            args.permission_mode_flag = Some(
-                if a.yolo {
-                    "always-approve"
-                } else if a.auto {
-                    "auto"
-                } else {
-                    "ask"
-                }
-                .into(),
-            );
         }
     }
     let saved_profile = args.saved_resume_profile();

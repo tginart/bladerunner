@@ -126,6 +126,24 @@ impl Assistant {
         fs::read_to_string(path).unwrap_or_else(|_| "Offline".into())
     }
 
+    /// Purpose: Reject explicit launch options that conflict with the saved mode.
+    /// Input: The command line permission flags. Output: A match or an error.
+    pub fn check_launch_mode(&self, always_approve: bool, mode: Option<&str>) -> Result<()> {
+        let matches = match mode {
+            None => true,
+            Some("default" | "ask") => !self.yolo && !self.auto,
+            Some("auto") => self.auto && !self.yolo,
+            Some("always-approve" | "bypassPermissions") => self.yolo,
+            Some(_) => false,
+        };
+        ensure!(
+            matches && (!always_approve || self.yolo),
+            "The requested permission mode conflicts with {}'s saved permissions",
+            self.name
+        );
+        Ok(())
+    }
+
     pub fn check_folder(&self) -> Result<()> {
         ensure!(
             self.cwd.is_dir(),
@@ -162,9 +180,7 @@ impl Assistant {
         }
         if self.active {
             text.push_str("\nUse message_agents with hub=assistants for other assistants and hub=@work for your own workers. Use list to verify current roles. Only the current Chief of Staff may assign work, within the user's requests or standing instructions. Send updates explicitly. Keep private memory and transcripts private.");
-            if self.chief {
-                text.push_str("\nAs Chief of Staff, maintain BRIEFING.md in your profile when material updates arrive. Put the most important decision or change first. Use up to three short lines of plain text. Home displays this file directly. Use op=assign with a single assistant handle and task text to delegate.");
-            }
+            text.push_str("\nCheck the assistants hub roster for the current Chief. While you are Chief of Staff, maintain BRIEFING.md in your profile when material updates arrive. Put the most important decision or change first. Use up to three short lines of plain text. Home displays this file directly. Use op=assign with a single assistant handle and task text to delegate.");
         }
         Ok(text)
     }
@@ -263,12 +279,9 @@ pub fn designate(name: &str) -> Result<()> {
                 .any(|a| a.active && a.name.eq_ignore_ascii_case(name)),
             "Choose an active assistant"
         );
+        // The hub checks the live role. A new generation would replace both actors.
         for a in all {
-            let chief = a.name.eq_ignore_ascii_case(name);
-            if a.chief != chief {
-                a.generation += 1;
-            }
-            a.chief = chief;
+            a.chief = a.name.eq_ignore_ascii_case(name);
         }
         Ok(())
     })
@@ -320,7 +333,6 @@ fn demote_in(all: &mut [Assistant], id: &str, successor: &str) -> Result<()> {
             .find(|a| a.active && (successor.is_empty() || a.name.eq_ignore_ascii_case(successor)))
             .context("Choose an active successor")?;
         next.chief = true;
-        next.generation += 1;
     }
     Ok(())
 }
@@ -513,6 +525,19 @@ mod tests {
     }
 
     #[test]
+    fn explicit_launch_mode_must_match_the_assistant() {
+        let mut a = fixture("Ada", true);
+        assert!(a.check_launch_mode(true, None).is_err());
+        assert!(a.check_launch_mode(false, Some("default")).is_ok());
+        a.yolo = true;
+        assert!(a.check_launch_mode(false, Some("default")).is_err());
+        assert!(a.check_launch_mode(true, Some("default")).is_err());
+        assert!(a.check_launch_mode(false, Some("auto")).is_err());
+        assert!(a.check_launch_mode(true, None).is_ok());
+        assert!(a.check_launch_mode(false, None).is_ok());
+    }
+
+    #[test]
     fn demotion_keeps_the_profile_and_discards_stale_work() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("assistants");
@@ -529,6 +554,7 @@ mod tests {
         edit(&root, |all| demote_in(all, "Ada", "Jules")).unwrap();
         let profiles = read_registry(&root).unwrap();
         assert!(!profiles[0].active && !profiles[0].chief);
+        assert_eq!(profiles[1].generation, 1);
         let meta = hub.meta().unwrap();
         assert!(meta.assignments.is_empty());
         assert_eq!(meta.root_session_id.as_deref(), Some("Jules"));

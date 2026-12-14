@@ -592,6 +592,9 @@ pub struct FeedbackContext {
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartupHints {
+    /// Only the local loader can select a different history directory.
+    #[serde(skip)]
+    pub(crate) history: Option<crate::session::info::Info>,
     #[serde(default)]
     pub non_interactive: bool,
     #[serde(default)]
@@ -631,6 +634,23 @@ pub struct StartupHints {
 }
 
 impl StartupHints {
+    /// Purpose: Keep history at the original path after a workspace change.
+    /// Input: The stored identity and the current workspace.
+    /// Output: A runtime identity and an optional history override.
+    pub(crate) fn set_workspace(&mut self, info: &mut crate::session::info::Info, cwd: &str) {
+        if info.cwd != cwd {
+            self.history = Some(info.clone());
+            info.cwd = cwd.to_owned();
+        }
+    }
+
+    pub(crate) fn history_info<'a>(
+        &'a self,
+        runtime: &'a crate::session::info::Info,
+    ) -> &'a crate::session::info::Info {
+        self.history.as_ref().unwrap_or(runtime)
+    }
+
     /// Resolve the MCP init strategy for an attachment carrying these hints:
     /// `MCP_INIT_STRATEGY` env override, else `Blocking` for non-interactive
     /// sessions, else `Progressive`. Shared by the spawn path and the
@@ -940,5 +960,23 @@ mod tests {
         let json = serde_json::to_string(&original).unwrap();
         let roundtripped: TokenUsageCategory = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtripped, original);
+    }
+}
+
+#[cfg(test)]
+mod assistant_workspace_tests {
+    use super::StartupHints;
+
+    #[test]
+    fn assistant_moves_runtime_without_relocating_history() {
+        let mut info = crate::session::info::Info {
+            id: agent_client_protocol::SessionId::new("sample"),
+            cwd: "/original".into(),
+        };
+        let mut hints = StartupHints::default();
+        hints.set_workspace(&mut info, "/new");
+        assert_eq!(info.cwd, "/new");
+        assert_eq!(hints.history_info(&info).cwd, "/original");
+        assert_eq!(hints.history_info(&info).id, info.id);
     }
 }

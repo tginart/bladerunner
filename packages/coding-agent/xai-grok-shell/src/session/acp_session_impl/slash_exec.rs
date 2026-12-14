@@ -378,7 +378,7 @@ impl SessionActor {
                 let ctx = &info.context;
                 let context_pct = xai_token_estimation::usage_percentage(ctx.used, ctx.total);
 
-                let summary_path = crate::session::persistence::session_dir(&self.session_info)
+                let summary_path = crate::session::persistence::session_dir(self.history_info())
                     .join("summary.json");
                 let title = tokio::task::spawn_blocking(move || {
                     std::fs::read_to_string(&summary_path)

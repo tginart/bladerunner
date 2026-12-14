@@ -14,7 +14,7 @@ pub use bus::{
     MAIN_PEER_ID, MAX_MESSAGE_BYTES, PeerStatus, PeerWakeFn, SendOutcome, answer_as_bot, ask_bot,
     ensure_person, format_join_notice, format_leave_notice, format_messages, image_paths,
     mark_read, parse_delivery, parse_membership_notice, person_handle_in, pin_as_person,
-    post_as_person, reply_as_person, unpin_as_person,
+    post_as_person, reply_as_person, reserve_member, unpin_as_person,
 };
 pub use bus::{InputGuard, TurnGuard};
 pub use read_tool::{HUB_READ_TOOL_NAME, HubReadInput, HubReadOp, HubReadOutput, HubReadTool};

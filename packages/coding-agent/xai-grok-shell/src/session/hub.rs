@@ -10,8 +10,8 @@ use anyhow::{Result, bail};
 use xai_grok_sampling_types::conversation::{ConversationItem, SyntheticReason};
 use xai_grok_tools::implementations::grok_build::agent_hub::{
     AgentBus, HubView, MAIN_PEER_ID, MemberKind, ensure_person, format_join_notice,
-    format_leave_notice, parse_membership_notice, person_handle_in, pin_as_person, store,
-    unpin_as_person,
+    format_leave_notice, parse_membership_notice, person_handle_in, pin_as_person, reserve_member,
+    store, unpin_as_person,
 };
 
 use crate::util::grok_home::grok_home;
@@ -101,23 +101,12 @@ fn inherit_membership_in(
             continue;
         }
         let handle = hub.update_meta(|meta| {
-            let handle = store::unique_handle(
+            reserve_member(
                 meta,
                 &format!("{parent_handle}-fork"),
-                Some(child_session_id),
-            );
-            meta.members.retain(|m| m.handle != handle);
-            meta.members.push(store::Member {
-                handle: handle.clone(),
-                label: "main".to_string(),
-                kind: MemberKind::Agent,
-                session_id: Some(child_session_id.to_string()),
-                active: true,
-                disconnected: false,
-                joined_ms: store::now_ms(),
-                pid: Some(std::process::id()),
-            });
-            handle
+                "main",
+                child_session_id,
+            )
         })?;
         if first.is_none() {
             first = Some((hub_name, handle));
@@ -524,7 +513,7 @@ fn dispatch(bus: &AgentBus, args: &str, default_handle: &str) -> Result<String> 
                 rest.to_owned()
             };
             routes.remove_membership(&left)?;
-            if routes.selected().is_session_hub() {
+            if bus.hub_name() == left {
                 routes.select(routes.memberships().first().map_or("@work", String::as_str))?;
             }
             Ok(format!("Left hub {left}. Its history stays on disk."))
@@ -1398,6 +1387,44 @@ mod tests {
                 .unwrap()
                 .contains("use REST")
         );
+    }
+
+    #[test]
+    fn disconnected_fork_keeps_its_handle_and_root() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = bus_in(root.path(), "parent");
+        dispatch(&parent, "new alpha", "ada").unwrap();
+        inherit_membership_in(root.path(), "parent", "first").unwrap();
+        let first = connect_in(root.path().into(), "first").unwrap();
+        dispatch(&parent, "root @ada-fork", "ada").unwrap();
+        first.disconnect().unwrap();
+        let (_, second) = inherit_membership_in(root.path(), "parent", "second")
+            .unwrap()
+            .unwrap();
+        assert_eq!(second, "ada-fork-2");
+        let meta = parent.selected().hub_meta().unwrap();
+        assert_eq!(meta.root_session_id.as_deref(), Some("first"));
+        assert_eq!(
+            meta.member("ada-fork").unwrap().session_id.as_deref(),
+            Some("first")
+        );
+    }
+
+    #[test]
+    fn leaving_another_project_keeps_private_work_selected() {
+        let root = tempfile::tempdir().unwrap();
+        let bus = bus_in(root.path(), "owner");
+        for command in ["new alpha", "new beta", "use @work", "leave beta"] {
+            dispatch(&bus, command, "ada").unwrap();
+        }
+        assert!(bus.selected().is_session_hub());
+        assert_eq!(
+            bus.hub_meta().unwrap().selected_hub.as_deref(),
+            Some("@work")
+        );
+        bus.disconnect().unwrap();
+        let resumed = connect_in(root.path().into(), "owner").unwrap();
+        assert!(resumed.selected().is_session_hub());
     }
 
     #[test]

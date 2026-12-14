@@ -819,7 +819,7 @@ impl SessionActor {
         if full_message.len() <= LARGE_PROMPT_THRESHOLD {
             return (full_message, None);
         }
-        let file_path = get_prompt_file_path(&self.session_info, prompt_index);
+        let file_path = get_prompt_file_path(self.history_info(), prompt_index);
         let full_len = full_message.len();
         let bounded = build_truncated_prompt_message(
             &context,

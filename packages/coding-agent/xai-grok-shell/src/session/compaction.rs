@@ -548,7 +548,7 @@ impl SessionActor {
     /// than dangling.
     pub(crate) fn get_transcript_path(&self) -> Option<String> {
         let path =
-            crate::session::persistence::session_dir(&self.session_info).join("updates.jsonl");
+            crate::session::persistence::session_dir(self.history_info()).join("updates.jsonl");
         if path.exists() {
             Some(path.to_string_lossy().into_owned())
         } else {
@@ -1798,7 +1798,7 @@ impl SessionActor {
         let has_image_paths = state_context.images.last_turn_image_files.is_some()
             || !state_context.images.attached_paths.is_empty();
         if has_image_paths {
-            match crate::session::persistence::ensure_owner_only_session_dir(&self.session_info) {
+            match crate::session::persistence::ensure_owner_only_session_dir(self.history_info()) {
                 Ok(session_dir) => {
                     let dropped = verify_compaction_images(
                         &mut state_context.images,

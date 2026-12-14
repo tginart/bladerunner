@@ -329,7 +329,7 @@ impl SessionActor {
         // Execute conversation rewind
         let mut prompt_text: Option<String> = None;
         if wants_conversation_rewind {
-            let session_dir = crate::session::persistence::session_dir(&self.session_info);
+            let session_dir = crate::session::persistence::session_dir(self.history_info());
             let updates_path = session_dir.join("updates.jsonl");
 
             if let Some(snap) = self.chat_state_handle.snapshot().await {

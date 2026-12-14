@@ -553,6 +553,13 @@ command = "echo started >> starts.txt; sleep 120"
             }
             let mut attached = cluster.client("monitor-viewer", false).await;
             attached.load_session(&sid).await;
+            assert!(attached.agent_for_session(&sid).session.is_yolo());
+            assert!(!attached.app.default_yolo);
+            let effects = dispatch::dispatch(
+                Action::DeleteCurrentSessionAnswered { confirmed: true },
+                &mut attached.app,
+            );
+            assert!(effects.is_empty(), "refusal must not cancel the monitor");
             tokio::time::sleep(Duration::from_millis(600)).await;
             assert_eq!(count(), expected);
             attached.sever();
@@ -580,8 +587,13 @@ fn assistant_home_message_reaches_the_chief() {
         let sid = first.new_session().await;
         first.run_turn("Initial turn", T1).await;
         let cwd = first.agent_for_session(&sid).session.cwd.clone();
-        let profile = assistant::promote(&sid, "Ada", &cwd, false, false).unwrap();
+        assistant::promote(&sid, "Ada", &cwd, false, false).unwrap();
         first.sever();
+        let workspace = cwd.join("new-project");
+        std::fs::create_dir(&workspace).unwrap();
+        assistant::change_directory("Ada", &workspace).unwrap();
+        let profile = assistant::named("Ada").unwrap();
+        assert_eq!(profile.original, cwd);
         std::fs::write(
             profile.dir().join("BRIEFING.md"),
             "# Today\nBuild passed.\nTwo reviews ready.",
@@ -624,6 +636,8 @@ fn assistant_home_message_reaches_the_chief() {
                     .any(|agent| agent_message_text(agent).contains(T2))
             })
             .await;
+        let session = &terminal.agent_for_session(&sid).session;
+        assert_eq!(session.cwd, workspace.canonicalize().unwrap());
         let transcript = agent_message_text(terminal.agent_for_session(&sid));
         assert_eq!(occurrences(&transcript, T1), 1);
         assert_eq!(occurrences(&transcript, T2), 1);
