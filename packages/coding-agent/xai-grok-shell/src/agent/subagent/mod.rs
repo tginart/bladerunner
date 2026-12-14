@@ -708,7 +708,7 @@ fn community_default_subagent_model(parent_model: &str, agent_name: &str) -> Opt
     }
     if parent_model.starts_with("openai-codex/") {
         return match agent_name {
-            "explore" => Some("openai-codex/gpt-6.1-terra"),
+            "explore" => Some("openai-codex/gpt-6-luna"),
             "plan" | "oracle" => Some("openai-codex/gpt-6.1-sol"),
             _ => None,
         };

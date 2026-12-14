@@ -10,7 +10,7 @@ disabled_models = ["grok-*", "xai-direct/*"]
 web_search = "openai-codex/gpt-6.1-sol"
 # Titles use the session model unless session_summary is set.
 image_description = "openai-codex/gpt-6.1-sol"
-prompt_suggestion = "openai-codex/gpt-6.1-terra"
+prompt_suggestion = "openai-codex/gpt-6-luna"
 
 # Palantir AIP (Foundry). Bladerunner ships no Foundry address: each user sets
 # their own with `/login palantir-aip` or `bladerunner login --palantir-aip`,

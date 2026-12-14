@@ -2403,6 +2403,12 @@ fn openai_codex_offline_fallbacks() -> Vec<BuiltinPlatformModel> {
             "Visual reasoning and focused coding tasks",
             500_000
         ),
+        codex!(
+            "gpt-6-luna",
+            "GPT-6 Luna (ChatGPT)",
+            "Fast summaries and focused coding tasks",
+            272_000
+        ),
     ]
 }
 
@@ -2862,6 +2868,7 @@ mod tests {
                 ("gpt-6.2-sol", 500_000),
                 ("gpt-6.3-astra", 272_000),
                 ("gpt-6.1-terra", 500_000),
+                ("gpt-6-luna", 272_000),
             ]
         );
     }

@@ -77,10 +77,7 @@ fn community_agent_defaults_are_provider_aware() {
 
     let codex = "openai-codex/gpt-6.1-sol";
     assert_eq!(community_default_subagent_model(codex, "general-purpose"), None);
-    assert_eq!(
-        community_default_subagent_model(codex, "explore"),
-        Some("openai-codex/gpt-6.1-terra")
-    );
+    assert_eq!(community_default_subagent_model(codex, "explore"), Some("openai-codex/gpt-6-luna"));
     assert_eq!(community_default_subagent_model(codex, "plan"), Some("openai-codex/gpt-6.1-sol"));
     assert_eq!(community_default_subagent_model(codex, "oracle"), Some("openai-codex/gpt-6.1-sol"));
     assert_eq!(community_default_subagent_effort(codex, "explore"), Some(SubagentReasoningEffort::Low));

@@ -4129,10 +4129,10 @@ fn openai_codex_catalog_efforts(
         // Preserve Blade Runner's medium default for the existing 6.1 models.
         "gpt-6.1-sol" | "gpt-6.1-terra" | "gpt-6.3-astra" => (E::Medium, with_ultra.as_slice()),
         "gpt-6.2-sol" => (E::Low, with_ultra.as_slice()),
+        "gpt-6-luna" => (E::Medium, with_max.as_slice()),
         // Older explicit model ids retain their effort menus, even though they
         // are no longer in the built-in model picker.
         "gpt-6-astra" | "gpt-6-sol" => (E::Medium, with_ultra.as_slice()),
-        "gpt-6-luna" => (E::Medium, with_max.as_slice()),
         "gpt-5.6-sol" => (E::Low, with_ultra.as_slice()),
         "gpt-5.6-terra" => (E::Medium, with_ultra.as_slice()),
         "gpt-5.6-luna" => (E::Medium, with_max.as_slice()), // max yes, ultra no
@@ -8647,16 +8647,17 @@ reasoning_effort = "low"
 
         let mut catalog = IndexMap::new();
         inject_moonshot_builtin_models(&mut catalog);
-        let mut expected = vec![E::Low, E::Medium, E::High, E::Xhigh, E::Max];
-        if !cfg!(feature = "bladerunner-product") {
-            expected.push(E::Ultra);
-        }
         for (id, default) in [
             ("openai-codex/gpt-6.1-sol", E::Medium),
             ("openai-codex/gpt-6.2-sol", E::Low),
             ("openai-codex/gpt-6.3-astra", E::Medium),
             ("openai-codex/gpt-6.1-terra", E::Medium),
+            ("openai-codex/gpt-6-luna", E::Medium),
         ] {
+            let mut expected = vec![E::Low, E::Medium, E::High, E::Xhigh, E::Max];
+            if !cfg!(feature = "bladerunner-product") && id != "openai-codex/gpt-6-luna" {
+                expected.push(E::Ultra);
+            }
             let info = &catalog[id].info;
             assert!(info.supports_reasoning_effort, "{id}");
             assert_eq!(info.reasoning_effort, Some(default), "{id}");

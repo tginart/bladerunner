@@ -144,11 +144,12 @@ In the TUI, use `/model openai-codex/gpt-6.3-astra` to switch to Astra.
 | `openai-codex/gpt-6.2-sol` | 500,000 | low |
 | `openai-codex/gpt-6.3-astra` | 272,000 | medium |
 | `openai-codex/gpt-6.1-terra` | 500,000 | medium |
+| `openai-codex/gpt-6-luna` | 272,000 | medium |
 
-Bladerunner uses GPT-6.1 Terra for prompt suggestions and the Codex
+Bladerunner uses GPT-6 Luna for prompt suggestions and the Codex
 `explore` subagent by default.
 
-All four models offer `low`, `medium`, `high`, `xhigh`, and `max` in Bladerunner.
+All five models offer `low`, `medium`, `high`, `xhigh`, and `max` in Bladerunner.
 Use `/effort max` in a session or start the CLI with `bladerunner --effort max`.
 
 ### Codex subcommand

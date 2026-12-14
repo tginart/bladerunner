@@ -148,8 +148,8 @@
     },
     {
       "path": "bundled/bladerunner-defaults.toml",
-      "bytes": 2435,
-      "sha256": "87c537e14436964ff7d3c94432adc3d0f82336f604156bd4b187e59a7cc21c90",
+      "bytes": 2432,
+      "sha256": "185ba04e1c093584a4f15b6e089778139b25ff66d215bc433dc2b6e187102ddc",
       "mode": "0644"
     },
     {
@@ -2254,8 +2254,8 @@
     },
     {
       "path": "packages/ai/xai-grok-models/src/platforms.rs",
-      "bytes": 154397,
-      "sha256": "22789659d144f5eef2f1d65057f23c7ebddd7b53412ecd3dab60f1be6724bc10",
+      "bytes": 154602,
+      "sha256": "9acd859df9efae8b08b96797a4db421c8050ca02ceb79d3bc44f094007e43c1d",
       "mode": "0644"
     },
     {
@@ -3772,8 +3772,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/agent/config.rs",
-      "bytes": 681364,
-      "sha256": "0e0efc118bfcd8e9b9076d80ef6883e97ab98747b71bbfc52beae81e34c19fea",
+      "bytes": 681467,
+      "sha256": "d17904816acea5cfcc5e94be21c42187c421845081a5b29d6eb8259e941b88d5",
       "mode": "0644"
     },
     {
@@ -4108,8 +4108,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/agent/subagent/mod.rs",
-      "bytes": 183813,
-      "sha256": "4c2054f69d322f1f19d427ef8f562f096d8cdc764bb1e9704f7fe0fafe9264a4",
+      "bytes": 183810,
+      "sha256": "6fce21a142f5665ea353ec8e792bfe91d2f8e088939abec8e96b433f9eda71ad",
       "mode": "0644"
     },
     {
@@ -4138,8 +4138,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/agent/subagent/tests/mod.rs",
-      "bytes": 108085,
-      "sha256": "9cef03a475193659b1a5ef005fb1c501f501169e54262fcca5720f806f70d7bb",
+      "bytes": 108060,
+      "sha256": "7664ce88c658803650adc8d7e3d602224698bb54b644f1a61c921d540b8fc4c1",
       "mode": "0644"
     },
     {
@@ -15118,8 +15118,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/docs/user-guide/28-openai-codex.md",
-      "bytes": 6232,
-      "sha256": "8b6ec517344a8ae3fb572be56ceaab8c38b55d2fa295f8915f0932fe4e86390f",
+      "bytes": 6278,
+      "sha256": "e4c5247b27b71d66ae73621e47354e8b5c6d0fcd946f6900927e752fa2f3cd07",
       "mode": "0644"
     },
     {
