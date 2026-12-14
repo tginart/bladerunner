@@ -156,13 +156,18 @@ impl SessionActor {
             .cloned()
             .map(ToolSpec::from)
             .collect();
+        self.apply_task_progress_mode(&mut tools).await;
+        tools
+    }
+
+    pub(super) async fn apply_task_progress_mode(&self, tools: &mut Vec<ToolSpec>) {
         let mode = self
             .tool_bridge_handle()
             .read_resource::<ProgressMode>()
             .await;
-        configure_task_progress(&mut tools, mode.unwrap_or(ProgressMode::Off));
-        tools
+        configure_task_progress(tools, mode.unwrap_or(ProgressMode::Off));
     }
+
     /// Project the agent's provider-agnostic hosted-tool candidates onto the
     /// route that is active now. This must be request-time state: model
     /// switching updates chat state without rebuilding the agent.

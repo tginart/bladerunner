@@ -830,7 +830,9 @@ impl SessionActor {
     ) -> Option<Vec<HostToolDefinition>> {
         if hypercore_tool_loop_ready() && !hypercore_plain_forced() {
             let defs = self.prepare_tool_definitions().await;
-            let mut host_tools = sampling_tools_to_host(&defs);
+            let mut tools = defs.into_iter().map(ToolSpec::from).collect();
+            self.apply_task_progress_mode(&mut tools).await;
+            let mut host_tools = sampling_tools_to_host(tools);
             tracing::info!(
                 session_id = %session_id,
                 tool_count = host_tools.len(),
@@ -1166,14 +1168,13 @@ impl SessionActor {
     }
 }
 
-fn sampling_tools_to_host(
-    defs: &[crate::sampling::types::ToolDefinition],
-) -> Vec<HostToolDefinition> {
-    defs.iter()
-        .map(|d| HostToolDefinition {
-            name: d.function.name.clone(),
-            description: d.function.description.clone().unwrap_or_default(),
-            input_schema: d.function.parameters.clone(),
+fn sampling_tools_to_host(tools: Vec<ToolSpec>) -> Vec<HostToolDefinition> {
+    tools
+        .into_iter()
+        .map(|tool| HostToolDefinition {
+            name: tool.name,
+            description: tool.description.unwrap_or_default(),
+            input_schema: tool.parameters,
         })
         .collect()
 }
@@ -1641,6 +1642,42 @@ mod tests {
         assert_ne!(d_plain, HypercorePathDecision::UnsupportedMultimodal);
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn hypercore_respects_task_progress_mode() {
+        use crate::session::acp_session::support::{build_actor, test_agent_with_tools};
+        use xai_grok_tools::implementations::grok_build::ReportProgressTool;
+        use xai_grok_tools::implementations::grok_build::task_progress::{ProgressMode, TOOL_NAME};
+        use xai_grok_tools::registry::types::ToolConfig;
+
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (actor, _rx) = build_actor().await;
+                *actor.agent.borrow_mut() =
+                    test_agent_with_tools(vec![ToolConfig::for_tool::<ReportProgressTool>()]).await;
+                for mode in [
+                    ProgressMode::Off,
+                    ProgressMode::OnRequest,
+                    ProgressMode::Auto,
+                ] {
+                    actor.tool_bridge_handle().update_resource(mode).await;
+                    let host = actor
+                        .hypercore_prepare_host_tools(false, None, "s")
+                        .await
+                        .unwrap();
+                    let progress = host.iter().find(|tool| tool.name == TOOL_NAME);
+                    if hypercore_tool_loop_ready()
+                        && !hypercore_plain_forced()
+                        && let Some(instruction) = mode.instruction()
+                    {
+                        assert!(progress.unwrap().description.starts_with(instruction));
+                    } else {
+                        assert!(progress.is_none());
+                    }
+                }
+            })
+            .await;
+    }
+
     #[test]
     fn sampling_tools_convert() {
         let defs = vec![crate::sampling::types::ToolDefinition::function(
@@ -1648,7 +1685,7 @@ mod tests {
             Some("Read a file"),
             serde_json::json!({"type": "object"}),
         )];
-        let host = sampling_tools_to_host(&defs);
+        let host = sampling_tools_to_host(defs.into_iter().map(ToolSpec::from).collect());
         assert_eq!(host.len(), 1);
         assert_eq!(host[0].name, "read_file");
     }

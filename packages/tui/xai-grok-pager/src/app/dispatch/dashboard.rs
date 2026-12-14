@@ -2128,6 +2128,9 @@ fn stop_top_level_activity(agent: &mut crate::app::agent_view::AgentView) -> Opt
         agent.sync_queue_pane();
     }
 
+    if !effects.is_empty() {
+        agent.task_progress.stop();
+    }
     (!effects.is_empty() || dropped_queue).then_some(effects)
 }
 

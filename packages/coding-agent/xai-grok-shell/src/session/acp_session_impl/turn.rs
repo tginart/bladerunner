@@ -314,18 +314,6 @@ impl SessionActor {
         parsed_prompt_tx: Option<oneshot::Sender<ParsedPromptInfo>>,
     ) -> PromptTurnResult {
         let handle_prompt_start = std::time::Instant::now();
-        // Read the client's preference at promotion, so a queued prompt cannot
-        // change the tool list in the middle of the current turn.
-        let progress_mode = Self::prompt_progress_mode(&prompt_blocks);
-        // Internal wake turns inherit the last preference. A client that only
-        // advertises its screen mode cannot display progress reports.
-        if progress_mode.is_some() || prompt_screen_mode.is_some() {
-            let shared = self.tool_bridge_handle().shared_resources().await;
-            let mut resources = shared.lock().await;
-            resources.insert(progress_mode.unwrap_or(ProgressMode::Off));
-            // A fresh prompt must not inherit a cancelled or abandoned job's ETA.
-            resources.remove::<ProgressTiming>();
-        }
         let prompt_length: usize = prompt_blocks
             .iter()
             .map(|b| match b {
@@ -399,6 +387,19 @@ impl SessionActor {
             return self
                 .handle_direct_bash_command(prompt_id, bash_command, &prompt_blocks)
                 .await;
+        }
+        // Direct Bash commands above do not replace the active job.
+        // Read the client's preference at promotion, so a queued prompt cannot
+        // change the tool list in the middle of the current turn.
+        let progress_mode = Self::prompt_progress_mode(&prompt_blocks);
+        // Internal wake turns inherit the last preference. A client that only
+        // advertises its screen mode cannot display progress reports.
+        if progress_mode.is_some() || prompt_screen_mode.is_some() {
+            let shared = self.tool_bridge_handle().shared_resources().await;
+            let mut resources = shared.lock().await;
+            resources.insert(progress_mode.unwrap_or(ProgressMode::Off));
+            // A fresh prompt must not inherit a cancelled or abandoned job's ETA.
+            resources.remove::<ProgressTiming>();
         }
         let slash_skills = self.slash_skills_for_resolve().await;
         let skill_rewrite = if crate::session::is_cursor_user_template(

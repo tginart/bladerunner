@@ -27,10 +27,10 @@ pub struct ProgressTiming {
 impl ProgressTiming {
     /// Purpose: Estimate time left only when new work completes.
     /// Input: The prior clock, current report and time of receipt.
-    /// Output: A new clock if the job changes or progress goes backwards.
+    /// Output: A new pace after a correction. Only a new job resets the cooldown.
     pub(super) fn observe(previous: Option<Self>, report: &ProgressReport, now: Instant) -> Self {
         let mut timing = previous
-            .filter(|p| p.title == report.title && report.percent >= p.percent)
+            .filter(|p| p.title == report.title)
             .unwrap_or_else(|| Self {
                 title: report.title.clone(),
                 started_at: now,
@@ -41,6 +41,10 @@ impl ProgressTiming {
                 projected_seconds: None,
                 last_reminder: None,
             });
+        if report.percent < timing.percent {
+            timing.started_at = now;
+            timing.start_percent = report.percent;
+        }
         // An ETA-only correction must not trigger another pace reminder.
         timing.projected_seconds = (report.percent > timing.percent).then(|| {
             let elapsed = now.duration_since(timing.started_at).as_secs_f64();
@@ -132,6 +136,20 @@ mod tests {
             let mut next = ProgressTiming::observe(Some(first), &report(50, Some(eta)), now);
             assert_eq!(next.take_reminder(now).is_some(), expected);
         }
+    }
+
+    #[test]
+    fn task_progress_correction_resets_pace_but_keeps_cooldown() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut timing = ProgressTiming::observe(None, &report(40, Some(2)), start);
+        assert!(timing.take_reminder(at(2)).is_some());
+        timing = ProgressTiming::observe(Some(timing), &report(35, Some(2)), at(3));
+        assert!(timing.take_reminder(at(5)).is_none());
+        timing = ProgressTiming::observe(Some(timing), &report(36, Some(2)), at(6));
+        assert_eq!(timing.projected_seconds, Some(192));
+        assert!(timing.take_reminder(at(61)).is_none());
+        assert!(timing.take_reminder(at(62)).is_some());
     }
 
     #[test]

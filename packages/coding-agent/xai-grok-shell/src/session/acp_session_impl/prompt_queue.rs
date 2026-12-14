@@ -914,12 +914,17 @@ impl SessionActor {
         pending: &mut std::collections::VecDeque<InputItem>,
         skip_ids: &[&str],
     ) {
-        use xai_prompt_queue::{CombineGate, combine_prefix_len};
+        use xai_prompt_queue::combine_prefix_len;
 
         if pending.len() < 2 {
             return;
         }
-        let gates: Vec<CombineGate<'_>> = pending.iter().map(Self::combine_gate).collect();
+        // The combined prompt keeps only the first item's progress preference.
+        let mode = Self::prompt_progress_mode(&pending[0].prompt_blocks);
+        let gates = pending
+            .iter()
+            .take_while(|item| Self::prompt_progress_mode(&item.prompt_blocks) == mode)
+            .map(Self::combine_gate);
         let n = combine_prefix_len(gates, skip_ids);
         if n < 2 {
             return;

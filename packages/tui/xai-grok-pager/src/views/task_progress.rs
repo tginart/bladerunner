@@ -77,6 +77,16 @@ impl TaskProgress {
         self.latest = Some(Box::new((report, Instant::now())));
     }
 
+    pub fn on_turn_end(&mut self, reason: Option<&str>) {
+        // A successful turn can leave work for a background wake.
+        if matches!(
+            reason,
+            Some("cancelled" | "error" | "rate_limit" | "interrupted")
+        ) {
+            self.stop();
+        }
+    }
+
     pub fn stop(&mut self) {
         if let Some((report, since)) = self.latest.as_deref_mut()
             && !report.finished()
