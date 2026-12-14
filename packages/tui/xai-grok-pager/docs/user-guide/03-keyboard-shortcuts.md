@@ -180,9 +180,9 @@ The agent prompt uses the same shortcuts in fullscreen, minimal, and Vim modes.
 
 | Shortcut | Action |
 | --- | --- |
-| `Esc` | Dismiss the current menu, search, or selection. In an empty Bash or Remember prompt, return to normal input. |
-| `Esc Esc` within 800 ms | Clear the focused draft, including images. The first press shows a confirmation hint. Cleared text goes into prompt history. |
-| `Ctrl+C` | Stop the current turn and keep your draft. Press again to retry a pending stop. When idle, this does nothing. |
+| `Esc` | Clear the focused draft, including images. Cleared text goes into prompt history. In an empty Bash or Remember prompt, return to normal input. |
+| `Esc Esc` within 800 ms | Interrupt the current turn from the prompt or scrollback. The first press clears a focused draft. The second interrupts the turn. |
+| `Ctrl+C` | Quit Bladerunner immediately. |
 
 An open menu or selection consumes the first `Esc`. An empty prompt stays empty.
 Use `/rewind` to revisit an earlier turn and the quit shortcut to leave the app.
@@ -199,7 +199,7 @@ Actions that affect the agent session, available from the agent screen.
 | `?` (Shift+/) | Agent screen | Open the command palette (alt binding) |
 | `Ctrl+M` | Agent screen | Open the model picker / switch model |
 | `Ctrl+M` | Prompt focused | Toggle multiline input mode |
-| `Ctrl+C` | Agent screen | Stop the current turn and keep the draft |
+| `Esc Esc` | Agent screen | Interrupt the current turn |
 | `Ctrl+O` | Agent screen | Toggle always-approve (YOLO) mode |
 | `Ctrl+S` | Agent screen | Open the session picker (resume a previous session) |
 | `Ctrl+;` (alt: `Ctrl+'`) | Agent screen | Toggle the prompt queue pane (when non-empty). **Local macOS** VS Code family only: primary **`Ctrl+4`** (`;` / `'` still alts). SSH and non-Mac keep **`Ctrl+;`** / **`Ctrl+'`**. |
@@ -288,6 +288,7 @@ Actions available from any screen.
 |-----|---------|--------|-------------|
 | `Ctrl+N` | | Create a new session (optionally in a git worktree) | Yes (double-press within 1000ms) |
 | `Ctrl+\` | | Open or toggle the [Agent Dashboard](23-dashboard.md) | No |
+| `Ctrl+C` | | Quit the application | No |
 | `Ctrl+Q` | `Ctrl+D` | Quit the application | Yes (double-press within 1000ms) |
 
 **VS Code family terminal** (VS Code, Cursor, Windsurf, Zed integrated terminals): `Ctrl+Q` is captured by the host, so Bladerunner makes **`Ctrl+D` the sole quit key** (`Ctrl+Q` is not bound). Half-page-down is rebound to bare **`Shift+D`**. Mid-turn interject uses **`Ctrl+L`** (no alternates) because `Ctrl+Enter` / `Ctrl+I` do not reliably reach the PTY; extensions are opened via `/plugins` instead of `Ctrl+L`.
@@ -405,8 +406,9 @@ Selected text:    Middle click or Shift+Insert (Linux X11/XWayland PRIMARY)
 Paste image:      Alt+V (Windows only — for screenshots / "Copy Image")
 Select all:       Cmd+A (macOS, Ghostty only — see note below)
 Leave:            Tab (back to scrollback)
-Stop turn:        Ctrl+C (keeps the draft)
-Clear draft:      Esc Esc within 800 ms
+Stop turn:        Esc Esc within 800 ms
+Clear draft:      Esc
+Quit:             Ctrl+C
 Rewind:           /rewind
 ```
 
@@ -435,7 +437,7 @@ Rewind:           /rewind
 ```
 Command palette:  Ctrl+P or ?
 Model picker:     Ctrl+M (from scrollback)
-Cancel:           Ctrl+C (see Escape table)
+Cancel:           Esc Esc (see Escape table)
 Always-approve:   Ctrl+O (toggle YOLO)
 New session:      Ctrl+N (press again, then choose normal/worktree)
 Quit:             Ctrl+Q (or Ctrl+D in VSCode)

@@ -2,7 +2,7 @@
 #[allow(unused_imports)]
 use super::common::*;
 
-/// Ctrl+C BEFORE any server activity rewinds the send: the prompt text
+/// double Esc BEFORE any server activity rewinds the send: the prompt text
 /// returns to the composer AND its scrollback "❯ " block is removed — the UI
 /// reads as if the user never hit Send (no stale copy in history, no
 /// "Turn cancelled by user" marker). (`do_cancel_turn` rewind path:
@@ -10,14 +10,14 @@ use super::common::*;
 /// default via the initialize `cancelRewind` meta.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
-async fn send_then_ctrlc_rewinds_to_composer_no_history_dup() {
+async fn send_then_interrupt_rewinds_to_composer_no_history_dup() {
     const REWIND_PROMPT: &str = "rewind me home";
 
-    let content = ContentController::start().await.expect("start content");
+    let content = start_mock_model().await;
     content.set_response("REWIND_NEVER_STREAMS.");
     // "Before any server activity" made deterministic: every SSE event is
     // delayed far beyond the test window, so no chunk can clear the
-    // rewindable in-flight stash before Ctrl+C lands.
+    // rewindable in-flight stash before double Esc lands.
     content.set_chunk_delay(Some(Duration::from_secs(30)));
 
     let binary = pager_binary().expect("resolve pager binary");
@@ -45,7 +45,7 @@ async fn send_then_ctrlc_rewinds_to_composer_no_history_dup() {
         .wait_for_text("Waiting for response", Duration::from_secs(25))
         .expect("turn running pre-first-token");
 
-    harness.inject_keys(keys::CTRL_C).expect("Ctrl+C rewind");
+    interrupt_turn(&mut harness);
 
     // Rewind: text back in the composer, scrollback block gone.
     harness

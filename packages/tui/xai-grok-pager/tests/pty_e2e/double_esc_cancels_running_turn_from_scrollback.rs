@@ -2,10 +2,10 @@
 #[allow(unused_imports)]
 use super::common::*;
 
-/// Esc leaves the stream active in scrollback. Ctrl+C stops it there.
+/// Esc leaves the stream active in scrollback. double Esc stops it there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
-async fn ctrl_c_cancels_running_turn_from_scrollback() {
+async fn double_esc_cancels_running_turn_from_scrollback() {
     let content = start_mock_model().await;
     let long_response = format!(
         "{MOCK_RESPONSE_SENTINEL} {}",
@@ -37,7 +37,7 @@ async fn ctrl_c_cancels_running_turn_from_scrollback() {
     harness.inject_keys(keys::ESC).expect("press esc");
     harness.update(Duration::from_millis(400));
     assert!(!harness.contains_text("Turn cancelled by user"));
-    harness.inject_keys(keys::CTRL_C).expect("stop the turn");
+    harness.inject_keys(keys::ESC).expect("second Esc");
 
     harness
         .wait_for_text("Turn cancelled by user", Duration::from_secs(15))

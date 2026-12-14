@@ -4037,8 +4037,8 @@ async fn drain_and_process(
                     had_non_resize_change = true;
                 }
             }
-            // AppView converts ArmPending → Changed; defensive if one slips through.
-            InputOutcome::ArmPending { .. } => {
+            // AppView converts ArmInterrupt → Changed; defensive if one slips through.
+            InputOutcome::ArmInterrupt { .. } => {
                 needs_draw = true;
                 had_non_resize_change = true;
             }

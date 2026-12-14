@@ -5,7 +5,7 @@ use crate::common::*;
 /// Minimal mode guards the documented `in_flight_committed` dogfood
 /// double-show: a promoted queued prompt's "❯ " block commits (prints) into
 /// native scrollback immediately, so cancelling its turn pre-first-token
-/// (via Ctrl+C here) must SKIP the composer rewind — a rewind would leave the
+/// (via double Esc here) must SKIP the composer rewind — a rewind would leave the
 /// printed block on screen AND refill the composer, showing the prompt twice.
 /// Standard cancel instead: the block renders exactly once and the cancel
 /// marker is visible.
@@ -69,7 +69,7 @@ async fn minimal_double_esc_committed_queued_prompt_single_render() {
     // Cancel the promoted turn pre-first-token. The committed block forces
     // the standard cancel path (rewind skipped): marker renders, composer
     // stays empty, and the prompt count does NOT grow.
-    harness.inject_keys(keys::CTRL_C).expect("Ctrl+C cancel");
+    interrupt_turn(&mut harness);
     harness
         .wait_for_full_text("Turn cancelled by user", Duration::from_secs(15))
         .expect("standard cancel marker (not a silent rewind)");

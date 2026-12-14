@@ -14,9 +14,9 @@ the current turn and send the queued message right away.
 
 ## You are always in control
 
-- **`Esc`** dismisses a menu or selection.
-- **`Esc Esc`** clears the draft. Press the keys within 800 ms.
-- **`Ctrl+C`** stops the turn and keeps your draft.
+- **`Esc`** clears your draft. An open menu or selection takes Esc first.
+- **`Esc Esc`** interrupts the turn. Press the keys within 800 ms.
+- **`Ctrl+C`** quits immediately.
 - **`/rewind`** opens the rewind picker.
 - **`Ctrl+Q`** — quit (`Ctrl+D` in VS Code-family terminals), press twice.
 

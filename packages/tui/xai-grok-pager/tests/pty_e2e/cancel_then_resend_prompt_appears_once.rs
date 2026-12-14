@@ -2,7 +2,7 @@
 #[allow(unused_imports)]
 use super::common::*;
 
-/// The `cancel_then_send` confounder: submit, Ctrl+C (no-output rewind), then
+/// The `cancel_then_send` confounder: submit, double Esc (no-output rewind), then
 /// Enter to resend the restored text. The prompt must appear EXACTLY ONCE in
 /// scrollback and in each wire request — the rewound turn's copy must not
 /// survive in session history and pair with the resend as 2x.
@@ -11,7 +11,7 @@ use super::common::*;
 async fn cancel_then_resend_prompt_appears_once() {
     const RESEND_PROMPT: &str = "resend me exactly once";
 
-    let content = ContentController::start().await.expect("start content");
+    let content = start_mock_model().await;
     // Turn 1 is rewound pre-first-token (the 30s pacing guarantees the
     // no-output window); turn 2 is the resend's reply, streamed after the
     // pacing is dropped below.
@@ -43,7 +43,7 @@ async fn cancel_then_resend_prompt_appears_once() {
         .wait_for_text("Waiting for response", Duration::from_secs(25))
         .expect("turn running pre-first-token");
 
-    harness.inject_keys(keys::CTRL_C).expect("Ctrl+C rewind");
+    interrupt_turn(&mut harness);
     // Require the rewound state to *settle*, not just flash true: the pager
     // clears the scrollback block optimistically, but the shell's trim of the
     // rewound copy from session history is a separate round-trip. On a slow,

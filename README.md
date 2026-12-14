@@ -56,6 +56,10 @@ For browser sign-in, a Foundry administrator must register an OAuth client
 once. See [Foundry setup](docs/foundry-app.md). Your provider account determines
 available models and usage limits.
 
+At the prompt, **Ctrl+C** quits immediately. **Esc** clears the draft and saves
+its text in prompt history. Press **Esc twice** within 800 ms to interrupt a
+turn and stay in the session. An open menu or selection takes Esc first.
+
 ## Configuration and data
 
 Edit `~/.bladerunner/config.toml` to change your settings. Saved sign-ins and
@@ -81,7 +85,7 @@ round resets the retry count. Set `GROK_GOAL_MAX_CONSECUTIVE_RETRIES` before lau
 change the limit; `0` disables these retries. The sampler also has its own
 request retry budget, so total recovery time includes both layers.
 
-`/goal pause`, `/goal stop`, and Ctrl+C interrupt a retry wait. `/goal resume`
+`/goal pause`, `/goal stop`, and double Esc interrupt a retry wait. `/goal resume`
 starts a fresh retry budget after a pause. Authentication, configuration, and
 invalid-request errors pause the goal immediately.
 

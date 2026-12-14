@@ -211,13 +211,17 @@ impl AgentView {
     pub(crate) fn is_minimal_mode(&self) -> bool {
         self.prompt.slash_controller.screen_mode().is_minimal()
     }
-    /// Leave the dashboard detail only if the prompt has no draft or local
-    /// use for Esc. The agent can continue its work in the dashboard.
+    pub(crate) fn can_interrupt_turn(&self) -> bool {
+        self.stoppable_activity_running() || self.any_cancel_pending()
+    }
+
+    /// Keep Esc in the agent while a second press can interrupt work.
     pub(crate) fn overlay_esc_backs_out_from_prompt(&self) -> bool {
         self.is_empty_focused_prompt()
             && self.prompt.images.is_empty()
             && self.prompt_input_mode == PromptInputMode::Normal
             && self.no_esc_consumer_pending()
+            && !self.can_interrupt_turn()
     }
     /// True when a pending plan / Q&A overlay is at its top navigation state
     /// (nothing left for `Esc` to clear), so the next `Esc` backs out of the
@@ -1131,13 +1135,6 @@ impl AgentView {
                     if key!('q', CONTROL).matches(key) {
                         return InputOutcome::Unchanged;
                     }
-                    if registry.matches_id(ActionId::CancelTurn, key)
-                        && (self.stoppable_activity_running() || self.any_cancel_pending())
-                    {
-                        self.dismiss_jump_picker();
-                        return self
-                            .handle_agent_action_with_registry(ActionId::CancelTurn, registry);
-                    }
                     self.handle_jump_key(key)
                 }
                 Event::Mouse(mouse) => self.handle_jump_mouse(mouse),
@@ -1388,7 +1385,9 @@ impl AgentView {
                     })),
                 );
             }
-            if let Some(action_id) = registry.lookup(key, When::AgentScreen) {
+            if let Some(action_id) = registry.lookup(key, When::AgentScreen)
+                && action_id != ActionId::CancelTurn
+            {
                 return self.handle_agent_action_with_registry(action_id, registry);
             }
         }
@@ -1446,14 +1445,6 @@ impl AgentView {
         registry: &ActionRegistry,
     ) -> InputOutcome {
         match action_id {
-            ActionId::CancelTurn => {
-                if self.stoppable_activity_running() || self.any_cancel_pending() {
-                    self.cancel_trigger_hint = Some(crate::app::actions::CancelTrigger::CtrlC);
-                    return InputOutcome::Action(Action::CancelTurn);
-                }
-                // Consume idle Ctrl+C before it reaches text editing or quit.
-                InputOutcome::Changed
-            }
             ActionId::ToggleYolo => {
                 if self.pinned_upgrade_cta_live {
                     InputOutcome::Action(Action::AnnouncementsOpenCta(
@@ -2356,7 +2347,6 @@ mod jump_backout_key_tests {
     use super::test_fixtures::make_agent;
     use super::{AgentPane, AgentView};
     use crate::actions::ActionRegistry;
-    use crate::app::actions::Action;
     use crate::app::agent::{AgentCommand, AgentState};
     use crate::app::app_view::InputOutcome;
     use crate::views::jump::{JumpRestore, JumpState};
@@ -2372,8 +2362,8 @@ mod jump_backout_key_tests {
             },
         });
     }
-    fn ctrl_c() -> Event {
-        Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+    fn esc() -> Event {
+        Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
     }
     /// In the dashboard overlay, a bare Esc backs out via
     /// `no_esc_consumer_pending`; the open `/jump` picker must count as a
@@ -2408,44 +2398,24 @@ mod jump_backout_key_tests {
             "an open /jump picker owns Esc/Left in the overlay back-out"
         );
     }
-    /// `/jump` must not swallow Ctrl+C while `/compact` is running — same
-    /// hatch as a running turn.
     #[test]
-    fn jump_picker_ctrl_c_cancels_compact() {
+    fn jump_picker_esc_dismisses_before_interrupt() {
         let mut agent = make_agent();
         agent.session.state = AgentState::CommandRunning {
             command: AgentCommand::Compact,
             started_at: std::time::Instant::now(),
         };
         open_jump(&mut agent);
-        let outcome = agent.handle_input(&ctrl_c(), &ActionRegistry::defaults());
-        assert!(
-            agent.jump_state.is_none(),
-            "Ctrl+C during /compact must dismiss the jump picker"
-        );
-        assert!(
-            matches!(outcome, InputOutcome::Action(Action::CancelTurn)),
-            "Ctrl+C during /compact with /jump open must cancel, got {outcome:?}"
-        );
-    }
-    #[test]
-    fn ctrl_c_retries_a_pending_wake_cancel() {
-        let mut agent = make_agent();
-        agent.running_wake_turn = Some(crate::app::agent_view::RunningWakeTurn {
-            prompt_id: "task-completed-bg1".into(),
-            cancel_sent: false,
-        });
-        let outcome = agent.handle_input(&ctrl_c(), &ActionRegistry::defaults());
-        assert!(
-            matches!(outcome, InputOutcome::Action(Action::CancelTurn)),
-            "the first Ctrl+C cancels the wake turn, got {outcome:?}"
-        );
-        agent.running_wake_turn.as_mut().unwrap().cancel_sent = true;
-        let outcome = agent.handle_input(&ctrl_c(), &ActionRegistry::defaults());
-        assert!(
-            matches!(outcome, InputOutcome::Action(Action::CancelTurn)),
-            "Ctrl+C should retry the wake cancel, got {outcome:?}"
-        );
+        let outcome = agent.handle_input(&esc(), &ActionRegistry::defaults());
+        assert!(matches!(
+            outcome,
+            InputOutcome::Action(crate::app::actions::Action::JumpDismiss)
+        ));
+        agent.dismiss_jump_picker();
+        assert!(matches!(
+            agent.handle_input(&esc(), &ActionRegistry::defaults()),
+            InputOutcome::ArmInterrupt { .. }
+        ));
     }
 }
 #[cfg(test)]

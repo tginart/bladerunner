@@ -165,7 +165,7 @@ fn key_drops_hidden_jump_picker_behind_input_overlay() {
 }
 
 #[test]
-fn ctrl_c_stays_cancellable_with_jump_open() {
+fn ctrl_c_quits_with_jump_open() {
     use crate::app::agent::AgentState;
     use crate::app::app_view::InputOutcome;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -178,18 +178,11 @@ fn ctrl_c_stays_cancellable_with_jump_open() {
     dispatch(Action::JumpShowPicker, &mut app);
     assert!(app.agents[&id].jump_state.is_some(), "picker opened");
 
-    let reg = crate::actions::ActionRegistry::defaults();
     let ev = Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
-    let outcome = app.agents.get_mut(&id).unwrap().handle_input(&ev, &reg);
-
-    assert!(
-        app.agents[&id].jump_state.is_none(),
-        "Ctrl+C dismissed the picker"
-    );
-    assert!(
-        matches!(outcome, InputOutcome::Action(Action::CancelTurn)),
-        "and cancelled the running turn, got {outcome:?}"
-    );
+    assert!(matches!(
+        app.handle_input(&ev),
+        InputOutcome::Action(Action::Quit)
+    ));
 }
 
 #[test]

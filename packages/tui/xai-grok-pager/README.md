@@ -43,8 +43,9 @@ src/
 | `Ctrl+L` | Any (non–VS Code family) | Open plugins/hooks modal; on VS Code / Cursor / Windsurf / Zed use `/plugins` or `/hooks` (`Ctrl+L` is mid-turn interject) |
 | `Tab` | Prompt | Switch to scrollback |
 | `Esc` | Menu, search, or selection | Dismiss it |
-| `Esc` `Esc` | Focused prompt | Clear the draft within 800 ms. The first press shows a hint. |
-| `Ctrl+C` | Agent screen | Stop the turn and keep the draft. Does nothing when idle. |
+| `Esc` | Focused prompt | Clear the draft and save its text in prompt history |
+| `Esc` `Esc` | Prompt or scrollback | Interrupt the turn within 800 ms |
+| `Ctrl+C` | Agent screen | Quit immediately |
 | `/rewind` | Agent screen | Open the rewind picker |
 | `Ctrl+M` | Prompt | Toggle multiline mode |
 | `Shift+Enter` | Prompt | Insert newline |

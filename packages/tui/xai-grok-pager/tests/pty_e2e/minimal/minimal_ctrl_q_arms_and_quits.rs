@@ -10,10 +10,6 @@ async fn minimal_ctrl_q_arms_and_quits() {
     let mut harness = spawn_minimal(&content);
     wait_minimal_ready(&mut harness);
 
-    harness.inject_keys(keys::CTRL_C).expect("idle Ctrl+C");
-    harness.update(Duration::from_millis(200));
-    assert!(!harness.contains_text("again to quit"));
-
     harness.inject_keys(b"\x11").expect("inject Ctrl+Q");
     harness
         .wait_for_text("again to quit", Duration::from_secs(5))

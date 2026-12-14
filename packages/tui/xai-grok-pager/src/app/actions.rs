@@ -330,8 +330,7 @@ pub enum Action {
     FocusPrompt,
     /// Focus the scrollback pane (leave prompt).
     FocusScrollback,
-    /// Clear the prompt (history-aware). Armed by Esc double-press via
-    /// [`super::app_view::InputOutcome::ArmPending`] (no ActionDef; not a keybinding).
+    /// Clear the focused prompt and save its text in history.
     ClearPrompt,
     /// Focus the scrollback pane and open an incremental search over it.
     /// Drives the `/find` slash command so simple-mode users (where a bare
@@ -1317,9 +1316,9 @@ impl PlanModeKind {
 /// as a stop, so new variants need no shell change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelTrigger {
-    /// Legacy wire value "esc" for older clients.
+    /// Double Esc in the agent view.
     Esc,
-    /// `Ctrl+C` pressed (the default cancel keybinding).
+    /// Ctrl+C in the subagent cancellation dialog.
     CtrlC,
     /// The on-screen cancel button was clicked.
     Mouse,

@@ -95,7 +95,7 @@ dispatch 输入与 agent 视图的 prompt 共用同一套 `PromptWidget` chrome
 | `Ctrl+G` | 切换分组方式（状态 ↔ 目录） |
 | `Ctrl+X` | 停止 / 终止（2 秒内按两次以关闭会话） |
 | `Shift+↑` / `Shift+↓` | 重排已固定行 |
-| `Esc` | 回退一级：取消搜索 → 关闭 peek（先清空回复草稿，再取消选中）→ 清除筛选 → **取消 dispatch 输入焦点**（使 `↑`/`↓`、`j`/`k` 导航列表）→ 取消选中行（→ `[+ New Agent]`）→ 退出 dashboard。Esc 绝不会清空你已输入的 dispatch 草稿——请用 `Ctrl+U` / `Ctrl+C` |
+| `Esc` | 回退一级：取消搜索 → 关闭 peek（先清空回复草稿，再取消选中）→ 清除筛选 → **取消 dispatch 输入焦点**（使 `↑`/`↓`、`j`/`k` 导航列表）→ 取消选中行（→ `[+ New Agent]`）→ 退出 dashboard。Esc 绝不会清空你已输入的 dispatch 草稿——请用 `Ctrl+U` |
 | `Ctrl+\` | 从详情视图返回 dashboard，或退出 dashboard |
 | `Ctrl+.`（备选：`?`） | 打开键盘快捷键速查。当 `Ctrl+.` 无法送达时，页脚会提示 `?`。单独按 `?` 在列表获焦或草稿为空时打开帮助（否则会输入字符）；`Ctrl+X` 仍为停止 |
 
@@ -113,16 +113,12 @@ dispatch 输入与 agent 视图的 prompt 共用同一套 `PromptWidget` chrome
 [Dashboard]` 循环/关闭控件）位于对话上方，
 对话 **全宽** 渲染——没有带边框的模态框——因此 prompt
 位置与整体边距与 dashboard 列表视图一致。所有按键
-路由到已 attach 的 agent；`Esc` / `Ctrl+\\`（或 `[Dashboard]`
-控件）返回 dashboard，`[‹]` / `[›]` 芯片切换到
-上一个 / 下一个 agent，agent 的快捷键栏显示
-`Ctrl+\\: back to dashboard` 提示。注意——`Esc` 仅返回
-dashboard；在 agent 内输入 `/exit` 会真正关闭
-底层会话（返回 dashboard 并显示 “Session closed”
-toast）。
+路由到已 attach 的 agent。按 `Ctrl+\` 或点击 `[Dashboard]` 返回 dashboard。
+按 `[‹]` / `[›]` 切换 agent。空闲时在空输入框中按 `Esc` 也可返回 dashboard。
+回合运行时，连按两次 `Esc` 可中断回合。输入 `/exit` 可关闭会话。
 
 详情视图中的 `Ctrl+X` 随状态而变。在 **轮次正在
-运行** 时，它取消该轮次——与 `Ctrl+C` 行为相同，
+运行** 时，它取消该轮次——与连按两次 `Esc` 行为相同，
 包括 keep-subagents 提示——且绝不触及会话本身，
 因此连按停止轮次不会关闭任何东西。在其他
 状态——**idle**、斜杠命令执行中（命令尚不能

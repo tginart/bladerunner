@@ -20,14 +20,10 @@ const HOLD_SECS: &str = "120";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore] // opt-in: spawns the real pager binary in a PTY (CI runs with --ignored)
-async fn double_ctrl_c_exits_within_deadline_when_teardown_hangs() -> Result<()> {
+async fn ctrl_c_exits_within_deadline_when_teardown_hangs() -> Result<()> {
     let (mut pager, _project) = spawn_pager_with_teardown_hold().await?;
 
-    // First Ctrl+C arms the quit confirmation, the second confirms.
     pager.inject_keys(keys::CTRL_C)?;
-    pager.update(Duration::from_millis(250));
-    pager.inject_keys(keys::CTRL_C)?;
-
     assert_forced_exit(&mut pager, 0)
 }
 

@@ -19,7 +19,7 @@ use crate::scrollback::render::ScratchBuffer;
 use crate::views::prompt_widget::PromptWidget;
 use crate::views::welcome::WelcomePromptFocus;
 use agent_client_protocol as acp;
-use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use indexmap::IndexMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -455,15 +455,8 @@ pub enum InputOutcome {
     /// Dispatch both actions in order, then redraw (e.g. revert preview
     /// + open reset confirm).
     ActionPair(Action, Action),
-    /// Arm a double-press pending action (e.g. Esc clear).
-    /// AppView installs [`PendingAction`]; second press within `ttl` fires
-    /// `action`. `label: None` arms silently (no shortcuts-bar hint).
-    ArmPending {
-        action: Action,
-        shortcut: KeyShortcut,
-        label: Option<std::borrow::Cow<'static, str>>,
-        ttl: Duration,
-    },
+    /// An unclaimed Esc during a turn. The first press can also clear a draft.
+    ArmInterrupt { clear_draft: bool },
     /// Something changed visually (prompt text, scroll). Redraw needed.
     Changed,
     /// Nothing happened. Skip redraw to preserve cursor blink.
@@ -502,7 +495,7 @@ pub struct PendingAction {
 }
 impl PendingAction {
     pub const TTL: Duration = Duration::from_millis(1000);
-    /// Double-press timeout for prompt clearing.
+    /// Double-press timeout for a turn interrupt.
     pub const ESC_DOUBLE_PRESS_TTL: Duration = Duration::from_millis(800);
     pub fn new(
         action: Action,
@@ -809,7 +802,7 @@ pub struct AppView {
     /// refreshed afterwards — the authoritative value is per session, pinned by
     /// the shell when that session's actor spawned.
     pub scheduler_background_loops_seed: bool,
-    /// Whether Ctrl+C before first server activity rewinds the prompt
+    /// Whether an interrupt before first server activity rewinds the prompt
     /// back into the input box. Gated by `GROK_CANCEL_REWIND` env /
     /// `[features] cancel_rewind` config / remote settings flag.
     pub cancel_rewind_enabled: bool,
@@ -2694,6 +2687,7 @@ impl AppView {
         // prompt race the old live pin map. Resize events remain live while
         // the short reload is pending.
         if !matches!(ev, Event::Resize(_, _))
+            && !matches!(ev, Event::Key(key) if key!('c', CONTROL).matches(key))
             && self.agents.values().any(|agent| {
                 agent
                     .agents_modal
@@ -2719,30 +2713,53 @@ impl AppView {
             self.last_known_terminal_rows = *rows;
             self.apply_effective_compact();
         }
-        // A paste can replace the draft without a key event.
-        if matches!(ev, Event::Paste(_))
-            && matches!(
-                self.pending_action.as_ref().map(|pending| &pending.action),
-                Some(Action::ClearPrompt)
-            )
-        {
+        // A paste or click can change the draft or target without a key event.
+        if matches!(
+            ev,
+            Event::Paste(_)
+                | Event::FocusLost
+                | Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::Down(_),
+                    ..
+                })
+        ) && matches!(
+            self.pending_action.as_ref().map(|pending| &pending.action),
+            Some(Action::CancelTurn)
+        ) {
             self.pending_action = None;
         }
-        // Route both Esc presses through the focused pane. A new overlay
-        // or focus change can change what the second press means.
-        let mut confirm_clear = false;
+        // Route both Esc presses through the focused pane. A new dialog or
+        // a completed turn can change what the second press means.
+        let mut confirm_interrupt = false;
         if let Some(key) = key_event
             && let Some(pending) = self.pending_action.take()
             && !pending.expired()
             && pending.shortcut.matches(key)
         {
             match pending.action {
-                Action::ClearPrompt => confirm_clear = true,
+                Action::CancelTurn => confirm_interrupt = true,
                 action => return InputOutcome::Action(action),
             }
         }
         if let Some(outcome) = self.desktop_input(ev) {
             return outcome;
+        }
+        // A child terminal owns its interrupt. A focused request card owns
+        // its cancel key. In the agent, Ctrl+C takes the normal exit path.
+        if let Some(key) = key_event
+            && key!('c', CONTROL).matches(key)
+            && !self
+                .visible_files()
+                .is_some_and(|browser| browser.terminal_has_focus())
+            && !self
+                .active_agent()
+                .is_some_and(|agent| agent.focused_card().is_some())
+        {
+            #[cfg(feature = "codex-live")]
+            if self.live_active() {
+                return InputOutcome::Action(Action::LiveStop);
+            }
+            return InputOutcome::Action(Action::Quit);
         }
         let modal_open = self.is_scroll_blocking_modal_open();
         if let Event::Mouse(mouse) = ev
@@ -2989,10 +3006,9 @@ impl AppView {
                         if key.code == KeyCode::Esc
                             && key.modifiers.is_empty()
                             && neutral
-                            && self
-                                .agents
-                                .get(&id)
-                                .is_some_and(|a| a.no_esc_consumer_pending())
+                            && self.agents.get(&id).is_some_and(|a| {
+                                a.no_esc_consumer_pending() && !a.can_interrupt_turn()
+                            })
                         {
                             return InputOutcome::Action(Action::DashboardOverlayExit);
                         }
@@ -3313,18 +3329,26 @@ impl AppView {
         if let InputOutcome::Action(Action::ExitSessionConfirmed) = &outcome {
             return InputOutcome::Action(Action::ExitSession);
         }
-        if let InputOutcome::ArmPending {
-            action,
-            shortcut,
-            label,
-            ttl,
-        } = outcome
-        {
-            if confirm_clear && matches!(action, Action::ClearPrompt) {
-                return InputOutcome::Action(action);
+        if let InputOutcome::ArmInterrupt { clear_draft } = outcome {
+            if confirm_interrupt {
+                if let ActiveView::Agent(id) = self.active_view
+                    && let Some(agent) = self.agents.get_mut(&id)
+                {
+                    agent.cancel_trigger_hint = Some(super::actions::CancelTrigger::Esc);
+                }
+                return InputOutcome::Action(Action::CancelTurn);
             }
-            self.pending_action = Some(PendingAction::with_ttl(action, shortcut, label, ttl));
-            return InputOutcome::Changed;
+            self.pending_action = Some(PendingAction::with_ttl(
+                Action::CancelTurn,
+                key!(Esc),
+                Some(crate::i18n::tr_or("actions.cancel_turn.label", "cancel")),
+                esc_double_press_ttl(),
+            ));
+            return if clear_draft {
+                InputOutcome::Action(Action::ClearPrompt)
+            } else {
+                InputOutcome::Changed
+            };
         }
         if let InputOutcome::Action(Action::ExitSession) = &outcome
             && matches!(self.active_view, ActiveView::Agent(_))
@@ -3410,9 +3434,7 @@ impl AppView {
             return self.handle_global_action(action_id, key);
         }
         if let Some(key) = key_event
-            && (key!('d', CONTROL).matches(key)
-                || (key!('c', CONTROL).matches(key)
-                    && matches!(self.active_view, ActiveView::AgentDashboard)))
+            && key!('d', CONTROL).matches(key)
             && matches!(
                 self.active_view,
                 ActiveView::Agent(_) | ActiveView::AgentDashboard
@@ -8888,27 +8910,12 @@ pub(crate) mod tests {
         assert!(matches!(outcome, InputOutcome::Action(Action::TrustFolder)));
     }
     #[test]
-    fn welcome_ctrl_c_requires_confirmation() {
+    fn welcome_ctrl_c_quits_immediately() {
         let mut app = test_app();
-        let outcome = app.handle_input(&ctrl_c());
-        assert!(matches!(outcome, InputOutcome::Changed));
-        let pending = app
-            .pending_action
-            .as_ref()
-            .expect("expected pending action");
-        assert!(matches!(pending.action, Action::Quit));
-        assert_eq!(
-            pending.shortcut,
-            KeyShortcut::from(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
-        );
-    }
-    #[test]
-    fn welcome_ctrl_c_double_press_quits() {
-        let mut app = test_app();
-        let _ = app.handle_input(&ctrl_c());
-        assert!(app.pending_action.is_some());
-        let outcome = app.handle_input(&ctrl_c());
-        assert!(matches!(outcome, InputOutcome::Action(Action::Quit)));
+        assert!(matches!(
+            app.handle_input(&ctrl_c()),
+            InputOutcome::Action(Action::Quit)
+        ));
         assert!(app.pending_action.is_none());
     }
     #[test]
@@ -9321,39 +9328,30 @@ pub(crate) mod tests {
         assert!(app.pending_action.is_none());
     }
     #[test]
-    fn ctrl_c_running_cancels_turn() {
-        let mut app = test_app_with_agent();
-        let id = super::super::agent::AgentId(0);
-        app.agents.get_mut(&id).unwrap().session.state = AgentState::TurnRunning;
-        let outcome = app.handle_input(&ctrl_c());
-        assert!(matches!(outcome, InputOutcome::Action(Action::CancelTurn)));
-    }
-    #[test]
-    fn ctrl_c_preserves_the_draft_and_never_arms_quit() {
-        use crate::app::actions::CancelTrigger;
+    fn ctrl_c_quits_immediately_in_every_turn_state() {
         use crate::views::agent::ActivePane;
-        let id = AgentId(0);
-        for pane in [ActivePane::Prompt, ActivePane::Scrollback] {
-            for draft in ["", "next question"] {
-                let mut app = test_app_with_agent();
-                let agent = app.agents.get_mut(&id).unwrap();
-                agent.active_pane = pane;
-                agent.prompt.set_text(draft);
-
-                for _ in 0..2 {
-                    assert!(matches!(app.handle_input(&ctrl_c()), InputOutcome::Changed));
-                    assert!(app.pending_action.is_none());
-                    assert_eq!(app.agents[&id].prompt.text(), draft);
-                }
-                for state in [AgentState::TurnRunning, AgentState::TurnCancelling] {
-                    app.agents.get_mut(&id).unwrap().session.state = state;
+        for mode in [
+            ScreenMode::Fullscreen,
+            ScreenMode::Inline,
+            ScreenMode::Minimal,
+        ] {
+            for pane in [ActivePane::Prompt, ActivePane::Scrollback] {
+                for state in [
+                    AgentState::Idle,
+                    AgentState::TurnRunning,
+                    AgentState::TurnCancelling,
+                ] {
+                    let mut app = test_app_with_agent();
+                    app.screen_mode = mode;
+                    app.registry = ActionRegistry::defaults_for(mode);
+                    let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+                    agent.active_pane = pane;
+                    agent.session.state = state;
+                    agent.prompt.set_text("draft");
                     assert!(matches!(
                         app.handle_input(&ctrl_c()),
-                        InputOutcome::Action(Action::CancelTurn)
+                        InputOutcome::Action(Action::Quit)
                     ));
-                    let agent = &app.agents[&id];
-                    assert_eq!(agent.cancel_trigger_hint, Some(CancelTrigger::CtrlC));
-                    assert_eq!(agent.prompt.text(), draft);
                     assert!(app.pending_action.is_none());
                 }
             }
@@ -9361,7 +9359,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn double_esc_clears_only_the_draft_during_a_turn() {
+    fn esc_clears_then_interrupts_in_every_mode() {
         let id = AgentId(0);
         let esc = key_event(KeyCode::Esc, KeyModifiers::NONE);
         for mode in [
@@ -9380,15 +9378,9 @@ pub(crate) mod tests {
                 agent.session.state = AgentState::TurnRunning;
                 agent.prompt.set_text("draft");
 
-                assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
-                assert_eq!(app.agents[&id].prompt.text(), "draft");
-                assert_eq!(
-                    app.pending_action.as_ref().unwrap().label.as_deref(),
-                    Some("clear")
-                );
                 let InputOutcome::Action(action @ Action::ClearPrompt) = app.handle_input(&esc)
                 else {
-                    panic!("double Esc must clear the draft in {mode:?}, vim={vim}");
+                    panic!("Esc must clear the draft in {mode:?}, vim={vim}");
                 };
                 assert!(crate::app::dispatch::dispatch(action, &mut app).is_empty());
                 let agent = &app.agents[&id];
@@ -9396,82 +9388,85 @@ pub(crate) mod tests {
                 assert_eq!(agent.session.prompt_history[0], "draft");
                 assert!(agent.session.state.is_turn_running());
                 assert!(agent.cancel_trigger_hint.is_none());
+                assert!(matches!(
+                    app.pending_action.as_ref().unwrap().action,
+                    Action::CancelTurn
+                ));
+                assert!(matches!(
+                    app.handle_input(&esc),
+                    InputOutcome::Action(Action::CancelTurn)
+                ));
+                assert_eq!(
+                    app.agents[&id].cancel_trigger_hint,
+                    Some(crate::app::actions::CancelTrigger::Esc)
+                );
                 assert!(app.pending_action.is_none());
             }
         }
     }
 
     #[test]
-    fn esc_never_stops_a_turn_or_rewinds_an_empty_prompt() {
+    fn double_esc_interrupts_running_and_pending_turns_from_either_pane() {
         use crate::views::agent::ActivePane;
-        let id = AgentId(0);
         let esc = key_event(KeyCode::Esc, KeyModifiers::NONE);
         for pane in [ActivePane::Prompt, ActivePane::Scrollback] {
-            let mut app = test_app_with_agent();
-            let agent = app.agents.get_mut(&id).unwrap();
-            agent.active_pane = pane;
-            agent
-                .scrollback
-                .push_block(crate::scrollback::RenderBlock::user_prompt("earlier"));
             for state in [
-                AgentState::Idle,
                 AgentState::TurnRunning,
                 AgentState::TurnCancelling,
+                AgentState::CommandRunning {
+                    command: crate::app::agent::AgentCommand::Compact,
+                    started_at: Instant::now(),
+                },
             ] {
-                app.agents.get_mut(&id).unwrap().session.state = state;
-                for _ in 0..2 {
-                    assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
-                    assert!(app.pending_action.is_none());
-                    assert!(app.agents[&id].cancel_trigger_hint.is_none());
-                }
+                let mut app = test_app_with_agent();
+                let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+                agent.active_pane = pane;
+                agent.session.state = state;
+                assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
+                assert!(matches!(
+                    app.handle_input(&esc),
+                    InputOutcome::Action(Action::CancelTurn)
+                ));
             }
         }
     }
 
     #[test]
-    fn esc_does_not_cancel_a_wake_turn() {
-        let mut app = test_app_with_agent();
-        let id = AgentId(0);
-        app.agents
-            .get_mut(&id)
-            .unwrap()
-            .note_streaming_wake_turn("task-completed-bg1");
+    fn double_esc_interrupts_or_retries_a_wake_turn() {
         let esc = key_event(KeyCode::Esc, KeyModifiers::NONE);
-        for _ in 0..2 {
+        for cancel_sent in [false, true] {
+            let mut app = test_app_with_agent();
+            let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+            agent.note_streaming_wake_turn("task-completed-bg1");
+            agent.running_wake_turn.as_mut().unwrap().cancel_sent = cancel_sent;
             assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
-            assert!(app.agents[&id].wake_turn_active());
-            assert!(app.agents[&id].cancel_trigger_hint.is_none());
-            assert!(app.pending_action.is_none());
+            assert!(matches!(
+                app.handle_input(&esc),
+                InputOutcome::Action(Action::CancelTurn)
+            ));
         }
     }
 
     #[test]
-    fn idle_non_empty_double_esc_clears_prompt() {
+    fn idle_esc_clears_prompt_and_records_history() {
         let mut app = test_app_with_agent();
-        let id = super::super::agent::AgentId(0);
+        let id = AgentId(0);
         let agent = app.agents.get_mut(&id).unwrap();
         agent.active_pane = crate::views::agent::ActivePane::Prompt;
-        agent.prompt.textarea.set_text("draft to clear");
-        let outcome = app.handle_input(&key_event(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(matches!(outcome, InputOutcome::Changed));
-        let pending = app.pending_action.as_ref().expect("arm clear");
-        assert_eq!(pending.label.as_deref(), Some("clear"));
-        assert!(matches!(pending.action, Action::ClearPrompt));
-        let outcome = app.handle_input(&key_event(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(matches!(outcome, InputOutcome::Action(Action::ClearPrompt)));
+        agent.prompt.set_text("draft to clear");
+        let esc = key_event(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(matches!(
+            app.handle_input(&esc),
+            InputOutcome::Action(Action::ClearPrompt)
+        ));
         assert!(app.pending_action.is_none());
-        let effects = crate::app::dispatch::dispatch(Action::ClearPrompt, &mut app);
-        assert!(effects.is_empty());
-        assert!(app.agents[&id].prompt.textarea.text().is_empty());
-        assert_eq!(
-            app.agents[&id]
-                .session
-                .prompt_history
-                .first()
-                .map(String::as_str),
-            Some("draft to clear")
-        );
+        assert!(crate::app::dispatch::dispatch(Action::ClearPrompt, &mut app).is_empty());
+        assert!(app.agents[&id].prompt.text().is_empty());
+        assert_eq!(app.agents[&id].session.prompt_history[0], "draft to clear");
+        assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
+        assert!(app.pending_action.is_none());
     }
+
     #[test]
     fn idle_empty_no_messages_esc_is_swallowed() {
         let mut app = test_app_with_agent();
@@ -9503,11 +9498,11 @@ pub(crate) mod tests {
             let mut app = test_app_with_agent();
             let agent = app.agents.get_mut(&id).unwrap();
             agent.active_pane = crate::views::agent::ActivePane::Prompt;
-            agent.prompt.set_text("draft");
+            agent.session.state = AgentState::TurnRunning;
             assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
             assert!(matches!(
                 app.pending_action.as_ref().unwrap().action,
-                Action::ClearPrompt
+                Action::CancelTurn
             ));
             let _ = crate::app::dispatch::dispatch(action, &mut app);
             assert!(app.pending_action.is_none());
@@ -9519,28 +9514,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn turn_change_between_esc_presses_still_clears_the_draft() {
+    fn second_esc_cannot_interrupt_a_completed_turn() {
         let mut app = test_app_with_agent();
         let id = AgentId(0);
         let esc = key_event(KeyCode::Esc, KeyModifiers::NONE);
-        let agent = app.agents.get_mut(&id).unwrap();
-        agent.active_pane = crate::views::agent::ActivePane::Prompt;
-        agent.prompt.set_text("draft");
+        app.agents.get_mut(&id).unwrap().session.state = AgentState::TurnRunning;
         assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
-        app.agents
-            .get_mut(&id)
-            .unwrap()
-            .note_streaming_wake_turn("task-completed-bg1");
-        assert!(matches!(
-            app.handle_input(&esc),
-            InputOutcome::Action(Action::ClearPrompt)
-        ));
-        assert!(app.agents[&id].wake_turn_active());
+        app.agents.get_mut(&id).unwrap().session.state = AgentState::Idle;
+        assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
+        assert!(app.pending_action.is_none());
         assert!(app.agents[&id].cancel_trigger_hint.is_none());
     }
 
     #[test]
-    fn esc_dismisses_selection_before_double_esc_can_clear() {
+    fn esc_dismisses_selection_before_clear() {
         let mut app = test_app_with_agent();
         let id = AgentId(0);
         let agent = app.agents.get_mut(&id).unwrap();
@@ -9551,36 +9538,47 @@ pub(crate) mod tests {
         assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
         assert!(app.agents[&id].prompt.textarea.selection_range().is_none());
         assert!(app.pending_action.is_none());
-        assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
-        assert_eq!(app.agents[&id].prompt.text(), "draft");
+        assert!(matches!(
+            app.handle_input(&esc),
+            InputOutcome::Action(Action::ClearPrompt)
+        ));
     }
 
     #[test]
-    fn paste_between_esc_presses_keeps_the_new_text() {
+    fn intervening_input_disarms_the_interrupt() {
+        let esc = key_event(KeyCode::Esc, KeyModifiers::NONE);
+        for event in [
+            Event::Paste("fresh text".into()),
+            Event::FocusLost,
+            key_event(KeyCode::Char('x'), KeyModifiers::NONE),
+        ] {
+            let mut app = test_app_with_agent();
+            let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+            agent.active_pane = crate::views::agent::ActivePane::Prompt;
+            agent.session.state = AgentState::TurnRunning;
+            assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
+            assert!(app.pending_action.is_some());
+            app.handle_input(&event);
+            assert!(app.pending_action.is_none());
+            assert!(!matches!(
+                app.handle_input(&esc),
+                InputOutcome::Action(Action::CancelTurn)
+            ));
+        }
+    }
+
+    #[test]
+    fn second_esc_respects_a_new_selection() {
         let mut app = test_app_with_agent();
         let id = AgentId(0);
+        let esc = key_event(KeyCode::Esc, KeyModifiers::NONE);
         let agent = app.agents.get_mut(&id).unwrap();
         agent.active_pane = crate::views::agent::ActivePane::Prompt;
-        agent.prompt.set_text("draft");
-        let esc = key_event(KeyCode::Esc, KeyModifiers::NONE);
+        agent.session.state = AgentState::TurnRunning;
         assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
-        app.handle_input(&Event::Paste("fresh text".into()));
-        assert!(app.pending_action.is_none());
-        assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
-        assert!(app.agents[&id].prompt.text().contains("fresh text"));
-    }
-
-    #[test]
-    fn second_esc_respects_a_change_of_focus() {
-        use crate::views::agent::ActivePane;
-        let mut app = test_app_with_agent();
-        let id = AgentId(0);
-        let esc = key_event(KeyCode::Esc, KeyModifiers::NONE);
         let agent = app.agents.get_mut(&id).unwrap();
-        agent.active_pane = ActivePane::Prompt;
         agent.prompt.set_text("draft");
-        assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
-        app.agents.get_mut(&id).unwrap().active_pane = ActivePane::Scrollback;
+        agent.prompt.textarea.set_selection(0, 2);
         assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
         assert!(app.pending_action.is_none());
         assert_eq!(app.agents[&id].prompt.text(), "draft");
@@ -9617,28 +9615,24 @@ pub(crate) mod tests {
         );
     }
     #[test]
-    fn idle_non_empty_esc_ttl_expiry_re_arms_without_clearing() {
+    fn expired_or_repeated_esc_does_not_interrupt() {
         let mut app = test_app_with_agent();
-        let id = super::super::agent::AgentId(0);
-        let agent = app.agents.get_mut(&id).unwrap();
-        agent.active_pane = crate::views::agent::ActivePane::Prompt;
-        agent.prompt.textarea.set_text("still here");
-        let _ = app.handle_input(&key_event(KeyCode::Esc, KeyModifiers::NONE));
-        if let Some(p) = app.pending_action.as_mut() {
-            p.expires_at = std::time::Instant::now() - std::time::Duration::from_millis(1);
-        }
-        let outcome = app.handle_input(&key_event(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(matches!(outcome, InputOutcome::Changed));
-        assert_eq!(
-            app.agents[&id].prompt.textarea.text(),
-            "still here",
-            "expired first Esc must not clear"
-        );
-        let pending = app.pending_action.as_ref().expect("re-arm clear");
-        assert_eq!(pending.label.as_deref(), Some("clear"));
+        app.agents.get_mut(&AgentId(0)).unwrap().session.state = AgentState::TurnRunning;
+        let esc = key_event(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
+        app.pending_action.as_mut().unwrap().expires_at = Instant::now();
+        assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
+        assert!(app.pending_action.is_some());
+        let mut repeat = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        repeat.kind = crossterm::event::KeyEventKind::Repeat;
+        assert!(matches!(
+            app.handle_input(&Event::Key(repeat)),
+            InputOutcome::Changed
+        ));
+        assert!(app.pending_action.is_none());
     }
     #[test]
-    fn idle_images_only_double_esc_arms_clear() {
+    fn idle_esc_clears_images_without_text() {
         let mut app = test_app_with_agent();
         let id = super::super::agent::AgentId(0);
         let agent = app.agents.get_mut(&id).unwrap();
@@ -9654,17 +9648,13 @@ pub(crate) mod tests {
             ));
         assert!(agent.prompt.textarea.text().is_empty());
         let outcome = app.handle_input(&key_event(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(matches!(outcome, InputOutcome::Changed));
-        let pending = app.pending_action.as_ref().expect("arm clear for images");
-        assert!(matches!(pending.action, Action::ClearPrompt));
-        let outcome = app.handle_input(&key_event(KeyCode::Esc, KeyModifiers::NONE));
         assert!(matches!(outcome, InputOutcome::Action(Action::ClearPrompt)));
         assert!(app.pending_action.is_none());
         let effects = crate::app::dispatch::dispatch(Action::ClearPrompt, &mut app);
         assert!(effects.is_empty());
         assert!(
             app.agents[&id].prompt.images.is_empty(),
-            "second Esc must clear the image chips"
+            "Esc must clear the image chips"
         );
         assert!(
             app.agents[&id].session.prompt_history.is_empty(),
@@ -11159,25 +11149,16 @@ pub(crate) mod tests {
             "wheel must not reach the background scroll path while the cheatsheet is open",
         );
     }
-    /// Ctrl+C on the session-less dashboard arms the quit confirmation
-    /// (like the agent view) and a second press confirms. Regression for
-    /// "Ctrl+C/D/Q do nothing on the dashboard prompt".
     #[test]
-    fn ctrl_c_on_dashboard_arms_then_confirms_quit() {
+    fn ctrl_c_on_dashboard_quits_immediately() {
         let mut app = test_app();
         app.active_view = ActiveView::AgentDashboard;
         app.dashboard = Some(crate::views::dashboard::DashboardState::new());
-        let outcome = app.handle_input(&key_event(KeyCode::Char('c'), KeyModifiers::CONTROL));
-        assert!(matches!(outcome, InputOutcome::Changed));
-        assert!(
-            app.pending_action.is_some(),
-            "Ctrl+C on the dashboard must arm a pending quit confirmation"
-        );
-        let outcome = app.handle_input(&key_event(KeyCode::Char('c'), KeyModifiers::CONTROL));
-        assert!(
-            matches!(outcome, InputOutcome::Action(Action::Quit)),
-            "second Ctrl+C must quit, got {outcome:?}"
-        );
+        assert!(matches!(
+            app.handle_input(&ctrl_c()),
+            InputOutcome::Action(Action::Quit)
+        ));
+        assert!(app.pending_action.is_none());
     }
     /// Ctrl+Q on the dashboard arms quit via the global `When::Always`
     /// lookup (it's not bound to `When::DashboardFocused`).
@@ -11437,7 +11418,7 @@ pub(crate) mod tests {
         );
     }
     #[test]
-    fn overlay_esc_returns_to_the_dashboard_without_stopping_work() {
+    fn overlay_double_esc_interrupts_work() {
         use crate::views::agent::ActivePane;
         let id = AgentId(0);
         let esc = key_event(KeyCode::Esc, KeyModifiers::NONE);
@@ -11447,22 +11428,16 @@ pub(crate) mod tests {
             dashboard.attached_agent = Some(id);
             app.dashboard = Some(dashboard);
             app.agents.get_mut(&id).unwrap().active_pane = pane;
-            for state in [AgentState::TurnRunning, AgentState::TurnCancelling] {
-                app.agents.get_mut(&id).unwrap().session.state = state;
-                assert!(matches!(
-                    app.handle_input(&esc),
-                    InputOutcome::Action(Action::DashboardOverlayExit)
-                ));
-                assert!(app.agents[&id].cancel_trigger_hint.is_none());
-                assert!(app.pending_action.is_none());
-            }
+            app.agents.get_mut(&id).unwrap().session.state = AgentState::TurnRunning;
+            assert!(matches!(app.handle_input(&esc), InputOutcome::Changed));
+            assert!(matches!(
+                app.handle_input(&esc),
+                InputOutcome::Action(Action::CancelTurn)
+            ));
         }
     }
-    /// Counterpart to the back-out: a NON-EMPTY draft Esc in an overlay must
-    /// pass through to the agent's policy (arms "press again to clear"), never
-    /// back out — so the user doesn't lose a draft by reaching for the dashboard.
     #[test]
-    fn overlay_esc_with_draft_arms_clear_not_backout() {
+    fn overlay_esc_with_draft_clears_before_backout() {
         let mut app = test_app_with_agent();
         let id = super::super::agent::AgentId(0);
         app.active_view = ActiveView::Agent(id);
@@ -11478,8 +11453,7 @@ pub(crate) mod tests {
             !matches!(outcome, InputOutcome::Action(Action::DashboardOverlayExit)),
             "a drafted overlay prompt Esc must NOT back out, got {outcome:?}",
         );
-        let pending = app.pending_action.as_ref().expect("clear arm");
-        assert_eq!(pending.label.as_deref(), Some("clear"));
+        assert!(matches!(outcome, InputOutcome::Action(Action::ClearPrompt)));
     }
     /// A Bash/Remember empty prompt keeps Esc as its mode-exit even in an overlay: the back-out is gated to `PromptInputMode::Normal`, so the
     /// special-mode Esc is not stolen as a dashboard back-out.

@@ -1093,13 +1093,10 @@ pub fn build_hints(
                 && !prompt.any_dropdown_open()
                 && prompt.textarea.selection_range().is_none()
             {
-                let mut clear = HintItem::paired(
-                    crate::key!(Esc),
+                hints.push(HintItem::new(
                     crate::key!(Esc),
                     rust_i18n::t!("hints.clear"),
-                );
-                clear.custom_display = Some("Esc Esc");
-                hints.push(clear);
+                ));
             }
             if prompt.prompt_suggestion_visible() {
                 hints.push(
@@ -1317,7 +1314,20 @@ pub fn build_hints(
             hints
         }
     };
-    if is_turn_running && let Some(def) = registry.find(ActionId::CancelTurn) {
+    let esc_available = match active_pane {
+        ActivePane::Prompt => {
+            !is_editing_queued
+                && !prompt.any_dropdown_open()
+                && prompt.textarea.selection_range().is_none()
+                && !prompt.prompt_suggestion_visible()
+        }
+        ActivePane::Scrollback => scrollback_search.is_none() && !is_subagent_view,
+        _ => false,
+    };
+    if is_turn_running
+        && esc_available
+        && let Some(def) = registry.find(ActionId::CancelTurn)
+    {
         hints.push(def.hint());
     }
     let has_composer_payload = !prompt.text().trim().is_empty() || is_editing_queued;
@@ -1967,26 +1977,26 @@ mod tests {
         }
     }
     #[test]
-    fn double_esc_clear_hint_does_not_depend_on_turn_status() {
+    fn single_esc_clear_hint_does_not_depend_on_turn_status() {
         for running in [false, true] {
             let hints = prompt_hints_with_text_and_turn(false, false, running);
-            assert!(
-                hints.iter().any(|hint| {
-                    hint.custom_display == Some("Esc Esc") && hint.label == "clear"
-                })
-            );
+            assert!(hints.iter().any(|hint| {
+                hint.keys == vec![crate::key!(Esc)]
+                    && hint.custom_display.is_none()
+                    && hint.label == "clear"
+            }));
         }
     }
     #[test]
-    fn running_prompt_draft_shows_only_ctrl_c_for_cancel() {
+    fn running_prompt_draft_shows_double_esc_for_cancel() {
         let hints = prompt_hints_with_text_and_turn(false, false, true);
         let mut cancel = hints.iter().filter(|hint| hint.label == "cancel");
-        assert_eq!(cancel.next().unwrap().keys, vec![crate::key!('c', CONTROL)]);
+        assert_eq!(cancel.next().unwrap().custom_display, Some("Esc Esc"));
         assert!(cancel.next().is_none());
     }
-    /// The search uses Esc for dismissal. Ctrl+C still stops the turn.
+    /// The search owns Esc until dismissal.
     #[test]
-    fn running_turn_with_scrollback_search_keeps_ctrl_c_cancel_hint() {
+    fn running_turn_with_scrollback_search_hides_interrupt_hint() {
         let registry = ActionRegistry::defaults();
         let search = ScrollbackSearchState::open();
         let hints = build_hints(
@@ -2024,12 +2034,7 @@ mod tests {
             1,
             "exactly one Esc:cancel hint (the search's own dismiss)"
         );
-        assert!(
-            hints
-                .iter()
-                .any(|h| h.label == "cancel" && h.keys == vec![crate::key!('c', CONTROL)]),
-            "CancelTurn hint must stay on Ctrl+C while the search owns Esc"
-        );
+        assert!(!hints.iter().any(|h| h.custom_display == Some("Esc Esc")));
     }
     #[test]
     fn running_turn_editing_queued_keeps_esc_for_discard() {
@@ -2073,12 +2078,7 @@ mod tests {
             hints.iter().map(|h| h.label.as_ref()).collect::<Vec<_>>()
         );
         assert_eq!(esc_rows[0].label, "cancel");
-        assert!(
-            hints
-                .iter()
-                .any(|h| h.label == "cancel" && h.keys == vec![crate::key!('c', CONTROL)]),
-            "Ctrl+C stops the turn while Esc discards the edit"
-        );
+        assert!(!hints.iter().any(|h| h.custom_display == Some("Esc Esc")));
     }
     #[test]
     fn prompt_legacy_vte_adds_alt_enter_newline_hint() {
