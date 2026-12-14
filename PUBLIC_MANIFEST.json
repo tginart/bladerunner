@@ -5302,8 +5302,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/session/acp_session_impl/prompt_build.rs",
-      "bytes": 40230,
-      "sha256": "5ba0af0c3d3b62d664c6b06cde895e55c494edf0d5868e97f31e215353c7c0aa",
+      "bytes": 40117,
+      "sha256": "b605e61bdd6f2a568d31265eddba6a867ac72c0b7caf1592b7c068ea7a6c53a0",
       "mode": "0644"
     },
     {
@@ -5422,8 +5422,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/session/acp_session_impl/turn.rs",
-      "bytes": 159374,
-      "sha256": "2d265709bcda05575f954e0c770e898e7a1fb501160bed9ff6445894dc0781fc",
+      "bytes": 159274,
+      "sha256": "d7b8dd8190806f31589e64f9134d0b34292ee13eac43f142c5866bb3fe164bfc",
       "mode": "0644"
     },
     {
@@ -5782,8 +5782,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/session/acp_session_tests/turn/embedded_image_persistence_tests.rs",
-      "bytes": 8922,
-      "sha256": "bfd1ab0f41d1df4de4410691a8bd1a5578773871f79276d9908821f2fcf8b218",
+      "bytes": 9537,
+      "sha256": "f71ac2fe6f09883b15714f0788867dce1b37784906ad01fbe210aeb95072a991",
       "mode": "0644"
     },
     {
