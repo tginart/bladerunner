@@ -110,6 +110,8 @@ pub(crate) struct AgentRebuildSpec {
     pub prompt_audience: PromptAudience,
     pub role_instructions: Option<String>,
     pub persona_instructions: Option<String>,
+    /// The local profile at spawn. A model change can bypass the agent template.
+    pub assistant_instructions: Option<String>,
     pub skills_config: SkillsConfig,
     /// Resolved vendor-compat config (from `Config::compat_resolved`), threaded
     /// into skills / rules / AGENTS.md discovery via the builder.
@@ -148,6 +150,25 @@ pub(crate) struct AgentRebuildSpec {
         Option<xai_grok_tools::implementations::grok_build::scheduler::types::SchedulerHandle>,
 }
 impl AgentRebuildSpec {
+    /// Purpose: Keep one local assistant profile across prompt changes.
+    /// Input: A model prompt, a client override, or the system prompt from history.
+    /// Output: The prompt with the current profile. Ordinary forks lose the old profile.
+    pub(crate) fn apply_assistant_profile(&self, mut prompt: String) -> String {
+        const HEADER: &str = "\n\n<bladerunner-assistant-profile>\n";
+        const FOOTER: &str = "\n</bladerunner-assistant-profile>";
+        if let Some(start) = prompt.find(HEADER)
+            && let Some(end) = prompt[start..].rfind(FOOTER)
+        {
+            prompt.replace_range(start..start + end + FOOTER.len(), "");
+        }
+        if let Some(instructions) = &self.assistant_instructions {
+            prompt.push_str(HEADER);
+            prompt.push_str(instructions);
+            prompt.push_str(FOOTER);
+        }
+        prompt
+    }
+
     /// Build a fresh [`Agent`] from this spec and an [`AgentDefinition`].
     ///
     /// This is the canonical construction path; see module docs for the
@@ -218,6 +239,8 @@ impl AgentRebuildSpec {
             prompt_audience,
             role_instructions,
             persona_instructions,
+            // Apply the profile after the model or client selects its prompt.
+            assistant_instructions: _,
             skills_config,
             compat,
             context_window_tokens,
@@ -467,6 +490,7 @@ pub(crate) fn test_rebuild_spec_default() -> Arc<AgentRebuildSpec> {
         prompt_audience: PromptAudience::Primary,
         role_instructions: None,
         persona_instructions: None,
+        assistant_instructions: None,
         skills_config: SkillsConfig::default(),
         compat: CompatConfig::default(),
         context_window_tokens: 256_000,

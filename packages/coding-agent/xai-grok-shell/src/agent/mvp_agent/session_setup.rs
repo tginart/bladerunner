@@ -639,6 +639,32 @@ impl MvpAgent {
         arguments: acp::LoadSessionRequest,
         op: AttachOperation,
     ) -> Result<acp::LoadSessionResponse, acp::Error> {
+        let assistant = crate::assistant::profile(&arguments.session_id.0)
+            .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
+        if let Some(profile) = &assistant {
+            let meta = arguments.meta.as_ref();
+            if profile.active && !meta.is_some_and(|m| m.contains_key("x.ai/leaderClientId")) {
+                return Err(acp::Error::invalid_params()
+                    .data(format!("Use bladerunner assistant {}", profile.name)));
+            }
+            profile
+                .check_folder()
+                .map_err(|e| acp::Error::invalid_params().data(e.to_string()))?;
+            if let Some(handle) = self.resident_handle(&arguments.session_id)
+                && handle.assistant_generation != Some(profile.generation)
+            {
+                if self.session_has_live_work(&arguments.session_id).await {
+                    return Err(acp::Error::invalid_params()
+                        .data("The assistant is finishing its current turn. Retry shortly."));
+                }
+                let outcome = self.close_active_session(&arguments.session_id).await;
+                if matches!(outcome, super::session_lifecycle::CloseOutcome::Superseded) {
+                    return Err(
+                        acp::Error::invalid_params().data("Session changed during handoff. Retry.")
+                    );
+                }
+            }
+        }
         let _load_guard = self.begin_session_load(&arguments.session_id);
         reject_chat_kind_without_feature(arguments.meta.as_ref())?;
         self.sweep_dead_sessions();
@@ -668,6 +694,7 @@ impl MvpAgent {
             ..
         } = arguments;
         let policy = AttachPolicy::resolve(op, request_meta.as_ref(), self.restore_code);
+        let cwd = assistant.as_ref().map_or(cwd, |a| a.cwd.clone());
         let SessionWorkspace {
             cwd,
             remote_settings,
@@ -680,7 +707,12 @@ impl MvpAgent {
         let mut load_timer = crate::instrumentation_timer!("session.load_session");
         load_timer.with_field("session_id", session_id.0.as_ref());
         load_timer.with_field("cwd", cwd.as_str());
-        let session_info = begin_session(&session_id, &cwd);
+        let storage_cwd = assistant
+            .as_ref()
+            .map(|a| AbsPathBuf::new(a.original.clone()))
+            .transpose()
+            .map_err(|e| acp::Error::invalid_params().data(e.to_string()))?;
+        let session_info = begin_session(&session_id, storage_cwd.as_ref().unwrap_or(&cwd));
         let current_session_dir = crate::session::persistence::session_dir(&session_info);
         // Before the sweep and the load: the sweep of another process may judge
         // this dir now, and it sees only mtimes.
@@ -788,6 +820,10 @@ impl MvpAgent {
         );
         #[allow(unused_variables)]
         let session_computer_sessions = resolve_session_computer_sessions(request_meta.as_ref())?;
+        let (session_yolo_mode, session_auto_mode) = assistant
+            .as_ref()
+            .filter(|a| a.active)
+            .map_or((session_yolo_mode, session_auto_mode), |a| (a.yolo, a.auto));
         let code_restore_info = crate::session::command_sandbox::restore_code(
             command_sandbox_active,
             policy.restore_code,
@@ -954,9 +990,20 @@ impl MvpAgent {
         self.heal_orphaned_subagents(&session_id, &unfinished_subagents)
             .await;
         self.restore_persisted_model(&session_id, &summary).await;
-        let (model_state, response_meta) = self
+        let (model_state, mut response_meta) = self
             .build_attach_response_meta(&session_id, &summary, persist_data, code_restore_info)
             .await;
+        if let Some(profile) = assistant.as_ref().filter(|p| p.active)
+            && let Some(handle) = self.resident_handle(&session_id)
+        {
+            response_meta["assistant"] = serde_json::json!({
+                "generation":handle.assistant_generation,
+                "cwd":handle.tool_context.cwd.as_path(),
+                "yolo":handle.permission_handle.is_yolo_mode(),
+                "auto":handle.permission_handle.is_auto_mode(),
+                "sessionId":profile.id
+            });
+        }
         xai_grok_telemetry::unified_log::info("session loaded", Some(session_id.0.as_ref()), None);
         let config_options = self.acp_config_options_for_session(Some(&session_id), &model_state);
         let response = acp::LoadSessionResponse::new()

@@ -3948,7 +3948,7 @@ impl MvpAgent {
     ) -> Result<(), acp::Error> {
         let SessionSpawnOptions {
             command_sandbox_pinned,
-            session_info,
+            mut session_info,
             cwd,
             mcp_servers,
             initial_client_mcp_servers,
@@ -4061,7 +4061,10 @@ impl MvpAgent {
             let runner = if let Some((_, router)) = &command_boundary { runner.with_sandbox_launch(xai_grok_tools::sandbox_launch::SandboxLaunchHook::new(router.clone())) } else { runner };
             std::sync::Arc::new(runner)
         };
-        let startup_hints = startup_hints_from_meta(session_meta, init.meta.as_ref());
+        let mut startup_hints = startup_hints_from_meta(session_meta, init.meta.as_ref());
+        // A relocated assistant keeps its history key, but all runtime consumers
+        // (hooks, MCP, workflows, watches and workers) need the live workspace.
+        startup_hints.set_workspace(&mut session_info, cwd.as_str());
         let hunk_plan = plan_hunk_tracking(
             init
                 .client_capabilities
@@ -4126,7 +4129,9 @@ impl MvpAgent {
         let loc_aggregate_rx = match hunk_event_rx {
             Some((hunk_event_rx, loc_cancel)) if loc_tracking_enabled => {
                 let (loc_agg_tx, loc_agg_rx) = tokio::sync::mpsc::unbounded_channel();
-                let loc_path = crate::session::persistence::session_dir(&session_info)
+                let loc_path = crate::session::persistence::session_dir(
+                    startup_hints.history_info(&session_info),
+                )
                     .join("hunk_records.jsonl");
                 let loc_writer = xai_hunk_tracker::JsonlHunkRecordWriter::new(loc_path);
                 let loc_ctx = xai_hunk_tracker::LocSinkContext {

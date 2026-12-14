@@ -915,3 +915,31 @@ mod tests {
         );
     }
 }
+
+/// Purpose: Reopen the same conversation after terminal and embedded agent teardown.
+/// Input: The validated profile name. Output: A new pager in the same terminal.
+pub(crate) fn open_assistant(
+    profile: &xai_grok_shell::assistant::Assistant,
+    minimal: bool,
+    message: Option<&str>,
+) -> anyhow::Result<bool> {
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.args(["assistant", &profile.name])
+        .env(GROK_SCREEN_MODE_ENV, screen_mode_env_value(minimal));
+    let handoff = message
+        .map(|text| profile.prepare_home_message(text))
+        .transpose()?;
+    if let Some(file) = &handoff {
+        cmd.arg("from-home").arg(file.path().file_name().unwrap());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(cmd.exec().into())
+    }
+    #[cfg(not(unix))]
+    {
+        anyhow::ensure!(cmd.status()?.success(), "Could not reopen {}", profile.name);
+        Ok(false)
+    }
+}

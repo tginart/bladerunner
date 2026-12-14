@@ -3757,6 +3757,10 @@ pub async fn list_summaries(cwd: Option<&str>) -> io::Result<Vec<Summary>> {
 /// on [`delete_session_history`]).
 #[derive(Debug, thiserror::Error)]
 pub enum DeleteSessionError {
+    #[error("Cannot verify assistant status: {0}")]
+    Profile(#[source] anyhow::Error),
+    #[error("Demote {0} before deleting its session")]
+    ActiveAssistant(String),
     /// Listing local summaries (to resolve the on-disk session dir) failed.
     #[error("failed to list sessions: {0}")]
     List(#[source] io::Error),
@@ -3792,6 +3796,17 @@ impl SessionDeletion {
     }
 }
 
+/// Purpose: Reject deletion before actor teardown or any remote or local removal.
+/// Input: The saved session ID. Output: The original storage path for a retired profile.
+pub fn deletion_workspace(session_id: &str) -> Result<Option<String>, DeleteSessionError> {
+    let profile = crate::assistant::profile(session_id).map_err(DeleteSessionError::Profile)?;
+    match profile {
+        Some(a) if a.active => Err(DeleteSessionError::ActiveAssistant(a.name)),
+        Some(a) => Ok(Some(a.original.to_string_lossy().into_owned())),
+        None => Ok(None),
+    }
+}
+
 /// Permanently delete a session's history: the remote (writeback) copy
 /// when `needs_remote`, the local on-disk session directory, and the
 /// FTS search-index entry.
@@ -3813,6 +3828,8 @@ pub async fn delete_session_history(
     needs_remote: bool,
     auth_manager: Arc<crate::auth::AuthManager>,
 ) -> Result<SessionDeletion, DeleteSessionError> {
+    let original = deletion_workspace(session_id)?;
+    let cwd = original.as_deref().or(cwd);
     let sid = acp::SessionId::new(Arc::from(session_id));
 
     // Resolve the local session info, scoping to cwd if provided. A

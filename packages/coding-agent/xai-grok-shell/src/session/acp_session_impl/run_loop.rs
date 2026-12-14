@@ -30,6 +30,66 @@ mod yolo_toggle_report_tests {
 /// Best-effort removal of this session's per-session scratch staging on
 /// teardown. A no-op in builds without a scratch producer.
 fn cleanup_session_scratch(_session: &SessionActor) {}
+
+/// Purpose: Start one copy of each configured continuous monitor per actor.
+/// Input: A local assistant and its watch definitions.
+/// Output: Monitor events through the existing terminal and permission pipeline.
+async fn restore_monitors(
+    session: &SessionActor,
+    profile: &crate::assistant::Assistant,
+) -> anyhow::Result<()> {
+    use crate::sampling::types::{ToolCallFunction, ToolCallResponse};
+    let bridge = session.tool_bridge_handle();
+    for watch in crate::assistant::service::watches(profile)? {
+        let name = bridge
+            .tool_for_kind(xai_grok_tools::types::tool::ToolKind::Monitor)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("monitor tool unavailable"))?;
+        let arguments = serde_json::json!({"command":watch.command,
+            "description":watch.description,"persistent":true})
+        .to_string();
+        let call = ToolCallResponse {
+            id: format!("watch-{}", uuid::Uuid::now_v7()),
+            kind: "function".into(),
+            function: ToolCallFunction { name, arguments },
+        };
+        let prepared = session
+            .prepare_tool_call(call, &mut Vec::new())
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .map_err(|_| anyhow::anyhow!("{} needs approval", watch.description))?;
+        let result = dispatch_tool(&session.workspace_ops, &prepared, &profile.id).await;
+        let status = if result.is_ok() {
+            acp::ToolCallStatus::Completed
+        } else {
+            acp::ToolCallStatus::Failed
+        };
+        session
+            .send_update(
+                acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                    prepared.tool_call_id.clone(),
+                    acp::ToolCallUpdateFields::new().status(Some(status)),
+                )),
+                None,
+            )
+            .await;
+        result.map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
+    Ok(())
+}
+
+async fn stop_monitors(session: &SessionActor) {
+    let bridge = session.tool_bridge_handle();
+    for task in bridge.list_tasks().await.unwrap_or_default() {
+        if !task.completed
+            && task.kind == xai_grok_tools::computer::types::TaskKind::Monitor
+            && task.owner_session_id.as_deref() == Some(session.session_info.id.0.as_ref())
+            && let Err(e) = bridge.kill_background_task(&task.task_id).await
+        {
+            tracing::warn!(%e,"Could not stop assistant monitor");
+        }
+    }
+}
 /// SessionEnd hooks + stop dispatch. Shared so channel-closed and Shutdown
 /// cannot drift on hook ordering (memory save still runs after this).
 async fn fire_session_end_hooks(session: &SessionActor, reason: &str) {
@@ -390,9 +450,42 @@ pub(super) async fn run_session(
         None => tokio::time::sleep(std::time::Duration::MAX),
     };
     tokio::pin!(dream_check_sleep);
+    let mut assistant = if session.startup_hints.is_subagent {
+        None
+    } else {
+        crate::assistant::profile(&session.session_info.id.0)
+            .unwrap_or_else(|e| {
+                tracing::error!(%e,"Could not load assistant profile");
+                None
+            })
+            .filter(|a| a.active)
+    };
+    let mut monitor_tick = tokio::time::interval(std::time::Duration::from_secs(2));
+    let mut restore = None;
+    if let Some(profile) = assistant.clone() {
+        let actor = session.clone();
+        restore = Some(tokio::task::spawn_local(async move {
+            let message = match restore_monitors(&actor, &profile).await {
+                Ok(()) => String::new(),
+                Err(e) => format!("Monitor blocked · {e}"),
+            };
+            if let Err(e) = std::fs::write(profile.dir().join("watch-error"), message) {
+                tracing::warn!(%e,"Cannot publish monitor status");
+            }
+        }));
+    }
+    let restore = restore.map(tokio_util::task::AbortOnDropHandle::new);
     loop {
         tokio::select! {
                 biased;
+                _ = monitor_tick.tick(), if assistant.is_some() => {
+                    let current=crate::assistant::profile(&session.session_info.id.0);
+                    if !matches!(&current, Ok(Some(p)) if p.active && p.cwd==assistant.as_ref().unwrap().cwd) {
+                        if let Some(task)=&restore{task.abort();}
+                        stop_monitors(&session).await;
+                        assistant=None;
+                    }
+                }
                 // Idle flush timer fired — run background flush.
                 _ = &mut idle_flush_sleep, if session.idle_flush_timeout.is_some()
                     && session.memory.is_enabled()
@@ -1207,6 +1300,10 @@ pub(super) async fn run_session(
                             // that never happened.
                             let actual = session.permissions.is_yolo_mode();
                             if let Some(enabled) = yolo_toggle_report(was, actual) {
+                                if assistant.is_some() && let Err(e)=crate::assistant::remember_mode(
+                                    &session.session_info.id.0,actual,session.permissions.is_auto_mode()){
+                                    tracing::error!(%e,"Could not persist assistant permissions");
+                                }
                                 session.emit_event(crate::session::events::Event::YoloToggled { enabled });
                             }
                         }
@@ -1218,6 +1315,10 @@ pub(super) async fn run_session(
                                 && crate::util::config::auto_permission_mode_enabled_from_disk();
                             tracing::info!("Session received SetAutoMode: {}", enabled);
                             session.permissions.set_auto_mode(enabled);
+                            if assistant.is_some() && let Err(e)=crate::assistant::remember_mode(
+                                &session.session_info.id.0,session.permissions.is_yolo_mode(),session.permissions.is_auto_mode()){
+                                tracing::error!(%e,"Could not persist assistant permissions");
+                            }
                             if enabled {
                                 session.wire_permission_auto_llm_classifier().await;
                             } else {

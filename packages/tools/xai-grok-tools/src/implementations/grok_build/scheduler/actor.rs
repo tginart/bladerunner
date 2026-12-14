@@ -178,7 +178,50 @@ impl SchedulerActor {
         Ok(true)
     }
 
+    /// Purpose: Keep ordinary loop expiry independent of assistant schedules.
+    /// Input: The owner session ID from the tool resources.
+    /// Output: True only for a current member of the managed team.
+    fn assistant_active(res: &crate::types::resources::Resources) -> bool {
+        use crate::implementations::grok_build::agent_hub::store;
+        let Some(owner) = res.get::<crate::types::resources::OwnerSessionId>() else {
+            return false;
+        };
+        let root = crate::util::grok_home().join(store::HUBS_DIR);
+        store::Hub::open(&root, "assistants")
+            .and_then(|h| h.meta())
+            .is_ok_and(|meta| {
+                meta.assistants
+                    && !meta.archived
+                    && meta
+                        .members
+                        .iter()
+                        .any(|m| m.active && m.session_id.as_ref() == Some(&owner.0))
+            })
+    }
+
+    async fn restore_assistant_tasks(&self) {
+        let mut res = self.resources.lock().await;
+        if !Self::assistant_active(&res) {
+            return;
+        }
+        let now = Utc::now();
+        let state = res.get_or_default::<State<SchedulerState>>();
+        if !state.tasks.iter().any(|t| t.recurring) {
+            return;
+        }
+        for task in &mut state.tasks {
+            if task.recurring {
+                task.make_persistent();
+                if task.next_fire_at() <= now {
+                    task.last_fired_at = Some(now);
+                }
+            }
+        }
+        self.resources_persistence.save(&res);
+    }
+
     pub async fn run(mut self) {
+        self.restore_assistant_tasks().await;
         self.await_subagent_wiring_for_due_tasks().await;
         self.announce_existing_tasks().await;
 
@@ -255,11 +298,15 @@ impl SchedulerActor {
     async fn compute_next_fire_delay(&self) -> Duration {
         let res = self.resources.lock().await;
         let scheduler_state = res.get::<State<SchedulerState>>();
+        let enabled = scheduler_state.is_some_and(|s| s.tasks.iter().any(|t| t.assistant))
+            && Self::assistant_active(&res);
         scheduler_state
             .map(|s| {
                 s.tasks
                     .iter()
-                    .filter(|task| !self.blocked_expiries.contains(&task.id))
+                    .filter(|task| {
+                        (!task.assistant || enabled) && !self.blocked_expiries.contains(&task.id)
+                    })
                     .map(ScheduledTask::next_fire_at)
                     .min()
                     .map(|next| {
@@ -279,9 +326,12 @@ impl SchedulerActor {
         debug_assert!(self.pending_removal.is_none());
         let now = Utc::now();
         let mut res = self.resources.lock().await;
+        let enabled = Self::assistant_active(&res);
         let state = res.get_or_default::<State<SchedulerState>>();
         let idx = state.tasks.iter().position(|task| {
-            task.next_fire_at() <= now && !self.blocked_expiries.contains(&task.id)
+            (!task.assistant || enabled)
+                && task.next_fire_at() <= now
+                && !self.blocked_expiries.contains(&task.id)
         });
 
         let Some(idx) = idx else {
@@ -770,13 +820,16 @@ impl SchedulerActor {
 
     async fn handle_command(&mut self, cmd: SchedulerCommand) {
         match cmd {
-            SchedulerCommand::Create { task, reply } => {
+            SchedulerCommand::Create { mut task, reply } => {
                 if let Some(pending) = &self.pending_removal {
                     let _ =
                         reply.send(Err(SchedulerError::RemovalPending(pending.task_id.clone())));
                     return;
                 }
                 let mut res = self.resources.lock().await;
+                if task.recurring && Self::assistant_active(&res) {
+                    task.make_persistent();
+                }
                 let state = res.get_or_default::<State<SchedulerState>>();
                 if state.tasks.len() >= MAX_SCHEDULED_TASKS {
                     let _ = reply.send(Err(SchedulerError::TaskLimitReached(MAX_SCHEDULED_TASKS)));
@@ -784,6 +837,9 @@ impl SchedulerActor {
                 }
                 let mut reservation = self.clock.prepare_transition(1);
                 state.tasks.push(task.clone());
+                if task.assistant {
+                    self.resources_persistence.save(&res);
+                }
                 let commit = reservation.commit_next(&mut self.clock);
                 log_rollover("create", Some(&task.id), commit.rollover);
                 self.notification_handle

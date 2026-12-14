@@ -631,6 +631,10 @@ pub(in crate::app::dispatch) fn dispatch_delete_current_session_answered(
         app.show_toast("No active session to delete");
         return vec![];
     };
+    if let Err(error) = xai_grok_shell::session::persistence::deletion_workspace(&session_id.0) {
+        app.show_toast(&error.to_string());
+        return vec![];
+    }
     let after = after_delete_current_session(app, id);
     let mut effects = vec![Effect::CancelTurn {
         session_id: session_id.clone(),

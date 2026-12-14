@@ -203,6 +203,8 @@ pub fn scheduler_tool_error(error: SchedulerError) -> xai_tool_runtime::ToolErro
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduledTask {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assistant: bool,
     pub id: String,
     pub interval_secs: u64,
     pub prompt: String,
@@ -262,6 +264,7 @@ impl ScheduledTask {
             interval_secs,
             prompt,
             recurring,
+            assistant: false,
             durable,
             foreground: false,
             created_at,
@@ -275,6 +278,13 @@ impl ScheduledTask {
             iterations_since_fresh: 0,
             chain_reset_pending: false,
         }
+    }
+
+    /// Assistant schedules live until the user disables them.
+    pub fn make_persistent(&mut self) {
+        self.assistant = true;
+        self.durable = true;
+        self.expires_at = None;
     }
 
     /// Next fire time, computed from `last_fired_at` (or `created_at` if never fired).

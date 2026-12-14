@@ -113,6 +113,14 @@ Hover or click **Layout** to choose Left, Right, Top, Bottom, or Full. Press
 pane. **Refresh** reloads the snapshot, **[-]** minimizes it to a chip, and
 **Close** or Esc closes the pane. Click the chip or type `/pr` to reopen it.
 
+## Assistants
+
+Use `/promote Jules` in a saved conversation to keep it available after the
+terminal closes. Reconnect with `bladerunner assistant Jules` and use `/demote`
+to return to regular chat. Your first assistant becomes Chief of Staff. Type
+on Home to message the Chief, press Ctrl+A for assistants, or press Ctrl+N for
+a regular session. See [Assistants](docs/assistants.md) for setup and startup.
+
 ## Hubs
 
 Agent threads can talk to each other in a hub, with channels and DMs. In one
@@ -120,7 +128,10 @@ session, run `/hub new api`. In another, run `/hub join api`. Their agents can
 now post with the `message_agents` tool, and a DM or an `@handle` mention wakes an
 idle agent. Your own channel posts wake every agent, as `@here` does; run
 `/hub here off` to stop that in a hub. `/fork` keeps the hub; n-shot shots do
-not join it. Run `/hub` for status and the other commands. Hubs live under `~/.bladerunner/hubs`.
+not join it. Joining another hub keeps your existing memberships. Use `/hub use NAME`
+to select a project and `/hub use @work` for your private workers. Each project has
+one root. Use `/hub root @handle` to transfer that role. Run `/hub` for status and
+the other commands. Hubs live under `~/.bladerunner/hubs`.
 
 ## License
 

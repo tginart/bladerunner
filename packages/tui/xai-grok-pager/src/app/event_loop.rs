@@ -980,6 +980,7 @@ fn run_pending_mode_switch(
             tracing::error!(%reason, "screen-mode switch failed; falling back to exec relaunch");
             if let Some(session_id) = app.active_session_id().map(str::to_owned) {
                 app.relaunch = Some(crate::app::app_view::ScreenModeRelaunch {
+                    assistant: None,
                     minimal: target.is_minimal(),
                     session_id,
                 });
@@ -1058,6 +1059,12 @@ pub(crate) async fn run(
     // sessions regardless); `leader_mode` only controls whether we additionally
     // poll the leader roster (see the roster-poll arm below).
     app.leader_mode = connection.leader_status_rx.is_some();
+    app.assistant_incompatible = args.no_leader
+        || args.disable_web_search
+        || !args.allow_rules.is_empty()
+        || !args.deny_rules.is_empty()
+        || args.no_memory
+        || xai_grok_sandbox::requested_confinement_profile().is_some();
     app.screen_mode = term_state.screen_mode;
     // `AppView::new` precedes the terminal's resolved screen mode. Rebuild the
     // registry at this I/O boundary; the later config-aware rebuild preserves

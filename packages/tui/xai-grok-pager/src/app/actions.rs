@@ -71,6 +71,7 @@ pub enum Action {
     ChooseNewSessionMode,
     /// Exit the current session and return to the welcome screen.
     ExitSession,
+    Assistant(&'static str, String),
     /// Exit session without double-press confirmation (e.g., from command palette).
     ExitSessionConfirmed,
     /// `/delete`: confirm, then delete history; return to welcome, or dashboard when attached.
@@ -2179,6 +2180,7 @@ pub enum Effect {
     },
     /// Save a remember note to global MEMORY.md (async file write).
     SaveMemoryNote {
+        session_id: Option<acp::SessionId>,
         agent_id: AgentId,
         text: String,
         cwd: std::path::PathBuf,

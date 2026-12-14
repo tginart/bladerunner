@@ -322,6 +322,21 @@ pub(crate) async fn spawn_session_actor(
             "max_turns must be greater than 0".to_string(),
         ));
     }
+    let assistant = if startup_hints.is_subagent {
+        None
+    } else {
+        crate::assistant::profile(&session_info.id.0)
+            .map_err(|e| xai_grok_agent::AgentBuildError::InvalidConfig(e.to_string()))?
+    };
+    let memory_config = if let Some(profile) = &assistant {
+        let mut config = memory_config.unwrap_or_default();
+        config.enabled = true;
+        config.flat_memory_root = true;
+        config.root_dir_override = Some(profile.memory());
+        Some(config)
+    } else {
+        memory_config
+    };
     let mut mcp_servers = mcp_servers;
     if !startup_hints.is_subagent {
         crate::session::agent_mcp::apply_agent_mcp_overlay(
@@ -444,6 +459,9 @@ pub(crate) async fn spawn_session_actor(
             if !turns.is_empty() {
                 permissions.set_classifier_transcript(turns);
             }
+        } else if assistant.is_some() && permissions.is_auto_mode() {
+            // The project may default to Auto. A saved Ask session must still ask.
+            permissions.set_auto_mode(false);
         }
         (permissions, permission_events_rx, deny_read_globs)
     };
@@ -479,8 +497,9 @@ pub(crate) async fn spawn_session_actor(
         .filter(|item| matches!(item, ConversationItem::User(_)))
         .count();
     let initial_conversation_len = conversation.len();
+    let history_info = startup_hints.history_info(&session_info).clone();
     let initial_last_recap_main_turn = crate::session::helpers::session_recap::load_recap_watermark(
-        &crate::session::persistence::session_dir(&session_info),
+        &crate::session::persistence::session_dir(&history_info),
     );
     let initial_user_count = initial_prompt_index.saturating_sub(1) as u32;
     let initial_assistant_count = conversation
@@ -649,7 +668,7 @@ pub(crate) async fn spawn_session_actor(
     let hunk_tracker_handle = tool_context.hunk_tracker_handle.clone();
     let prompt_index_for_bridge = tool_context.prompt_index.clone();
     let plan_mode = {
-        let session_dir = crate::session::persistence::session_dir(&session_info);
+        let session_dir = crate::session::persistence::session_dir(&history_info);
         let tracker = if let Some(snapshot) = persisted_plan_mode {
             crate::session::plan_mode::PlanModeTracker::from_snapshot(session_dir, snapshot)
         } else {
@@ -659,7 +678,7 @@ pub(crate) async fn spawn_session_actor(
     };
     let goal_was_restored = persisted_goal_mode.is_some();
     let goal_tracker = {
-        let session_dir = crate::session::persistence::session_dir(&session_info);
+        let session_dir = crate::session::persistence::session_dir(&history_info);
         let tracker = if let Some(snapshot) = persisted_goal_mode {
             crate::session::goal_tracker::GoalTracker::from_snapshot(session_dir, snapshot)
         } else {
@@ -799,7 +818,7 @@ pub(crate) async fn spawn_session_actor(
             std::sync::Arc::new(xai_grok_tools::computer::local::LocalFs)
         };
     let bridge_state_path =
-        crate::session::persistence::session_dir(&session_info).join("tool_state.json");
+        crate::session::persistence::session_dir(&history_info).join("tool_state.json");
     let initial_agent_name = agent_definition.name.clone();
     let initial_agent_type = Some(initial_agent_name.clone());
     let compaction_policy = xai_grok_agent::CompactionPolicy {
@@ -1079,6 +1098,11 @@ pub(crate) async fn spawn_session_actor(
         prompt_audience,
         role_instructions: role_instructions.clone(),
         persona_instructions: persona_instructions.clone(),
+        assistant_instructions: assistant
+            .as_ref()
+            .map(crate::assistant::Assistant::instructions)
+            .transpose()
+            .map_err(|e| xai_grok_agent::AgentBuildError::InvalidConfig(e.to_string()))?,
         skills_config: skills_config.clone(),
         compat,
         context_window_tokens,
@@ -1209,7 +1233,7 @@ pub(crate) async fn spawn_session_actor(
     let system_prompt = agent.system_prompt().to_string();
     let mut prompt_context = agent.prompt_context().clone();
     prompt_context.normalize_for_persistence();
-    save_prompt_context(&session_info, &prompt_context);
+    save_prompt_context(&history_info, &prompt_context);
     let is_subagent_spawn = startup_hints.is_subagent;
     let session_non_interactive = startup_hints.non_interactive;
     install_system_prompt(
@@ -1219,6 +1243,12 @@ pub(crate) async fn spawn_session_actor(
         startup_hints.preserve_inherited_system,
         &system_prompt,
     );
+    // A resume keeps the original template. A mirror fork keeps the entire head.
+    if !is_subagent_spawn && let Some(ConversationItem::System(sys)) = conversation.first_mut() {
+        sys.content = rebuild_spec
+            .apply_assistant_profile(sys.content.to_string())
+            .into();
+    }
     if !startup_hints.preserve_inherited_system
         && !conversation_has_project_instructions(&conversation)
         && let Some(agents_md_reminder) = agent.agents_md_user_reminder()
@@ -1244,9 +1274,9 @@ pub(crate) async fn spawn_session_actor(
         }
     }
     if let Some(ConversationItem::System(sys)) = conversation.first() {
-        save_system_prompt(&session_info, &sys.content);
+        save_system_prompt(&history_info, &sys.content);
     } else {
-        save_system_prompt(&session_info, &system_prompt);
+        save_system_prompt(&history_info, &system_prompt);
     }
     let initial_prefix_carries_fallback_date = resumed_prefix_carries_fallback_date(
         agent
@@ -1263,7 +1293,7 @@ pub(crate) async fn spawn_session_actor(
     {
         conversation.push(ConversationItem::system_reminder(notice));
     }
-    persist_chat_history_jsonl_sync(&session_info, &conversation);
+    persist_chat_history_jsonl_sync(&history_info, &conversation);
     chat_state_handle.replace_conversation(conversation);
     let feedback_client = feedback_proxy_url.map(|base_url| {
         let mut client =
@@ -1431,7 +1461,7 @@ pub(crate) async fn spawn_session_actor(
         xai_grok_tools::implementations::grok_build::update_goal::UpdateGoalEnvelope,
     >();
     crate::session::workflow::registry::warm_builtin_cache();
-    let workflow_session_dir = crate::session::persistence::session_dir(&session_info);
+    let workflow_session_dir = crate::session::persistence::session_dir(&history_info);
     let (workflow_store, workflow_snapshots) =
         crate::session::workflow::store::WorkflowRunStore::from_restored(
             Some(workflow_session_dir.clone()),
@@ -1481,7 +1511,7 @@ pub(crate) async fn spawn_session_actor(
         let manager = workflow_manager.clone();
         let launch_chat_state = chat_state_handle.clone();
         let launch_cwd = std::path::PathBuf::from(session_info.cwd.as_str());
-        let launch_session_dir = crate::session::persistence::session_dir(&session_info);
+        let launch_session_dir = crate::session::persistence::session_dir(&history_info);
         let launch_gateway = gateway.clone();
         let launch_session_id = session_info.id.clone();
         // Local: the client request for session shots is not `Send`.
@@ -1953,7 +1983,7 @@ pub(crate) async fn spawn_session_actor(
         wasm_registered_tools: std::cell::RefCell::new(Vec::new()),
         wasm_registered_commands: std::cell::RefCell::new(Vec::new()),
         events: crate::session::events::EventTracker::new(
-            &crate::session::persistence::session_dir(&session_info),
+            &crate::session::persistence::session_dir(&history_info),
         ),
         observability_bridge: obs_bridge,
         current_turn_number: std::cell::Cell::new(0),
@@ -2305,6 +2335,7 @@ pub(crate) async fn spawn_session_actor(
     });
     Ok((
         SessionHandle {
+            assistant_generation: assistant.as_ref().map(|a| a.generation),
             context_window_selection: Arc::new(std::sync::atomic::AtomicU64::new(
                 selected_context_window.map_or(0, |window| window.get()),
             )),
@@ -2584,7 +2615,9 @@ pub(crate) async fn spawn_session_on_thread(
         .stack_size(SESSION_THREAD_STACK_SIZE)
         .spawn(move || {
             let (compaction_history, initial_prompt_texts) = {
-                let session_dir = crate::session::persistence::session_dir(&session_info);
+                let session_dir = crate::session::persistence::session_dir(
+                    startup_hints.history_info(&session_info),
+                );
                 let updates_path = session_dir.join("updates.jsonl");
                 let compaction_history = {
                     let _timer = crate::instrumentation_timer!(

@@ -184,6 +184,9 @@ struct BusInner {
     peers: BTreeMap<String, LocalPeer>,
     rates: HashMap<String, RateWindow>,
     watcher_started: bool,
+    // Only the private work bus owns these connections. Each has just Main.
+    named: BTreeMap<String, AgentBus>,
+    selected: Option<String>,
 }
 
 /// Hub connection for one root session tree. Clone is cheap (`Arc`).
@@ -207,9 +210,204 @@ impl AgentBus {
                 peers: BTreeMap::new(),
                 rates: HashMap::new(),
                 watcher_started: false,
+                named: BTreeMap::new(),
+                selected: None,
             })),
             notify: Arc::new(Notify::new()),
         })
+    }
+
+    pub fn session_id(&self) -> String {
+        self.lock().root_session_id.clone()
+    }
+
+    pub fn memberships(&self) -> Vec<String> {
+        self.lock().named.keys().cloned().collect()
+    }
+
+    pub fn selected(&self) -> Self {
+        let g = self.lock();
+        g.selected
+            .as_ref()
+            .and_then(|s| g.named.get(s))
+            .cloned()
+            .unwrap_or_else(|| self.clone())
+    }
+
+    pub fn select(&self, name: &str) -> Result<()> {
+        let mut g = self.lock();
+        if name == "@work" {
+            g.selected = None;
+        } else if g.named.contains_key(name) {
+            g.selected = Some(name.into());
+        } else {
+            bail!("not a member of {name}")
+        }
+        g.hub.update_meta(|m| m.selected_hub = Some(name.into()))?;
+        Ok(())
+    }
+
+    /// Purpose: Add one independent membership without moving workers.
+    /// Input: The named hub and desired local handle.
+    /// Output: Main's connection. The private peer table stays intact.
+    pub fn add_membership(
+        &self,
+        name: &str,
+        handle: Option<&str>,
+        default_handle: &str,
+    ) -> Result<JoinOutcome> {
+        let mut g = self.lock();
+        let hub = open_with_suggestion(&g.hubs_root, name)?;
+        let requested = match handle {
+            Some(raw) => store::normalize_handle(raw)
+                .filter(|s| !s.contains('/'))
+                .ok_or_else(|| {
+                    anyhow::anyhow!("invalid handle {raw:?}: use letters, digits, -, _ or .")
+                })?,
+            None => default_handle.to_owned(),
+        };
+        if let Some(existing) = g.named.get(name) {
+            let current = existing.lock().main_handle.clone();
+            if handle.is_some() && requested != current {
+                bail!("already joined as @{current}")
+            }
+            g.selected = Some(name.into());
+            return Ok(JoinOutcome {
+                hub: name.into(),
+                handle: current,
+            });
+        }
+        let id = &g.root_session_id;
+        let local = hub.update_meta(|meta| -> Result<String> {
+            if meta.archived {
+                bail!("hub {name:?} is archived");
+            }
+            let saved = meta
+                .members
+                .iter()
+                .find(|m| m.active && m.session_id.as_ref() == Some(id))
+                .map(|m| m.handle.clone());
+            if meta.assistants && saved.is_none() {
+                bail!("Use /promote to join the assistants hub")
+            }
+            if meta.root_session_id.is_none() {
+                meta.root_session_id = meta
+                    .members
+                    .iter()
+                    .filter(|m| m.active && m.label == "main")
+                    .min_by_key(|m| m.joined_ms)
+                    .and_then(|m| m.session_id.clone())
+                    .or_else(|| Some(id.clone()));
+            }
+            Ok(reserve_member(
+                meta,
+                saved.as_deref().unwrap_or(&requested),
+                "main",
+                id,
+            ))
+        })??;
+        let connection = Self::new(g.hubs_root.clone(), id)?;
+        {
+            let mut child = connection.lock();
+            child.hub = hub;
+            child.main_handle = local.clone();
+        }
+        if let Some(peer) = g.peers.get(MAIN_PEER_ID) {
+            connection.register(MAIN_PEER_ID, "main", peer.wake.clone());
+        }
+        g.named.insert(name.into(), connection);
+        g.selected = Some(name.into());
+        Ok(JoinOutcome {
+            hub: name.into(),
+            handle: local,
+        })
+    }
+
+    /// Purpose: Leave one project and retain the other memberships.
+    /// Input: The project name. Output: A new root or an archived empty project.
+    pub fn remove_membership(&self, name: &str) -> Result<()> {
+        let mut g = self.lock();
+        let bus = g
+            .named
+            .get(name)
+            .ok_or_else(|| anyhow::anyhow!("not in hub {name}"))?;
+        let id = &g.root_session_id;
+        bus.hub().update_meta(|meta| -> Result<()> {
+            if meta.assistants {
+                bail!("Use /demote to leave the assistants hub")
+            }
+            for m in &mut meta.members {
+                if m.session_id.as_ref() == Some(id) {
+                    m.active = false;
+                    m.disconnected = true;
+                }
+            }
+            if meta.root_session_id.as_ref() == Some(id) {
+                meta.root_session_id = meta
+                    .members
+                    .iter()
+                    .filter(|m| m.active && m.label == "main")
+                    .min_by_key(|m| m.joined_ms)
+                    .and_then(|m| m.session_id.clone());
+                if meta.root_session_id.is_none() {
+                    meta.archived = true;
+                }
+            }
+            Ok(())
+        })??;
+        g.named.remove(name);
+        if g.selected.as_deref() == Some(name) {
+            g.selected = None;
+        }
+        Ok(())
+    }
+
+    /// Purpose: Resolve a tool destination. A reply uses the original conversation.
+    /// Input: The caller, optional hub, target and message ID.
+    /// Output: Exactly one authorized connection.
+    pub fn route(
+        &self,
+        id: &str,
+        requested: Option<&str>,
+        to: Option<&str>,
+        reply: Option<&str>,
+    ) -> Result<Self> {
+        if id != MAIN_PEER_ID {
+            if requested.is_some_and(|n| n != "@work") {
+                bail!("workers belong to the private work hub")
+            }
+            return Ok(self.clone());
+        }
+        let named = self.lock().named.clone();
+        if let Some(name) = requested {
+            if name == "@work" {
+                return Ok(self.clone());
+            }
+            return named
+                .get(name)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("not a member of {name}"));
+        }
+        if let (Some(parent), Some(to)) = (reply.map(str::trim).filter(|s| !s.is_empty()), to) {
+            for bus in std::iter::once(self).chain(named.values()) {
+                let (hub, handle, _) = bus.peer_context(id)?;
+                let meta = hub.meta()?;
+                if let Ok(conv) = resolve_target(&meta, &handle, to)
+                    && canonical_reply_to(&hub, &meta, &handle, &conv, parent)?.is_some()
+                {
+                    return Ok(bus.clone());
+                }
+            }
+            bail!("reply target not found in any joined hub")
+        }
+        if !named.is_empty()
+            && self.lock().selected.is_none()
+            && to.is_some()
+            && self.hub_meta()?.selected_hub.as_deref() != Some("@work")
+        {
+            bail!("Choose a hub or @work for this destination")
+        }
+        Ok(self.selected())
     }
 
     pub fn hubs_root(&self) -> PathBuf {
@@ -271,6 +469,11 @@ impl AgentBus {
     ) {
         let id = id.into();
         let label = label.into();
+        if id == MAIN_PEER_ID {
+            for bus in self.lock().named.values() {
+                bus.register(MAIN_PEER_ID, "main", wake.clone());
+            }
+        }
         {
             let mut g = self.lock();
             let base = match g.peers.get(&id) {
@@ -278,11 +481,21 @@ impl AgentBus {
                 None => g.handle_base_for(&id, &label),
             };
             let session_id = g.session_id_for(&id);
-            let handle = match g
-                .hub
-                .update_meta(|meta| reserve_member(meta, &base, &label, &session_id))
-            {
-                Ok(handle) => handle,
+            let handle = match g.hub.update_meta(|meta| {
+                // Only a promotion can restore a demoted assistant's membership.
+                if meta.assistants
+                    && (meta.archived
+                        || !meta
+                            .members
+                            .iter()
+                            .any(|m| m.active && m.session_id.as_deref() == Some(&session_id)))
+                {
+                    return None;
+                }
+                Some(reserve_member(meta, &base, &label, &session_id))
+            }) {
+                Ok(Some(handle)) => handle,
+                Ok(None) => return,
                 Err(e) => {
                     tracing::warn!(error = %e, hub = g.hub.name(), "agent_hub: register failed");
                     return;
@@ -318,6 +531,11 @@ impl AgentBus {
     /// Note: A hub delivery can arrive as a user prompt (an idle wake becomes
     ///     a prompt). It is not an assignment, so it keeps the old task too.
     pub fn turn_started(&self, id: &str, task: Option<&str>) {
+        if id == MAIN_PEER_ID {
+            for bus in self.lock().named.values() {
+                bus.turn_started(id, None);
+            }
+        }
         let task = task.filter(|text| parse_delivery(text).is_none());
         self.change_peer(id, |peer| {
             peer.is_turn_running = true;
@@ -329,6 +547,11 @@ impl AgentBus {
 
     /// Report that a turn of a local peer ended. The presence shows `idle`.
     pub fn turn_ended(&self, id: &str) {
+        if id == MAIN_PEER_ID {
+            for bus in self.lock().named.values() {
+                bus.turn_ended(id);
+            }
+        }
         self.change_peer(id, |peer| peer.is_turn_running = false);
     }
 
@@ -413,6 +636,9 @@ impl AgentBus {
     /// Output: All owned members become disconnected, and local wake hooks stop.
     pub fn disconnect(&self) -> Result<()> {
         let mut g = self.lock();
+        for bus in g.named.values() {
+            bus.disconnect()?;
+        }
         let mut targets = vec![(g.main_handle.clone(), g.root_session_id.clone())];
         for (id, peer) in &g.peers {
             targets.push((peer.handle.clone(), g.session_id_for(id)));
@@ -721,6 +947,9 @@ impl AgentBus {
             open_with_suggestion(&hubs_root, name)?
         };
         let meta = hub.meta()?;
+        if meta.assistants {
+            bail!("use /promote to join the assistants hub")
+        }
         if meta.archived {
             bail!("hub {name:?} is archived");
         }
@@ -773,6 +1002,9 @@ impl AgentBus {
 
         let is_session_hub = hub.name() == store::session_hub_name(&g.root_session_id);
         let (main_handle, handles) = hub.update_meta(|meta| {
+            if meta.root_session_id.is_none() {
+                meta.root_session_id = Some(g.root_session_id.clone());
+            }
             let main_label = g
                 .peers
                 .get(MAIN_PEER_ID)
@@ -1053,6 +1285,10 @@ fn deliver(hub: &Hub, targets: &[(String, PeerWakeFn)]) -> Result<()> {
             continue;
         }
         let meta = hub.meta()?;
+        // The roster can change while the watcher reads the channel logs.
+        if !can_receive(&meta, handle) {
+            continue;
+        }
         let agents_only = pending
             .iter()
             .all(|m| member_kind(&meta, &m.from) == MemberKind::Agent);
@@ -1082,6 +1318,11 @@ fn deliver(hub: &Hub, targets: &[(String, PeerWakeFn)]) -> Result<()> {
     Ok(())
 }
 
+// A separate CLI process can demote an assistant after the watcher took its snapshot.
+fn can_receive(meta: &HubMeta, handle: &str) -> bool {
+    !meta.assistants || (!meta.archived && meta.member(handle).is_some_and(Member::is_live))
+}
+
 /// Purpose: Find the DMs and mentions for `handle` after its notify cursor.
 /// Input: The hub and the member handle.
 /// Output: The messages to deliver, oldest first per conversation, and the
@@ -1091,6 +1332,9 @@ fn deliver(hub: &Hub, targets: &[(String, PeerWakeFn)]) -> Result<()> {
 ///     bytes are read. A cursor without an offset scans from line 0 once.
 fn collect_pending(hub: &Hub, handle: &str) -> Result<(Vec<Message>, Option<Cursors>)> {
     let meta = hub.meta()?;
+    if !can_receive(&meta, handle) {
+        return Ok((Vec::new(), None));
+    }
     let joined_ms = meta.member(handle).map(|m| m.joined_ms).unwrap_or(0);
     let before = hub.cursors(handle)?;
     let mut cursors = before.clone();
@@ -1347,7 +1591,10 @@ fn post(hub: &Hub, from: &str, draft: &Draft<'_>) -> Result<String> {
     }
     let conv = resolve_target(&meta, from, draft.to)?;
     let reply_to = match draft.reply_to.map(str::trim).filter(|id| !id.is_empty()) {
-        Some(parent) => Some(canonical_reply_to(hub, &meta, from, &conv, parent)?),
+        Some(parent) => Some(
+            canonical_reply_to(hub, &meta, from, &conv, parent)?
+                .ok_or_else(|| anyhow::anyhow!("unknown reply_to {parent:?}"))?,
+        ),
         None => None,
     };
     if draft.pin {
@@ -1427,23 +1674,23 @@ fn resolve_target(meta: &HubMeta, from: &str, to: &str) -> Result<String> {
 ///     threads stay flat. The parent id when the parent is in another
 ///     conversation that the sender can read.
 /// Note: A parent that does not exist and a parent in a DM that the sender
-///     cannot read give the same error, so a reply cannot probe a private DM.
+///     cannot read both return None, so a reply cannot probe a private DM.
 fn canonical_reply_to(
     hub: &Hub,
     meta: &HubMeta,
     from: &str,
     conv: &str,
     parent: &str,
-) -> Result<String> {
+) -> Result<Option<String>> {
     if let Some(root) = store::resolve_thread_root(&hub.messages(conv, 0)?, parent) {
-        return Ok(root);
+        return Ok(Some(root));
     }
     for other in agent_convs(hub, meta, from)? {
         if other != conv && hub.messages(&other, 0)?.iter().any(|m| m.id == parent) {
-            return Ok(parent.to_string());
+            return Ok(Some(parent.to_string()));
         }
     }
-    bail!("unknown reply_to {parent:?}");
+    Ok(None)
 }
 
 /// Purpose: Decide if an agent can read a conversation.
@@ -1714,7 +1961,7 @@ pub fn format_join_notice(view: &HubView) -> String {
     format!(
         "{WAKE_SYSTEM_HEADER_OPEN}\n\
          {JOIN_NOTICE_LEAD}{hub}. You are @{handle}. \
-         Your subagents join as @{handle}/<type>. Use {AGENT_HUB_MODEL_NAME} to reach members.\n\
+         Your workers remain in @work. Use {AGENT_HUB_MODEL_NAME} with hub={hub} to reach members.\n\
          Other members: {members}\n\
          Channels: {channels}\n\
          {WAKE_SYSTEM_HEADER_CLOSE}",
@@ -1732,7 +1979,7 @@ pub fn format_leave_notice(left: &str) -> String {
     format!(
         "{WAKE_SYSTEM_HEADER_OPEN}\n\
          {LEAVE_NOTICE_LEAD}{left}. \
-         Its members cannot reach you now. Only your subagents can.\n\
+         Use the hub parameter to reach your other memberships.\n\
          {WAKE_SYSTEM_HEADER_CLOSE}"
     )
 }
@@ -1811,7 +2058,7 @@ fn peer_handle_base(is_session_hub: bool, main_handle: &str, id: &str, label: &s
 /// Purpose: Select and reserve an agent handle in one metadata transaction.
 /// Input: The locked metadata, preferred handle, label, and owner session id.
 /// Output: The reserved handle. Person handles are never reassigned to agents.
-fn reserve_member(meta: &mut HubMeta, base: &str, label: &str, session_id: &str) -> String {
+pub fn reserve_member(meta: &mut HubMeta, base: &str, label: &str, session_id: &str) -> String {
     let handle = std::iter::once(store::handle_candidate(base, ""))
         .chain((2..).map(|n| store::handle_candidate(base, &format!("-{n}"))))
         .filter(|handle| handle != HERE_MENTION && handle != BOT_HANDLE)
@@ -1819,7 +2066,7 @@ fn reserve_member(meta: &mut HubMeta, base: &str, label: &str, session_id: &str)
             None => true,
             Some(member) => {
                 member.kind == MemberKind::Agent
-                    && (!member.is_live() || member.session_id.as_deref() == Some(session_id))
+                    && (!member.active || member.session_id.as_deref() == Some(session_id))
             }
         })
         .expect("an unused handle exists");
@@ -2356,8 +2603,15 @@ mod tests {
                 .unwrap_err();
             assert_eq!(reason, format!("unknown reply_to {parent:?}"));
         }
-        // A DM can point at a channel message, and keeps that id.
-        let dm = delivered(bus.send(MAIN_PEER_ID, "a", "about that", Some(&status), &[]));
+        // Resolve the hub before delivery, just as the tool does.
+        assert!(
+            bus.route(MAIN_PEER_ID, None, Some("a"), Some(&private))
+                .is_err()
+        );
+        let route = bus
+            .route(MAIN_PEER_ID, None, Some("a"), Some(&status))
+            .unwrap();
+        let dm = delivered(route.send(MAIN_PEER_ID, "a", "about that", Some(&status), &[]));
         let dm = stored(&hub, &store::dm_conv(MAIN_PEER_ID, "a"), &dm);
         assert_eq!(dm.reply_to.as_deref(), Some(status.as_str()));
         // A member of the private DM can point at it from another DM.
@@ -3391,6 +3645,44 @@ mod tests {
         let meta = hub.meta().unwrap();
         assert!(meta.member("worker").unwrap().is_live());
         assert_eq!(meta.member("worker").unwrap().joined_ms, joined_ms);
+    }
+
+    #[test]
+    fn demotion_stops_assistant_wakes_even_with_a_live_watcher() {
+        let root = tempfile::tempdir().unwrap();
+        let hub = Hub::assistants(root.path(), "chief").unwrap();
+        hub.update_meta(|meta| {
+            reserve_member(meta, "chief", "main", "chief");
+            reserve_member(meta, "ada", "main", "worker");
+        })
+        .unwrap();
+        let bus = session_bus(root.path(), "worker");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake: PeerWakeFn = Arc::new(move |body, _| tx.send(body).unwrap());
+        bus.register(MAIN_PEER_ID, "main", Some(wake.clone()));
+        bus.add_membership("assistants", None, "ada").unwrap();
+        let team = bus.selected();
+        let (_, targets) = team.lock().delivery_snapshot();
+        post_as_person(&hub, "user", "#general", "@here before", &[]).unwrap();
+        deliver(&hub, &targets).unwrap();
+        assert!(rx.try_recv().unwrap().contains("@here before"));
+
+        hub.update_meta(|meta| {
+            let ada = meta.members.iter_mut().find(|m| m.handle == "ada").unwrap();
+            ada.active = false;
+            ada.disconnected = true;
+        })
+        .unwrap();
+        post_as_person(&hub, "user", "#general", "@here after", &[]).unwrap();
+        deliver(&hub, &targets).unwrap();
+        assert!(rx.try_recv().is_err());
+        assert!(team.inbox(MAIN_PEER_ID).unwrap().is_empty());
+        bus.register(MAIN_PEER_ID, "main", Some(wake));
+        assert!(!hub.meta().unwrap().member("ada").unwrap().active);
+        assert_eq!(
+            texts(&collect_pending(&hub, "chief").unwrap().0),
+            vec!["@here before", "@here after"]
+        );
     }
 
     #[test]

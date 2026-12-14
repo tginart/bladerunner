@@ -231,6 +231,31 @@ fn dispatch_load_session_ungated(
         }
         return vec![];
     }
+    let mut yolo_mode = app.default_yolo;
+    let mut auto_mode = inherit_auto_mode(app);
+    let mut auto_before_assistant = None;
+    let mut session_cwd = session_cwd;
+    if !chat_kind {
+        match xai_grok_shell::assistant::profile(&session_id) {
+            Ok(Some(profile)) => {
+                session_cwd = Some(profile.cwd);
+                if profile.active {
+                    if app.assistant_incompatible {
+                        app.show_toast("The leader cannot preserve these launch flags.");
+                        return vec![];
+                    }
+                    auto_before_assistant = Some(auto_mode);
+                    yolo_mode = profile.yolo && app.yolo_policy_block.is_none();
+                    auto_mode = profile.auto && app.auto_mode_gate && !yolo_mode;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                app.show_toast(&format!("Could not read assistant profile: {error}"));
+                return vec![];
+            }
+        }
+    }
     let acp_session_id = clear_stale_session_id(app, &session_id);
     let agent_id = AgentId(app.next_agent_id);
     app.next_agent_id += 1;
@@ -258,8 +283,8 @@ fn dispatch_load_session_ungated(
             forked_from: None,
             pending_prompts: std::collections::VecDeque::new(),
             next_queue_id: 0,
-            yolo_mode: app.default_yolo,
-            auto_mode: inherit_auto_mode(app),
+            yolo_mode,
+            auto_mode,
             prompt_history: Vec::new(),
             prompt_history_loading: true,
             loading_replay: true,
@@ -288,6 +313,7 @@ fn dispatch_load_session_ungated(
     let conversation_entry = session_opens_as_chat(app, chat_kind);
     let agent_mut = app.agents.get_mut(&agent_id).unwrap();
     agent_mut.attached_as_viewer = true;
+    agent_mut.auto_before_assistant = auto_before_assistant;
     agent_mut.begin_replay_window();
     agent_mut.loading_placeholder_id = Some(loading_placeholder_id);
     agent_mut.prompt.set_compact(app.appearance.prompt.compact);

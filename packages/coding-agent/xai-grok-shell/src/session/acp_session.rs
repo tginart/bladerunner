@@ -1212,6 +1212,10 @@ pub(crate) struct TraceConfigTemplate {
     pub(crate) upload_method: crate::session::repo_changes::UploadMethod,
 }
 impl SessionActor {
+    pub(crate) fn history_info(&self) -> &SessionInfo {
+        self.startup_hints.history_info(&self.session_info)
+    }
+
     /// Get the signals handle for tracking session events.
     fn signals_handle(&self) -> SessionSignalsHandle {
         self.feedback_manager.signals_handle()

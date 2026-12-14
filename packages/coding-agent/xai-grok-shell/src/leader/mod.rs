@@ -75,6 +75,10 @@ pub use server::{
     LeaderServerControlState, LeaderServerMetadata, ServerError, ServerHandle, run_leader_server,
     spawn_leader_server,
 };
+pub(crate) use server::{
+    extract_interaction_resolved_tool_call_id, extract_interaction_tool_call_id,
+    extract_session_id, is_interaction_request,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

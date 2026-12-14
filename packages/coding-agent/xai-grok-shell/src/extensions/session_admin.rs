@@ -460,6 +460,9 @@ async fn handle_session_delete(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtR
 
     let session_id = acp::SessionId::new(Arc::from(req.session_id.as_str()));
 
+    crate::session::persistence::deletion_workspace(&req.session_id)
+        .map_err(|e| acp::Error::invalid_request().data(e.to_string()))?;
+
     // For writeback storage (non-ZDR): remote delete is authoritative for
     // the cloud history and runs first; on failure no local bits are
     // touched so the pager does not remove the row or toast success.

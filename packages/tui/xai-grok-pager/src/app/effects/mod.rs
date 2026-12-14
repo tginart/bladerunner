@@ -3909,14 +3909,13 @@ pub(crate) fn execute(
                     }
                 });
         }
-        Effect::SaveMemoryNote { agent_id, text, cwd } => {
+        Effect::SaveMemoryNote { agent_id, session_id, text, cwd } => {
             tasks
                 .spawn(async move {
                     let result = tokio::task::spawn_blocking(move || {
-                            let storage = xai_grok_shell::session::memory::MemoryStorage::new(
-                                &cwd,
-                                None,
-                            );
+                            let storage = xai_grok_shell::assistant::memory_storage(
+                                session_id.as_ref().map_or("",|s| s.0.as_ref()),&cwd,
+                            ).map_err(std::io::Error::other)?;
                             storage
                                 .append_to_memory(
                                     xai_grok_shell::session::memory::MemoryScope::Global,
