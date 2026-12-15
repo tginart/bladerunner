@@ -7,6 +7,7 @@ Output: A local selection change or a pager action.
 use super::{Edit, Row, Sidebar, storage::toggle};
 use crate::app::actions::Action;
 use crate::app::app_view::InputOutcome;
+use crate::views::file_browser::BrowserLayout;
 use crossterm::event::{
     Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -73,13 +74,24 @@ impl Sidebar {
     }
 
     /*
-    Purpose: Restrict wheel input and row actions to the sidebar.
+    Purpose: Give the divider its full drag before the sidebar checks row actions.
     Input: The mouse position in screen cells.
     Output: The action for the visible row or header button.
     */
     fn mouse(&mut self, mouse: &MouseEvent) -> Option<InputOutcome> {
+        let pos = (mouse.column, mouse.row);
+        if self
+            .divider
+            .handle_mouse(BrowserLayout::Left, mouse.kind, pos.into())
+        {
+            self.divider_pointer = Some(pos);
+            return Some(InputOutcome::Changed);
+        }
+        if self.divider_pointer.take().is_some() && mouse.kind == MouseEventKind::Moved {
+            return Some(InputOutcome::Changed);
+        }
         let down = mouse.kind == MouseEventKind::Down(MouseButton::Left);
-        if !self.area.contains((mouse.column, mouse.row).into()) {
+        if !self.area.contains(pos.into()) {
             if down {
                 self.focused = false;
             }

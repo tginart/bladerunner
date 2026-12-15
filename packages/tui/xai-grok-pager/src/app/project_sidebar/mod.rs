@@ -12,6 +12,7 @@ use super::actions::Effect;
 use super::agent::AgentId;
 use super::agent_view::AgentView;
 use crate::views::dashboard::{RowState, classify_top_level};
+use crate::views::file_browser::SideDivider;
 use crate::views::session_title::entry_title;
 use indexmap::IndexMap;
 use ratatui::layout::Rect;
@@ -80,6 +81,8 @@ pub(crate) struct Sidebar {
     busy: bool,
     error: Option<String>,
     area: Rect,
+    divider: SideDivider,
+    divider_pointer: Option<(u16, u16)>,
     history: History,
     live: Vec<Thread>,
     rows: Vec<Row>,
@@ -95,7 +98,7 @@ impl Sidebar {
     pub(super) fn toggle(&mut self) {
         self.open = !self.open;
         self.focused = self.open;
-        self.area = Rect::default();
+        self.reset_area();
         self.active = None;
     }
 

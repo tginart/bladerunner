@@ -155,6 +155,45 @@ fn wheel_scroll_only_moves_the_sidebar_and_escape_returns_focus() {
     assert!(!app.projects.open);
 }
 
+/*
+Purpose: Check that only a visible divider can capture a drag.
+Input: A project row, mouse events and changes to the window width.
+Output: The divider follows the mouse and leaves enough space for both panes.
+*/
+#[test]
+fn divider_resizes_without_pinning_and_cancels_in_the_narrow_picker() {
+    let mut app = test_app_with_agent();
+    open(&mut app, History::default());
+    let (_, text) = draw(&mut app, 120, 18);
+    assert_eq!(text.lines().nth(9).unwrap().chars().last(), Some('┋'));
+    let left = MouseButton::Left;
+    let down = MouseEventKind::Down(left);
+    let drag = MouseEventKind::Drag(left);
+    let up = MouseEventKind::Up(left);
+    assert!(matches!(
+        app.handle_input(&mouse(down, 31, 2)),
+        InputOutcome::Changed
+    ));
+    app.handle_input(&mouse(drag, 42, 2));
+    assert_eq!(draw(&mut app, 120, 18).0.unwrap().x, 43);
+    app.handle_input(&mouse(up, 48, 20));
+    assert!(!app.projects.divider.dragging);
+    assert_eq!(draw(&mut app, 120, 18).0.unwrap().x, 49);
+    assert_eq!(draw(&mut app, 200, 18).0.unwrap().x, 81);
+
+    app.handle_input(&mouse(down, 80, 0));
+    app.handle_input(&mouse(drag, 0, 0));
+    assert_eq!(draw(&mut app, 200, 18).0.unwrap().x, 24);
+    app.handle_input(&mouse(drag, 199, 0));
+    assert_eq!(draw(&mut app, 200, 18).0.unwrap().width, 64);
+    let (chat, text) = draw(&mut app, 99, 18);
+    assert!(chat.is_none());
+    assert!(!text.contains('┋'));
+    assert!(!app.projects.divider.dragging);
+    app.handle_input(&mouse(up, 20, 2));
+    assert_eq!(draw(&mut app, 200, 18).0.unwrap().width, 64);
+}
+
 #[test]
 fn only_a_successful_live_turn_marks_a_thread_finished() {
     let mut agent = test_agent_view(Some("first"), "/tmp".into());
@@ -216,6 +255,25 @@ fn split_reserves_the_composer_and_clears_seen_completions() {
     assert_eq!(app.projects.area.width, 40);
     assert!(agent.pane_areas.prompt.x >= app.projects.area.right());
     assert!(!agent.unread_completion);
+
+    app.handle_input(&key(KeyCode::Esc));
+    for (kind, x) in [
+        (MouseEventKind::Down(MouseButton::Left), 39),
+        (MouseEventKind::Drag(MouseButton::Left), 54),
+        (MouseEventKind::Up(MouseButton::Left), 59),
+    ] {
+        assert!(matches!(
+            app.handle_input(&mouse(kind, x, 3)),
+            InputOutcome::Changed
+        ));
+        app.draw(&mut terminal);
+        assert_eq!(app.projects.area.right(), x + 1);
+    }
+    let agent = app.active_agent().unwrap();
+    assert!(agent.pane_areas.prompt.x >= 60);
+    assert!(agent.file_browser_can_draw());
+    assert!(!app.projects.focused());
+    assert_eq!(agent.prompt.text(), "unsent draft");
 }
 
 #[test]

@@ -94,6 +94,7 @@ invalid-request errors pause the goal immediately.
 Type `/projects` in a fullscreen chat to show or hide the sidebar. Click a
 thread to switch agents or reopen a saved chat in its original folder.
 Worktrees share a repository heading. Click the heading to collapse it.
+Drag the divider between the sidebar and chat to resize the sidebar.
 Below 100 columns, the list fills the screen until you choose a chat.
 
 Click ☆ to pin a project or thread. Pinned threads appear together at the

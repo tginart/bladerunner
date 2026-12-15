@@ -15,10 +15,14 @@ use ratatui::style::{Color, Modifier, Style};
 use std::path::Path;
 
 const MIN_SPLIT_WIDTH: u16 = 100;
+const MIN_SIDEBAR_WIDTH: u16 = 24;
+const MIN_CHAT_WIDTH: u16 = 64;
 
 impl Sidebar {
     pub(in crate::app) fn reset_area(&mut self) {
         self.area = Rect::default();
+        self.divider.clear();
+        self.divider_pointer = None;
     }
 
     pub(in crate::app) fn focused(&self) -> bool {
@@ -38,14 +42,18 @@ impl Sidebar {
         active: AgentId,
     ) -> Option<Rect> {
         if !self.open || area.width < 12 || area.height < 5 {
+            self.reset_area();
             return Some(area);
         }
         self.narrow = area.width < MIN_SPLIT_WIDTH;
         let width = if self.narrow {
+            self.reset_area();
             self.focused = true;
             area.width
         } else {
-            (area.width / 4).clamp(32, 42)
+            let default_width = (area.width / 4).clamp(32, 42);
+            self.divider
+                .place_sidebar(area, default_width, MIN_SIDEBAR_WIDTH, MIN_CHAT_WIDTH)
         };
         self.area = Rect { width, ..area };
         self.sync(agents, active);
@@ -54,9 +62,7 @@ impl Sidebar {
         let base = Style::default().bg(theme.bg_dark).fg(theme.text_primary);
         buf.set_style(self.area, base);
         let accent = if self.focused { theme.path } else { theme.gray };
-        for y in area.y..area.bottom() {
-            buf.set_string(self.area.right() - 1, y, "│", base.fg(accent));
-        }
+        self.divider.render(buf, self.divider_pointer);
         let bold = base.add_modifier(Modifier::BOLD);
         buf.set_string(area.x + 1, area.y, "Chats", bold.fg(accent));
         buf.set_string(

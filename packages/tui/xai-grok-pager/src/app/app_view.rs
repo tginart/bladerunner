@@ -4889,6 +4889,7 @@ impl AppView {
         self.set_status_line_width(terminal.size().map(|size| size.width).unwrap_or(80));
         self.resync_announcement_slash_gate_on_divergence();
         if self.screen_mode.is_minimal() {
+            self.projects.reset_area();
             if let Some(hooks) = crate::minimal_hook::hooks() {
                 (hooks.draw)(self, terminal);
             }
@@ -4977,7 +4978,6 @@ impl AppView {
         };
         #[cfg(not(feature = "codex-live"))]
         let _live_visualizer_state: Option<()> = None;
-        self.projects.reset_area();
         let allow_projects = !self.is_scroll_blocking_modal_open()
             && self.n_shot_columns.is_none()
             && self.active_agent().is_some_and(|agent| {
@@ -5060,6 +5060,9 @@ impl AppView {
                 } else {
                     (None, full_area)
                 };
+            if !allow_projects || view_area.height == 0 {
+                self.projects.reset_area();
+            }
             if view_area.height > 0 {
                 match *active_view {
                     ActiveView::Welcome => {
