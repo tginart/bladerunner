@@ -56,6 +56,7 @@ pub mod plan;
 pub mod plugin;
 pub mod pr;
 pub mod privacy;
+pub mod projects;
 pub mod providers;
 pub mod queue;
 pub mod readiness;
@@ -142,6 +143,7 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(find::FindCommand),
         Arc::new(desktop::DesktopCommand),
         Arc::new(files::FilesCommand),
+        Arc::new(projects::ProjectsCommand),
         Arc::new(pr::PullRequestCommand),
         Arc::new(history::HistoryCommand),
         Arc::new(export::ExportCommand),
@@ -298,6 +300,7 @@ mod tests {
         assert!(reg.get("compact").is_some());
         assert!(reg.get("model").is_some());
         assert!(reg.get("home").is_some());
+        assert!(reg.get("projects").is_some());
         assert!(reg.get("view-plan").is_some());
         reg.set_available_tools(std::collections::HashSet::from([
             "scheduler_create".to_string()

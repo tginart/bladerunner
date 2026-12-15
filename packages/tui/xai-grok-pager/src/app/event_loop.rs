@@ -2428,6 +2428,13 @@ pub(crate) async fn run(
             n_shot_poll_at = Some(Instant::now() + N_SHOT_POLL_INTERVAL);
         }
 
+        // A new worktree can appear while the sidebar stays open.
+        if app.projects.needs_history(&app.agents) {
+            let effects = app.projects.request_history(&app.agents);
+            if process_effects(effects, &mut tasks, &mut app, &progress_tx) {
+                break;
+            }
+        }
         // Re-arm the dashboard roster poll when the dashboard is open but the
         // poll has gone dormant — i.e. the dashboard was just opened. The poll
         // arm leaves `roster_poll_at = None` only when it fired with the

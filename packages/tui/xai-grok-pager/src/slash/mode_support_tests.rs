@@ -113,6 +113,12 @@ fn mode_specific_builtin_refusals_are_pinned() {
                     .to_string()
             ),
             (
+                "desktop",
+                "/desktop isn't available in minimal mode (the desktop needs the fullscreen TUI). \
+                 Run /fullscreen to switch this session."
+                    .to_string()
+            ),
+            (
                 "expand",
                 "/expand isn't available in fullscreen mode — press Tab to focus the \
                  scrollback, then → on the block."
@@ -146,6 +152,12 @@ fn mode_specific_builtin_refusals_are_pinned() {
                 "pr-view",
                 "/pr-view isn't available in minimal mode (the pull request viewer needs fullscreen). \
                  Run /fullscreen to switch this session.".to_string()
+            ),
+            (
+                "projects",
+                "/projects isn't available in minimal mode (the project sidebar needs the fullscreen TUI). \
+                 Run /fullscreen to switch this session."
+                    .to_string()
             ),
             (
                 "shots",

@@ -89,6 +89,22 @@ request retry budget, so total recovery time includes both layers.
 starts a fresh retry budget after a pause. Authentication, configuration, and
 invalid-request errors pause the goal immediately.
 
+## Project sidebar
+
+Type `/projects` in a fullscreen chat to show or hide the sidebar. Click a
+thread to switch agents or reopen a saved chat in its original folder.
+Worktrees share a repository heading. Click the heading to collapse it.
+Below 100 columns, the list fills the screen until you choose a chat.
+
+Click ☆ to pin a project or thread. Pinned threads appear together at the
+top. Click − to hide a project and use **Hidden** to restore it. Pins are
+local shortcuts and follow the usual history retention rules.
+
+Press F6 to switch focus, ↑/↓ to move and Enter to open. With the list
+focused, press `p` to pin or unpin, `h` to hide a project, `r` to refresh
+local history or `q` to close the sidebar. Live chats in this window show
+● for work in progress, ! for a request and ✓ for an unseen completed turn.
+
 ## Terminal desktop
 
 Type `/desktop` in a fullscreen session to open floating terminal apps, browse

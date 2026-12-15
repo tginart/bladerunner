@@ -58,6 +58,7 @@ mod display_refresh_startup;
 mod effects;
 pub(crate) mod error_display;
 mod hub_bot;
+pub mod project_sidebar;
 mod review_chat;
 pub mod roster;
 pub mod session_startup;

@@ -38,6 +38,7 @@ impl AgentView {
     ) -> Vec<crate::app::actions::Effect> {
         let mut effects = vec![];
         if self.session.session_id.as_ref() != Some(&session_id) {
+            self.unread_completion = false;
             self.desktop = None;
             self.file_browser = None;
             self.pull_request = None;
@@ -64,6 +65,7 @@ impl AgentView {
     pub(crate) fn unbind_session_id(&mut self) -> Vec<crate::app::actions::Effect> {
         let mut effects = vec![];
         if self.session.session_id.take().is_some() {
+            self.unread_completion = false;
             self.desktop = None;
             self.file_browser = None;
             self.pull_request = None;
@@ -198,6 +200,7 @@ impl AgentView {
             show_workflows: false,
             workflows_view: crate::views::workflows::WorkflowsViewState::default(),
             pending_stop_hooks: None,
+            unread_completion: false,
             last_cleared_goal_id: None,
             show_goal_detail: false,
             hub_browser: None,
