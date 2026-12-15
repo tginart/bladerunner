@@ -1746,6 +1746,10 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::RefreshProjects => app.projects.request_history(&app.agents),
         Action::EditProjectList(edit) => app.projects.save(edit),
         Action::FocusProjectThread(id) => {
+            let Some(agent) = app.agents.get_mut(&id) else {
+                return vec![];
+            };
+            agent.active_subagent = None;
             if let Some(dashboard) = &mut app.dashboard {
                 dashboard.close_popup();
             }

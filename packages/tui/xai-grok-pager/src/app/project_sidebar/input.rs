@@ -45,7 +45,7 @@ impl Sidebar {
                     return None;
                 }
                 if k.modifiers.contains(KeyModifiers::CONTROL) {
-                    return self.narrow.then_some(InputOutcome::Unchanged);
+                    return Some(InputOutcome::Unchanged);
                 }
                 let result = match k.code {
                     KeyCode::Esc | KeyCode::Tab if !self.narrow => {

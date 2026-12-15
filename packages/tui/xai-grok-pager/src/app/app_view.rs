@@ -2767,9 +2767,16 @@ impl AppView {
         if !modal_open
             && !self.screen_mode.is_minimal()
             && matches!(self.active_view, ActiveView::Agent(_))
-            && let Some(outcome) = self.projects.input(ev)
         {
-            return outcome;
+            if self.projects.focused()
+                && let Some(key) = key_event
+                && let Some(action) = self.registry.lookup(key, When::Always)
+            {
+                return self.handle_global_action(action, key);
+            }
+            if let Some(outcome) = self.projects.input(ev) {
+                return outcome;
+            }
         }
         if let Event::Mouse(mouse) = ev
             && let Some(direction) = ScrollDirection::from_mouse_event(mouse)
@@ -4747,11 +4754,10 @@ impl AppView {
     ///
     /// Kitty graphics survive cell redraws until explicitly deleted, and
     /// every regular clear lives inside `AgentView::draw` / the prompt
-    /// widget's per-frame self-heal. Once the dashboard takes over the
+    /// widget's per-frame self-heal. Once the dashboard or project picker takes over the
     /// frame those paths stop running, so an image overlay (or inline
     /// scrollback media) the user left open in the agent view would float
-    /// above the dashboard forever. Called from the
-    /// `ActiveView::AgentDashboard` draw branch every frame:
+    /// above the new view. Both full-screen views use the same cleanup.
     ///
     /// - Placement id 1 is cleared only when no popup agent is drawn; a popup
     ///   owns and reuses that slot across consecutive dashboard frames.
@@ -5395,7 +5401,8 @@ impl AppView {
                             let Some(chat) =
                                 self.projects.draw(f.buffer_mut(), agent_area, agents, id)
                             else {
-                                return (None, Self::merge_escapes(notif_escapes, None));
+                                let clears = Self::dashboard_stale_image_clears(agents, None);
+                                return (None, Self::merge_escapes(notif_escapes, clears));
                             };
                             chat
                         } else {

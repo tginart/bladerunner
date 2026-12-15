@@ -117,6 +117,7 @@ fn keyboard_switch_keeps_a_draft_and_closes_the_narrow_picker() {
     app.agents[&AgentId(0)].prompt.set_text("keep my draft");
     let mut second = test_agent_view(Some("second"), "/tmp".into());
     second.session.id = AgentId(1);
+    second.active_subagent = Some("child".into());
     second.last_active_at = None;
     app.agents.insert(AgentId(1), second);
     open(&mut app, History::default());
@@ -127,9 +128,31 @@ fn keyboard_switch_keeps_a_draft_and_closes_the_narrow_picker() {
     };
     dispatch(action, &mut app);
     assert!(matches!(app.active_view, ActiveView::Agent(AgentId(1))));
+    assert!(app.active_agent().unwrap().active_subagent.is_none());
     assert!(!app.projects.open);
     assert_eq!(app.agents.len(), 2);
     assert_eq!(app.agents[&AgentId(0)].prompt.text(), "keep my draft");
+}
+
+#[test]
+fn sidebar_focus_protects_the_draft_from_editing_shortcuts() {
+    let mut app = test_app_with_agent();
+    app.agents[&AgentId(0)].prompt.set_text("unsent draft");
+    open(&mut app, History::default());
+    let ctrl_u = Event::Key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    let dashboard = Event::Key(KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL));
+    for width in [120, 80] {
+        draw(&mut app, width, 18);
+        assert!(matches!(app.handle_input(&ctrl_u), InputOutcome::Unchanged));
+        assert_eq!(app.active_agent().unwrap().prompt.text(), "unsent draft");
+        assert!(app.projects.focused());
+        assert!(matches!(
+            app.handle_input(&dashboard),
+            InputOutcome::Action(Action::OpenDashboard)
+        ));
+    }
+    app.handle_input(&key(KeyCode::Esc));
+    assert!(app.projects.input(&ctrl_u).is_none());
 }
 
 #[test]
@@ -220,6 +243,45 @@ fn only_a_successful_live_turn_marks_a_thread_finished() {
     assert_eq!(status(&agent), Status::Idle);
 }
 
+fn test_terminal(
+    width: u16,
+) -> (
+    crate::render::draw::PagerTerminal,
+    std::sync::mpsc::Receiver<crate::render::draw::WriterPayload>,
+) {
+    use crate::render::draw::{TermWriter, WriterSync};
+    use ratatui::{TerminalOptions, Viewport, backend::CrosstermBackend};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let writer = TermWriter::new(tx, WriterSync::new()).unwrap();
+    let backend = CrosstermBackend::new(writer);
+    let terminal = xai_ratatui_inline::Terminal::with_options(
+        backend,
+        TerminalOptions {
+            viewport: Viewport::Fixed(Rect::new(0, 0, width, 35)),
+        },
+    )
+    .unwrap();
+    (terminal, rx)
+}
+
+#[test]
+#[serial_test::serial(MEMORY_RELEASE_DEFER)]
+fn narrow_picker_clears_chat_images() {
+    use crate::terminal::image::{GraphicsProtocol, set_protocol_for_test};
+    let _protocol = set_protocol_for_test(GraphicsProtocol::Kitty);
+    let (mut terminal, _rx) = test_terminal(80);
+    let mut app = test_app_with_agent();
+    let agent = &mut app.agents[&AgentId(0)];
+    agent.inline_media_ids.insert("/tmp/preview.png".into(), 5);
+    agent.inline_media_active = true;
+    open(&mut app, History::default());
+    app.draw(&mut terminal);
+    assert!(app.projects.narrow);
+    let agent = app.active_agent().unwrap();
+    assert!(agent.inline_media_ids.is_empty());
+    assert!(!agent.inline_media_active);
+}
+
 /*
 Purpose: Verify the split in the real frame, with the file browser open.
 Input: A synthetic chat, user draft and fixed terminal viewport.
@@ -228,18 +290,7 @@ Output: Checks for composer bounds, completion state and file browser access.
 #[test]
 #[serial_test::serial(MEMORY_RELEASE_DEFER)]
 fn split_reserves_the_composer_and_clears_seen_completions() {
-    use crate::render::draw::{TermWriter, WriterSync};
-    use ratatui::{TerminalOptions, Viewport, backend::CrosstermBackend};
-    let (tx, _rx) = std::sync::mpsc::channel();
-    let writer = TermWriter::new(tx, WriterSync::new()).unwrap();
-    let backend = CrosstermBackend::new(writer);
-    let mut terminal = xai_ratatui_inline::Terminal::with_options(
-        backend,
-        TerminalOptions {
-            viewport: Viewport::Fixed(Rect::new(0, 0, 160, 35)),
-        },
-    )
-    .unwrap();
+    let (mut terminal, _rx) = test_terminal(160);
     let mut app = test_app_with_agent();
     let root = tempfile::tempdir().unwrap();
     let agent = &mut app.agents[&AgentId(0)];
