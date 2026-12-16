@@ -27,6 +27,7 @@ pub struct Preferences {
     pub(super) projects: BTreeSet<PathBuf>,
     pub(super) hidden: BTreeSet<PathBuf>,
     pub(super) threads: BTreeSet<String>,
+    pub(super) hidden_threads: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -34,6 +35,7 @@ pub enum Edit {
     Project(PathBuf),
     Visibility(PathBuf),
     Thread(String),
+    ThreadVisibility(String),
 }
 
 pub(in crate::app) async fn load(folders: Vec<PathBuf>) -> io::Result<History> {
@@ -62,6 +64,7 @@ fn save_at(path: &Path, edit: Edit) -> io::Result<Preferences> {
         Edit::Project(root) => toggle(&mut prefs.projects, root),
         Edit::Visibility(root) => toggle(&mut prefs.hidden, root),
         Edit::Thread(id) => toggle(&mut prefs.threads, id),
+        Edit::ThreadVisibility(id) => toggle(&mut prefs.hidden_threads, id),
     }
     crate::views::dashboard::state::atomic_write(path, &serde_json::to_vec(&prefs)?)?;
     Ok(prefs)
@@ -158,6 +161,22 @@ mod tests {
         assert!(prefs.projects.contains(&root));
         assert!(prefs.threads.is_empty());
         assert!(prefs.hidden.is_empty());
+    }
+
+    #[test]
+    fn hide_and_restore_preserve_pins_from_legacy_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.json");
+        std::fs::write(&path, r#"{"threads":["saved"],"projects":["/repo"]}"#).unwrap();
+        let edit = || Edit::ThreadVisibility("saved".into());
+        save_at(&path, edit()).unwrap();
+        let prefs = read(&path).unwrap();
+        assert!(prefs.hidden_threads.contains("saved"));
+        assert!(prefs.threads.contains("saved"));
+        let prefs = save_at(&path, edit()).unwrap();
+        assert!(prefs.hidden_threads.is_empty());
+        assert!(prefs.threads.contains("saved"));
+        assert!(prefs.projects.contains(Path::new("/repo")));
     }
 
     #[test]

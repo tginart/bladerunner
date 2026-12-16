@@ -312,7 +312,7 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
                 }
             }
         }
-        Action::ChooseNewSessionMode => open_new_session_question(app),
+        Action::ChooseNewSessionMode => open_new_session_question(app, None),
         Action::ExitSession | Action::ExitSessionConfirmed => {
             #[cfg(feature = "codex-live")]
             super::live::stop_live_on_teardown(app);
@@ -1490,10 +1490,13 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             effects
         }
         Action::NewSessionAnswered {
+            project_root,
             worktree,
             persist_mode,
         } => {
-            let mut effects = if worktree {
+            let mut effects = if let Some(root) = project_root {
+                super::session::lifecycle::dispatch_new_project_chat(app, root, Some(worktree))
+            } else if worktree {
                 dispatch_new_worktree_session(app, None, None, None, None, None, None)
             } else {
                 dispatch_new_session_inner(app, None)
@@ -1745,6 +1748,9 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         }
         Action::RefreshProjects => app.projects.request_history(&app.agents),
         Action::EditProjectList(edit) => app.projects.save(edit),
+        Action::NewProjectChat(root) => {
+            super::session::lifecycle::dispatch_new_project_chat(app, root, None)
+        }
         Action::FocusProjectThread(id) => {
             let Some(agent) = app.agents.get_mut(&id) else {
                 return vec![];

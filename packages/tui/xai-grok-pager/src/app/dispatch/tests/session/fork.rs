@@ -1024,6 +1024,7 @@ fn dispatch_new_session_answered_no_worktree_does_not_cancel_old_turn() {
     app.agents.get_mut(&id).unwrap().session.state = AgentState::TurnRunning;
     let effects = dispatch(
         Action::NewSessionAnswered {
+            project_root: None,
             worktree: false,
             persist_mode: None,
         },
@@ -1053,6 +1054,7 @@ fn dispatch_new_session_answered_worktree_does_not_cancel_old_turn() {
     app.agents.get_mut(&id).unwrap().session.state = AgentState::TurnRunning;
     let effects = dispatch(
         Action::NewSessionAnswered {
+            project_root: None,
             worktree: true,
             persist_mode: None,
         },

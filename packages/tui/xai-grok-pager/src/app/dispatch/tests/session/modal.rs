@@ -98,7 +98,7 @@ fn dispatch_new_session_opens_question_modal_in_git_repo() {
         .as_ref()
         .expect("modal must be open");
     match qv.local_kind.as_ref().expect("local_kind must be set") {
-        crate::views::question_view::LocalQuestionKind::NewSession => {}
+        crate::views::question_view::LocalQuestionKind::NewSession { project_root: None } => {}
         other => panic!("expected NewSession, got {other:?}"),
     }
     assert_eq!(

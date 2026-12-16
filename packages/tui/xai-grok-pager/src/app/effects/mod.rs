@@ -396,6 +396,7 @@ pub(crate) fn execute(
                 });
         }
         Effect::CreateWorktreeSession {
+            source_cwd: cwd,
             agent_id,
             load_session_id,
             label,
@@ -406,7 +407,6 @@ pub(crate) fn execute(
             inherit_hub,
         } => {
             let tx = acp_tx.clone();
-            let cwd = cwd.to_path_buf();
             let mut meta = session_flags.to_meta();
             finalize_chat_session_meta(
                 &mut meta,

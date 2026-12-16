@@ -16,7 +16,7 @@ impl SlashCommand for ProjectsCommand {
     }
 
     fn description(&self) -> &str {
-        "Toggle the project sidebar to switch chats and pin threads"
+        "Toggle the project sidebar to start, switch, pin or hide chats"
     }
 
     fn usage(&self) -> &str {

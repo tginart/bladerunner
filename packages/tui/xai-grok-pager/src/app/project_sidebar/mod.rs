@@ -16,12 +16,12 @@ use crate::views::file_browser::SideDivider;
 use crate::views::session_title::entry_title;
 use indexmap::IndexMap;
 use ratatui::layout::Rect;
-use std::collections::{BTreeSet, HashSet};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 pub use storage::{Edit, History, Preferences};
 pub(super) use storage::{load, save};
 
-const RECENT_PER_PROJECT: usize = 5;
+const THREADS_PER_PROJECT: usize = 5;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Status {
@@ -42,29 +42,59 @@ struct Thread {
     status: Status,
 }
 
+impl Thread {
+    fn same_session(&self, other: &Self) -> bool {
+        match (&self.id, &other.id) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.agent.is_some() && self.agent == other.agent,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Row {
     Heading(&'static str),
     Project(PathBuf, Status),
     Thread(Thread),
-    More(PathBuf, usize),
-    Hidden,
+    Hidden(usize),
     Restore(PathBuf),
+    RestoreThread(Thread),
 }
 
 impl Row {
     fn same_target(&self, other: &Self) -> bool {
         match (self, other) {
-            (Row::Thread(a), Row::Thread(b)) => match (&a.id, &b.id) {
-                (Some(a), Some(b)) => a == b,
-                _ => a.agent == b.agent,
-            },
-            (Row::Project(a, _), Row::Project(b, _))
-            | (Row::Restore(a), Row::Restore(b))
-            | (Row::More(a, _), Row::More(b, _)) => a == b,
-            (Row::Hidden, Row::Hidden) => true,
+            (Row::Thread(a), Row::Thread(b)) | (Row::RestoreThread(a), Row::RestoreThread(b)) => {
+                a.same_session(b)
+            }
+            (Row::Project(a, _), Row::Project(b, _)) | (Row::Restore(a), Row::Restore(b)) => a == b,
+            (Row::Hidden(_), Row::Hidden(_)) => true,
             _ => false,
         }
+    }
+}
+
+/*
+Purpose: Keep each project's scroll position separate from the sidebar.
+Input: Indices into the live and saved threads, in that order.
+Output: A fixed range of rows for the visible part of this project.
+*/
+struct ThreadWindow {
+    indices: Vec<usize>,
+    offset: usize,
+    rows: std::ops::Range<usize>,
+}
+
+impl ThreadWindow {
+    fn max_offset(&self) -> usize {
+        self.indices.len() - self.rows.len()
+    }
+
+    fn reveal(&mut self, index: usize) {
+        self.offset = self
+            .offset
+            .min(index)
+            .max((index + 1).saturating_sub(self.rows.len()));
     }
 }
 
@@ -79,15 +109,16 @@ pub(crate) struct Sidebar {
     focused: bool,
     narrow: bool,
     busy: bool,
+    pending_edits: VecDeque<Edit>,
     error: Option<String>,
     area: Rect,
     divider: SideDivider,
-    divider_pointer: Option<(u16, u16)>,
+    pointer: Option<(u16, u16)>,
     history: History,
     live: Vec<Thread>,
     rows: Vec<Row>,
     collapsed: BTreeSet<PathBuf>,
-    expanded: BTreeSet<PathBuf>,
+    windows: BTreeMap<PathBuf, ThreadWindow>,
     show_hidden: bool,
     offset: usize,
     selected: usize,
@@ -95,6 +126,31 @@ pub(crate) struct Sidebar {
 }
 
 impl Sidebar {
+    pub(super) fn enter_project(&mut self, root: &Path) {
+        self.error = None;
+        self.collapsed.remove(root);
+        self.focus_chat();
+    }
+
+    pub(super) fn focus_chat(&mut self) {
+        if self.narrow && self.open {
+            self.toggle();
+        }
+        self.focused = false;
+    }
+
+    pub(super) fn creation_error(&mut self, message: &str) {
+        self.error = Some(message.to_owned());
+    }
+
+    pub(super) fn selected_root(&self) -> Option<PathBuf> {
+        match self.rows.get(self.selected)? {
+            Row::Project(root, _) => Some(root.clone()),
+            Row::Thread(t) => Some(t.root.clone()),
+            _ => None,
+        }
+    }
+
     pub(super) fn toggle(&mut self) {
         self.open = !self.open;
         self.focused = self.open;
@@ -123,11 +179,24 @@ impl Sidebar {
 
     pub(super) fn save(&mut self, edit: Edit) -> Vec<Effect> {
         if self.busy {
+            self.pending_edits.push_back(edit);
             return vec![];
         }
         self.busy = true;
         self.error = None;
         vec![Effect::SaveProjectEdit(edit)]
+    }
+
+    // A history request or earlier save can still own the file when a click arrives.
+    pub(super) fn next_edit(&mut self) -> Vec<Effect> {
+        if self.error.is_some() {
+            self.pending_edits.clear();
+            return vec![];
+        }
+        match self.pending_edits.pop_front() {
+            Some(edit) => self.save(edit),
+            None => vec![],
+        }
     }
 
     pub(super) fn apply_history(&mut self, result: Result<History, String>) {
@@ -159,7 +228,7 @@ impl Sidebar {
     Input: The open agents in this window and the active agent ID.
     Output: A new list only when a visible property changes.
     */
-    fn sync(&mut self, agents: &IndexMap<AgentId, AgentView>, active: AgentId) {
+    fn sync(&mut self, agents: &IndexMap<AgentId, AgentView>, active: AgentId, old_height: usize) {
         let mut live: Vec<_> = agents.values().collect();
         live.sort_by_key(|a| std::cmp::Reverse(a.last_active_at));
         let threads = live
@@ -179,42 +248,49 @@ impl Sidebar {
             .collect::<Vec<_>>();
         let changed = self.active != Some(active);
         self.active = Some(active);
-        if self.live != threads || self.rows.is_empty() {
+        if self.live != threads || self.rows.is_empty() || changed || old_height != self.height() {
             self.live = threads;
             self.rebuild();
         }
-        if changed {
-            if let Some(idx) = self
-                .rows
-                .iter()
-                .position(|row| matches!(row, Row::Thread(t) if t.agent == Some(active)))
-            {
-                self.selected = idx;
-            }
+        if changed && let Some(t) = self.live.iter().find(|t| t.agent == Some(active)) {
+            let target = Row::Thread(t.clone());
+            self.select_target(&target);
+        }
+        if changed || old_height != self.height() {
             self.reveal_selection();
         }
     }
 
     /*
-    Purpose: Show each thread once. Keep pinned threads outside project filters.
+    Purpose: Show each thread once. Preserve projects with only pins or hidden chats.
     Input: The cached live and historical sessions, newest first.
-    Output: Global pins, projects and a control to restore hidden projects.
+    Output: Global pins, project windows and a list of items to restore.
     */
     fn rebuild(&mut self) {
         let prefs = &self.history.prefs;
         let mut seen = HashSet::new();
         let mut pins = Vec::new();
-        let mut groups: IndexMap<&PathBuf, Vec<&Thread>> = IndexMap::new();
-        for t in self.live.iter().chain(&self.history.threads) {
+        let mut hidden = Vec::new();
+        let mut groups: IndexMap<&PathBuf, Vec<usize>> = IndexMap::new();
+        for (index, t) in self.live.iter().chain(&self.history.threads).enumerate() {
             if let Some(id) = &t.id
                 && !seen.insert(id)
             {
                 continue;
             }
-            if t.id.as_ref().is_some_and(|id| prefs.threads.contains(id)) {
+            let visible = !prefs.hidden.contains(&t.root);
+            if visible {
+                groups.entry(&t.root).or_default();
+            }
+            if t.id
+                .as_ref()
+                .is_some_and(|id| prefs.hidden_threads.contains(id))
+            {
+                hidden.push(t);
+            } else if t.id.as_ref().is_some_and(|id| prefs.threads.contains(id)) {
                 pins.push(Row::Thread(t.clone()));
-            } else if !prefs.hidden.contains(&t.root) {
-                groups.entry(&t.root).or_default().push(t);
+            } else if visible {
+                groups[&t.root].push(index);
             }
         }
         for root in &prefs.projects {
@@ -229,41 +305,114 @@ impl Sidebar {
         }
         rows.push(Row::Heading("Projects"));
         groups.sort_by_cached_key(|root, _| !prefs.projects.contains(*root));
-        for (root, threads) in groups {
-            let badge = threads.iter().map(|t| t.status).max().unwrap_or_default();
-            rows.push(Row::Project(root.clone(), badge));
-            if self.collapsed.contains(root) {
-                continue;
+        let mut windows = BTreeMap::new();
+        let limit = self.window_height();
+        for (root, indices) in groups {
+            let badge = indices.iter().map(|&i| self.thread_at(i).status).max();
+            rows.push(Row::Project(root.clone(), badge.unwrap_or_default()));
+            let closed = self.collapsed.contains(root);
+            let count = indices.len().min(limit);
+            let offset = self
+                .windows
+                .get(root)
+                .map_or(0, |w| w.offset)
+                .min(indices.len() - count);
+            let start = rows.len();
+            if !closed {
+                for &i in &indices[offset..offset + count] {
+                    rows.push(Row::Thread(self.thread_at(i).clone()));
+                }
             }
-            let live_count = threads.iter().take_while(|t| t.agent.is_some()).count();
-            let limit = if self.expanded.contains(root) {
-                threads.len()
-            } else {
-                RECENT_PER_PROJECT.max(live_count)
-            };
-            for thread in threads.iter().take(limit) {
-                rows.push(Row::Thread((*thread).clone()));
-            }
-            if threads.len() > limit {
-                rows.push(Row::More(root.clone(), threads.len() - limit));
+            if indices.len() > limit {
+                windows.insert(
+                    root.clone(),
+                    ThreadWindow {
+                        indices,
+                        offset,
+                        rows: start..rows.len(),
+                    },
+                );
             }
         }
-        if !prefs.hidden.is_empty() {
-            rows.push(Row::Hidden);
+        let hidden_count = prefs.hidden.len() + hidden.len();
+        if hidden_count > 0 {
+            rows.push(Row::Hidden(hidden_count));
             if self.show_hidden {
                 rows.extend(prefs.hidden.iter().cloned().map(Row::Restore));
+                rows.extend(hidden.into_iter().cloned().map(Row::RestoreThread));
             }
         }
         // Live updates and pin edits can move a row under the keyboard cursor.
-        let previous = self.rows.get(self.selected);
-        if let Some(previous) = previous
-            && let Some(next) = rows.iter().position(|row| previous.same_target(row))
-        {
-            self.selected = next;
-        }
+        let previous = self.rows.get(self.selected).cloned();
         self.rows = rows;
+        self.windows = windows;
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+        if let Some(previous) = previous {
+            self.select_target(&previous);
+        }
+        if matches!(self.rows.get(self.selected), Some(Row::Heading(_))) {
+            self.move_by(1);
+        }
         self.offset = self.offset.min(self.max_offset());
+    }
+
+    fn thread_at(&self, index: usize) -> &Thread {
+        if index < self.live.len() {
+            &self.live[index]
+        } else {
+            &self.history.threads[index - self.live.len()]
+        }
+    }
+
+    fn window_height(&self) -> usize {
+        self.height()
+            .saturating_sub(1)
+            .clamp(1, THREADS_PER_PROJECT)
+    }
+
+    /*
+    Purpose: Keep the selected chat in view after a sort, switch or resize.
+    Input: A row from the previous frame or the new active agent.
+    Output: The cursor follows the same target, even outside the old window.
+    */
+    fn select_target(&mut self, target: &Row) {
+        if let Some(index) = self.rows.iter().position(|row| row.same_target(target)) {
+            self.selected = index;
+            return;
+        }
+        let Row::Thread(t) = target else { return };
+        if self.collapsed.contains(&t.root) {
+            if let Some(index) = self
+                .rows
+                .iter()
+                .position(|row| matches!(row, Row::Project(root, _) if root == &t.root))
+            {
+                self.selected = index;
+            }
+            return;
+        }
+        let Some(window) = self.windows.get(&t.root) else {
+            return;
+        };
+        let Some(index) = window
+            .indices
+            .iter()
+            .position(|&i| t.same_session(self.thread_at(i)))
+        else {
+            return;
+        };
+        let window = self.windows.get_mut(&t.root).unwrap();
+        window.reveal(index);
+        self.selected = window.rows.start + index - window.offset;
+        self.fill_window(&t.root);
+    }
+
+    fn fill_window(&mut self, root: &Path) {
+        let window = &self.windows[root];
+        for (line, row) in window.rows.clone().enumerate() {
+            let i = window.indices[window.offset + line];
+            self.rows[row] = Row::Thread(self.thread_at(i).clone());
+        }
     }
 }
 

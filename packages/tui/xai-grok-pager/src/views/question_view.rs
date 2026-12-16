@@ -105,7 +105,9 @@ pub enum LocalQuestionKind {
     /// Modal opened by `/new` to resolve the worktree question.
     /// On submit, the selected option index is translated into an
     /// [`crate::app::actions::Action::NewSessionAnswered`].
-    NewSession,
+    NewSession {
+        project_root: Option<std::path::PathBuf>,
+    },
     /// Modal shown when the user hits the credit/rate limit (403).
     /// Options map to upsell URLs: upgrade tier or enable on-demand.
     /// `choices` maps each option index to a telemetry choice variant.

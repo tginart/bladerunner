@@ -4844,6 +4844,7 @@ mod tests {
         use crate::app::actions::Effect;
         use crate::app::agent::AgentId;
         let worktree = Effect::CreateWorktreeSession {
+            source_cwd: "/tmp".into(),
             agent_id: AgentId(0),
             load_session_id: None,
             label: None,
@@ -4931,6 +4932,7 @@ mod tests {
         );
         assert_eq!(app.suppress_code_restore_once.as_deref(), Some("child"));
         let wt = Effect::CreateWorktreeSession {
+            source_cwd: "/tmp".into(),
             agent_id: AgentId(0),
             load_session_id: Some("child".into()),
             label: None,

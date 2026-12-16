@@ -1811,11 +1811,12 @@ fn translate_local_submit(
                 persist_mode,
             })
         }
-        LocalQuestionKind::NewSession => {
+        LocalQuestionKind::NewSession { project_root } => {
             let Some((worktree, persist_mode)) = worktree_choice_from_index(*idx) else {
                 return InputOutcome::Changed;
             };
             InputOutcome::Action(Action::NewSessionAnswered {
+                project_root,
                 worktree,
                 persist_mode,
             })
