@@ -223,7 +223,7 @@ impl AgentView {
         // it. Ignore until the confirming `x.ai/queue/changed` lands (mirrors
         // the send-now park gate in `force_interject_queue_row`).
         if let Some(sid) = row.as_ref().and_then(|r| r.server_id.as_deref())
-            && self.optimistic_queue_ids.contains(sid)
+            && self.unconfirmed_prompts.contains_key(sid)
         {
             return;
         }
@@ -417,7 +417,7 @@ impl AgentView {
         if text.is_empty() {
             return InputOutcome::Changed;
         }
-        if !self.session.state.is_turn_running() {
+        if !self.can_send_now() {
             return self.save_edited_queued_row(id, server_id, true);
         }
         // Non-prompt rows stay queued (see `queue_row_prompt_like`): save the edit.

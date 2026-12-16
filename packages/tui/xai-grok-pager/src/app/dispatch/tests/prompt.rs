@@ -4071,7 +4071,7 @@ fn goal_send_now_painted_block_survives_queue_changed_removal() {
     app.agents
         .get_mut(&id)
         .unwrap()
-        .optimistic_queue_ids
+        .unconfirmed_prompts
         .remove(&painted_pid);
     assert!(app.agents[&id].is_send_now_awaiting_interjection_claim(&painted_pid));
 

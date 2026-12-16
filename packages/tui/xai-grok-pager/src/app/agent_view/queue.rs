@@ -45,7 +45,7 @@ impl AgentView {
     /// chord share this path; queue-pane selection / mouse "Send now" keep
     /// intentional selection. Returns `None` when there is nothing to send.
     pub(super) fn try_send_now_queued_from_prompt(&mut self) -> Option<InputOutcome> {
-        if !self.session.state.is_turn_running() {
+        if !self.can_send_now() {
             return None;
         }
         self.sync_queue_pane();
@@ -324,7 +324,7 @@ impl AgentView {
     /// Send one merged-queue row now (cancel-and-send), by selection id. The
     /// shell cancels the running turn and runs this row as the next turn.
     pub(in crate::app) fn force_interject_queue_row(&mut self, id: u64) -> InputOutcome {
-        if !self.session.state.is_turn_running() {
+        if !self.can_send_now() {
             self.show_toast("No turn running — prompt will send when ready");
             return InputOutcome::Changed;
         }
@@ -345,7 +345,7 @@ impl AgentView {
                 // the intent; the confirming `x.ai/queue/changed` broadcast
                 // fires it with the row's authoritative version (see
                 // `resolve_send_now_awaiting_confirm`).
-                if self.optimistic_queue_ids.contains(&server_id) {
+                if self.unconfirmed_prompts.contains_key(&server_id) {
                     self.send_now_awaiting_confirm = Some(server_id);
                     return InputOutcome::Changed;
                 }
@@ -388,7 +388,7 @@ impl AgentView {
         running_prompt_id: Option<&str>,
     ) -> Option<(String, u64)> {
         // Confirmed ids (queued or running) leave the optimistic set.
-        self.optimistic_queue_ids.retain(|id| {
+        self.unconfirmed_prompts.retain(|id, _| {
             running_prompt_id != Some(id.as_str())
                 && !broadcast_entries.iter().any(|(eid, _)| eid == id)
         });
@@ -408,7 +408,7 @@ impl AgentView {
     /// cancelled): forget it, and drop any send-now parked on it — there is
     /// no row left to promote.
     pub(crate) fn note_queue_echo_retired(&mut self, prompt_id: &str) {
-        self.optimistic_queue_ids.remove(prompt_id);
+        self.unconfirmed_prompts.remove(prompt_id);
         if self.send_now_awaiting_confirm.as_deref() == Some(prompt_id) {
             self.send_now_awaiting_confirm = None;
         }
@@ -429,7 +429,7 @@ impl AgentView {
     /// Re-key: `old_id` is dead but the message lives on under `new_id` —
     /// move (never retire) its painted block so the new adoption reuses it.
     pub(crate) fn note_queue_echo_rekeyed(&mut self, old_id: &str, new_id: &str) {
-        self.optimistic_queue_ids.remove(old_id);
+        self.unconfirmed_prompts.remove(old_id);
         if self.send_now_awaiting_confirm.as_deref() == Some(old_id) {
             self.send_now_awaiting_confirm = None;
         }

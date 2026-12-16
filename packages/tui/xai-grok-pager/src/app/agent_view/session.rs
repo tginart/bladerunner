@@ -161,6 +161,7 @@ impl AgentView {
             replayed_terminal_prompts: HashSet::new(),
             failed_wake_marker_for: None,
             running_wake_turn: None,
+            awaiting_wake_queue: false,
             finished_wake_prompts: HashSet::new(),
             active_pane: ActivePane::Prompt,
             prompt_stash: None,
@@ -420,7 +421,7 @@ impl AgentView {
             pending_cancel_resend: None,
             expect_send_now_cancel: None,
             front_message_committed: true,
-            optimistic_queue_ids: std::collections::HashSet::new(),
+            unconfirmed_prompts: Default::default(),
             send_now_awaiting_confirm: None,
             send_now_painted_blocks: std::collections::HashMap::new(),
             follow_without_jump_prompt_id: None,
@@ -510,12 +511,13 @@ impl AgentView {
         self.unexpected_replay_drops = 0;
         self.late_replay_until = None;
         self.running_wake_turn = None;
+        self.awaiting_wake_queue = false;
         self.finished_wake_prompts.clear();
         self.pending_cancel_resend = None;
         self.pending_stop_hooks = None;
         self.clear_send_now_expectation();
         self.front_message_committed = true;
-        self.optimistic_queue_ids.clear();
+        self.unconfirmed_prompts.clear();
         self.send_now_awaiting_confirm = None;
         self.send_now_painted_blocks.clear();
         self.workflow_blocks.clear();
@@ -704,11 +706,14 @@ impl AgentView {
             cancel_sent: false,
         });
     }
+    /// The shell can run a wake turn while the local session stays idle.
+    pub(crate) fn can_send_now(&self) -> bool {
+        self.session.state.is_turn_running()
+            || (self.wake_turn_active() && !self.wake_turn_cancelling())
+    }
     /// Local turn, running `/compact`, or streaming wake not yet asked to stop.
     pub(crate) fn stoppable_activity_running(&self) -> bool {
-        self.session.state.is_turn_running()
-            || self.session.state.is_compact_running()
-            || (self.wake_turn_active() && !self.wake_turn_cancelling())
+        self.can_send_now() || self.session.state.is_compact_running()
     }
     /// Local or wake cancel still in flight.
     pub(crate) fn any_cancel_pending(&self) -> bool {

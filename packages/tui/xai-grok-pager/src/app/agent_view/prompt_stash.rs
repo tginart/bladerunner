@@ -222,7 +222,7 @@ impl AgentView {
             && self.prompt.images.is_empty()
     }
 
-    /// Purpose: Recover an admitted side question without replacing newer input.
+    /// Purpose: Recover a failed submission without replacement of newer input.
     /// Input: The original text, chips, and attachment file owners.
     /// Output: The restored composer, or a retained draft for the next empty composer.
     pub(crate) fn recover_prompt_draft(&mut self, draft: crate::app::actions::BtwDraft) {
@@ -236,9 +236,9 @@ impl AgentView {
         } else {
             self.recovered_drafts.push_back(draft);
             let message = if matches_binding {
-                "Side-question draft kept. It returns after your next prompt, or use the stash key on an empty composer."
+                "Draft kept. It returns after your next prompt, or use the stash key on an empty composer."
             } else {
-                "Previous-session side-question draft kept. Use the stash key on an empty composer to recover it."
+                "Previous-session draft kept. Use the stash key on an empty composer to recover it."
             };
             self.note_stash_change_in_minimal(message);
             if !self.is_minimal_mode() {
@@ -257,7 +257,7 @@ impl AgentView {
         self.prompt.restore(draft.prompt);
         self.prompt.clear_history();
         self.prompt.refresh_slash(&self.session.models);
-        self.note_stash_change_in_minimal("Side-question draft restored.");
+        self.note_stash_change_in_minimal("Draft restored.");
     }
 
     fn restore_stash_entry(&mut self, entry: PromptStashEntry) {

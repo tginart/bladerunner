@@ -415,6 +415,16 @@ impl SessionActor {
         out
     }
 
+    /// Purpose: Release client-side drafts only after the actor has selected the next turn.
+    /// Input: The queue after all promotions and notification drains.
+    /// Output: An idle snapshot if no promotion supplied the next queue state.
+    pub(super) async fn broadcast_queue_if_idle(&self) {
+        let state = self.state.lock().await;
+        if !state_is_busy(&state) {
+            self.broadcast_queue_changed(&state);
+        }
+    }
+
     /// Broadcast the current authoritative prompt queue to all subscribers
     /// Fire-and-forget via the gateway, carrying `sessionId`
     /// so session routing fans it to every attached client. Never persisted.

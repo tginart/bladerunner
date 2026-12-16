@@ -39,8 +39,7 @@ fn combine_queued_prompts_enabled() -> bool {
 /// server-authoritative immediate-send path: the **server is busy**
 /// (running a turn or still holding queued prompts), the session exists, the
 /// local drip-feed queue is empty, and we're not mid-edit / model-switch /
-/// replay. Kind-specific extras (e.g. the plain-prompt "no images" rule) are
-/// checked by the caller.
+/// replay. The caller checks attachment support.
 ///
 /// **Server-busy — `is_turn_running() || !shared_queue.is_empty()`:** the
 /// immediate-send path is for prompts that must queue server-side rather than
@@ -76,10 +75,11 @@ fn combine_queued_prompts_enabled() -> bool {
 /// attached client to one order. With no leader there is one client, and the
 /// two queues merge as *server rows first, then local rows*, so a local row
 /// (slash command, image prompt, scheduled prompt) can never move above them.
+/// During a wake, even a single client must wait for the shell to promote
+/// the prompt. A local drain would mark it as running and hide it from Enter.
 pub(super) fn immediate_server_send_eligible(agent: &AgentView, leader_mode: bool) -> bool {
     let server_busy = agent.session.state.is_turn_running() || !agent.shared_queue.is_empty();
-    leader_mode
-        && server_busy
+    (agent.wake_turn_active() || (leader_mode && server_busy))
         && agent.session.session_id.is_some()
         && agent.session.pending_prompts.is_empty()
         && !matches!(agent.prompt_mode, PromptMode::EditingQueued { .. })
@@ -97,6 +97,7 @@ pub(super) fn push_server_queue_echo(
     prompt_id: &str,
     text: &str,
     kind: &str,
+    draft: Option<crate::app::actions::BtwDraft>,
 ) {
     app.push_optimistic_prompt_echo(session_id, prompt_id, text, kind);
     let snapshot = app
@@ -108,7 +109,9 @@ pub(super) fn push_server_queue_echo(
         // Track the unconfirmed echo so a queue-row send-now against it is
         // parked until the confirming broadcast (see
         // `AgentView::send_now_awaiting_confirm`).
-        agent.optimistic_queue_ids.insert(prompt_id.to_string());
+        agent
+            .unconfirmed_prompts
+            .insert(prompt_id.to_string(), draft);
     }
 }
 
@@ -230,7 +233,8 @@ pub(super) fn maybe_drain_queue(agent: &mut AgentView) -> QueueDrain {
         }
     };
 
-    if !agent.session.state.is_idle() {
+    // Hold any local backlog until the shell releases the wake.
+    if !agent.session.state.is_idle() || agent.wake_turn_active() || agent.awaiting_wake_queue {
         log_blocked("turn_running", sid);
         return QueueDrain::blocked();
     }

@@ -870,6 +870,8 @@ pub struct AgentView {
     pub(crate) finished_wake_prompts: std::collections::HashSet<String>,
     /// The wake turn currently streaming, if any. See [`RunningWakeTurn`].
     pub(crate) running_wake_turn: Option<RunningWakeTurn>,
+    /// The wake ended, but the shell may promote a second wake before local drafts can run.
+    pub(crate) awaiting_wake_queue: bool,
     pub active_pane: AgentPane,
     /// Current mode of the prompt widget (normal vs editing a queued prompt).
     pub prompt_mode: PromptMode,
@@ -1647,7 +1649,9 @@ pub struct AgentView {
     /// `x.ai/queue/changed` broadcast has confirmed the row yet. Inserted by
     /// the echo push, drained when a broadcast lists the id (queued or
     /// running) or the RPC resolves without the row landing.
-    pub(crate) optimistic_queue_ids: std::collections::HashSet<String>,
+    /// Keep the submitted draft for recovery until the shell confirms its ID.
+    pub(crate) unconfirmed_prompts:
+        std::collections::HashMap<String, Option<crate::app::actions::BtwDraft>>,
     /// A queue-row send-now the user fired while the row was still an
     /// optimistic echo. Firing `x.ai/queue/interject` then would race the
     /// row's own in-flight `session/prompt` and silently no-op shell-side

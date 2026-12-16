@@ -288,6 +288,28 @@ async fn cancellation_persists_turn_completed_cancelled() {
         .await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn wake_terminal_advertises_queue_snapshot_and_preserves_cancel_trigger() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway, _rx) = mpsc::unbounded_channel();
+            let (persistence, mut saved) = mpsc::unbounded_channel();
+            let (actor, _events) = create_test_actor_ex(0, 256_000, 85, gateway, persistence).await;
+            actor
+                .emit_turn_completed(
+                    "subagent-completed-worker".into(),
+                    &Ok(acp::StopReason::Cancelled),
+                    None,
+                    Some("ctrl_c"),
+                )
+                .await;
+            let meta = turn_completed_meta(&drain_persistence(&mut saved)).unwrap();
+            assert_eq!(meta["wakeQueueUpdateFollows"], true);
+            assert_eq!(meta["cancelTrigger"], "ctrl_c");
+        })
+        .await;
+}
+
 /// Pull the first persisted `TurnCompleted`'s notification `_meta`, if any.
 fn turn_completed_meta(msgs: &[PersistenceMsg]) -> Option<serde_json::Value> {
     msgs.iter().find_map(|m| match m {
