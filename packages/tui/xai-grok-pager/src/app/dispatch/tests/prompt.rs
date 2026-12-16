@@ -988,6 +988,55 @@ fn image_prompt_with_ranges_styles_echo_but_wire_meta_absent() {
     }
 }
 
+/// Purpose: Check the command accent before and after session restore.
+/// Input: A built-in command that sends a separate instruction to the model.
+/// Output: Only the command name has the accent in both transcripts.
+#[test]
+fn injected_commands_keep_their_highlight_on_submit_and_replay() {
+    let tools = std::collections::HashSet::from([
+        "scheduler_create".to_string(),
+        "image_gen".to_string(),
+        "image_to_video".to_string(),
+    ]);
+    for (command, args) in [
+        ("/subtask", "check the logs"),
+        ("/loop", "5m check the logs"),
+        #[cfg(not(feature = "community-build"))]
+        ("/imagine", "a sunset"),
+        #[cfg(not(feature = "community-build"))]
+        ("/imagine-video", "a sunset"),
+    ] {
+        let mut app = test_app_with_agent();
+        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+        agent
+            .prompt
+            .sync_acp_commands(&[], Some(&tools), &agent.session.models);
+        let input = format!("{command} {args}");
+        let effects = dispatch(Action::SendPrompt(input.clone()), &mut app);
+        let [Effect::SendPromptBlocks { blocks, .. }] = effects.as_slice() else {
+            panic!("expected a structured prompt for {command}, got {effects:?}");
+        };
+
+        let mut replay = ScrollbackState::new();
+        let chunk = acp::ContentChunk::new(blocks[0].clone());
+        AcpUpdateTracker::new().handle_update(
+            acp::SessionUpdate::UserMessageChunk(chunk),
+            &crate::acp::meta::NotificationMeta {
+                is_replay: true,
+                ..Default::default()
+            },
+            &mut replay,
+        );
+        for transcript in [&app.agents[&AgentId(0)].scrollback, &replay] {
+            let RenderBlock::UserPrompt(block) = &transcript.get(0).unwrap().block else {
+                panic!("expected a user prompt for {command}");
+            };
+            assert_eq!(block.text, input);
+            assert_eq!(block.skill_token_ranges, vec![0..command.len()], "{input}");
+        }
+    }
+}
+
 /// A leading skill invocation still takes the InjectSkill path: the drained
 /// block is a skill prompt (`display_as_skill`), not the mid-text styling.
 #[test]

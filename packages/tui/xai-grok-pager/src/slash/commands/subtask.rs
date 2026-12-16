@@ -58,7 +58,7 @@ impl SlashCommand for SubtaskCommand {
             prompt_blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(
                 subtask_instruction(task),
             ))],
-            display_as_skill: false,
+            display_as_skill: true,
             scheduled_task_preview: None,
         }
     }
@@ -137,7 +137,7 @@ mod tests {
                 scheduled_task_preview,
             } => {
                 assert_eq!(display_text, "/subtask refactor the auth flow");
-                assert!(!display_as_skill);
+                assert!(display_as_skill);
                 assert!(scheduled_task_preview.is_none());
                 let [acp::ContentBlock::Text(text)] = prompt_blocks.as_slice() else {
                     panic!("expected one text block, got {prompt_blocks:?}");

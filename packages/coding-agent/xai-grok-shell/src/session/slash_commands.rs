@@ -1682,6 +1682,8 @@ pub(super) fn resolve(
                 "displayText".to_string(),
                 serde_json::Value::String(display_text),
             );
+            // Match the pager's command accent when the shell expands the prompt.
+            map.insert("displayAsSkill".to_string(), serde_json::Value::Bool(true));
         }
         return Err(SlashCommandOutcome::InvokeSkill {
             blocks,
@@ -2248,12 +2250,13 @@ mod tests {
             .and_then(|m| m.get("displayText"))
             .and_then(|v| v.as_str());
         assert_eq!(display, Some("/loop 1m echo hello"));
-        assert!(
+        assert_eq!(
             tb.meta
                 .as_ref()
                 .and_then(|m| m.get("displayAsSkill"))
-                .is_none(),
-            "/loop renders as a plain prompt, not a skill"
+                .and_then(|v| v.as_bool()),
+            Some(true),
+            "replay must highlight the /loop token"
         );
     }
     #[test]
