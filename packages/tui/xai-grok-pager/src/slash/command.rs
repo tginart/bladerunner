@@ -62,16 +62,12 @@ pub enum CommandResult {
     /// Command should be sent through the queued command pipeline
     /// (e.g., /compact). The String is the raw command text.
     QueueCommand(String),
-    /// Skill invocation: pager read the SKILL.md, applied substitutions,
-    /// and constructed structured prompt blocks for the wire.
-    /// `display_text` is what the user sees in scrollback.
-    /// `prompt_blocks` is the actual content sent to the model.
+    /// A skill or built-in command with separate display text and prompt blocks.
     InjectSkill {
         display_text: String,
         prompt_blocks: Vec<agent_client_protocol::ContentBlock>,
-        /// Whether to display as a skill invocation (teal accent) in scrollback.
-        /// `true` for real skills (e.g. /commit), `false` for built-in commands
-        /// like /loop that inject structured prompts but aren't skills.
+        /// Highlight the first token of `display_text` in chat and on replay.
+        /// This controls appearance only. Built-ins keep their own execution path.
         display_as_skill: bool,
         /// If set, immediately show a provisional scheduled task in the tasks
         /// pane (replaced when the real `ScheduledTaskCreated` notification

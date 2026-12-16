@@ -134,7 +134,7 @@ impl SlashCommand for LoopCommand {
             prompt_blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(
                 loop_schedule_instruction(args, fire_mode),
             ))],
-            display_as_skill: false,
+            display_as_skill: true,
             scheduled_task_preview: Some(ScheduledTaskPreview {
                 prompt: prompt.to_string(),
                 human_schedule,
@@ -284,6 +284,7 @@ mod tests {
     fn run_with_leading_token_shows_concrete_schedule() {
         match run_loop("30m check deploy status") {
             CommandResult::InjectSkill {
+                display_as_skill: true,
                 scheduled_task_preview: Some(preview),
                 ..
             } => {

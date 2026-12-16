@@ -50,7 +50,7 @@ impl SlashCommand for ImagineVideoCommand {
             prompt_blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(
                 imagine_video_instruction(prompt),
             ))],
-            display_as_skill: false,
+            display_as_skill: true,
             scheduled_task_preview: None,
         }
     }
@@ -94,7 +94,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(display_text, "/imagine-video a cat playing piano");
-                assert!(!display_as_skill);
+                assert!(display_as_skill);
                 assert_eq!(prompt_blocks.len(), 1);
                 let text = match &prompt_blocks[0] {
                     acp::ContentBlock::Text(t) => &t.text,
