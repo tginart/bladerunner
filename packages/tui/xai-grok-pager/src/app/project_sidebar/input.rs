@@ -147,8 +147,11 @@ impl Sidebar {
             Intent::Hide
         } else if matches!(row, Row::Project(..)) && hit(NEW) {
             Intent::New
-        } else if x == self.area.x + 1
-            && let Some(delta) = self.page_arrow(index)
+        } else if let Some((_, delta)) = self
+            .page_arrows(index)
+            .into_iter()
+            .flatten()
+            .find(|(col, _)| *col == x)
         {
             Intent::Page(delta)
         } else {
@@ -157,21 +160,27 @@ impl Sidebar {
         Some(Target::Row(index, intent))
     }
 
-    pub(super) fn page_arrow(&self, index: usize) -> Option<isize> {
-        let Row::Thread(t) = self.rows.get(index)? else {
-            return None;
-        };
-        let window = self.windows.get(&t.root)?;
-        if !window.rows.contains(&index) {
-            return None;
+    /*
+    Purpose: Keep both page arrows available when only one thread fits.
+    Input: A sidebar row index.
+    Output: The column and signed step for each available arrow.
+    */
+    pub(super) fn page_arrows(&self, index: usize) -> [Option<(u16, isize)>; 2] {
+        let mut arrows = [None, None];
+        if let Row::Thread(t) = &self.rows[index]
+            && let Some(window) = self.windows.get(&t.root)
+            && window.rows.contains(&index)
+        {
+            let page = window.rows.len() as isize;
+            let x = self.area.x + 1;
+            if index == window.rows.start && window.offset > 0 {
+                arrows[0] = Some((x, -page));
+            }
+            if index + 1 == window.rows.end && window.offset < window.max_offset() {
+                arrows[1] = Some((x + u16::from(page == 1), page));
+            }
         }
-        if index == window.rows.start && window.offset > 0 {
-            Some(-(window.rows.len() as isize))
-        } else if index + 1 == window.rows.end && window.offset < window.max_offset() {
-            Some(window.rows.len() as isize)
-        } else {
-            None
-        }
+        arrows
     }
 
     /*
@@ -242,9 +251,11 @@ impl Sidebar {
             && let Some(window) = self.windows.get_mut(&t.root)
             && window.rows.contains(&index)
         {
+            // A wheel tick must not skip threads on a short page.
+            let page = window.rows.len() as isize;
             let offset = window
                 .offset
-                .saturating_add_signed(delta)
+                .saturating_add_signed(delta.clamp(-page, page))
                 .min(window.max_offset());
             if window.offset != offset {
                 window.offset = offset;
@@ -341,6 +352,7 @@ impl Sidebar {
             (Row::Hidden(_), Intent::Open) => {
                 self.show_hidden = !self.show_hidden;
                 self.rebuild();
+                self.reveal_selection();
                 return InputOutcome::Changed;
             }
             _ => return InputOutcome::Unchanged,

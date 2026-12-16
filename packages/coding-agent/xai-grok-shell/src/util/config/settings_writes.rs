@@ -296,6 +296,10 @@ pub async fn set_max_thoughts_width(value: i64) -> Result<()> {
     update_config(|cfg| cfg.ui.max_thoughts_width = clamped).await
 }
 
+pub async fn set_project_thread_page_size(value: i64) -> Result<()> {
+    update_config(|cfg| cfg.ui.set_project_thread_page_size(value)).await
+}
+
 /// Persist `[ui].scroll_speed` via `update_config`.
 /// Defensively clamps to `[1, 100]` at the shell boundary.
 pub async fn set_scroll_speed(value: i64) -> Result<()> {

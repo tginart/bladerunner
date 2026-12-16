@@ -60,6 +60,7 @@ hints.collapse_thinking: "collapse thinking"
 # Settings-modal chrome (views/settings_modal/, views/modal.rs)
 settings_modal.value_on: "on"
 settings_modal.value_off: "off"
+settings_modal.value_adaptive: "Adaptive"
 settings_modal.no_override: "(no override)"
 settings_modal.reset_prompt: "Reset '%{label}' to default (%{default})?"
 settings_modal.reset_breadcrumb: "Reset '%{label}'"

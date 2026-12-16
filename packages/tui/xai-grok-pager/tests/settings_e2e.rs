@@ -48,6 +48,7 @@ const ALL_SETTINGS_EXERCISED: &[&str] = &[
     "permission_mode",
     "default_model",
     "max_thoughts_width",
+    "project_thread_page_size",
     "scroll_speed",
     "scroll_mode",
     "scroll_lines",
@@ -1915,7 +1916,12 @@ fn registry_kind_membership_through_pr_14() {
     sorted_int.sort();
     assert_eq!(
         sorted_int,
-        vec!["max_thoughts_width", "scroll_lines", "scroll_speed"],
+        vec![
+            "max_thoughts_width",
+            "project_thread_page_size",
+            "scroll_lines",
+            "scroll_speed"
+        ],
         "Int kind membership drift (PR 8)",
     );
 
@@ -2019,6 +2025,7 @@ fn defaults_round_trip_through_registry() {
             "permission_mode" => SettingValue::Enum("ask"),
             "default_model" => SettingValue::String(String::new()),
             "max_thoughts_width" => SettingValue::Int(120),
+            "project_thread_page_size" => SettingValue::Int(5),
             "scroll_speed" => SettingValue::Int(50),
             "scroll_mode" => SettingValue::Enum("auto"),
             "scroll_lines" => SettingValue::Int(3),
@@ -7090,6 +7097,34 @@ fn keep_text_selection_hold_snapshot_seeds_picker_at_hold() {
         }
         other => panic!("expected PickingEnum, got {other:?}"),
     }
+}
+
+#[test]
+fn project_thread_page_size_keyboard_selects_adaptive() {
+    let mut state = make_state();
+    navigate_to(&mut state, "project_thread_page_size");
+    handle_settings_key(&mut state, &press(KeyCode::Enter));
+    assert_eq!(state.editing_buffer(), Some("5"));
+    handle_settings_key(&mut state, &press(KeyCode::Left));
+    assert!(matches!(
+        handle_settings_key(&mut state, &press(KeyCode::Enter)),
+        SettingsKeyOutcome::Action(Action::SetProjectThreadPageSize(0))
+    ));
+}
+
+#[test]
+fn project_thread_page_size_mouse_opens_fixed_size_editor() {
+    let mut state = make_state();
+    synth_rects(&mut state);
+    let row = row_idx_for(&state, "project_thread_page_size") as u16;
+    let click = MouseEventKind::Down(crossterm::event::MouseButton::Left);
+    handle_settings_mouse(&mut state, click, 10, row);
+    handle_settings_mouse(&mut state, click, 10, row);
+    handle_settings_key(&mut state, &press(KeyCode::Up));
+    assert!(matches!(
+        handle_settings_key(&mut state, &press(KeyCode::Enter)),
+        SettingsKeyOutcome::Action(Action::SetProjectThreadPageSize(6))
+    ));
 }
 
 // ---------------------------------------------------------------------------

@@ -47,9 +47,14 @@ fn render_sidebar(app: &mut AppView, width: u16, height: u16) -> (Option<Rect>, 
         panic!("no active chat")
     };
     app.tooltips.begin_frame();
-    let chat = app
-        .projects
-        .draw(&mut buf, area, &app.agents, id, &mut app.tooltips);
+    let chat = app.projects.draw(
+        &mut buf,
+        area,
+        &app.agents,
+        id,
+        app.current_ui.project_thread_page_size(),
+        &mut app.tooltips,
+    );
     app.tooltips.end_frame(std::time::Instant::now());
     (chat, buf)
 }
@@ -516,6 +521,81 @@ fn wheel_and_page_arrows_scroll_only_the_target_project_until_the_edge() {
 }
 
 #[test]
+fn fixed_size_changes_take_effect_without_a_resize_or_selection_change() {
+    let mut app = test_app_with_agent();
+    open(&mut app, many_chats());
+    assert!(draw(&mut app, 120, 22).1.contains("1–5/13"));
+    dispatch(Action::SetProjectThreadPageSize(8), &mut app);
+    assert!(draw(&mut app, 120, 22).1.contains("1–8/13"));
+    app.handle_input(&key(KeyCode::PageDown));
+    dispatch(Action::SetProjectThreadPageSize(2), &mut app);
+    let (_, text) = draw(&mut app, 120, 22);
+    assert!(text.contains("8–9/13") && text.contains("1–2/12"), "{text}");
+    assert!(matches!(action(&mut app, key(KeyCode::Enter)),
+        Action::LoadSession(id, _, false) if id == "tmp-08"));
+}
+
+#[test]
+fn adaptive_pages_resize_and_reclaim_space_from_collapsed_projects() {
+    let mut app = test_app_with_agent();
+    app.current_ui.set_project_thread_page_size(0);
+    open(&mut app, many_chats());
+    let (_, text) = draw(&mut app, 120, 20);
+    assert!(text.contains("1–7/13") && text.contains("1–7/12"), "{text}");
+    let (_, text) = draw(&mut app, 120, 14);
+    assert!(text.contains("1–4/13") && text.contains("1–4/12"), "{text}");
+    app.handle_input(&key(KeyCode::Char('c')));
+    let (_, text) = draw(&mut app, 120, 14);
+    assert!(text.contains("▸ tmp") && text.contains("1–8/12"), "{text}");
+    app.handle_input(&key(KeyCode::Char('c')));
+    let (_, text) = draw(&mut app, 120, 14);
+    assert!(text.contains("1–4/13") && text.contains("1–4/12"), "{text}");
+    assert_eq!(app.projects.max_offset(), 0);
+}
+
+#[test]
+fn adaptive_pages_share_spare_rows_and_reserve_pins_and_hidden_items() {
+    let mut app = test_app_with_agent();
+    app.current_ui.set_project_thread_page_size(0);
+    let mut history = many_chats();
+    history
+        .threads
+        .retain(|t| t.root == Path::new("/tmp") || t.title == "tools-01");
+    history.prefs.threads.insert("tmp-12".into());
+    history.prefs.hidden.insert("/hidden".into());
+    history.prefs.projects.insert("/empty".into());
+    open(&mut app, history);
+    let (_, text) = draw(&mut app, 120, 18);
+    assert!(
+        text.contains("1–7/12") && text.contains("tools-01"),
+        "{text}"
+    );
+    assert_eq!(app.projects.max_offset(), 0);
+    app.handle_input(&click(5, 15));
+    let (_, text) = draw(&mut app, 120, 18);
+    assert!(
+        text.contains("1–6/12") && text.contains("Restore hidden"),
+        "{text}"
+    );
+    assert_eq!(app.projects.max_offset(), 0);
+}
+
+#[test]
+fn one_row_pages_allow_both_arrows_and_never_skip_a_chat() {
+    let mut app = test_app_with_agent();
+    app.current_ui.set_project_thread_page_size(0);
+    open(&mut app, many_chats());
+    draw(&mut app, 120, 7);
+    app.handle_input(&mouse(MouseEventKind::ScrollDown, 6, 3));
+    let (_, text) = draw(&mut app, 120, 7);
+    assert!(text.contains("↑↓") && text.contains("tmp-01"), "{text}");
+    app.handle_input(&click(2, 3));
+    assert!(draw(&mut app, 120, 7).1.contains("tmp-02"));
+    app.handle_input(&click(1, 3));
+    assert!(draw(&mut app, 120, 7).1.contains("tmp-01"));
+}
+
+#[test]
 fn keyboard_reaches_every_chat_and_c_toggles_without_hiding() {
     let mut app = test_app_with_agent();
     open(&mut app, many_chats());
@@ -717,7 +797,7 @@ fn active_live_thread_is_revealed_and_stays_visible_on_resize() {
     for height in [18, 7, 5, 18] {
         let (_, text) = draw(&mut app, 120, height);
         assert!(text.contains("live-8"), "{text}");
-        assert!(text.matches("session ").count() <= THREADS_PER_PROJECT);
+        assert!(text.matches("session ").count() <= 5);
     }
 }
 

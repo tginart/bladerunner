@@ -21,8 +21,6 @@ use std::path::{Path, PathBuf};
 pub use storage::{Edit, History, Preferences};
 pub(super) use storage::{load, save};
 
-const THREADS_PER_PROJECT: usize = 5;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Status {
     #[default]
@@ -112,6 +110,7 @@ pub(crate) struct Sidebar {
     pending_edits: VecDeque<Edit>,
     error: Option<String>,
     area: Rect,
+    page_size: u16,
     divider: SideDivider,
     pointer: Option<(u16, u16)>,
     history: History,
@@ -228,7 +227,12 @@ impl Sidebar {
     Input: The open agents in this window and the active agent ID.
     Output: A new list only when a visible property changes.
     */
-    fn sync(&mut self, agents: &IndexMap<AgentId, AgentView>, active: AgentId, old_height: usize) {
+    fn sync(
+        &mut self,
+        agents: &IndexMap<AgentId, AgentView>,
+        active: AgentId,
+        layout_changed: bool,
+    ) {
         let mut live: Vec<_> = agents.values().collect();
         live.sort_by_key(|a| std::cmp::Reverse(a.last_active_at));
         let threads = live
@@ -248,7 +252,7 @@ impl Sidebar {
             .collect::<Vec<_>>();
         let changed = self.active != Some(active);
         self.active = Some(active);
-        if self.live != threads || self.rows.is_empty() || changed || old_height != self.height() {
+        if self.live != threads || self.rows.is_empty() || changed || layout_changed {
             self.live = threads;
             self.rebuild();
         }
@@ -256,7 +260,7 @@ impl Sidebar {
             let target = Row::Thread(t.clone());
             self.select_target(&target);
         }
-        if changed || old_height != self.height() {
+        if changed || layout_changed {
             self.reveal_selection();
         }
     }
@@ -306,24 +310,23 @@ impl Sidebar {
         rows.push(Row::Heading("Projects"));
         groups.sort_by_cached_key(|root, _| !prefs.projects.contains(*root));
         let mut windows = BTreeMap::new();
-        let limit = self.window_height();
-        for (root, indices) in groups {
+        let hidden_count = prefs.hidden.len() + hidden.len();
+        let hidden_rows =
+            usize::from(hidden_count > 0) + if self.show_hidden { hidden_count } else { 0 };
+        let sizes = self.page_sizes(&groups, rows.len() + hidden_rows);
+        for ((root, indices), count) in groups.into_iter().zip(sizes) {
             let badge = indices.iter().map(|&i| self.thread_at(i).status).max();
             rows.push(Row::Project(root.clone(), badge.unwrap_or_default()));
-            let closed = self.collapsed.contains(root);
-            let count = indices.len().min(limit);
             let offset = self
                 .windows
                 .get(root)
                 .map_or(0, |w| w.offset)
                 .min(indices.len() - count);
             let start = rows.len();
-            if !closed {
-                for &i in &indices[offset..offset + count] {
-                    rows.push(Row::Thread(self.thread_at(i).clone()));
-                }
+            for &i in &indices[offset..offset + count] {
+                rows.push(Row::Thread(self.thread_at(i).clone()));
             }
-            if indices.len() > limit {
+            if indices.len() > count {
                 windows.insert(
                     root.clone(),
                     ThreadWindow {
@@ -334,7 +337,6 @@ impl Sidebar {
                 );
             }
         }
-        let hidden_count = prefs.hidden.len() + hidden.len();
         if hidden_count > 0 {
             rows.push(Row::Hidden(hidden_count));
             if self.show_hidden {
@@ -364,10 +366,35 @@ impl Sidebar {
         }
     }
 
-    fn window_height(&self) -> usize {
-        self.height()
-            .saturating_sub(1)
-            .clamp(1, THREADS_PER_PROJECT)
+    /*
+    Purpose: Fit pages to the sidebar. Keep at least one row per expanded list.
+    Input: Project groups in display order and the row count outside the groups.
+    Output: The number of thread rows for each project in display order.
+    Method: Give short lists their rows first. Divide the rest among the longer lists.
+    */
+    fn page_sizes(&self, groups: &IndexMap<&PathBuf, Vec<usize>>, reserved: usize) -> Vec<usize> {
+        let mut sizes = Vec::with_capacity(groups.len());
+        let mut expanded = Vec::new();
+        let limit = self.height().saturating_sub(1).max(1);
+        for (root, indices) in groups {
+            if self.collapsed.contains(*root) || indices.is_empty() {
+                sizes.push(0);
+            } else if self.page_size > 0 {
+                sizes.push(indices.len().min(limit).min(usize::from(self.page_size)));
+            } else {
+                expanded.push(sizes.len());
+                sizes.push(indices.len());
+            }
+        }
+        let mut available = self.height().saturating_sub(reserved + groups.len());
+        // For equal lists, leave any extra row for the project nearer the top.
+        expanded.sort_unstable_by_key(|&i| (sizes[i], std::cmp::Reverse(i)));
+        for (position, &i) in expanded.iter().enumerate() {
+            let share = available / (expanded.len() - position);
+            sizes[i] = sizes[i].min(share.max(1));
+            available = available.saturating_sub(sizes[i]);
+        }
+        sizes
     }
 
     /*

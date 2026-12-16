@@ -43,13 +43,15 @@ impl Sidebar {
         area: Rect,
         agents: &IndexMap<AgentId, AgentView>,
         active: AgentId,
+        page_size: u16,
         tooltips: &mut TooltipHover,
     ) -> Option<Rect> {
         if !self.open || area.width < 12 || area.height < 5 {
             self.reset_area();
             return Some(area);
         }
-        let old_height = self.height();
+        let layout_changed = self.area.height != area.height || self.page_size != page_size;
+        self.page_size = page_size;
         self.narrow = area.width < MIN_SPLIT_WIDTH;
         let width = if self.narrow {
             self.divider.clear();
@@ -61,7 +63,7 @@ impl Sidebar {
                 .place_sidebar(area, default_width, MIN_SIDEBAR_WIDTH, MIN_CHAT_WIDTH)
         };
         self.area = Rect { width, ..area };
-        self.sync(agents, active, old_height);
+        self.sync(agents, active, layout_changed);
         self.offset = self.offset.min(self.max_offset());
         let theme = Theme::current();
         let base = Style::default().bg(theme.bg_dark).fg(theme.text_primary);
@@ -362,16 +364,19 @@ impl Sidebar {
                 (x + 3, name(root))
             }
             Row::Thread(t) => {
-                if let Some(delta) = self.page_arrow(index) {
+                let mut badge_x = x + 2;
+                for (column, delta) in self.page_arrows(index).into_iter().flatten() {
                     let arrow = if delta < 0 { "↑" } else { "↓" };
                     let arrow_style = button_style(
                         style.fg(theme.path),
                         hover == Some(Intent::Page(delta)),
                         theme,
                     );
-                    buf.set_string(x + 1, y, arrow, arrow_style);
-                    tooltip =
-                        tooltips.on_hover(Rect::new(x + 1, y, 1, 1), || help(Intent::Page(delta)));
+                    buf.set_string(column, y, arrow, arrow_style);
+                    badge_x = column + 1;
+                    tooltip = tooltip
+                        .or(tooltips
+                            .on_hover(Rect::new(column, y, 1, 1), || help(Intent::Page(delta))));
                 }
                 let status = if current && !self.narrow && t.status == Status::Finished {
                     Status::Idle
@@ -379,7 +384,7 @@ impl Sidebar {
                     t.status
                 };
                 let (symbol, color) = badge(status, theme);
-                buf.set_string(x + 2, y, symbol, style.fg(color));
+                buf.set_string(badge_x, y, symbol, style.fg(color));
                 pin = t.id.as_ref().map(|id| prefs.threads.contains(id));
                 if pin.is_some() {
                     end = self.button_rect(HIDE, y).x;

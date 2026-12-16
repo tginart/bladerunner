@@ -5442,6 +5442,7 @@ impl AppView {
                                 agent_area,
                                 agents,
                                 id,
+                                self.current_ui.project_thread_page_size(),
                                 &mut self.tooltips,
                             ) else {
                                 let clears = Self::dashboard_stale_image_clears(agents, None);
