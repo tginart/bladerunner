@@ -1647,7 +1647,9 @@ pub struct AgentView {
     /// `x.ai/queue/changed` broadcast has confirmed the row yet. Inserted by
     /// the echo push, drained when a broadcast lists the id (queued or
     /// running) or the RPC resolves without the row landing.
-    pub(crate) optimistic_queue_ids: std::collections::HashSet<String>,
+    /// Keep the submitted draft for recovery until the shell confirms its ID.
+    pub(crate) unconfirmed_prompts:
+        std::collections::HashMap<String, Option<crate::app::actions::BtwDraft>>,
     /// A queue-row send-now the user fired while the row was still an
     /// optimistic echo. Firing `x.ai/queue/interject` then would race the
     /// row's own in-flight `session/prompt` and silently no-op shell-side

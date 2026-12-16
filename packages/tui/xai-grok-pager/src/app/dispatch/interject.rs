@@ -151,7 +151,7 @@ pub(super) fn dispatch_send_prompt_now(
 
     // Optimistic queue-pane echo, reconciled by the shell's queue broadcast.
     let sid_str = session_id.0.to_string();
-    super::queue::push_server_queue_echo(app, id, &sid_str, &prompt_id, &text, "prompt");
+    super::queue::push_server_queue_echo(app, id, &sid_str, &prompt_id, &text, "prompt", None);
     crate::unified_log::info(
         "prompt.send_now",
         Some(&sid_str),

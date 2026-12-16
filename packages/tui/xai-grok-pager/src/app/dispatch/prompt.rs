@@ -869,11 +869,8 @@ pub(super) fn dispatch_send_prompt_inner(
         // `x.ai/queue/changed`. We render an optimistic echo into the shared
         // queue keyed by `prompt_id`; the broadcast reconciles it by id.
         //
-        // The IDLE case is unchanged (falls through to the local path below,
-        // which drains instantly and renders the user block) — preserving the
-        // byte-for-byte idle experience. Image/skill/editing/non-running cases
-        // also stay local; they're out of immediate-send scope.
-        // Plain prompts also require "no images" (image prompts stay local).
+        // A wake can hand off directly to another wake. Submit images to the
+        // shell too, so only an actual promotion can hide the queued prompt.
         //
         // A follow-up chip submission supersedes the current response's
         // suggestions: clear the visible chips here — INSIDE the send/enqueue
@@ -910,8 +907,8 @@ pub(super) fn dispatch_send_prompt_inner(
         // Draft-preserving submissions have no attachment input. Images in
         // the main composer belong to its unfinished prompt, not this send.
         let has_images = consume_input && !agent.prompt.images.is_empty();
-        let immediate_server_send =
-            immediate_server_send_eligible(agent, leader_mode) && !has_images;
+        let server_eligible = immediate_server_send_eligible(agent, leader_mode);
+        let immediate_server_send = server_eligible && (!has_images || agent.wake_turn_active());
         tracing::debug!(
             target: "qtrace",
             pid = std::process::id(),
@@ -931,13 +928,8 @@ pub(super) fn dispatch_send_prompt_inner(
         let parked_sendable_wait = agent.is_parked_on_sendable_wait();
         let hold_behind_existing_queue = parked_sendable_wait && agent.has_held_user_queue();
 
-        // Images can't ride immediate server-send; empty-held park still send-nows.
-        if !immediate_server_send
-            && immediate_server_send_eligible(agent, leader_mode)
-            && has_images
-            && parked_sendable_wait
-            && !hold_behind_existing_queue
-        {
+        // Keep the send-now shortcut for an empty parked wait.
+        if server_eligible && has_images && parked_sendable_wait && !hold_behind_existing_queue {
             let images = agent.prompt.drain_images();
             if consume_input {
                 agent.prompt.set_text("");
@@ -961,25 +953,35 @@ pub(super) fn dispatch_send_prompt_inner(
             // `running_prompt_id` adoption + turn-start shim), the ACP gate must
             // treat its deltas as ours, not adopt them as another client's turn.
             agent.note_self_originated_prompt(&prompt_id);
-            // Plain image-free sends stay unarmed: shell queue state and cancelTrigger decide disposition.
-
-            if consume_input {
-                // Plain prompt: no images to drain. Clear textarea + record
-                // up-arrow history (same as the local path's history insert).
+            let draft = consume_input.then(|| {
+                let prompt = agent.prompt.stash();
                 agent.prompt.set_text("");
                 agent.note_draft_consumed();
-                let trimmed_key = text.trim().to_string();
-                if !trimmed_key.is_empty() {
-                    agent
-                        .session
-                        .prompt_history
-                        .retain(|p| p.trim() != trimmed_key);
-                    agent.session.prompt_history.insert(0, text.clone());
-                    if agent.session.prompt_history.len() > 200 {
-                        agent.session.prompt_history.truncate(200);
-                    }
+                interject::record_interject_prompt_history(agent, &text);
+                crate::app::actions::BtwDraft {
+                    session_id: session_id.clone(),
+                    session_binding_epoch: agent.session_binding_epoch,
+                    prompt: if prompt.text.is_empty() {
+                        prompt.with_transformed_text(text.clone())
+                    } else {
+                        prompt
+                    },
                 }
-            }
+            });
+            let image_blocks =
+                draft
+                    .as_ref()
+                    .filter(|d| !d.prompt.images.is_empty())
+                    .map(|draft| {
+                        let build =
+                            crate::prompt_images::build_content_blocks_with_workspace_report(
+                                text.clone(),
+                                draft.prompt.images.clone(),
+                                Some(std::path::Path::new(&agent.session.cwd)),
+                            );
+                        agent.notify_skipped_image_send(&build.skipped_display_numbers);
+                        build.blocks
+                    });
 
             // A new prompt is taking the wheel: the previous response's
             // follow-up chips must not linger into it. The local drain
@@ -992,7 +994,7 @@ pub(super) fn dispatch_send_prompt_inner(
 
             // `agent` borrow ends here; push the optimistic echo via `app`.
             let sid_str = session_id.0.to_string();
-            push_server_queue_echo(app, agent_id, &sid_str, &prompt_id, &text, "prompt");
+            push_server_queue_echo(app, agent_id, &sid_str, &prompt_id, &text, "prompt", draft);
             crate::unified_log::info(
                 "prompt.send_server_authoritative",
                 Some(&sid_str),
@@ -1000,6 +1002,14 @@ pub(super) fn dispatch_send_prompt_inner(
             );
             if queued_while_running && !parked_sendable_wait {
                 maybe_show_send_now_tip(app);
+            }
+            if let Some(blocks) = image_blocks {
+                return vec![Effect::SendPromptBlocks {
+                    agent_id,
+                    session_id,
+                    blocks,
+                    prompt_id,
+                }];
             }
             return vec![Effect::SendPrompt {
                 agent_id,
@@ -1131,7 +1141,7 @@ pub(super) fn dispatch_send_bash_command(app: &mut AppView, command: String) -> 
         agent.note_draft_consumed();
 
         let sid_str = session_id.0.to_string();
-        push_server_queue_echo(app, agent_id, &sid_str, &prompt_id, &command, "bash");
+        push_server_queue_echo(app, agent_id, &sid_str, &prompt_id, &command, "bash", None);
         crate::unified_log::info(
             "prompt.send_server_authoritative",
             Some(&sid_str),
@@ -1280,6 +1290,14 @@ pub(super) fn handle_prompt_response(
                     } else {
                         app.pending_running_adoptions.insert(agent_id, p);
                     }
+                }
+                // A failed submission can precede the first queue broadcast.
+                // Confirmed rows lose their draft, so a removal cannot restore it.
+                if let Err(error) = &result
+                    && let Some(Some(draft)) = agent.unconfirmed_prompts.remove(response_pid)
+                {
+                    agent.recover_prompt_draft(draft);
+                    agent.show_toast(&format!("Prompt not sent. Draft saved. {error}"));
                 }
                 // Server-authoritative queue lifecycle: this prompt's RPC
                 // resolved without becoming the running turn (removed,

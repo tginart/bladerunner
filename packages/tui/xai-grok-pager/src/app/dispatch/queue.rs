@@ -39,8 +39,7 @@ fn combine_queued_prompts_enabled() -> bool {
 /// server-authoritative immediate-send path: the **server is busy**
 /// (running a turn or still holding queued prompts), the session exists, the
 /// local drip-feed queue is empty, and we're not mid-edit / model-switch /
-/// replay. Kind-specific extras (e.g. the plain-prompt "no images" rule) are
-/// checked by the caller.
+/// replay. The caller checks attachment support.
 ///
 /// **Server-busy — `is_turn_running() || !shared_queue.is_empty()`:** the
 /// immediate-send path is for prompts that must queue server-side rather than
@@ -98,6 +97,7 @@ pub(super) fn push_server_queue_echo(
     prompt_id: &str,
     text: &str,
     kind: &str,
+    draft: Option<crate::app::actions::BtwDraft>,
 ) {
     app.push_optimistic_prompt_echo(session_id, prompt_id, text, kind);
     let snapshot = app
@@ -109,7 +109,9 @@ pub(super) fn push_server_queue_echo(
         // Track the unconfirmed echo so a queue-row send-now against it is
         // parked until the confirming broadcast (see
         // `AgentView::send_now_awaiting_confirm`).
-        agent.optimistic_queue_ids.insert(prompt_id.to_string());
+        agent
+            .unconfirmed_prompts
+            .insert(prompt_id.to_string(), draft);
     }
 }
 
@@ -231,7 +233,7 @@ pub(super) fn maybe_drain_queue(agent: &mut AgentView) -> QueueDrain {
         }
     };
 
-    // Images and other local rows must also stay available to the second Enter.
+    // Hold any local backlog until the shell releases the wake.
     if !agent.session.state.is_idle() || agent.wake_turn_active() {
         log_blocked("turn_running", sid);
         return QueueDrain::blocked();

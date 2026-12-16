@@ -420,7 +420,7 @@ impl AgentView {
             pending_cancel_resend: None,
             expect_send_now_cancel: None,
             front_message_committed: true,
-            optimistic_queue_ids: std::collections::HashSet::new(),
+            unconfirmed_prompts: Default::default(),
             send_now_awaiting_confirm: None,
             send_now_painted_blocks: std::collections::HashMap::new(),
             follow_without_jump_prompt_id: None,
@@ -515,7 +515,7 @@ impl AgentView {
         self.pending_stop_hooks = None;
         self.clear_send_now_expectation();
         self.front_message_committed = true;
-        self.optimistic_queue_ids.clear();
+        self.unconfirmed_prompts.clear();
         self.send_now_awaiting_confirm = None;
         self.send_now_painted_blocks.clear();
         self.workflow_blocks.clear();

@@ -15370,8 +15370,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/acp_handler/queue.rs",
-      "bytes": 24410,
-      "sha256": "4e76651573ae8a2029d2aa91c81f35f418ca0ce1093cc380b15008a05338d28f",
+      "bytes": 24741,
+      "sha256": "ce23323abe56ff5981f6dc4b30dea5146218310d8bb9b0589a0ffc116a4c6510",
       "mode": "0644"
     },
     {
@@ -15502,8 +15502,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/acp_handler/tests/queue_and_adoption.rs",
-      "bytes": 112060,
-      "sha256": "acb766a81920b6ca30f391ca8b8e39127f90f94ad95f6dfe364d833fab895da6",
+      "bytes": 117172,
+      "sha256": "6da55a05fdb72aa99a83a6576bf27a303f91bda4a6d022a86e8120f7f4c5dca7",
       "mode": "0644"
     },
     {
@@ -15640,8 +15640,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/agent_view/mod.rs",
-      "bytes": 179355,
-      "sha256": "9a261f2b9013b2d2b49e301a878b3e823522954e3ad79a5b2b49fd39b24346bd",
+      "bytes": 179480,
+      "sha256": "fa977fde806ecab7bf23e3dd17446057c3a83a8592170c3457b7bed3de1e34fb",
       "mode": "0644"
     },
     {
@@ -15688,14 +15688,14 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/agent_view/prompt_stash.rs",
-      "bytes": 17237,
-      "sha256": "0b082142777c4a41c84627e7f23391559afddfea0fea6ac1b770de400f2f614d",
+      "bytes": 17194,
+      "sha256": "73ce69980b3b4c7601c5799bb83b763025470c69e79bdca210ffcd0888839786",
       "mode": "0644"
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/agent_view/queue.rs",
-      "bytes": 73198,
-      "sha256": "dcb4a9c3d3b051134aad19552bb90b2ed64e251e8352c201e234263c1ad8307f",
+      "bytes": 73201,
+      "sha256": "0b7546caa751f2a1963802f3c0c122fc5084a0c068afae2a8c4ca4eadbb468b0",
       "mode": "0644"
     },
     {
@@ -15718,8 +15718,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/agent_view/session.rs",
-      "bytes": 86274,
-      "sha256": "6a54c2fca60b405b5d1cd76efe28b2d742410a9c2a0964f5ba3358f86c834771",
+      "bytes": 86258,
+      "sha256": "129ee01f4ab0537ef54e03bb026d4ee2d29d2728fc466ab616ac414aa5c52374",
       "mode": "0644"
     },
     {
@@ -15838,8 +15838,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/dispatch/interject.rs",
-      "bytes": 15992,
-      "sha256": "1c837ed8340de1618996415f7ca2087df5604e67193e9cf2d881217d5c350add",
+      "bytes": 15998,
+      "sha256": "1ed81945deb694aada9258279ec27e858fa0a88528c55069b5484c31bd0f394d",
       "mode": "0644"
     },
     {
@@ -15880,8 +15880,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/dispatch/prompt.rs",
-      "bytes": 80434,
-      "sha256": "687ad5d8f6e33b14247b795d9f7f622a0848eabd21b9e5885891ddd6406e6e63",
+      "bytes": 81326,
+      "sha256": "67cf4c5a75dd8b1a735052fdac1827835130bcea24689bcb35d3da7bfa58765d",
       "mode": "0644"
     },
     {
@@ -15892,8 +15892,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/dispatch/queue.rs",
-      "bytes": 126402,
-      "sha256": "99225c17ab850f93a9d3ec67d280061df7f5e8c1b80da3332cd13aa08f0a0bae",
+      "bytes": 126413,
+      "sha256": "c1681b7b3112e5fea154601ab44843def29e35878067c993f80025841e090456",
       "mode": "0644"
     },
     {
@@ -16042,8 +16042,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/dispatch/tests/prompt.rs",
-      "bytes": 185480,
-      "sha256": "71f1d1496c06c9afd088831e081db80b5a30798a4a0c298d1868f18ac87aafe2",
+      "bytes": 185479,
+      "sha256": "09e94d4716361e6d2fadc1ef668004ca14fb26ec40ecce7b8449060527e20aa8",
       "mode": "0644"
     },
     {
@@ -16282,8 +16282,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/mouse.rs",
-      "bytes": 95682,
-      "sha256": "1ae1431b0a395a7d9f8b5867d10f2f211cf349415b2047349db6ee2f59cb055e",
+      "bytes": 95687,
+      "sha256": "b1d6cf396fe6632579b0c027f193deb73025611402f3366654be429aaf6b7d26",
       "mode": "0644"
     },
     {
@@ -16330,8 +16330,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/queue_edit.rs",
-      "bytes": 73997,
-      "sha256": "fc7959e6e8e8fd6dd65a4773c34848713d535c99d8616492a89c077ca985429d",
+      "bytes": 74000,
+      "sha256": "a96eaeb0cc072b0519f045bd2e94d1f6cc2b0b1fb2ba125c6a7a650e1e3ee9fb",
       "mode": "0644"
     },
     {

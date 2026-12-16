@@ -166,7 +166,7 @@ pub(super) fn handle_queue_changed(notif: &acp::ExtNotification, app: &mut AppVi
                     running_prompt_id.as_deref() != Some(pid.as_str())
                         && stashed_pid.as_deref() != Some(pid.as_str())
                         && !raw_entries.iter().any(|(eid, _)| eid == *pid)
-                        && !agent.optimistic_queue_ids.contains(*pid)
+                        && !agent.unconfirmed_prompts.contains_key(*pid)
                         // An active-goal Send Now painted block awaiting its
                         // interjection claim: its row legitimately vanishes from
                         // the broadcast the instant the shell converts the Send
@@ -309,10 +309,16 @@ pub(super) fn handle_queue_changed(notif: &acp::ExtNotification, app: &mut AppVi
             );
         }
         (Some(pid), Some(aid)) => {
-            let current = app
-                .agents
-                .get(&aid)
-                .and_then(|a| a.session.current_prompt_id.clone());
+            // A resumed viewer can retain the wake ID for live output. No
+            // PromptResponse will arrive for it to release a deferred adoption.
+            let current = app.agents.get(&aid).and_then(|agent| {
+                agent
+                    .session
+                    .current_prompt_id
+                    .as_ref()
+                    .filter(|id| !(agent.session.state.is_idle() && is_wake_prompt(id)))
+                    .cloned()
+            });
             match current {
                 // Already tracking this running prompt — inert.
                 Some(c) if c == pid => {}
