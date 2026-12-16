@@ -101,6 +101,10 @@ Click ☆ to pin a project or thread. Pinned threads appear together at the
 top. Click − to hide a project and use **Hidden** to restore it. Pins are
 local shortcuts and follow the usual history retention rules.
 
+Rest the pointer on a clipped title to read it, or on ☆ and − to see what
+they do. Hover over the chat’s working directory to see the full path. Click
+the directory to copy it.
+
 Press F6 to switch focus, ↑/↓ to move and Enter to open. With the list
 focused, press `p` to pin or unpin, `h` to hide a project, `r` to refresh
 local history or `q` to close the sidebar. Live chats in this window show

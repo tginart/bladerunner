@@ -5,6 +5,7 @@ Output: The rectangle that remains for the active chat.
 */
 
 use super::{AgentId, AgentView, Row, Sidebar, Status};
+use crate::render::tooltip::{Tooltip, TooltipHover};
 use crate::theme::Theme;
 use crate::views::goal_detail::truncate_to_width;
 use crate::views::session_title::sanitize_display_text;
@@ -13,6 +14,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use std::path::Path;
+use unicode_width::UnicodeWidthStr;
 
 const MIN_SPLIT_WIDTH: u16 = 100;
 const MIN_SIDEBAR_WIDTH: u16 = 24;
@@ -40,6 +42,7 @@ impl Sidebar {
         area: Rect,
         agents: &IndexMap<AgentId, AgentView>,
         active: AgentId,
+        tooltips: &mut TooltipHover,
     ) -> Option<Rect> {
         if !self.open || area.width < 12 || area.height < 5 {
             self.reset_area();
@@ -71,6 +74,7 @@ impl Sidebar {
             "×",
             base.fg(theme.gray_bright),
         );
+        let mut tooltip = None;
         for (line, row) in self
             .rows
             .iter()
@@ -79,7 +83,10 @@ impl Sidebar {
             .enumerate()
         {
             let y = area.y + 1 + line as u16;
-            self.draw_row(buf, row, y, line + self.offset == self.selected, &theme);
+            let selected = line + self.offset == self.selected;
+            if let Some(tip) = self.draw_row(buf, row, y, selected, &theme, tooltips) {
+                tooltip = Some(tip);
+            }
         }
         let footer = if let Some(error) = &self.error {
             format!("Error: {}", sanitize_display_text(error))
@@ -99,6 +106,14 @@ impl Sidebar {
         let len = usize::from(width - 2);
         buf.set_stringn(area.x + 1, area.bottom() - 2, footer, len, dim);
         buf.set_stringn(area.x + 1, area.bottom() - 1, hints, len, dim);
+        if let Some(tip) = tooltip {
+            // Leave a clear column beside the resize handle.
+            let bounds = Rect {
+                width: width - 2,
+                ..self.area
+            };
+            tip.render(buf, bounds, &theme);
+        }
         (!self.narrow).then_some(Rect {
             x: area.x + width,
             width: area.width - width,
@@ -111,7 +126,16 @@ impl Sidebar {
     Input: A single row and its screen position.
     Output: A styled row with a status mark and applicable controls.
     */
-    fn draw_row(&self, buf: &mut Buffer, row: &Row, y: u16, selected: bool, theme: &Theme) {
+    fn draw_row(
+        &self,
+        buf: &mut Buffer,
+        row: &Row,
+        y: u16,
+        selected: bool,
+        theme: &Theme,
+        tooltips: &mut TooltipHover,
+    ) -> Option<Tooltip<'static>> {
+        let mut tooltip = None;
         let x = self.area.x;
         let right = self.area.right();
         let prefs = &self.history.prefs;
@@ -143,6 +167,10 @@ impl Sidebar {
                     let (symbol, color) = badge(*status, theme);
                     buf.set_string(right - 8, y, symbol, style.fg(color));
                 }
+                tooltip = tooltips.on_hover(
+                    Rect::new(right - 7, y, 3, 1),
+                    || "Hide project\nRestore it from Hidden.",
+                );
                 pin = Some(prefs.projects.contains(root));
                 end = right - 8;
                 (x + 3, name(root))
@@ -182,9 +210,22 @@ impl Sidebar {
                 ("☆", theme.gray)
             };
             buf.set_string(right - 3, y, icon, style.fg(color));
+            let target = Rect::new(right - 4, y, 3, 1);
+            let tip = tooltips.on_hover(target, || match (row, pinned) {
+                (Row::Project(..), false) => "Pin project above others",
+                (Row::Project(..), true) => "Unpin project",
+                (_, false) => "Pin chat above projects",
+                (_, true) => "Unpin chat",
+            });
+            tooltip = tooltip.or(tip);
         }
         let budget = usize::from(end - start);
         buf.set_stringn(start, y, truncate_to_width(&label, budget), budget, style);
+        if label.width() > budget && matches!(row, Row::Thread(_) | Row::Project(..)) {
+            let target = Rect::new(start, y, end - start, 1);
+            tooltip = tooltip.or(tooltips.on_hover(target, || label));
+        }
+        tooltip
     }
 }
 

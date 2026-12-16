@@ -46,7 +46,11 @@ fn draw(app: &mut AppView, width: u16, height: u16) -> (Option<Rect>, String) {
     let ActiveView::Agent(id) = app.active_view else {
         panic!("no active chat")
     };
-    let chat = app.projects.draw(&mut buf, area, &app.agents, id);
+    app.tooltips.begin_frame();
+    let chat = app
+        .projects
+        .draw(&mut buf, area, &app.agents, id, &mut app.tooltips);
+    app.tooltips.end_frame(std::time::Instant::now());
     let mut text = String::new();
     for y in 0..height {
         for x in 0..app.projects.area.width {
@@ -348,4 +352,65 @@ fn collapsed_projects_keep_attention_and_pins() {
     let header = text.lines().find(|s| s.contains("▸ tmp")).unwrap();
     assert!(header.contains('!'));
     assert!(!text.contains("test-ses"));
+}
+
+#[test]
+fn tooltip_shows_clipped_titles_and_preserves_clicks_and_focus() {
+    let mut app = test_app_with_agent();
+    let mut history = History::default();
+    let title = "Audit the sidebar and preserve the draft";
+    history
+        .threads
+        .push(history_thread(title, "/repo", "/repo"));
+    open(&mut app, history);
+    let (chat, before) = draw(&mut app, 128, 18);
+    let row = before.lines().position(|l| l.contains("Audit")).unwrap() as u16;
+    let selected = app.projects.selected;
+    assert!(!before.contains("preserve"));
+    app.handle_input(&mouse(MouseEventKind::Moved, 8, row));
+    assert_eq!(draw(&mut app, 128, 18).1, before);
+    let at = app.tooltips.deadline().unwrap();
+    assert!(app.tooltips.reveal(at));
+    let (after_chat, text) = draw(&mut app, 128, 18);
+    assert_eq!(chat, after_chat);
+    assert!(text.contains("preserve the draft"), "{text}");
+    assert_eq!(app.projects.selected, selected);
+    assert!(matches!(
+        app.handle_input(&mouse(MouseEventKind::Moved, 29, row)),
+        InputOutcome::Changed
+    ));
+    assert_eq!(draw(&mut app, 128, 18).1, before);
+    assert!(app.tooltips.reveal(app.tooltips.deadline().unwrap()));
+    assert!(
+        draw(&mut app, 128, 18)
+            .1
+            .contains("Pin chat above projects")
+    );
+    let press = mouse(MouseEventKind::Down(MouseButton::Left), 29, row);
+    assert!(matches!(
+        app.handle_input(&press),
+        InputOutcome::Action(Action::EditProjectList(Edit::Thread(id))) if id == title
+    ));
+    assert!(app.tooltips.deadline().is_none());
+}
+
+#[test]
+fn tooltip_ignores_short_titles_and_cancels_on_other_input() {
+    let mut app = test_app_with_agent();
+    open(&mut app, History::default());
+    draw(&mut app, 128, 18);
+    app.handle_input(&mouse(MouseEventKind::Moved, 4, 2));
+    assert!(app.tooltips.deadline().is_none());
+    for event in [
+        key(KeyCode::Down),
+        mouse(MouseEventKind::ScrollDown, 4, 3),
+        mouse(MouseEventKind::Drag(MouseButton::Left), 29, 2),
+        Event::FocusLost,
+        Event::Resize(120, 16),
+    ] {
+        app.handle_input(&mouse(MouseEventKind::Moved, 26, 2));
+        assert!(app.tooltips.deadline().is_some());
+        app.handle_input(&event);
+        assert!(app.tooltips.deadline().is_none());
+    }
 }
