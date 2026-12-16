@@ -11,6 +11,7 @@ use crate::views::file_browser::BrowserLayout;
 use crossterm::event::{
     Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use ratatui::layout::Rect;
 
 // Each button occupies three cells. The last column belongs to the divider.
 pub(super) const PIN: u16 = 3;
@@ -95,6 +96,10 @@ impl Sidebar {
         }
     }
 
+    pub(super) fn button_rect(&self, column: u16, y: u16) -> Rect {
+        Rect::new(self.area.right() - column - 1, y, 3, 1)
+    }
+
     /*
     Purpose: Use one hit test for button color, help text and clicks.
     Input: The last pointer position and the rows on the screen.
@@ -105,15 +110,15 @@ impl Sidebar {
         if !self.area.contains((x, y).into()) {
             return None;
         }
-        let right = self.area.right() - x;
-        if right == 1 && !self.narrow {
+        if x == self.area.right() - 1 && !self.narrow {
             return Some(Target::Resize);
         }
+        let hit = |column| self.button_rect(column, y).contains((x, y).into());
         let line = usize::from(y - self.area.y);
         if line == 0 {
-            return if right.abs_diff(PIN) <= 1 {
+            return if hit(PIN) {
                 Some(Target::Close)
-            } else if right.abs_diff(HIDE) <= 1 {
+            } else if hit(HIDE) {
                 Some(Target::Refresh)
             } else {
                 None
@@ -136,11 +141,11 @@ impl Sidebar {
             Row::Thread(t) => t.id.is_some(),
             _ => false,
         };
-        let intent = if editable && right.abs_diff(PIN) <= 1 {
+        let intent = if editable && hit(PIN) {
             Intent::Pin
-        } else if editable && right.abs_diff(HIDE) <= 1 {
+        } else if editable && hit(HIDE) {
             Intent::Hide
-        } else if matches!(row, Row::Project(..)) && right.abs_diff(NEW) <= 1 {
+        } else if matches!(row, Row::Project(..)) && hit(NEW) {
             Intent::New
         } else if x == self.area.x + 1
             && let Some(delta) = self.page_arrow(index)

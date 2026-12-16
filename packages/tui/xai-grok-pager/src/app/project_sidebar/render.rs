@@ -6,6 +6,7 @@ Output: The rectangle that remains for the active chat.
 
 use super::input::{HIDE, Intent, NEW, PIN, Target};
 use super::{AgentId, AgentView, Row, Sidebar, Status};
+use crate::render::tooltip::{Tooltip, TooltipHover};
 use crate::theme::Theme;
 use crate::views::goal_detail::truncate_to_width;
 use crate::views::session_title::sanitize_display_text;
@@ -14,6 +15,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use std::path::Path;
+use unicode_width::UnicodeWidthStr;
 
 const MIN_SPLIT_WIDTH: u16 = 100;
 const MIN_SIDEBAR_WIDTH: u16 = 24;
@@ -41,6 +43,7 @@ impl Sidebar {
         area: Rect,
         agents: &IndexMap<AgentId, AgentView>,
         active: AgentId,
+        tooltips: &mut TooltipHover,
     ) -> Option<Rect> {
         if !self.open || area.width < 12 || area.height < 5 {
             self.reset_area();
@@ -74,29 +77,22 @@ impl Sidebar {
             usize::from(width - 8),
             bold.fg(accent),
         );
+        let mut tooltip = None;
         for (column, icon, target) in [(HIDE, "↻", Target::Refresh), (PIN, "×", Target::Close)] {
+            let rect = self.button_rect(column, area.y);
             let style = button_style(base.fg(theme.gray_bright), hover == Some(target), &theme);
-            buf.set_string(
-                self.area.right() - column - 1,
-                area.y,
-                format!(" {icon} "),
-                style,
-            );
+            buf.set_string(rect.x, rect.y, format!(" {icon} "), style);
+            tooltip = tooltip.or(tooltips.on_hover(rect, || self.hover_hint(target)));
         }
-        for (line, row) in self
-            .rows
-            .iter()
-            .skip(self.offset)
-            .take(self.height())
-            .enumerate()
-        {
-            let y = area.y + 1 + line as u16;
-            let index = line + self.offset;
+        let end = (self.offset + self.height()).min(self.rows.len());
+        for index in self.offset..end {
             let intent = match hover {
                 Some(Target::Row(i, intent)) if i == index => Some(intent),
                 _ => None,
             };
-            self.draw_row(buf, row, y, index, intent, &theme);
+            if let Some(tip) = self.draw_row(buf, index, intent, &theme, tooltips) {
+                tooltip = Some(tip);
+            }
         }
         let hints = match hover {
             Some(target) => self.hover_hint(target),
@@ -114,6 +110,7 @@ impl Sidebar {
         for (rect, target, label) in self.footer_buttons() {
             let style = button_style(dim, hover == Some(target), &theme);
             buf.set_string(rect.x, rect.y, label, style);
+            tooltip = tooltip.or(tooltips.on_hover(rect, || self.button_help(target)));
         }
         let status = if let Some(error) = &self.error {
             sanitize_display_text(error)
@@ -123,6 +120,14 @@ impl Sidebar {
             hints.into()
         };
         buf.set_stringn(area.x + 1, area.bottom() - 1, status, len, hint_style);
+        if let Some(tip) = tooltip {
+            // Leave a clear column beside the resize handle.
+            let bounds = Rect {
+                width: width - 2,
+                ..self.area
+            };
+            tip.render(buf, bounds, &theme);
+        }
         (!self.narrow).then_some(Rect {
             x: area.x + width,
             width: area.width - width,
@@ -253,6 +258,34 @@ impl Sidebar {
     }
 
     /*
+    Purpose: Explain where a chat or project goes after a click.
+    Input: A row button or a shortcut in the footer.
+    Output: Extra detail for the tooltip, or the same hint as the status line.
+    */
+    fn button_help(&self, target: Target) -> &'static str {
+        match target {
+            Target::Row(i, Intent::Hide) if matches!(self.rows[i], Row::Project(..)) => {
+                "Hide project\nRestore it from Hidden."
+            }
+            Target::Row(_, Intent::Hide) => "Hide chat\nRestore it from Hidden.",
+            Target::Row(i, Intent::Pin) => match &self.rows[i] {
+                Row::Project(root, _) if !self.history.prefs.projects.contains(root) => {
+                    "Pin project above others"
+                }
+                Row::Thread(t)
+                    if t.id
+                        .as_ref()
+                        .is_some_and(|id| !self.history.prefs.threads.contains(id)) =>
+                {
+                    "Pin chat above projects"
+                }
+                _ => self.hover_hint(target),
+            },
+            _ => self.hover_hint(target),
+        }
+    }
+
+    /*
     Purpose: Keep action columns fixed when titles contain wide characters.
     Input: A single row and its screen position.
     Output: A styled row with a status mark and applicable controls.
@@ -260,12 +293,15 @@ impl Sidebar {
     fn draw_row(
         &self,
         buf: &mut Buffer,
-        row: &Row,
-        y: u16,
         index: usize,
         hover: Option<Intent>,
         theme: &Theme,
-    ) {
+        tooltips: &mut TooltipHover,
+    ) -> Option<Tooltip<'static>> {
+        let mut tooltip = None;
+        let row = &self.rows[index];
+        let y = self.area.y + 1 + (index - self.offset) as u16;
+        let help = |intent| self.button_help(Target::Row(index, intent));
         let x = self.area.x;
         let right = self.area.right();
         let prefs = &self.history.prefs;
@@ -296,10 +332,13 @@ impl Sidebar {
                 let marker = if closed { "▸" } else { "▾" };
                 style = style.add_modifier(Modifier::BOLD);
                 buf.set_string(x + 1, y, marker, style.fg(theme.path));
+                tooltip = tooltips.on_hover(Rect::new(x + 1, y, 1, 1), || help(Intent::Collapse));
                 let new_style =
                     button_style(style.fg(theme.path), hover == Some(Intent::New), theme);
-                buf.set_string(right - NEW - 1, y, " + ", new_style);
-                end = right - NEW - 1;
+                let new = self.button_rect(NEW, y);
+                buf.set_string(new.x, y, " + ", new_style);
+                tooltip = tooltip.or(tooltips.on_hover(new, || help(Intent::New)));
+                end = new.x;
                 if closed && self.area.width >= 18 {
                     end -= 2;
                     let (symbol, color) = badge(*status, theme);
@@ -331,6 +370,8 @@ impl Sidebar {
                         theme,
                     );
                     buf.set_string(x + 1, y, arrow, arrow_style);
+                    tooltip =
+                        tooltips.on_hover(Rect::new(x + 1, y, 1, 1), || help(Intent::Page(delta)));
                 }
                 let status = if current && !self.narrow && t.status == Status::Finished {
                     Status::Idle
@@ -341,13 +382,18 @@ impl Sidebar {
                 buf.set_string(x + 2, y, symbol, style.fg(color));
                 pin = t.id.as_ref().map(|id| prefs.threads.contains(id));
                 if pin.is_some() {
-                    end = right - HIDE - 1;
+                    end = self.button_rect(HIDE, y).x;
                 }
                 if pin == Some(true) && self.area.width >= 24 {
                     let budget = ((self.area.width - 12) / 3).min(12);
-                    let project = truncate_to_width(&name(&t.root), usize::from(budget));
+                    let project = name(&t.root);
                     end -= budget + 1;
-                    buf.set_string(end + 1, y, project, style.fg(theme.gray_bright));
+                    let label = truncate_to_width(&project, usize::from(budget));
+                    buf.set_string(end + 1, y, label, style.fg(theme.gray_bright));
+                    if project.width() > usize::from(budget) {
+                        let rect = Rect::new(end + 1, y, budget, 1);
+                        tooltip = tooltip.or(tooltips.on_hover(rect, || project));
+                    }
                 }
                 (x + 4, t.title.clone())
             }
@@ -364,13 +410,24 @@ impl Sidebar {
             } else {
                 ("☆", theme.gray)
             };
-            let hide = button_style(style.fg(theme.gray), hover == Some(Intent::Hide), theme);
-            let pin = button_style(style.fg(color), hover == Some(Intent::Pin), theme);
-            buf.set_string(right - HIDE - 1, y, " − ", hide);
-            buf.set_string(right - PIN - 1, y, format!(" {icon} "), pin);
+            for (column, glyph, intent, fg) in [
+                (HIDE, "−", Intent::Hide, theme.gray),
+                (PIN, icon, Intent::Pin, color),
+            ] {
+                let rect = self.button_rect(column, y);
+                let button = button_style(style.fg(fg), hover == Some(intent), theme);
+                buf.set_string(rect.x, y, format!(" {glyph} "), button);
+                tooltip = tooltip.or(tooltips.on_hover(rect, || help(intent)));
+            }
         }
-        let budget = usize::from(end.saturating_sub(start));
+        let width = end.saturating_sub(start);
+        let budget = usize::from(width);
         buf.set_stringn(start, y, truncate_to_width(&label, budget), budget, style);
+        if width > 0 && label.width() > budget && !matches!(row, Row::Heading(_)) {
+            let target = Rect::new(start, y, width, 1);
+            tooltip = tooltip.or(tooltips.on_hover(target, || label));
+        }
+        tooltip
     }
 }
 

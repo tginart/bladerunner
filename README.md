@@ -101,10 +101,14 @@ beside the first and last chats page through the list. At either end, the
 wheel scrolls the sidebar. Scroll over a heading to move the sidebar directly.
 Drag the divider to resize it. Below 100 columns the list fills the screen.
 
-Hover over a row or button for help. Press F6 to switch focus, ↑/↓ to move,
-Page Up/Down to page, and Enter to open. The shortcut labels at the bottom
-are clickable. With a thread selected, `c` collapses its project and moves
-the cursor to the heading. Press `c` again to expand it.
+Rows and buttons highlight as you move the pointer. Pause on a clipped
+title to read it, or on a button to see what it does. Hover over the chat’s
+working directory to see the full path. Click the directory to copy it.
+
+Press F6 to switch focus, ↑/↓ to move, Page Up/Down to page, and Enter to
+open. The shortcut labels at the bottom are clickable. With a thread selected,
+`c` collapses its project and moves the cursor to the heading. Press `c` again
+to expand it.
 
 | Key | Mouse | Action |
 | --- | --- | --- |

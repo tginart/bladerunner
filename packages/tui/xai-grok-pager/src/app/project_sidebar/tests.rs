@@ -40,13 +40,22 @@ fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Event {
     })
 }
 
-fn draw(app: &mut AppView, width: u16, height: u16) -> (Option<Rect>, String) {
+fn render_sidebar(app: &mut AppView, width: u16, height: u16) -> (Option<Rect>, Buffer) {
     let area = Rect::new(0, 0, width, height);
     let mut buf = Buffer::empty(area);
     let ActiveView::Agent(id) = app.active_view else {
         panic!("no active chat")
     };
-    let chat = app.projects.draw(&mut buf, area, &app.agents, id);
+    app.tooltips.begin_frame();
+    let chat = app
+        .projects
+        .draw(&mut buf, area, &app.agents, id, &mut app.tooltips);
+    app.tooltips.end_frame(std::time::Instant::now());
+    (chat, buf)
+}
+
+fn draw(app: &mut AppView, width: u16, height: u16) -> (Option<Rect>, String) {
+    let (chat, buf) = render_sidebar(app, width, height);
     let mut text = String::new();
     for y in 0..height {
         for x in 0..app.projects.area.width {
@@ -575,10 +584,7 @@ fn hiding_and_restoring_a_pin_keeps_the_live_chat_and_draft() {
 }
 
 fn buffer(app: &mut AppView, width: u16) -> Buffer {
-    let area = Rect::new(0, 0, width, 18);
-    let mut buf = Buffer::empty(area);
-    app.projects.draw(&mut buf, area, &app.agents, AgentId(0));
-    buf
+    render_sidebar(app, width, 18).1
 }
 
 #[test]
@@ -737,4 +743,124 @@ fn refresh_and_rapid_edits_preserve_click_order_and_session_ids() {
     let effects = dispatch(Action::TaskComplete(saved), &mut app);
     assert!(matches!(effects.as_slice(),
         [Effect::SaveProjectEdit(Edit::ThreadVisibility(id))] if id == "tmp-02"));
+}
+
+#[test]
+fn tooltip_shows_clipped_titles_and_preserves_clicks_and_focus() {
+    let mut app = test_app_with_agent();
+    let mut history = History::default();
+    let title = "Audit the sidebar and preserve the draft";
+    history
+        .threads
+        .push(history_thread(title, "/repo", "/repo"));
+    open(&mut app, history);
+    let (chat, before) = draw(&mut app, 128, 18);
+    let row = before.lines().position(|l| l.contains("Audit")).unwrap() as u16;
+    let selected = app.projects.selected;
+    assert!(!before.contains("preserve"));
+    app.handle_input(&mouse(MouseEventKind::Moved, 8, row));
+    let (_, pending) = draw(&mut app, 128, 18);
+    assert!(pending.contains("Open chat") && !pending.contains("preserve"));
+    let at = app.tooltips.deadline().unwrap();
+    assert!(app.tooltips.reveal(at));
+    let (after_chat, text) = draw(&mut app, 128, 18);
+    assert_eq!(chat, after_chat);
+    assert!(text.contains("preserve the draft"), "{text}");
+    assert_eq!(app.projects.selected, selected);
+    assert!(matches!(
+        app.handle_input(&mouse(MouseEventKind::Moved, 29, row)),
+        InputOutcome::Changed
+    ));
+    let (_, pending) = draw(&mut app, 128, 18);
+    assert!(pending.contains("Pin chat (p)") && !pending.contains("preserve"));
+    assert!(!pending.contains("Pin chat above projects"));
+    assert!(app.tooltips.reveal(app.tooltips.deadline().unwrap()));
+    assert!(
+        draw(&mut app, 128, 18)
+            .1
+            .contains("Pin chat above projects")
+    );
+    let press = mouse(MouseEventKind::Down(MouseButton::Left), 29, row);
+    assert!(matches!(
+        app.handle_input(&press),
+        InputOutcome::Action(Action::EditProjectList(Edit::Thread(id))) if id == title
+    ));
+    assert!(app.tooltips.deadline().is_none());
+}
+
+#[test]
+fn tooltip_ignores_short_titles_and_cancels_on_other_input() {
+    let mut app = test_app_with_agent();
+    open(&mut app, History::default());
+    draw(&mut app, 128, 18);
+    app.handle_input(&mouse(MouseEventKind::Moved, 4, 2));
+    assert!(app.tooltips.deadline().is_none());
+    for event in [
+        key(KeyCode::Down),
+        mouse(MouseEventKind::ScrollDown, 4, 3),
+        mouse(MouseEventKind::Drag(MouseButton::Left), 29, 2),
+        Event::FocusLost,
+        Event::Resize(120, 16),
+    ] {
+        app.handle_input(&mouse(MouseEventKind::Moved, 26, 2));
+        assert!(app.tooltips.deadline().is_some());
+        app.handle_input(&event);
+        assert!(app.tooltips.deadline().is_none());
+        if matches!(event, Event::FocusLost) {
+            assert!(app.projects.target().is_none());
+        }
+    }
+}
+
+#[test]
+fn sidebar_tooltips_follow_the_button_cells_without_moving_selection() {
+    let mut app = test_app_with_agent();
+    open(&mut app, many_chats());
+    draw(&mut app, 128, 18);
+    let selected = app.projects.selected;
+    for (x, y, hint) in [
+        (26, 0, "Refresh history"),
+        (29, 0, "Close sidebar"),
+        (1, 2, "Collapse project"),
+        (22, 2, "New chat in project"),
+        (25, 2, "Hide project"),
+        (30, 2, "Pin project above others"),
+        (1, 7, "More chats"),
+        (2, 16, "New chat in project"),
+    ] {
+        app.handle_input(&mouse(MouseEventKind::Moved, x, y));
+        let (_, pending) = draw(&mut app, 128, 18);
+        assert!(!pending.contains('┌'));
+        assert!(app.tooltips.reveal(app.tooltips.deadline().unwrap()));
+        let (_, shown) = draw(&mut app, 128, 18);
+        assert!(
+            shown
+                .lines()
+                .any(|line| line.contains(&format!("│ {hint}"))),
+            "{shown}"
+        );
+        assert_eq!(app.projects.selected, selected);
+    }
+    assert!(matches!(action(&mut app, click(2, 16)),
+        Action::NewProjectChat(root) if root == PathBuf::from("/tmp")));
+}
+
+#[test]
+fn scroll_dismisses_the_hide_tooltip_and_retargets_the_click() {
+    let mut app = test_app_with_agent();
+    open(&mut app, many_chats());
+    draw(&mut app, 128, 18);
+    app.handle_input(&mouse(MouseEventKind::Moved, 25, 4));
+    let at = app.tooltips.deadline().unwrap();
+    app.handle_input(&mouse(MouseEventKind::Moved, 27, 4));
+    assert_eq!(app.tooltips.deadline(), Some(at));
+    assert!(app.tooltips.reveal(at));
+    let (_, shown) = draw(&mut app, 128, 18);
+    assert!(shown.contains("│ Hide chat") && shown.contains("Restore it from Hidden."));
+    app.handle_input(&mouse(MouseEventKind::ScrollDown, 27, 4));
+    let (_, scrolled) = draw(&mut app, 128, 18);
+    assert!(!scrolled.contains("Restore it from Hidden."));
+    assert!(app.tooltips.deadline().is_none());
+    assert!(matches!(action(&mut app, click(27, 4)),
+        Action::EditProjectList(Edit::ThreadVisibility(id)) if id == "tmp-04"));
 }

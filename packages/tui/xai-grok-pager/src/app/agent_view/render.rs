@@ -9,6 +9,7 @@ use crate::actions::{ActionId, ActionRegistry};
 use crate::key;
 use crate::render::SafeBuf;
 use crate::render::line_utils::truncate_line;
+use crate::render::tooltip::TooltipHover;
 use crate::scrollback::block::BlockContent;
 use crate::scrollback::layout::HorizontalLayout;
 use crate::scrollback::render::ScratchBuffer;
@@ -32,12 +33,14 @@ use ratatui::widgets::Widget;
 use std::collections::HashSet;
 use std::time::Instant;
 /// AppView-owned per-frame inputs to [`AgentView::draw`] — state the agent
-/// view cannot see itself (the voice pipeline).
+/// view cannot see itself (the voice pipeline and hover timer).
 /// Grouped (mirroring `WelcomeRenderParams`) so the next app-level render
 /// fact extends this struct instead of every `draw` call site; tests take
 /// `Default` and override only what they exercise.
 #[derive(Default)]
 pub struct AppRenderParams<'a> {
+    /// One timer and one set of tooltip targets for the visible window.
+    pub tooltips: Option<&'a mut TooltipHover>,
     /// Voice feature available (shows the mic affordances).
     pub voice_available: bool,
     /// Mic open and streaming on the active surface — drives the recording
@@ -558,6 +561,7 @@ impl AgentView {
     fn draw_subagent_fullscreen(
         &mut self,
         child_sid: &str,
+        tooltips: Option<&mut TooltipHover>,
         area: Rect,
         buf: &mut Buffer,
         registry: &ActionRegistry,
@@ -788,12 +792,66 @@ impl AgentView {
                 false,
                 false,
                 &mut Vec::new(),
-                AppRenderParams::default(),
+                AppRenderParams {
+                    tooltips,
+                    ..Default::default()
+                },
             );
             child_post_flush = post_flush;
         }
         (None, child_post_flush)
     }
+    /// Purpose: Draw chat tooltips after the content and before link export.
+    /// Input: The active chat layout and hover state.
+    /// Output: The cells that must not expose links from the transcript.
+    fn render_tooltip(
+        &self,
+        buf: &mut Buffer,
+        layout: &AgentViewLayout,
+        area: Rect,
+        theme: &Theme,
+        hover: &mut TooltipHover,
+    ) -> Option<Rect> {
+        if let Some(path) = self.hit_cwd.rect
+            && let Some(tip) = hover.on_hover(path, || {
+                let cwd = self.session.cwd.to_string_lossy();
+                let path = crate::views::session_title::sanitize_display_text(&cwd);
+                vec![
+                    Line::from(path.into_owned()),
+                    Line::styled(
+                        "Click to copy the full path",
+                        Style::default().fg(theme.path),
+                    ),
+                ]
+            })
+        {
+            return tip.render(buf, area, theme);
+        }
+        if let Some(rail) = &self.timeline_rail
+            && let Some(crate::views::timeline::TimelineHit::Tick(idx)) = self.timeline_hover
+            && let Some((turn, preview)) = &self.timeline_hover_preview
+            && *turn == idx
+        {
+            return crate::views::timeline::render_tick_hover_popup(
+                buf,
+                rail,
+                layout.scrollback.union(rail.rect),
+                idx,
+                preview,
+                theme,
+                hover,
+            );
+        }
+        agent::render_hook_hover_popup(
+            buf,
+            layout.scrollback_content,
+            &self.scrollback,
+            self.hovered_entry,
+            theme,
+            hover,
+        )
+    }
+
     pub fn should_show_tip(&mut self) -> bool {
         false
     }
@@ -954,6 +1012,7 @@ impl AgentView {
         Option<crate::terminal::overlay::PostFlush>,
     ) {
         let AppRenderParams {
+            tooltips,
             voice_available,
             voice_listening,
             voice_interim,
@@ -1034,6 +1093,7 @@ impl AgentView {
             self.privacy_banner.clear_hits();
             return self.draw_subagent_fullscreen(
                 &child_sid.clone(),
+                tooltips,
                 area,
                 buf,
                 registry,
@@ -2084,14 +2144,6 @@ impl AgentView {
                     buf,
                 );
             }
-            agent::render_hook_hover_popup(
-                buf,
-                layout.scrollback,
-                &self.scrollback,
-                self.hovered_entry,
-                self.last_mouse_pos,
-                &theme,
-            );
             let any_drag_active =
                 self.drag_selection.is_some() || self.block_drag_selection.is_some();
             if !any_drag_active
@@ -2133,25 +2185,6 @@ impl AgentView {
             }
             if let Some(ref rail) = self.timeline_rail {
                 crate::views::timeline::render_rail(buf, rail, self.timeline_hover, &theme);
-                if let Some(crate::views::timeline::TimelineHit::Tick(turn_idx)) =
-                    self.timeline_hover
-                {
-                    let preview = self
-                        .timeline_hover_preview
-                        .as_ref()
-                        .filter(|(idx, _)| *idx == turn_idx)
-                        .map(|(_, text)| text.as_str());
-                    if let Some(preview) = preview {
-                        crate::views::timeline::render_tick_hover_popup(
-                            buf,
-                            rail,
-                            layout.scrollback,
-                            turn_idx,
-                            preview,
-                            &theme,
-                        );
-                    }
-                }
             }
         }
         // A split browser leaves the conversation, its scrollbar, and its
@@ -4839,6 +4872,20 @@ impl AgentView {
                 self.frame_occluder_rects.push(popup);
             }
         }
+        if let Some(hover) = tooltips
+            && !overlay_focused
+            && !self.show_workflows
+        {
+            if let Some(browser) = &self.hub_browser {
+                crate::views::hub_browser::render_member_tooltip(buf, browser, &theme, hover);
+            } else if !dropdown_active
+                && !is_browser_full
+                && self.browser_area_available()
+                && let Some(rect) = self.render_tooltip(buf, &layout, area, &theme, hover)
+            {
+                self.frame_occluder_rects.push(rect);
+            }
+        }
         self.pane_areas = layout.pane_areas();
         {
             let route = crate::hyperlink_route::hyperlink_route();
@@ -5470,7 +5517,8 @@ mod status_title_chip_tests {
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
-    fn render_text(agent: &mut AgentView) -> String {
+    fn render_text(agent: &mut AgentView, hover: &mut super::TooltipHover) -> String {
+        hover.begin_frame();
         let reg = ActionRegistry::defaults();
         let area = Rect::new(0, 0, 120, 30);
         let mut buf = Buffer::empty(area);
@@ -5487,8 +5535,12 @@ mod status_title_chip_tests {
             false,
             false,
             &mut Vec::new(),
-            super::AppRenderParams::default(),
+            super::AppRenderParams {
+                tooltips: Some(hover),
+                ..Default::default()
+            },
         );
+        hover.end_frame(super::Instant::now());
         (0..area.height)
             .map(|y| {
                 (0..area.width)
@@ -5499,13 +5551,33 @@ mod status_title_chip_tests {
             .collect()
     }
 
+    #[test]
+    fn path_tooltip_preserves_the_prompt_and_dismisses_on_leave() {
+        let mut agent = make_agent();
+        let mut hover = super::TooltipHover::default();
+        agent.prompt.set_text("Keep this draft");
+        let hint = "Click to copy the full path";
+        assert!(!render_text(&mut agent, &mut hover).contains(hint));
+        let path = agent.hit_cwd.rect.unwrap();
+        let prompt = agent.pane_areas.prompt;
+        hover.update(Some((path.x, path.y).into()), super::Instant::now());
+        assert!(!render_text(&mut agent, &mut hover).contains(hint));
+        assert!(hover.reveal(hover.deadline().unwrap()));
+        assert!(render_text(&mut agent, &mut hover).contains(hint));
+        assert_eq!(agent.pane_areas.prompt, prompt);
+        assert_eq!(agent.prompt.text(), "Keep this draft");
+        assert!(hover.update(None, super::Instant::now()));
+        assert!(!render_text(&mut agent, &mut hover).contains(hint));
+    }
+
     /// The status line shows the generated title once the session has one.
     #[test]
     fn status_line_shows_generated_title_chip() {
         let mut agent = make_agent();
-        assert!(!render_text(&mut agent).contains("Fix flaky login test"));
+        let mut hover = super::TooltipHover::default();
+        assert!(!render_text(&mut agent, &mut hover).contains("Fix flaky login test"));
         agent.generated_session_title = Some("Fix flaky login test".into());
-        let text = render_text(&mut agent);
+        let text = render_text(&mut agent, &mut hover);
         let cwd = agent.session.cwd.display().to_string();
         let title_line = text
             .lines()
