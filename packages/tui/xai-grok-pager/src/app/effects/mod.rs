@@ -1009,6 +1009,18 @@ pub(crate) fn execute(
                     }
                 });
         }
+        Effect::FetchProjects(folders) => {
+            tasks.spawn(async move {
+                let result = crate::app::project_sidebar::load(folders).await;
+                TaskResult::ProjectsLoaded(result.map_err(|e| e.to_string()))
+            });
+        }
+        Effect::SaveProjectEdit(edit) => {
+            tasks.spawn_blocking(move || {
+                let result = crate::app::project_sidebar::save(edit);
+                TaskResult::ProjectEditSaved(result.map_err(|e| e.to_string()))
+            });
+        }
         Effect::FetchDashboardSessions => {
             let tx = acp_tx.clone();
             let cwd = cwd.to_path_buf();

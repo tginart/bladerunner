@@ -629,6 +629,7 @@ pub struct AppView {
     pub auth_return_view: Option<ActiveView>,
     /// Per-agent views (keyed by AgentId).
     pub agents: IndexMap<AgentId, AgentView>,
+    pub(crate) projects: super::project_sidebar::Sidebar,
     /// Monotonically increasing counter for agent ID allocation.
     /// Never reuse IDs after `shift_remove` to avoid collisions.
     pub next_agent_id: usize,
@@ -1744,6 +1745,7 @@ impl AppView {
             auto_topup: None,
             billing_poll_wanted: false,
             leader_roster: Vec::new(),
+            projects: Default::default(),
             dashboard_local_sessions: Vec::new(),
             dashboard_sessions_loading: false,
             shared_prompt_queues: std::collections::HashMap::new(),
@@ -2762,6 +2764,20 @@ impl AppView {
             return InputOutcome::Action(Action::Quit);
         }
         let modal_open = self.is_scroll_blocking_modal_open();
+        if !modal_open
+            && !self.screen_mode.is_minimal()
+            && matches!(self.active_view, ActiveView::Agent(_))
+        {
+            if self.projects.focused()
+                && let Some(key) = key_event
+                && let Some(action) = self.registry.lookup(key, When::Always)
+            {
+                return self.handle_global_action(action, key);
+            }
+            if let Some(outcome) = self.projects.input(ev) {
+                return outcome;
+            }
+        }
         if let Event::Mouse(mouse) = ev
             && let Some(direction) = ScrollDirection::from_mouse_event(mouse)
             && !modal_open
@@ -4738,11 +4754,10 @@ impl AppView {
     ///
     /// Kitty graphics survive cell redraws until explicitly deleted, and
     /// every regular clear lives inside `AgentView::draw` / the prompt
-    /// widget's per-frame self-heal. Once the dashboard takes over the
+    /// widget's per-frame self-heal. Once the dashboard or project picker takes over the
     /// frame those paths stop running, so an image overlay (or inline
     /// scrollback media) the user left open in the agent view would float
-    /// above the dashboard forever. Called from the
-    /// `ActiveView::AgentDashboard` draw branch every frame:
+    /// above the new view. Both full-screen views use the same cleanup.
     ///
     /// - Placement id 1 is cleared only when no popup agent is drawn; a popup
     ///   owns and reuses that slot across consecutive dashboard frames.
@@ -4880,6 +4895,7 @@ impl AppView {
         self.set_status_line_width(terminal.size().map(|size| size.width).unwrap_or(80));
         self.resync_announcement_slash_gate_on_divergence();
         if self.screen_mode.is_minimal() {
+            self.projects.reset_area();
             if let Some(hooks) = crate::minimal_hook::hooks() {
                 (hooks.draw)(self, terminal);
             }
@@ -4968,6 +4984,15 @@ impl AppView {
         };
         #[cfg(not(feature = "codex-live"))]
         let _live_visualizer_state: Option<()> = None;
+        let allow_projects = !self.is_scroll_blocking_modal_open()
+            && self.n_shot_columns.is_none()
+            && self.active_agent().is_some_and(|agent| {
+                agent.active_subagent.is_none()
+                    && !agent
+                        .desktop
+                        .as_ref()
+                        .is_some_and(|desktop| desktop.visible)
+            });
         let status_line_frame = self.status_line_frame();
         let Self {
             active_view,
@@ -5041,6 +5066,9 @@ impl AppView {
                 } else {
                     (None, full_area)
                 };
+            if !allow_projects || view_area.height == 0 {
+                self.projects.reset_area();
+            }
             if view_area.height > 0 {
                 match *active_view {
                     ActiveView::Welcome => {
@@ -5369,7 +5397,19 @@ impl AppView {
                         {
                             d.restore_peek_viewport(agents);
                         }
+                        let agent_area = if allow_projects {
+                            let Some(chat) =
+                                self.projects.draw(f.buffer_mut(), agent_area, agents, id)
+                            else {
+                                let clears = Self::dashboard_stale_image_clears(agents, None);
+                                return (None, Self::merge_escapes(notif_escapes, clears));
+                            };
+                            chat
+                        } else {
+                            agent_area
+                        };
                         if let Some(agent) = agents.get_mut(&id) {
+                            agent.unread_completion = false;
                             let announcement_banner_h =
                                 crate::views::announcements::session_banner_height(
                                     &self.active_announcements,
@@ -5468,7 +5508,10 @@ impl AppView {
                             {
                                 link_spans.clear();
                             }
-                            let cursor = if has_cloud || self.tutorial.is_some() {
+                            let cursor = if has_cloud
+                                || self.tutorial.is_some()
+                                || self.projects.focused()
+                            {
                                 None
                             } else {
                                 cursor_pos
@@ -6818,6 +6861,7 @@ pub(crate) mod tests {
             auto_topup: None,
             billing_poll_wanted: false,
             leader_roster: Vec::new(),
+            projects: Default::default(),
             dashboard_local_sessions: Vec::new(),
             dashboard_sessions_loading: false,
             shared_prompt_queues: std::collections::HashMap::new(),

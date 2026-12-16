@@ -4919,7 +4919,7 @@ pub fn write_persisted_to_path(
 /// fsync the parent is logged at `debug` but does not propagate (the
 /// rename itself succeeded; durability of the directory entry is the
 /// only loss).
-fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let pid = std::process::id();
     let tmp = path.with_extension(format!("toml.dashboard.tmp.{pid}"));

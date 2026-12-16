@@ -2279,6 +2279,7 @@ mod tests {
             "/rename",
             "/btw",
             "/session-info",
+            "/projects",
             "/find",
             "/doctor",
         ] {

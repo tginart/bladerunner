@@ -1137,6 +1137,10 @@ pub enum Action {
     OpenShots,
     /// Open the local file tree and read-only preview for the active session.
     OpenFileBrowser,
+    ToggleProjects,
+    RefreshProjects,
+    FocusProjectThread(AgentId),
+    EditProjectList(super::project_sidebar::Edit),
     ToggleDesktop,
     OpenPullRequest(String),
     PullRequestControl(crate::views::pull_request::summary::Control),
@@ -1717,6 +1721,8 @@ pub enum Effect {
     /// FleetView roster. Issued while the dashboard is open and NOT in leader
     /// mode so the dashboard shows idle sessions instead of being empty.
     FetchDashboardSessions,
+    FetchProjects(Vec<std::path::PathBuf>),
+    SaveProjectEdit(super::project_sidebar::Edit),
     /// Load card detail for a specific session (lazy, reads chat history from disk).
     LoadCardDetail {
         source: String,
@@ -2733,6 +2739,8 @@ pub enum TaskResult {
     DashboardSessionsLoaded {
         sessions: Vec<crate::app::roster::RosterEntry>,
     },
+    ProjectsLoaded(Result<super::project_sidebar::History, String>),
+    ProjectEditSaved(Result<super::project_sidebar::Preferences, String>),
     /// Card detail loaded for a session in the picker.
     CardDetailLoaded {
         source: String,

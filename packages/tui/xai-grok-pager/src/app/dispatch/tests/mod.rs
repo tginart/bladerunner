@@ -286,6 +286,7 @@ fn test_app() -> AppView {
         auto_topup: None,
         billing_poll_wanted: false,
         leader_roster: Vec::new(),
+        projects: Default::default(),
         dashboard_local_sessions: Vec::new(),
         dashboard_sessions_loading: false,
         shared_prompt_queues: std::collections::HashMap::new(),

@@ -1739,6 +1739,23 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             with_active_agent(app, |agent| agent.toggle_desktop());
             vec![]
         }
+        Action::ToggleProjects => {
+            app.projects.toggle();
+            app.projects.request_history(&app.agents)
+        }
+        Action::RefreshProjects => app.projects.request_history(&app.agents),
+        Action::EditProjectList(edit) => app.projects.save(edit),
+        Action::FocusProjectThread(id) => {
+            let Some(agent) = app.agents.get_mut(&id) else {
+                return vec![];
+            };
+            agent.active_subagent = None;
+            if let Some(dashboard) = &mut app.dashboard {
+                dashboard.close_popup();
+            }
+            super::ctx::switch_to_agent(app, id, super::ctx::SwitchCause::Picker);
+            vec![]
+        }
         Action::OpenFileBrowser => {
             with_active_agent(app, |agent| agent.open_file_browser());
             vec![]

@@ -962,6 +962,7 @@ pub struct AgentView {
     /// that pushes it). Consumed or flushed by `push_turn_terminal_marker`;
     /// dropped on every replay-window entry.
     pub(crate) pending_stop_hooks: Option<PendingStopHooks>,
+    pub(crate) unread_completion: bool,
     /// Goal id of the most recently cleared goal, captured from the dropped
     /// state (the `cleared` event itself carries an empty id). Drops a late
     /// in-flight `GoalUpdated` that would otherwise resurrect the cleared
