@@ -40,7 +40,7 @@ fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Event {
     })
 }
 
-fn draw(app: &mut AppView, width: u16, height: u16) -> (Option<Rect>, String) {
+fn render_sidebar(app: &mut AppView, width: u16, height: u16) -> (Option<Rect>, Buffer) {
     let area = Rect::new(0, 0, width, height);
     let mut buf = Buffer::empty(area);
     let ActiveView::Agent(id) = app.active_view else {
@@ -51,6 +51,11 @@ fn draw(app: &mut AppView, width: u16, height: u16) -> (Option<Rect>, String) {
         .projects
         .draw(&mut buf, area, &app.agents, id, &mut app.tooltips);
     app.tooltips.end_frame(std::time::Instant::now());
+    (chat, buf)
+}
+
+fn draw(app: &mut AppView, width: u16, height: u16) -> (Option<Rect>, String) {
+    let (chat, buf) = render_sidebar(app, width, height);
     let mut text = String::new();
     for y in 0..height {
         for x in 0..app.projects.area.width {
@@ -354,6 +359,392 @@ fn collapsed_projects_keep_attention_and_pins() {
     assert!(!text.contains("test-ses"));
 }
 
+fn many_chats() -> History {
+    let mut history = History::default();
+    for root in ["/tmp", "/tools"] {
+        for i in 1..=12 {
+            let title = format!("{}-{i:02}", &root[1..]);
+            history.threads.push(history_thread(&title, root, root));
+        }
+    }
+    history
+}
+
+fn click(x: u16, y: u16) -> Event {
+    mouse(MouseEventKind::Down(MouseButton::Left), x, y)
+}
+
+fn action(app: &mut AppView, event: Event) -> Action {
+    let InputOutcome::Action(action) = app.handle_input(&event) else {
+        panic!("expected an action for {event:?}");
+    };
+    action
+}
+
+#[test]
+fn new_chat_uses_selected_root_even_when_all_chats_are_pinned() {
+    let mut app = test_app_with_agent();
+    app.next_agent_id = 1;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut history = History::default();
+    let mut saved = history_thread("review", "/repo", "/repo/worktree");
+    saved.root = root.to_owned();
+    history.threads.push(saved);
+    history.prefs.threads.insert("review".into());
+    app.agents[&AgentId(0)].prompt.set_text("keep my draft");
+    app.agents[&AgentId(0)].session.is_worktree = true;
+    open(&mut app, history);
+    let (_, text) = draw(&mut app, 120, 15);
+    let y = text
+        .lines()
+        .position(|line| line.contains("▾ ") && !line.contains("▾ tmp"))
+        .unwrap() as u16;
+    app.handle_input(&click(6, y));
+    let (_, text) = draw(&mut app, 120, 15);
+    assert!(text.lines().nth(y as usize).unwrap().contains("▸"));
+    let new_chat = action(&mut app, click(23, y));
+    let effects = dispatch(new_chat, &mut app);
+    assert!(matches!(&effects[..], [Effect::CreateSession { cwd, .. }] if cwd == root));
+    let agent = app.active_agent().unwrap();
+    assert_eq!(agent.session.cwd, root);
+    assert!(!agent.session.is_worktree);
+    assert!(agent.prompt.text().is_empty());
+    assert_eq!(app.cwd, Path::new("/tmp"));
+    assert_eq!(app.agents[&AgentId(0)].prompt.text(), "keep my draft");
+    assert!(!app.projects.collapsed.contains(root));
+    assert!(!app.projects.focused());
+    assert!(draw(&mut app, 120, 15).1.contains("loading..."));
+}
+
+#[test]
+fn worktree_question_keeps_project_in_the_narrow_picker() {
+    use crate::app::app_view::WorktreeMode;
+    use crate::views::question_view::QuestionSelection;
+
+    let mut app = test_app_with_agent();
+    app.next_agent_id = 1;
+    app.new_session_worktree_mode = WorktreeMode::Ask;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    let mut history = History::default();
+    history.prefs.projects.insert(dir.path().to_owned());
+    open(&mut app, history);
+    draw(&mut app, 80, 16);
+    app.handle_input(&key(KeyCode::Up));
+    app.handle_input(&key(KeyCode::Up));
+    let new_chat = action(&mut app, key(KeyCode::Char('n')));
+    assert!(dispatch(new_chat, &mut app).is_empty());
+    assert!(!app.projects.open);
+    let mut question = app.agents[&AgentId(0)].question_view.take().unwrap();
+    question.selections[0] = QuestionSelection::Single(Some(0));
+    let kind = question.local_kind.take().unwrap();
+    let InputOutcome::Action(answer) =
+        crate::app::agent_view::translate_local_submit_for_test(&question, kind, false)
+    else {
+        panic!("no answer")
+    };
+    let effects = dispatch(answer, &mut app);
+    assert!(
+        matches!(&effects[..], [Effect::CreateWorktreeSession { source_cwd, .. }]
+        if source_cwd == dir.path())
+    );
+    assert_eq!(app.active_agent().unwrap().session.cwd, dir.path());
+    assert!(!app.projects.open);
+}
+
+#[test]
+fn shortcuts_use_the_selected_thread_and_obey_the_startup_gate() {
+    let mut app = test_app_with_agent();
+    let mut history = History::default();
+    history
+        .threads
+        .push(history_thread("a", "/tools", "/tools/topic"));
+    open(&mut app, history);
+    draw(&mut app, 120, 15);
+    app.handle_input(&key(KeyCode::Down));
+    app.handle_input(&key(KeyCode::Down));
+    let ctrl = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    assert!(matches!(action(&mut app, ctrl('t')),
+        Action::EditProjectList(Edit::Thread(id)) if id == "a"));
+    assert!(matches!(action(&mut app, key(KeyCode::Char('n'))),
+        Action::NewProjectChat(root) if root == Path::new("/tools")));
+    app.handle_input(&ctrl('n'));
+    assert!(matches!(action(&mut app, ctrl('n')),
+        Action::NewProjectChat(root) if root == Path::new("/tools")));
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    assert!(dispatch(Action::NewProjectChat(missing), &mut app).is_empty());
+    app.trust_state = crate::app::app_view::TrustState::Pending {
+        workspace: dir.path().to_owned(),
+    };
+    assert!(dispatch(Action::NewProjectChat(dir.path().to_owned()), &mut app).is_empty());
+    assert_eq!(app.agents.len(), 1);
+    assert!(app.projects.focused());
+}
+
+#[test]
+fn wheel_and_page_arrows_scroll_only_the_target_project_until_the_edge() {
+    let mut app = test_app_with_agent();
+    open(&mut app, many_chats());
+    let (_, text) = draw(&mut app, 120, 14);
+    assert!(text.contains("1–5/13"), "{text}");
+    assert!(!text.contains("tmp-05"));
+    assert!(text.contains("tools-01"));
+    app.handle_input(&mouse(MouseEventKind::ScrollDown, 7, 4));
+    let (_, text) = draw(&mut app, 120, 14);
+    assert!(text.contains("4–8/13") && text.contains("tmp-07"), "{text}");
+    assert_eq!(app.projects.offset, 0);
+    app.handle_input(&mouse(MouseEventKind::ScrollDown, 7, 10));
+    let (_, text) = draw(&mut app, 120, 14);
+    assert!(
+        text.contains("4–8/12") && text.contains("tools-04"),
+        "{text}"
+    );
+    assert!(text.contains("tmp-03"));
+    app.handle_input(&click(1, 7));
+    let (_, text) = draw(&mut app, 120, 14);
+    assert!(
+        text.contains("9–13/13") && text.contains("tmp-12"),
+        "{text}"
+    );
+    assert_eq!(app.projects.offset, 0);
+    app.handle_input(&mouse(MouseEventKind::ScrollDown, 7, 5));
+    assert_eq!(app.projects.offset, 2);
+    assert!(matches!(action(&mut app, click(6, 5)),
+        Action::LoadSession(id, _, false) if id == "tmp-12"));
+}
+
+#[test]
+fn keyboard_reaches_every_chat_and_c_toggles_without_hiding() {
+    let mut app = test_app_with_agent();
+    open(&mut app, many_chats());
+    draw(&mut app, 120, 16);
+    for i in 1..=12 {
+        app.handle_input(&key(KeyCode::Down));
+        let row = &app.projects.rows[app.projects.selected];
+        assert!(matches!(row, Row::Thread(t) if t.title == format!("tmp-{i:02}")));
+    }
+    app.handle_input(&key(KeyCode::Char('c')));
+    let (_, text) = draw(&mut app, 120, 16);
+    assert!(text.contains("▸ tmp") && !text.contains("tmp-12"), "{text}");
+    assert!(matches!(
+        app.projects.rows[app.projects.selected],
+        Row::Project(..)
+    ));
+    app.handle_input(&key(KeyCode::Char('c')));
+    let (_, text) = draw(&mut app, 120, 16);
+    assert!(text.contains("▾ tmp") && text.contains("tmp-12"), "{text}");
+    assert!(app.projects.history.prefs.hidden.is_empty());
+    app.handle_input(&key(KeyCode::Down));
+    app.handle_input(&key(KeyCode::PageUp));
+    let (_, text) = draw(&mut app, 120, 16);
+    assert!(text.contains("4–8/13"), "{text}");
+    assert!(matches!(action(&mut app, key(KeyCode::Enter)),
+        Action::LoadSession(id, _, false) if id == "tmp-03"));
+}
+
+#[test]
+fn hiding_and_restoring_a_pin_keeps_the_live_chat_and_draft() {
+    let mut app = test_app_with_agent();
+    app.agents[&AgentId(0)].prompt.set_text("draft");
+    let mut history = History::default();
+    history
+        .threads
+        .push(history_thread("test-session", "/tmp", "/tmp"));
+    history.prefs.threads.insert("test-session".into());
+    open(&mut app, history);
+    draw(&mut app, 120, 16);
+    for event in [key(KeyCode::Char('h')), click(26, 2)] {
+        assert!(matches!(action(&mut app, event),
+            Action::EditProjectList(Edit::ThreadVisibility(id)) if id == "test-session"));
+    }
+    let mut prefs = Preferences::default();
+    prefs.threads.insert("test-session".into());
+    prefs.hidden_threads.insert("test-session".into());
+    app.projects.apply_edit(Ok(prefs));
+    let (_, text) = draw(&mut app, 120, 16);
+    assert!(
+        !text.contains("Pinned") && !text.contains("test-ses"),
+        "{text}"
+    );
+    assert!(text.contains("▾ tmp") && text.contains("Hidden (1)"));
+    app.handle_input(&click(5, 3));
+    let (_, text) = draw(&mut app, 120, 16);
+    assert!(text.contains("test-ses"), "{text}");
+    assert!(matches!(action(&mut app, click(5, 4)),
+        Action::EditProjectList(Edit::ThreadVisibility(id)) if id == "test-session"));
+    let mut prefs = Preferences::default();
+    prefs.threads.insert("test-session".into());
+    app.projects.apply_edit(Ok(prefs));
+    let (_, text) = draw(&mut app, 120, 16);
+    assert!(text.contains("Pinned") && text.contains("★"));
+    assert!(!text.contains("Hidden"));
+    assert_eq!(app.active_agent().unwrap().prompt.text(), "draft");
+}
+
+fn buffer(app: &mut AppView, width: u16) -> Buffer {
+    render_sidebar(app, width, 18).1
+}
+
+#[test]
+fn hover_highlights_only_the_target_and_leaves_focus_and_selection_alone() {
+    let theme = crate::theme::Theme::current();
+    let mut app = test_app_with_agent();
+    let mut history = many_chats();
+    history.prefs.hidden.insert("/other".into());
+    history.prefs.hidden_threads.insert("tmp-10".into());
+    open(&mut app, history);
+    draw(&mut app, 120, 18);
+    app.handle_input(&key(KeyCode::Esc));
+    let selected = app.projects.selected;
+    for (x, y, hint) in [
+        (26, 0, "Refresh history"),
+        (29, 0, "Close sidebar"),
+        (4, 2, "Collapse project"),
+        (23, 2, "New chat in project"),
+        (26, 2, "Hide project"),
+        (29, 2, "Pin project"),
+        (4, 4, "Open chat"),
+        (26, 4, "Hide chat"),
+        (29, 4, "Pin chat"),
+        (1, 7, "More chats"),
+        (4, 14, "Show hidden items"),
+        (31, 8, "Drag to resize"),
+    ] {
+        assert!(
+            matches!(
+                app.handle_input(&mouse(MouseEventKind::Moved, x, y)),
+                InputOutcome::Changed
+            ),
+            "{hint}"
+        );
+        let (_, text) = draw(&mut app, 120, 18);
+        assert!(text.contains(hint), "{hint}: {text}");
+        let buf = buffer(&mut app, 120);
+        if x == 31 {
+            assert_eq!(buf[(x, y)].fg, theme.path);
+        } else if x == 4 {
+            assert_eq!(buf[(x, y)].bg, theme.bg_hover);
+        } else {
+            assert_eq!(buf[(x, y)].bg, theme.path);
+            if y > 0 {
+                assert_eq!(buf[(4, y)].bg, theme.bg_hover);
+            }
+        }
+        assert_eq!(app.projects.selected, selected);
+        assert!(!app.projects.focused());
+    }
+    app.handle_input(&mouse(MouseEventKind::Moved, 26, 4));
+    app.handle_input(&mouse(MouseEventKind::Moved, 50, 4));
+    assert_eq!(buffer(&mut app, 120)[(26, 4)].bg, theme.bg_dark);
+    app.handle_input(&click(5, 14));
+    app.handle_input(&mouse(MouseEventKind::Moved, 4, 15));
+    assert!(
+        draw(&mut app, 120, 18)
+            .1
+            .contains("Restore project (Enter)")
+    );
+    app.handle_input(&mouse(MouseEventKind::ScrollDown, 4, 15));
+    app.handle_input(&mouse(MouseEventKind::Moved, 4, 15));
+    assert!(draw(&mut app, 120, 18).1.contains("Restore chat (Enter)"));
+}
+
+#[test]
+fn narrow_hover_survives_a_redraw_and_wide_titles_do_not_shift_controls() {
+    let mut app = test_app_with_agent();
+    app.agents[&AgentId(0)].display_name = Some("猫".repeat(50));
+    open(&mut app, History::default());
+    for width in [80, 120] {
+        let _ = buffer(&mut app, width);
+        let x = app.projects.area.right() - 6;
+        app.handle_input(&mouse(MouseEventKind::Moved, x, 3));
+        let buf = buffer(&mut app, width);
+        assert_eq!(buf[(x, 3)].symbol(), "−");
+        assert_eq!(buf[(x, 3)].bg, crate::theme::Theme::current().path);
+        assert!(matches!(action(&mut app, click(x, 3)),
+            Action::EditProjectList(Edit::ThreadVisibility(id)) if id == "test-session"));
+    }
+}
+
+#[test]
+fn footer_buttons_match_their_hover_labels_and_keys_at_minimum_width() {
+    let mut app = test_app_with_agent();
+    open(&mut app, History::default());
+    draw(&mut app, 120, 18);
+    app.handle_input(&click(31, 2));
+    app.handle_input(&mouse(MouseEventKind::Up(MouseButton::Left), 23, 2));
+    let (_, text) = draw(&mut app, 120, 18);
+    let footer = text.lines().nth(16).unwrap();
+    assert_eq!(app.projects.area.width, 24);
+    for (key, hint) in [
+        ('n', "New chat"),
+        ('c', "Collapse"),
+        ('p', "Pin chat"),
+        ('h', "Hide chat"),
+    ] {
+        let x = footer.chars().position(|c| c == key).unwrap() as u16;
+        app.handle_input(&mouse(MouseEventKind::Moved, x, 16));
+        assert!(draw(&mut app, 120, 18).1.contains(hint), "{footer}");
+        assert_eq!(
+            buffer(&mut app, 120)[(x, 16)].bg,
+            crate::theme::Theme::current().path
+        );
+    }
+    let c = footer.chars().position(|ch| ch == 'c').unwrap() as u16;
+    app.handle_input(&click(c, 16));
+    let (_, text) = draw(&mut app, 120, 18);
+    assert!(
+        text.contains("▸ tmp") && text.contains("Expand project"),
+        "{text}"
+    );
+    app.handle_input(&click(c, 16));
+    assert!(draw(&mut app, 120, 18).1.contains("▾ tmp"));
+}
+
+#[test]
+fn active_live_thread_is_revealed_and_stays_visible_on_resize() {
+    let mut app = test_app_with_agent();
+    for i in 1..=8 {
+        let mut agent = test_agent_view(Some(&format!("live-{i}")), "/tmp".into());
+        agent.session.id = AgentId(i);
+        agent.last_active_at = None;
+        app.agents.insert(AgentId(i), agent);
+    }
+    open(&mut app, History::default());
+    draw(&mut app, 120, 18);
+    dispatch(Action::FocusProjectThread(AgentId(8)), &mut app);
+    for height in [18, 7, 5, 18] {
+        let (_, text) = draw(&mut app, 120, height);
+        assert!(text.contains("live-8"), "{text}");
+        assert!(text.matches("session ").count() <= THREADS_PER_PROJECT);
+    }
+}
+
+#[test]
+fn refresh_and_rapid_edits_preserve_click_order_and_session_ids() {
+    use crate::app::actions::TaskResult;
+
+    let mut app = test_app_with_agent();
+    open(&mut app, many_chats());
+    draw(&mut app, 120, 18);
+    dispatch(Action::RefreshProjects, &mut app);
+    for event in [click(29, 4), click(26, 5)] {
+        let edit = action(&mut app, event);
+        assert!(dispatch(edit, &mut app).is_empty());
+    }
+    let loaded = TaskResult::ProjectsLoaded(Ok(many_chats()));
+    let effects = dispatch(Action::TaskComplete(loaded), &mut app);
+    assert!(matches!(effects.as_slice(),
+        [Effect::SaveProjectEdit(Edit::Thread(id))] if id == "tmp-01"));
+    let mut prefs = Preferences::default();
+    prefs.threads.insert("tmp-01".into());
+    let saved = TaskResult::ProjectEditSaved(Ok(prefs));
+    let effects = dispatch(Action::TaskComplete(saved), &mut app);
+    assert!(matches!(effects.as_slice(),
+        [Effect::SaveProjectEdit(Edit::ThreadVisibility(id))] if id == "tmp-02"));
+}
+
 #[test]
 fn tooltip_shows_clipped_titles_and_preserves_clicks_and_focus() {
     let mut app = test_app_with_agent();
@@ -368,7 +759,8 @@ fn tooltip_shows_clipped_titles_and_preserves_clicks_and_focus() {
     let selected = app.projects.selected;
     assert!(!before.contains("preserve"));
     app.handle_input(&mouse(MouseEventKind::Moved, 8, row));
-    assert_eq!(draw(&mut app, 128, 18).1, before);
+    let (_, pending) = draw(&mut app, 128, 18);
+    assert!(pending.contains("Open chat") && !pending.contains("preserve"));
     let at = app.tooltips.deadline().unwrap();
     assert!(app.tooltips.reveal(at));
     let (after_chat, text) = draw(&mut app, 128, 18);
@@ -379,7 +771,9 @@ fn tooltip_shows_clipped_titles_and_preserves_clicks_and_focus() {
         app.handle_input(&mouse(MouseEventKind::Moved, 29, row)),
         InputOutcome::Changed
     ));
-    assert_eq!(draw(&mut app, 128, 18).1, before);
+    let (_, pending) = draw(&mut app, 128, 18);
+    assert!(pending.contains("Pin chat (p)") && !pending.contains("preserve"));
+    assert!(!pending.contains("Pin chat above projects"));
     assert!(app.tooltips.reveal(app.tooltips.deadline().unwrap()));
     assert!(
         draw(&mut app, 128, 18)
@@ -412,5 +806,61 @@ fn tooltip_ignores_short_titles_and_cancels_on_other_input() {
         assert!(app.tooltips.deadline().is_some());
         app.handle_input(&event);
         assert!(app.tooltips.deadline().is_none());
+        if matches!(event, Event::FocusLost) {
+            assert!(app.projects.target().is_none());
+        }
     }
+}
+
+#[test]
+fn sidebar_tooltips_follow_the_button_cells_without_moving_selection() {
+    let mut app = test_app_with_agent();
+    open(&mut app, many_chats());
+    draw(&mut app, 128, 18);
+    let selected = app.projects.selected;
+    for (x, y, hint) in [
+        (26, 0, "Refresh history"),
+        (29, 0, "Close sidebar"),
+        (1, 2, "Collapse project"),
+        (22, 2, "New chat in project"),
+        (25, 2, "Hide project"),
+        (30, 2, "Pin project above others"),
+        (1, 7, "More chats"),
+        (2, 16, "New chat in project"),
+    ] {
+        app.handle_input(&mouse(MouseEventKind::Moved, x, y));
+        let (_, pending) = draw(&mut app, 128, 18);
+        assert!(!pending.contains('┌'));
+        assert!(app.tooltips.reveal(app.tooltips.deadline().unwrap()));
+        let (_, shown) = draw(&mut app, 128, 18);
+        assert!(
+            shown
+                .lines()
+                .any(|line| line.contains(&format!("│ {hint}"))),
+            "{shown}"
+        );
+        assert_eq!(app.projects.selected, selected);
+    }
+    assert!(matches!(action(&mut app, click(2, 16)),
+        Action::NewProjectChat(root) if root == PathBuf::from("/tmp")));
+}
+
+#[test]
+fn scroll_dismisses_the_hide_tooltip_and_retargets_the_click() {
+    let mut app = test_app_with_agent();
+    open(&mut app, many_chats());
+    draw(&mut app, 128, 18);
+    app.handle_input(&mouse(MouseEventKind::Moved, 25, 4));
+    let at = app.tooltips.deadline().unwrap();
+    app.handle_input(&mouse(MouseEventKind::Moved, 27, 4));
+    assert_eq!(app.tooltips.deadline(), Some(at));
+    assert!(app.tooltips.reveal(at));
+    let (_, shown) = draw(&mut app, 128, 18);
+    assert!(shown.contains("│ Hide chat") && shown.contains("Restore it from Hidden."));
+    app.handle_input(&mouse(MouseEventKind::ScrollDown, 27, 4));
+    let (_, scrolled) = draw(&mut app, 128, 18);
+    assert!(!scrolled.contains("Restore it from Hidden."));
+    assert!(app.tooltips.deadline().is_none());
+    assert!(matches!(action(&mut app, click(27, 4)),
+        Action::EditProjectList(Edit::ThreadVisibility(id)) if id == "tmp-04"));
 }

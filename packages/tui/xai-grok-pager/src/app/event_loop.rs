@@ -3952,6 +3952,7 @@ async fn drain_and_process(
             }
             Event::FocusLost => {
                 needs_draw |= app.tooltips.update(None, routed.arrived_at);
+                needs_draw |= matches!(app.projects.input(ev), Some(InputOutcome::Changed));
                 app.notification_service.focus_tracker.on_focus_lost();
                 // The /gboom game latches held keys until their release; a
                 // release can be lost while unfocused, so stop all movement.
@@ -4860,6 +4861,7 @@ mod tests {
         use crate::app::actions::Effect;
         use crate::app::agent::AgentId;
         let worktree = Effect::CreateWorktreeSession {
+            source_cwd: "/tmp".into(),
             agent_id: AgentId(0),
             load_session_id: None,
             label: None,
@@ -4947,6 +4949,7 @@ mod tests {
         );
         assert_eq!(app.suppress_code_restore_once.as_deref(), Some("child"));
         let wt = Effect::CreateWorktreeSession {
+            source_cwd: "/tmp".into(),
             agent_id: AgentId(0),
             load_session_id: Some("child".into()),
             label: None,

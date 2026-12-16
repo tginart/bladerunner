@@ -2793,11 +2793,20 @@ impl AppView {
         {
             if self.projects.focused()
                 && let Some(key) = key_event
-                && let Some(action) = self.registry.lookup(key, When::Always)
             {
-                return self.handle_global_action(action, key);
+                if let Some(action) = self.registry.lookup(key, When::Always) {
+                    return self.handle_global_action(action, key);
+                }
+                if self.registry.lookup(key, When::DashboardFocused)
+                    == Some(ActionId::DashboardTogglePin)
+                {
+                    return self.projects.pin_selected();
+                }
             }
             if let Some(outcome) = self.projects.input(ev) {
+                if let Event::Mouse(mouse) = ev {
+                    self.last_mouse_pos = Some((mouse.column, mouse.row));
+                }
                 return outcome;
             }
         }
@@ -3499,6 +3508,12 @@ impl AppView {
         };
         let action = match action_id {
             ActionId::Quit => Action::Quit,
+            ActionId::NewSession if self.projects.focused() => {
+                let Some(root) = self.projects.selected_root() else {
+                    return InputOutcome::Unchanged;
+                };
+                Action::NewProjectChat(root)
+            }
             ActionId::NewSession => Action::NewSession,
             ActionId::NewSessionInWorktree => Action::NewWorktreeSession {
                 load_session_id: None,
@@ -3516,7 +3531,7 @@ impl AppView {
         };
         if def.requires_confirmation {
             let shortcut = KeyShortcut::from(*key);
-            let action = if action_id == ActionId::NewSession
+            let action = if matches!(action, Action::NewSession)
                 && matches!(self.active_view, ActiveView::Agent(_))
                 && self.new_session_worktree_mode == WorktreeMode::Ask
             {

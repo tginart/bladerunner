@@ -91,24 +91,39 @@ invalid-request errors pause the goal immediately.
 
 ## Project sidebar
 
-Type `/projects` in a fullscreen chat to show or hide the sidebar. Click a
-thread to switch agents or reopen a saved chat in its original folder.
-Worktrees share a repository heading. Click the heading to collapse it.
-Drag the divider between the sidebar and chat to resize the sidebar.
-Below 100 columns, the list fills the screen until you choose a chat.
+Type `/projects` in a fullscreen chat to toggle the sidebar. Worktrees share
+a repository heading. Click **+** beside a project to start a chat at its root.
+The usual worktree preference applies. Click a thread to switch chats or reopen
+it in its original folder. Open chats keep their drafts when you switch.
 
-Click ☆ to pin a project or thread. Pinned threads appear together at the
-top. Click − to hide a project and use **Hidden** to restore it. Pins are
-local shortcuts and follow the usual history retention rules.
+Scroll over a project's threads to browse up to five at a time. The arrows
+beside the first and last chats page through the list. At either end, the
+wheel scrolls the sidebar. Scroll over a heading to move the sidebar directly.
+Drag the divider to resize it. Below 100 columns the list fills the screen.
 
-Rest the pointer on a clipped title to read it, or on ☆ and − to see what
-they do. Hover over the chat’s working directory to see the full path. Click
-the directory to copy it.
+Rows and buttons highlight as you move the pointer. Pause on a clipped
+title to read it, or on a button to see what it does. Hover over the chat’s
+working directory to see the full path. Click the directory to copy it.
 
-Press F6 to switch focus, ↑/↓ to move and Enter to open. With the list
-focused, press `p` to pin or unpin, `h` to hide a project, `r` to refresh
-local history or `q` to close the sidebar. Live chats in this window show
-● for work in progress, ! for a request and ✓ for an unseen completed turn.
+Press F6 to switch focus, ↑/↓ to move, Page Up/Down to page, and Enter to
+open. The shortcut labels at the bottom are clickable. With a thread selected,
+`c` collapses its project and moves the cursor to the heading. Press `c` again
+to expand it.
+
+| Key | Mouse | Action |
+| --- | --- | --- |
+| `n` | + | Start a chat in the selected project |
+| `c` | Project name | Collapse or expand the project and keep its scroll position |
+| `p` or Ctrl+T | ☆ / ★ | Pin or unpin a project or chat |
+| `h` | − | Hide a project or chat from this sidebar |
+| `r` | ↻ | Refresh local history |
+| `q` | × | Close the sidebar |
+
+Open **Hidden** and click an item or press Enter to restore it. Hiding a
+project leaves its pinned chats visible at the top. Hiding a chat keeps its
+pin for when you restore it. These local preferences leave chat history and
+retention unchanged. Live chats show ● for work in progress, ! for a request
+and ✓ for an unseen completed turn.
 
 ## Terminal desktop
 

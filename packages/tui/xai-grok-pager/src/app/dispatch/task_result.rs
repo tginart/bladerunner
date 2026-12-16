@@ -481,11 +481,11 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
         }
         TaskResult::ProjectsLoaded(result) => {
             app.projects.apply_history(result);
-            vec![]
+            app.projects.next_edit()
         }
         TaskResult::ProjectEditSaved(result) => {
             app.projects.apply_edit(result);
-            vec![]
+            app.projects.next_edit()
         }
         TaskResult::DashboardSessionsLoaded { sessions } => {
             app.dashboard_local_sessions = sessions;

@@ -7,7 +7,7 @@ use crate::acp::tracker::AcpUpdateTracker;
 use crate::app::actions::{Action, Effect, SwitchModelError};
 use crate::app::agent::{AgentCommand, AgentId, AgentSession, AgentState, DeferredModelSwitch};
 use crate::app::agent_view::{ActivePane, AgentView, McpInitProgress};
-use crate::app::app_view::{ActiveView, AppView, TrustState};
+use crate::app::app_view::{ActiveView, AppView, TrustState, WorktreeMode};
 use crate::app::dispatch::ctx::{
     SwitchCause, get_active_agent, reseed_tip_for_new_session, show_welcome, switch_to_agent,
 };
@@ -22,6 +22,7 @@ use crate::scrollback::block::RenderBlock;
 use crate::scrollback::blocks::SessionEvent;
 use crate::scrollback::state::ScrollbackState;
 use agent_client_protocol as acp;
+use std::path::PathBuf;
 use std::time::Instant;
 use xai_grok_shell::sampling::types::ReasoningEffort;
 /// A deferred model switch to apply once the session exists, plus any effort
@@ -173,7 +174,6 @@ pub(crate) fn apply_deferred_switch_outcome(
 /// path falls through to `dispatch_new_session_inner` in that case
 /// because `open_new_session_question` requires an active agent.
 pub(in crate::app::dispatch) fn dispatch_new_session(app: &mut AppView) -> Vec<Effect> {
-    use crate::app::app_view::WorktreeMode;
     if !app.session_startup_allowed() {
         app.deferred_startup.new_session = true;
         return vec![];
@@ -196,7 +196,7 @@ pub(in crate::app::dispatch) fn dispatch_new_session(app: &mut AppView) -> Vec<E
             WorktreeMode::Never => dispatch_new_session_inner(app, None),
             WorktreeMode::Ask => {
                 if matches!(app.active_view, ActiveView::Agent(_)) {
-                    open_new_session_question(app)
+                    open_new_session_question(app, None)
                 } else {
                     dispatch_new_session_inner(app, None)
                 }
@@ -206,11 +206,54 @@ pub(in crate::app::dispatch) fn dispatch_new_session(app: &mut AppView) -> Vec<E
         dispatch_new_session_inner(app, None)
     }
 }
+/*
+Purpose: Start a chat at the selected project root. Keep the launch folder intact.
+Input: The project root and the user's worktree choice, if any.
+Output: A new agent, a worktree question, or an error in the sidebar.
+*/
+pub(in crate::app::dispatch) fn dispatch_new_project_chat(
+    app: &mut AppView,
+    root: PathBuf,
+    worktree: Option<bool>,
+) -> Vec<Effect> {
+    if !app.session_startup_allowed() {
+        app.projects
+            .creation_error("Finish sign-in and folder setup");
+        return vec![];
+    }
+    if !root.is_absolute() || !root.is_dir() {
+        app.projects
+            .creation_error(&format!("Folder unavailable: {}", root.display()));
+        return vec![];
+    }
+    let isolated = match worktree {
+        Some(choice) => choice,
+        None if !root.join(".git").exists() => false,
+        None => match app.new_session_worktree_mode {
+            WorktreeMode::Ask => {
+                app.projects.focus_chat();
+                return open_new_session_question(app, Some(root));
+            }
+            WorktreeMode::Always => true,
+            WorktreeMode::Never => false,
+        },
+    };
+    app.projects.enter_project(&root);
+    if isolated {
+        create_worktree_session(app, root, None, None, None, None, None, None)
+    } else {
+        create_session_at(app, None, root, false).1
+    }
+}
+
 /// Open the local worktree question modal for `/new`. Mirrors
 /// [`open_fork_question`] but uses [`LocalQuestionKind::NewSession`] so
 /// the answer routes to [`dispatch_new_session_inner`] or
 /// [`dispatch_new_worktree_session`].
-pub(in crate::app::dispatch) fn open_new_session_question(app: &mut AppView) -> Vec<Effect> {
+pub(in crate::app::dispatch) fn open_new_session_question(
+    app: &mut AppView,
+    project_root: Option<PathBuf>,
+) -> Vec<Effect> {
     use crate::views::question_view::{LocalQuestionKind, QuestionViewState};
     use xai_grok_tools::implementations::grok_build::ask_user_question::{
         Question, QuestionOption,
@@ -234,14 +277,24 @@ pub(in crate::app::dispatch) fn open_new_session_question(app: &mut AppView) -> 
         },
         QuestionOption {
             label: "No".into(),
-            description: "New session in the current cwd".into(),
+            description: match &project_root {
+                Some(_) => "New session in the project folder".into(),
+                None => "New session in the current cwd".into(),
+            },
             preview: None,
             id: None,
         },
     ];
     options.extend(worktree_persist_options());
     let question = Question {
-        question: "Start the new session in an isolated git worktree?".into(),
+        question: match &project_root {
+            Some(root) => {
+                let path = root.to_string_lossy();
+                let path = crate::views::session_title::sanitize_display_text(&path);
+                format!("Start the new session in an isolated git worktree of {path}?")
+            }
+            None => "Start the new session in an isolated git worktree?".into(),
+        },
         id: None,
         options,
         multi_select: Some(false),
@@ -253,7 +306,7 @@ pub(in crate::app::dispatch) fn open_new_session_question(app: &mut AppView) -> 
         vec![question],
         stashed,
     )
-    .with_local_kind(LocalQuestionKind::NewSession)
+    .with_local_kind(LocalQuestionKind::NewSession { project_root })
     .with_no_freeform();
     agent.question_view = Some(state);
     agent.prompt.set_text("");
@@ -396,6 +449,22 @@ pub(in crate::app::dispatch) fn dispatch_new_session_inner_with_id(
         None => (None, app.cwd.clone(), false),
     };
     let mut effects = unregister_session_effect(previous_session_id);
+    let (id, create) = create_session_at(app, model_id, effective_cwd, inherit_worktree);
+    effects.extend(create);
+    (id, effects)
+}
+
+/*
+Purpose: Use the same folder for the new agent and its ACP request.
+Input: The app, optional model, target folder and worktree state.
+Output: The new agent ID and the session request.
+*/
+fn create_session_at(
+    app: &mut AppView,
+    model_id: Option<acp::ModelId>,
+    effective_cwd: PathBuf,
+    inherit_worktree: bool,
+) -> (AgentId, Vec<Effect>) {
     reseed_tip_for_new_session(app);
     let agent_id = AgentId(app.next_agent_id);
     app.next_agent_id += 1;
@@ -505,13 +574,13 @@ pub(in crate::app::dispatch) fn dispatch_new_session_inner_with_id(
         agent.session.prompt_history_loading = true;
     }
     let preferred_session_id = app.deferred_startup.preferred_session_id.take();
-    effects.push(Effect::CreateSession {
+    let effects = vec![Effect::CreateSession {
         agent_id,
         cwd: effective_cwd,
         model_id,
         preferred_session_id,
         chat_kind,
-    });
+    }];
     (agent_id, effects)
 }
 /// Exit the current session and return to the welcome screen.
@@ -922,6 +991,33 @@ pub(in crate::app::dispatch) fn dispatch_new_worktree_session(
         }
         return vec![];
     }
+    create_worktree_session(
+        app,
+        app.cwd.clone(),
+        load_session_id,
+        label,
+        prompt,
+        model_id,
+        git_ref,
+        preferred_session_id,
+    )
+}
+
+/*
+Purpose: Create the worktree agent after the session startup checks.
+Input: The source folder and the options for the new or saved session.
+Output: A request to create the worktree from that folder.
+*/
+fn create_worktree_session(
+    app: &mut AppView,
+    source_cwd: PathBuf,
+    load_session_id: Option<String>,
+    label: Option<String>,
+    prompt: Option<String>,
+    model_id: Option<acp::ModelId>,
+    git_ref: Option<String>,
+    preferred_session_id: Option<String>,
+) -> Vec<Effect> {
     if load_session_id.is_none() {
         reseed_tip_for_new_session(app);
     }
@@ -937,7 +1033,7 @@ pub(in crate::app::dispatch) fn dispatch_new_worktree_session(
             models: app.models.clone(),
             state: AgentState::Idle,
             tracker: AcpUpdateTracker::new(),
-            cwd: app.cwd.clone(),
+            cwd: source_cwd.clone(),
             is_worktree: false,
             forked_from: None,
             pending_prompts: std::collections::VecDeque::new(),
@@ -1036,6 +1132,7 @@ pub(in crate::app::dispatch) fn dispatch_new_worktree_session(
     }
     switch_to_agent(app, agent_id, SwitchCause::New);
     let effects = vec![Effect::CreateWorktreeSession {
+        source_cwd,
         agent_id,
         load_session_id,
         label,

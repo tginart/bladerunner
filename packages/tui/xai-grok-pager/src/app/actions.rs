@@ -913,6 +913,7 @@ pub enum Action {
     /// modal. `worktree: true` creates the new session in a worktree;
     /// `worktree: false` creates it in the current cwd.
     NewSessionAnswered {
+        project_root: Option<std::path::PathBuf>,
         worktree: bool,
         /// When `Some`, also persist this worktree mode preference so
         /// future `/new` invocations skip the popup.
@@ -1139,6 +1140,7 @@ pub enum Action {
     OpenFileBrowser,
     ToggleProjects,
     RefreshProjects,
+    NewProjectChat(std::path::PathBuf),
     FocusProjectThread(AgentId),
     EditProjectList(super::project_sidebar::Edit),
     ToggleDesktop,
@@ -1634,6 +1636,7 @@ pub enum Effect {
     /// When `load_session_id` is `Some`, loads that session in the new worktree
     /// instead of creating a fresh one (`--resume` + `--worktree` combination).
     CreateWorktreeSession {
+        source_cwd: std::path::PathBuf,
         agent_id: AgentId,
         load_session_id: Option<String>,
         label: Option<String>,

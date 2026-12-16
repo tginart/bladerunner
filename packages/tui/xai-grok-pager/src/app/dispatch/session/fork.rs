@@ -269,6 +269,7 @@ pub(in crate::app::dispatch) fn spawn_fork(
     }
     let effect = if worktree {
         Effect::CreateWorktreeSession {
+            source_cwd: app.cwd.clone(),
             agent_id: new_id,
             load_session_id: Some(parent_session_id.0.to_string()),
             label: None,
