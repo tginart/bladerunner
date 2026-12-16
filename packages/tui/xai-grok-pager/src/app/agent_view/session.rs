@@ -161,6 +161,7 @@ impl AgentView {
             replayed_terminal_prompts: HashSet::new(),
             failed_wake_marker_for: None,
             running_wake_turn: None,
+            awaiting_wake_queue: false,
             finished_wake_prompts: HashSet::new(),
             active_pane: ActivePane::Prompt,
             prompt_stash: None,
@@ -510,6 +511,7 @@ impl AgentView {
         self.unexpected_replay_drops = 0;
         self.late_replay_until = None;
         self.running_wake_turn = None;
+        self.awaiting_wake_queue = false;
         self.finished_wake_prompts.clear();
         self.pending_cancel_resend = None;
         self.pending_stop_hooks = None;

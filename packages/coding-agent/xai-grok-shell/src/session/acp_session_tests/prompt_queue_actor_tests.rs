@@ -50,6 +50,41 @@ fn ids(wire: &[crate::session::prompt_queue::QueueEntryWire]) -> Vec<String> {
     wire.iter().map(|e| e.id.clone()).collect()
 }
 
+/// Purpose: Release local drafts only after the final wake.
+/// Input: A second wake, then a stopped session with no work left.
+/// Output: One idle queue notification, even if the user suppressed future wakes.
+#[tokio::test]
+async fn idle_queue_snapshot_waits_for_last_wake() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, mut rx) = build_actor().await;
+            actor.state.lock().await.running_task = Some(running_task_stub("subagent-completed-b"));
+            actor.broadcast_queue_if_idle().await;
+            {
+                let mut state = actor.state.lock().await;
+                state.running_task = None;
+                state.notifications_suppressed = true;
+            }
+            actor.broadcast_queue_if_idle().await;
+
+            let mut snapshots = Vec::new();
+            while let Ok(msg) = rx.try_recv() {
+                if let xai_acp_lib::AcpClientMessage::ExtNotification(args) = msg
+                    && args.request.method.as_ref()
+                        == crate::session::prompt_queue::QUEUE_CHANGED_METHOD
+                {
+                    let queue: crate::session::prompt_queue::QueueChanged =
+                        serde_json::from_str(args.request.params.get()).unwrap();
+                    snapshots.push(queue);
+                }
+            }
+            assert_eq!(snapshots.len(), 1);
+            assert!(snapshots[0].running_prompt_id.is_none());
+            assert!(snapshots[0].entries.is_empty());
+        })
+        .await;
+}
+
 /// A queued user bash item (`!cmd`), mirroring `queue_input`'s derivation.
 fn bash_item(id: &str, owner: &str, command: &str) -> InputItem {
     let mut item = user_item(id, owner);

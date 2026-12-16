@@ -869,8 +869,8 @@ pub(super) fn dispatch_send_prompt_inner(
         // `x.ai/queue/changed`. We render an optimistic echo into the shared
         // queue keyed by `prompt_id`; the broadcast reconciles it by id.
         //
-        // A wake can hand off directly to another wake. Submit images to the
-        // shell too, so only an actual promotion can hide the queued prompt.
+        // Shared queue edits carry text only. Keep images and their chips
+        // together in the local queue until the user sends or edits them.
         //
         // A follow-up chip submission supersedes the current response's
         // suggestions: clear the visible chips here — INSIDE the send/enqueue
@@ -908,7 +908,7 @@ pub(super) fn dispatch_send_prompt_inner(
         // the main composer belong to its unfinished prompt, not this send.
         let has_images = consume_input && !agent.prompt.images.is_empty();
         let server_eligible = immediate_server_send_eligible(agent, leader_mode);
-        let immediate_server_send = server_eligible && (!has_images || agent.wake_turn_active());
+        let immediate_server_send = server_eligible && !has_images;
         tracing::debug!(
             target: "qtrace",
             pid = std::process::id(),
@@ -968,20 +968,6 @@ pub(super) fn dispatch_send_prompt_inner(
                     },
                 }
             });
-            let image_blocks =
-                draft
-                    .as_ref()
-                    .filter(|d| !d.prompt.images.is_empty())
-                    .map(|draft| {
-                        let build =
-                            crate::prompt_images::build_content_blocks_with_workspace_report(
-                                text.clone(),
-                                draft.prompt.images.clone(),
-                                Some(std::path::Path::new(&agent.session.cwd)),
-                            );
-                        agent.notify_skipped_image_send(&build.skipped_display_numbers);
-                        build.blocks
-                    });
 
             // A new prompt is taking the wheel: the previous response's
             // follow-up chips must not linger into it. The local drain
@@ -1002,14 +988,6 @@ pub(super) fn dispatch_send_prompt_inner(
             );
             if queued_while_running && !parked_sendable_wait {
                 maybe_show_send_now_tip(app);
-            }
-            if let Some(blocks) = image_blocks {
-                return vec![Effect::SendPromptBlocks {
-                    agent_id,
-                    session_id,
-                    blocks,
-                    prompt_id,
-                }];
             }
             return vec![Effect::SendPrompt {
                 agent_id,

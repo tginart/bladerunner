@@ -128,6 +128,16 @@ impl PromptOrigin {
     pub fn is_synthetic(&self) -> bool {
         !matches!(self, Self::User)
     }
+    /// Wake turns have no client prompt response to release a local queue.
+    pub fn is_wake(&self) -> bool {
+        matches!(
+            self,
+            Self::TaskCompleted { .. }
+                | Self::SubagentCompleted { .. }
+                | Self::WorkflowCompleted { .. }
+                | Self::NotificationDrain
+        )
+    }
     /// Whether a `UserMessageChunk` echo for this origin must stay out of
     /// client scrollback (live and on resume). Model-only / side-channel
     /// content — UI already surfaces it via task pane, monitor gutter, etc.

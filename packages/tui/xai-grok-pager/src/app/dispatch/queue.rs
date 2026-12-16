@@ -234,7 +234,7 @@ pub(super) fn maybe_drain_queue(agent: &mut AgentView) -> QueueDrain {
     };
 
     // Hold any local backlog until the shell releases the wake.
-    if !agent.session.state.is_idle() || agent.wake_turn_active() {
+    if !agent.session.state.is_idle() || agent.wake_turn_active() || agent.awaiting_wake_queue {
         log_blocked("turn_running", sid);
         return QueueDrain::blocked();
     }

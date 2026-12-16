@@ -306,7 +306,16 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
                     .is_some_and(|wake| wake.prompt_id == prompt_id)
                 {
                     agent.running_wake_turn = None;
-                    drain_after_wake = !agent.session.pending_prompts.is_empty();
+                    // Older shells send no idle snapshot after a wake.
+                    if !agent.session.pending_prompts.is_empty() {
+                        agent.awaiting_wake_queue = session_notif
+                            .meta
+                            .as_ref()
+                            .and_then(|meta| meta.get("wakeQueueUpdateFollows"))
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        drain_after_wake = !agent.awaiting_wake_queue;
+                    }
                 }
                 agent.finished_wake_prompts.insert(prompt_id.to_string());
                 if agent.session.state.is_busy() {
@@ -1256,7 +1265,6 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
             return false;
         }
     };
-    // Wake turns have no PromptResponse to release local rows on completion.
     if drain_after_wake && !app.reconnect_pending {
         let effects = super::super::dispatch::maybe_drain_queue_and_note_peek(app, parent_id);
         app.pending_effects.extend(effects);

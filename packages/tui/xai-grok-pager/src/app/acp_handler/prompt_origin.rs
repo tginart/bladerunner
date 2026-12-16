@@ -30,13 +30,7 @@ pub(crate) fn is_scheduler_fired_prompt(prompt_id: &str) -> bool {
 /// synthetic": goal turns render through the goal chip/loop chrome and
 /// `plan-resume-…` keeps its own markerless shape.
 pub(crate) fn is_wake_prompt(prompt_id: &str) -> bool {
-    matches!(
-        xai_grok_shell::session::PromptOrigin::from_prompt_id(prompt_id),
-        xai_grok_shell::session::PromptOrigin::TaskCompleted { .. }
-            | xai_grok_shell::session::PromptOrigin::SubagentCompleted { .. }
-            | xai_grok_shell::session::PromptOrigin::WorkflowCompleted { .. }
-            | xai_grok_shell::session::PromptOrigin::NotificationDrain
-    )
+    xai_grok_shell::session::PromptOrigin::from_prompt_id(prompt_id).is_wake()
 }
 
 /// Whether a running `prompt_id` is adoptable — i.e. safe to bind as the

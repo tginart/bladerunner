@@ -323,69 +323,148 @@
         }
     }
 
-    /// Purpose: Submit one image and check its content before any confirmation.
-    /// Input: A session that receives a subagent result.
-    /// Output: The prompt ID of the image request.
-    fn submit_wake_image(app: &mut AppView) -> String {
-        use crate::app::actions::{Action, Effect};
-        use crate::app::dispatch::dispatch;
-
-        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
-        agent.note_streaming_wake_turn("subagent-completed-worker");
-        let image = crate::prompt_images::from_clipboard_data(&crate::clipboard::ImageData {
-            data: vec![1, 2, 3],
-            mime_type: "image/png".into(),
-        });
-        agent.prompt.set_text("look at ");
-        agent.prompt.insert_image(image).unwrap();
-        let submit = Action::SendPrompt(agent.prompt.text().to_owned());
-        let effects = dispatch(submit, app);
-        let [Effect::SendPromptBlocks { blocks, prompt_id, .. }] = effects.as_slice() else {
-            panic!("expected one image prompt, got {effects:?}");
-        };
-        assert!(blocks.iter().any(|b| matches!(b, acp::ContentBlock::Image(_))));
-        prompt_id.clone()
-    }
-
     #[test]
-    fn failed_wake_image_preserves_attachment_and_newer_draft() {
+    fn failed_wake_prompt_preserves_newer_draft() {
         let mut app = make_app_with_agent("sess-1");
-        let pid = submit_wake_image(&mut app);
         let id = AgentId(0);
+        let agent = app.agents.get_mut(&id).unwrap();
+        agent.note_streaming_wake_turn("subagent-completed-worker");
+        let pid = double_enter_during_wake(&mut app);
         app.agents.get_mut(&id).unwrap().prompt.set_text("new draft");
         fail_submission(&mut app, pid);
         let agent = &app.agents[&id];
         assert_eq!(agent.prompt.text(), "new draft");
         assert_eq!(agent.recovered_drafts.len(), 1);
-        assert_eq!(agent.recovered_drafts[0].prompt.images.len(), 1);
+        assert_eq!(agent.recovered_drafts[0].prompt.text, "check the logs");
+    }
+
+    fn paste_image(agent: &mut AgentView, data: Vec<u8>) {
+        let image = crate::prompt_images::from_clipboard_data(&crate::clipboard::ImageData {
+            data,
+            mime_type: "image/png".into(),
+        });
+        agent.prompt.insert_image(image).unwrap();
+    }
+
+    fn queue_wake_image(app: &mut AppView) {
+        use crate::app::actions::Action;
+        use crate::app::dispatch::dispatch;
+
+        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+        agent.note_streaming_wake_turn("subagent-completed-worker");
+        agent.prompt.set_text("look at ");
+        paste_image(agent, vec![1, 2, 3]);
+        let submit = Action::SendPrompt(agent.prompt.text().to_owned());
+        assert!(dispatch(submit, app).is_empty());
+        assert_eq!(app.agents[&AgentId(0)].visible_held_queue_len(), 1);
+    }
+
+    #[test]
+    fn wake_image_on_legacy_shell_drains_at_terminal() {
+        let mut app = make_app_with_agent("sess-1");
+        queue_wake_image(&mut app);
+        let done = xai_turn_completed_notif(
+            "sess-1", "subagent-completed-worker", "end_turn", false,
+        );
+        handle_ext_notification(&done, &mut app);
+        handle_ext_notification(&done, &mut app);
+        assert!(matches!(app.pending_effects.as_slice(), [Effect::SendPromptBlocks { .. }]));
+    }
+
+    #[test]
+    fn wake_image_idle_before_terminal_does_not_submit_twice() {
+        let mut app = make_app_with_agent("sess-1");
+        queue_wake_image(&mut app);
+        handle_queue_changed(&queue_changed_running("sess-1", &[], None), &mut app);
+        let done = xai_wake_turn_completed_notif("sess-1", "subagent-completed-worker", None);
+        handle_ext_notification(&done, &mut app);
+        assert!(matches!(app.pending_effects.as_slice(), [Effect::SendPromptBlocks { .. }]));
+        assert!(!app.agents[&AgentId(0)].awaiting_wake_queue);
+    }
+
+    /// Purpose: Prevent an edit from sending the original attachment.
+    /// Input: Remove or replace an image in a queued wake prompt, then let the shell go idle.
+    /// Output: Exactly one request with only the saved content.
+    #[test]
+    fn wake_queue_edit_removes_or_replaces_attachment_before_idle() {
+        use crate::app::actions::Action;
+        use crate::app::agent_view::test_fixtures::non_vscode_registry;
+        use crate::app::app_view::InputOutcome;
+        use crate::app::dispatch::dispatch;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        for replace in [false, true] {
+            let mut app = make_app_with_agent("sess-1");
+            queue_wake_image(&mut app);
+            let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+            agent.sync_queue_pane();
+            let id = agent.queue.entry_ids()[0];
+            agent.queue.list_state.select_by_id(id);
+            let edit = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE);
+            let _ = agent.handle_queue_key(&edit, &non_vscode_registry());
+            assert_eq!(agent.prompt.images.len(), 1);
+            agent.prompt.set_text("edited");
+            if replace {
+                paste_image(agent, vec![4, 5, 6]);
+            }
+            let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+            assert!(matches!(
+                agent.handle_prompt_key_for_test(&enter),
+                InputOutcome::Action(Action::DrainQueue)
+            ));
+            assert!(dispatch(Action::DrainQueue, &mut app).is_empty());
+            let done = xai_wake_turn_completed_notif("sess-1", "subagent-completed-worker", None);
+            handle_ext_notification(&done, &mut app);
+            assert!(app.pending_effects.is_empty());
+            let idle = queue_changed_running("sess-1", &[], None);
+            handle_queue_changed(&idle, &mut app);
+            handle_queue_changed(&idle, &mut app);
+            match app.pending_effects.as_slice() {
+                [Effect::SendPromptBlocks { blocks, .. }] if replace => {
+                    assert!(matches!(
+                        blocks.as_slice(),
+                        [acp::ContentBlock::Text(_), acp::ContentBlock::Image(img)]
+                            if img.data == "BAUG"
+                    ));
+                }
+                [Effect::SendPrompt { text, .. }] if !replace => assert_eq!(text, "edited"),
+                other => panic!("unexpected request after edit: {other:?}"),
+            }
+        }
     }
 
     /// Purpose: Keep an image available to Enter across consecutive wake turns.
-    /// Input: The first wake ends. The shell reports the image behind a second wake.
-    /// Output: No duplicate submit. Enter promotes the original image prompt.
+    /// Input: A second wake starts after the first terminal and before an idle snapshot.
+    /// Output: Enter sends the original image prompt once.
     #[test]
     fn image_prompt_stays_queued_across_wakes() {
         use crate::app::actions::Action;
         use crate::app::app_view::InputOutcome;
+        use crate::app::dispatch::dispatch;
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
         let mut app = make_app_with_agent("sess-1");
         app.leader_mode = false;
-        let pid = submit_wake_image(&mut app);
+        queue_wake_image(&mut app);
         let done = xai_wake_turn_completed_notif("sess-1", "subagent-completed-worker", None);
         handle_ext_notification(&done, &mut app);
         handle_ext_notification(&done, &mut app);
         assert!(app.pending_effects.is_empty());
+        assert!(dispatch(Action::DrainQueue, &mut app).is_empty());
         let wake = "subagent-completed-worker2";
         handle_queue_changed(&queue_changed_running("sess-1", &[], Some(wake)), &mut app);
-        handle_queue_changed(&queue_changed_running("sess-1", &[&pid], Some(wake)), &mut app);
         let agent = app.agents.get_mut(&AgentId(0)).unwrap();
         assert_eq!(agent.visible_held_queue_len(), 1);
         assert!(agent.wake_turn_active());
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let InputOutcome::Action(send) = agent.handle_prompt_key_for_test(&enter) else {
+            panic!("expected Enter to interrupt the second wake");
+        };
+        let effects = dispatch(send, &mut app);
         assert!(matches!(
-            agent.handle_prompt_key_for_test(&enter),
-            InputOutcome::Action(Action::QueueInterjectShared { id, .. }) if id == pid
+            effects.as_slice(),
+            [Effect::SendPromptNow { blocks, .. }]
+                if blocks.iter().any(|b| matches!(b, acp::ContentBlock::Image(_)))
         ));
     }
 

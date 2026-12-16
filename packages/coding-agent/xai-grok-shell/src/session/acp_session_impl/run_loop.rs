@@ -678,6 +678,11 @@ pub(super) async fn run_session(
                     SessionActor::maybe_start_running_task(session.clone(), completion_tx.clone()).await;
                     // If no user prompt started, check for pending notifications
                     SessionActor::maybe_drain_notifications(session.clone(), completion_tx.clone()).await;
+                    // A wake has no shared queue entry or PromptResponse. Its
+                    // terminal alone cannot tell clients if another wake won.
+                    if owned_completion && PromptOrigin::from_prompt_id(&completed_prompt_id).is_wake() {
+                        session.broadcast_queue_if_idle().await;
+                    }
                     session.emit_session_idle_if_idle().await;
                     // Layer-3 LazinessDetector: spawn an idle-triggered
                     // classifier dispatch. The method is a no-op when the
@@ -1218,6 +1223,8 @@ pub(super) async fn run_session(
                                 )
                                 .await;
                             }
+                            // A stopped wake can also leave local drafts waiting.
+                            session.broadcast_queue_if_idle().await;
                         }
                         SessionCommand::CompactSession { user_context, respond_to } => {
                             let s = session.clone();

@@ -870,6 +870,8 @@ pub struct AgentView {
     pub(crate) finished_wake_prompts: std::collections::HashSet<String>,
     /// The wake turn currently streaming, if any. See [`RunningWakeTurn`].
     pub(crate) running_wake_turn: Option<RunningWakeTurn>,
+    /// The wake ended, but the shell may promote a second wake before local drafts can run.
+    pub(crate) awaiting_wake_queue: bool,
     pub active_pane: AgentPane,
     /// Current mode of the prompt widget (normal vs editing a queued prompt).
     pub prompt_mode: PromptMode,
