@@ -574,7 +574,6 @@ impl AgentView {
                     {
                         if matches!(self.prompt_mode, PromptMode::Normal)
                             && self.prompt.text().trim().is_empty()
-                            && self.session.state.is_turn_running()
                             && let Some(outcome) = self.try_send_now_queued_from_prompt()
                         {
                             return outcome;
@@ -607,7 +606,6 @@ impl AgentView {
                     // insert the newline, not fire a queued follow-up.
                     if matches!(self.prompt_mode, PromptMode::Normal)
                         && self.prompt.text().trim().is_empty()
-                        && self.session.state.is_turn_running()
                         && let Some(outcome) = self.try_send_now_queued_from_prompt()
                     {
                         return outcome;
@@ -633,9 +631,8 @@ impl AgentView {
                     //    same as bare Enter: send the top row now.
                     // 3) Idle / nothing to send → no-op (not send-like-Enter).
                     let text = self.prompt.text().trim().to_string();
-                    let turn_running = self.session.state.is_turn_running();
                     if !text.is_empty() {
-                        if !turn_running {
+                        if !self.can_send_now() {
                             return InputOutcome::Changed;
                         }
                         // Paste-then-immediate-send: an image probe is still
@@ -651,7 +648,7 @@ impl AgentView {
                         self.note_draft_consumed();
                         return InputOutcome::Action(Action::SendPromptNow { text, images });
                     }
-                    if turn_running && let Some(outcome) = self.try_send_now_queued_from_prompt() {
+                    if let Some(outcome) = self.try_send_now_queued_from_prompt() {
                         return outcome;
                     }
                     return InputOutcome::Changed;

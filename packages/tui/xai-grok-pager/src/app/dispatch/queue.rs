@@ -76,10 +76,11 @@ fn combine_queued_prompts_enabled() -> bool {
 /// attached client to one order. With no leader there is one client, and the
 /// two queues merge as *server rows first, then local rows*, so a local row
 /// (slash command, image prompt, scheduled prompt) can never move above them.
+/// During a wake, even a single client must wait for the shell to promote
+/// the prompt. A local drain would mark it as running and hide it from Enter.
 pub(super) fn immediate_server_send_eligible(agent: &AgentView, leader_mode: bool) -> bool {
     let server_busy = agent.session.state.is_turn_running() || !agent.shared_queue.is_empty();
-    leader_mode
-        && server_busy
+    (agent.wake_turn_active() || (leader_mode && server_busy))
         && agent.session.session_id.is_some()
         && agent.session.pending_prompts.is_empty()
         && !matches!(agent.prompt_mode, PromptMode::EditingQueued { .. })
@@ -230,7 +231,8 @@ pub(super) fn maybe_drain_queue(agent: &mut AgentView) -> QueueDrain {
         }
     };
 
-    if !agent.session.state.is_idle() {
+    // Images and other local rows must also stay available to the second Enter.
+    if !agent.session.state.is_idle() || agent.wake_turn_active() {
         log_blocked("turn_running", sid);
         return QueueDrain::blocked();
     }

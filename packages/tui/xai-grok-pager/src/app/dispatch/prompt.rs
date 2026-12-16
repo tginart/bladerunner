@@ -898,7 +898,7 @@ pub(super) fn dispatch_send_prompt_inner(
         // If the user queues a follow-up while a turn is already running, surface
         // a short tip advertising send-now — plain Enter queues; Enter again on
         // the emptied composer sends the queued message now (cancel-and-send).
-        let queued_while_running = agent.session.state.is_turn_running();
+        let queued_while_running = agent.can_send_now();
 
         // Composer-recognized slash tokens at submit time: styles the
         // scrollback echo and rides the wire meta so replay restyles it.

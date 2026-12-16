@@ -199,6 +199,91 @@
         echo_id
     }
 
+    /// Purpose: Interrupt a turn that the shell starts after a subagent finishes.
+    /// Input: Two Enter presses before the shell confirms the queued message.
+    /// Output: The shell receives one promotion for the original prompt ID.
+    #[test]
+    fn double_enter_promotes_follow_up_during_subagent_wake() {
+        use crate::app::actions::Effect;
+        use crate::app::app_view::InputOutcome;
+        use crate::app::dispatch::dispatch;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut app = make_app_with_agent("sess-1");
+        app.leader_mode = false;
+        let wake = "subagent-completed-worker";
+        let id = AgentId(0);
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        handle_queue_changed(&queue_changed_running("sess-1", &[], Some(wake)), &mut app);
+        let agent = app.agents.get_mut(&id).unwrap();
+        assert!(agent.wake_turn_active());
+        agent.prompt.set_text("check the logs");
+        let InputOutcome::Action(submit) = agent.handle_prompt_key_for_test(&enter) else {
+            panic!("first Enter must submit the draft");
+        };
+        let effects = dispatch(submit, &mut app);
+        let [Effect::SendPrompt { prompt_id, .. }] = effects.as_slice() else {
+            panic!("expected one prompt, got {effects:?}");
+        };
+        let agent = app.agents.get_mut(&id).unwrap();
+        assert!(agent.prompt.text().is_empty());
+        assert_eq!(agent.visible_held_queue_len(), 1);
+        assert!(agent.session.current_prompt_id.is_none());
+        agent.handle_prompt_key_for_test(&enter);
+        assert_eq!(agent.send_now_awaiting_confirm.as_ref(), Some(prompt_id));
+
+        handle_queue_changed(
+            &queue_changed_running("sess-1", &[prompt_id], Some(wake)),
+            &mut app,
+        );
+        assert!(matches!(
+            app.pending_effects.as_slice(),
+            [Effect::QueueInterject { id, .. }] if id == prompt_id
+        ));
+        handle_queue_changed(
+            &queue_changed_running_ex(
+                "sess-1", &[], Some(prompt_id), Some("check the logs"), None, None,
+            ),
+            &mut app,
+        );
+        let agent = &app.agents[&id];
+        assert_eq!(agent.session.current_prompt_id.as_ref(), Some(prompt_id));
+        assert!(agent.running_wake_turn.is_none());
+        assert_eq!(agent.visible_held_queue_len(), 0);
+        assert_eq!(agent.scrollback.len(), 1);
+    }
+
+    /// Purpose: Preserve an image prompt until a wake ends without an interrupt.
+    /// Input: One Enter during a wake, then the wake completion.
+    /// Output: The local queue releases one prompt with its image.
+    #[test]
+    fn image_prompt_waits_for_wake_completion() {
+        use crate::app::actions::{Action, Effect};
+        use crate::app::dispatch::dispatch;
+
+        let mut app = make_app_with_agent("sess-1");
+        let wake = "subagent-completed-worker";
+        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+        agent.note_streaming_wake_turn(wake);
+        let image = crate::prompt_images::from_clipboard_data(&crate::clipboard::ImageData {
+            data: vec![1, 2, 3],
+            mime_type: "image/png".into(),
+        });
+        agent.prompt.insert_image(image).unwrap();
+        let submit = Action::SendPrompt("look at [Image #1]".into());
+        assert!(dispatch(submit, &mut app).is_empty());
+        assert_eq!(app.agents[&AgentId(0)].visible_held_queue_len(), 1);
+
+        let done = xai_wake_turn_completed_notif("sess-1", wake, None);
+        handle_ext_notification(&done, &mut app);
+        handle_ext_notification(&done, &mut app);
+        assert!(matches!(
+            app.pending_effects.as_slice(),
+            [Effect::SendPromptBlocks { blocks, .. }]
+                if blocks.iter().any(|b| matches!(b, acp::ContentBlock::Image(_)))
+        ));
+    }
+
     /// Rapid double-Enter on a queued bash command: the parked send-now fires
     /// exactly when the confirming broadcast lands, carrying the row's
     /// authoritative version (firing it early no-opped

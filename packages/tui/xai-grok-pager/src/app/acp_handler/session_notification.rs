@@ -218,6 +218,7 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
         _ => None,
     };
     let mut plugins_changed_needs_skills_refetch = false;
+    let mut drain_after_wake = false;
     let mut terminal_outcome: Option<super::super::turn_completion::TerminalApply> = None;
     let root_session_id: &str = session_notif.session_id.0.as_ref();
 
@@ -305,6 +306,7 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
                     .is_some_and(|wake| wake.prompt_id == prompt_id)
                 {
                     agent.running_wake_turn = None;
+                    drain_after_wake = !agent.session.pending_prompts.is_empty();
                 }
                 agent.finished_wake_prompts.insert(prompt_id.to_string());
                 if agent.session.state.is_busy() {
@@ -1254,6 +1256,11 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
             return false;
         }
     };
+    // Wake turns have no PromptResponse to release local rows on completion.
+    if drain_after_wake && !app.reconnect_pending {
+        let effects = super::super::dispatch::maybe_drain_queue_and_note_peek(app, parent_id);
+        app.pending_effects.extend(effects);
+    }
     if plugins_changed_needs_skills_refetch {
         if let Some(agent) = app.agents.get(&parent_id)
             && let Some(session_id) = agent.session.session_id.clone()

@@ -417,7 +417,7 @@ impl AgentView {
         if text.is_empty() {
             return InputOutcome::Changed;
         }
-        if !self.session.state.is_turn_running() {
+        if !self.can_send_now() {
             return self.save_edited_queued_row(id, server_id, true);
         }
         // Non-prompt rows stay queued (see `queue_row_prompt_like`): save the edit.

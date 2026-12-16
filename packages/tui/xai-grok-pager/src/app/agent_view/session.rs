@@ -704,11 +704,14 @@ impl AgentView {
             cancel_sent: false,
         });
     }
+    /// The shell can run a wake turn while the local session stays idle.
+    pub(crate) fn can_send_now(&self) -> bool {
+        self.session.state.is_turn_running()
+            || (self.wake_turn_active() && !self.wake_turn_cancelling())
+    }
     /// Local turn, running `/compact`, or streaming wake not yet asked to stop.
     pub(crate) fn stoppable_activity_running(&self) -> bool {
-        self.session.state.is_turn_running()
-            || self.session.state.is_compact_running()
-            || (self.wake_turn_active() && !self.wake_turn_cancelling())
+        self.can_send_now() || self.session.state.is_compact_running()
     }
     /// Local or wake cancel still in flight.
     pub(crate) fn any_cancel_pending(&self) -> bool {

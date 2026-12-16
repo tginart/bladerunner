@@ -1,5 +1,6 @@
-//! PTY: a user prompt queued behind a running auto-wake turn must survive a
-//! double Esc cancel — it runs next and is durable across `--continue`.
+//! Purpose: Check that a queued prompt survives an interrupt during an auto-wake.
+//! Input: A background task, a follow-up prompt, and an interrupt gesture.
+//! Output: The model receives the prompt. The prompt persists across `--continue`.
 //!
 //! The failure chain this guards: a background task completes while the agent
 //! is idle, so the shell injects a synthetic `task-completed-<id>` prompt
@@ -38,23 +39,18 @@ const UNWANTED_AUTO_WAKE_SENTINEL: &str = "UNWANTED_AUTO_WAKE_SENTINEL_XYZ";
 #[cfg(unix)]
 const BG_SLEEP_SECS: &str = "6";
 
-/// Foreground sleep that holds the auto-wake turn deterministically running
-/// while the user message and double Esc are injected. Never runs to completion —
-/// the cancel kills it on both the broken and fixed paths — so a generous
-/// bound costs nothing and removes the settle-before-cancel race.
+/// Hold the wake open long enough to distinguish an interrupt from a normal drain.
 #[cfg(unix)]
 const HOLD_SLEEP_SECS: &str = "15";
 
-/// Which cancel gesture the scenario drives. All three ride the same
-/// `session/cancel` wire; only the input path differs. DelayedDoubleEsc and StopClick
-/// also gate on the wake stop affordance ([stop] while the pane is idle),
-/// which only exists with the wake-turn cancel support.
+/// SendNow promotes a queued row. The other gestures use `session/cancel`.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum WakeCancelGesture {
     DoubleEsc,
     DelayedDoubleEsc,
     StopClick,
+    SendNow,
 }
 
 #[cfg(unix)]
@@ -62,6 +58,13 @@ pub(crate) enum WakeCancelGesture {
 #[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored (see Cargo.toml)"]
 async fn auto_wake_cancel_preserves_queued_user_prompt() {
     run_wake_cancel_scenario(WakeCancelGesture::DoubleEsc, "auto_wake_repro").await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "PTY e2e"]
+async fn empty_enter_interrupts_auto_wake_and_sends_queued_user_prompt() {
+    run_wake_cancel_scenario(WakeCancelGesture::SendNow, "auto_wake_send_now").await;
 }
 
 /// Run the same wake scenario for each gesture. Use a separate cast file
@@ -129,7 +132,7 @@ pub(crate) async fn run_wake_cancel_scenario(gesture: WakeCancelGesture, cast_pr
     // Enqueue the auto-wake turn's scripts BEFORE the background sleep
     // completes: first a task-output poll (whose completed result triggers the
     // consumed-completion sweep), then a foreground sleep that pins the turn
-    // running while the user message and double Esc land.
+    // running while the user message and interrupt land.
     let poll_args = json!({ "task_ids": [task_id.clone()] }).to_string();
     let _poll_turn = expect_tool_turn(
         &content,
@@ -172,7 +175,7 @@ pub(crate) async fn run_wake_cancel_scenario(gesture: WakeCancelGesture, cast_pr
     );
     harness.update(Duration::from_millis(500));
 
-    // Esc / StopClick gate on the wake stop affordance first: the pane is
+    // Check the wake stop affordance first: the pane is
     // still idle here (nothing typed), so a rendered [stop] is the wake
     // turn's, and it does not exist without the wake-turn cancel support.
     if !matches!(gesture, WakeCancelGesture::DoubleEsc) {
@@ -186,10 +189,7 @@ pub(crate) async fn run_wake_cancel_scenario(gesture: WakeCancelGesture, cast_pr
             });
     }
 
-    // The pager does not adopt synthetic turns, so it believes it is idle and
-    // dispatches the typed message immediately — it queues server-side behind
-    // the running auto-wake turn. Text and Enter go separately so a bulk
-    // inject can't be paste-coalesced past the submit.
+    // Queue behind the wake. Separate text and Enter to avoid paste detection.
     harness
         .inject_keys(format!("{CLARIFY_MARKER} please stop").as_bytes())
         .expect("type clarifying message");
@@ -199,9 +199,11 @@ pub(crate) async fn run_wake_cancel_scenario(gesture: WakeCancelGesture, cast_pr
         .expect("submit clarifying message");
     harness.update(Duration::from_millis(500));
 
-    // One cancel gesture: must cancel the auto-wake turn (killing the held
-    // sleep), not the queued user prompt.
+    // Only the wake should stop. Send Now leaves its sleep in the background.
     match gesture {
+        WakeCancelGesture::SendNow => {
+            harness.inject_keys(b"\r").expect("empty Enter to send now");
+        }
         WakeCancelGesture::DoubleEsc => {
             interrupt_turn(&mut harness);
         }
@@ -238,6 +240,14 @@ pub(crate) async fn run_wake_cancel_scenario(gesture: WakeCancelGesture, cast_pr
             .then_some(())
     })
     .is_some();
+    if matches!(gesture, WakeCancelGesture::SendNow) {
+        assert!(
+            all_user_message_blobs(&content).iter().any(|message| {
+                message.contains(CLARIFY_MARKER) && message.contains(INTERJECTION_WIRE_PREFIX)
+            }),
+            "the second Enter must promote the queued prompt before the wake ends"
+        );
+    }
     if marker_on_wire {
         // Let the promoted turn finish streaming so the resumed replay below
         // is deterministic on the fixed path.
