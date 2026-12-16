@@ -2485,6 +2485,15 @@ pub(crate) async fn run(
             }
         };
 
+        // One wake per target, even when the TUI has no animation ticks.
+        let tooltip_at = app.tooltips.deadline();
+        let tooltip = async move {
+            match tooltip_at {
+                Some(at) => sleep_until(at.into()).await,
+                None => std::future::pending().await,
+            }
+        };
+
         // Future that sleeps until the resize debounce fires, or waits forever.
         let resize_debounce = async {
             match resize_debounce_at {
@@ -2861,6 +2870,12 @@ pub(crate) async fn run(
 
                 // Sync appearance watcher when auto-mode toggles.
                 sync_appearance_watcher(&mut appearance_watcher);
+            }
+
+            _ = tooltip => {
+                if app.tooltips.reveal(Instant::now().into_std()) {
+                    presenter.request(false);
+                }
             }
 
             // Debounced resize: draw once the terminal size has stabilized.
@@ -3936,6 +3951,7 @@ async fn drain_and_process(
                 return false;
             }
             Event::FocusLost => {
+                needs_draw |= app.tooltips.update(None, routed.arrived_at);
                 app.notification_service.focus_tracker.on_focus_lost();
                 // The /gboom game latches held keys until their release; a
                 // release can be lost while unfocused, so stop all movement.

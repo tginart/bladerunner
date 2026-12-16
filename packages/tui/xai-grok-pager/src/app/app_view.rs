@@ -15,6 +15,7 @@ use crate::input::mouse::{MouseScrollState, ScrollConfig, ScrollDirection};
 use crate::key;
 use crate::notifications::NotificationService;
 use crate::render::draw::CursorState;
+use crate::render::tooltip::TooltipHover;
 use crate::scrollback::render::ScratchBuffer;
 use crate::views::prompt_widget::PromptWidget;
 use crate::views::welcome::WelcomePromptFocus;
@@ -872,6 +873,7 @@ pub struct AppView {
     /// brighter red on the import row's `[x]` when the mouse is exactly on
     /// those cells).
     pub last_mouse_pos: Option<(u16, u16)>,
+    pub(crate) tooltips: TooltipHover,
     /// Origin (column, row) of the in-progress scroll gesture. Reused by
     /// `update_tick`'s residual flush so sub-line carry / stream-gap flushes
     /// route via `hit_test` to the originating pane instead of leaking into
@@ -1596,6 +1598,7 @@ impl AppView {
             welcome_show_changelog_action: false,
             welcome_import_banner_rect: None,
             last_mouse_pos: None,
+            tooltips: TooltipHover::default(),
             last_scroll_pos: None,
             last_cache_evict_at: None,
             welcome_prompt_rect: None,
@@ -2674,6 +2677,26 @@ impl AppView {
         self.handle_input_at_with_paste_provenance(ev, Instant::now(), PasteProvenance::Terminal)
     }
     pub(crate) fn handle_input_at_with_paste_provenance(
+        &mut self,
+        ev: &Event,
+        arrived_at: Instant,
+        paste_provenance: PasteProvenance,
+    ) -> InputOutcome {
+        let pointer = match ev {
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => {
+                Some((mouse.column, mouse.row).into())
+            }
+            _ => None,
+        };
+        let erase = self.tooltips.update(pointer, arrived_at);
+        let outcome = self.route_input(ev, arrived_at, paste_provenance);
+        if erase && matches!(outcome, InputOutcome::Unchanged) {
+            return InputOutcome::Changed;
+        }
+        outcome
+    }
+
+    fn route_input(
         &mut self,
         ev: &Event,
         arrived_at: Instant,
@@ -4984,8 +5007,9 @@ impl AppView {
         };
         #[cfg(not(feature = "codex-live"))]
         let _live_visualizer_state: Option<()> = None;
-        let allow_projects = !self.is_scroll_blocking_modal_open()
-            && self.n_shot_columns.is_none()
+        let allow_tooltips = !self.is_scroll_blocking_modal_open() && self.n_shot_columns.is_none();
+        self.tooltips.begin_frame();
+        let allow_projects = allow_tooltips
             && self.active_agent().is_some_and(|agent| {
                 agent.active_subagent.is_none()
                     && !agent
@@ -5398,9 +5422,13 @@ impl AppView {
                             d.restore_peek_viewport(agents);
                         }
                         let agent_area = if allow_projects {
-                            let Some(chat) =
-                                self.projects.draw(f.buffer_mut(), agent_area, agents, id)
-                            else {
+                            let Some(chat) = self.projects.draw(
+                                f.buffer_mut(),
+                                agent_area,
+                                agents,
+                                id,
+                                &mut self.tooltips,
+                            ) else {
                                 let clears = Self::dashboard_stale_image_clears(agents, None);
                                 return (None, Self::merge_escapes(notif_escapes, clears));
                             };
@@ -5454,6 +5482,7 @@ impl AppView {
                                 overlay_can_cycle,
                                 link_spans,
                                 AppRenderParams {
+                                    tooltips: allow_tooltips.then_some(&mut self.tooltips),
                                     voice_available,
                                     voice_listening,
                                     voice_interim: voice_interim.as_deref(),
@@ -5598,7 +5627,10 @@ impl AppView {
                                                     false,
                                                     false,
                                                     link_spans,
-                                                    AppRenderParams::default(),
+                                                    AppRenderParams {
+                                                        tooltips: allow_tooltips.then_some(&mut self.tooltips),
+                                                        ..Default::default()
+                                                    },
                                                 )
                                             } else {
                                                 (None, None)
@@ -5648,6 +5680,7 @@ impl AppView {
             }
             (None, Self::merge_escapes(notif_escapes, None))
         });
+        self.tooltips.end_frame(Instant::now());
         if let Some(started) = fps_frame_started {
             self.fps_hud.record(started.elapsed());
         }
@@ -6785,6 +6818,7 @@ pub(crate) mod tests {
             welcome_show_changelog_action: false,
             welcome_import_banner_rect: None,
             last_mouse_pos: None,
+            tooltips: TooltipHover::default(),
             last_scroll_pos: None,
             last_cache_evict_at: None,
             welcome_prompt_rect: None,

@@ -3464,7 +3464,6 @@ fn render_feed(
     }
     state.hits.feed_line_messages = line_messages[start..end].to_vec();
     render_reply_chip(buf, area, top, state, theme);
-    render_member_tooltip(buf, area, state, theme);
     state.hits.feed = area;
     state.hits.feed_top = top;
     state.hits.feed_first_line = start;
@@ -4237,40 +4236,43 @@ fn render_pins_drawer(buf: &mut Buffer, feed: Rect, state: &mut HubBrowserState,
     state.hits.pin_unpins = unpins;
 }
 
-/// Purpose: Draw a one-line card about the member under the pointer.
-/// Input: The buffer, the feed area, and the state.
-/// Output: None. The card sits under the hovered span, or above it on the
-///     last feed line.
-fn render_member_tooltip(buf: &mut Buffer, area: Rect, state: &HubBrowserState, theme: &Theme) {
-    let Some((px, py)) = state.pointer else {
+/// Purpose: Expose member details only on the topmost feed.
+/// Input: The last feed layout and the shared hover state.
+/// Output: A tooltip inside the feed, clear of the composer.
+pub(crate) fn render_member_tooltip(
+    buf: &mut Buffer,
+    state: &HubBrowserState,
+    theme: &Theme,
+    tooltips: &mut crate::render::tooltip::TooltipHover,
+) {
+    if state.show_help
+        || state.show_pins
+        || state.picker.is_some()
+        || state.hub_picker.is_some()
+        || state.channel_form.is_some()
+        || state.composer.is_completing()
+    {
         return;
-    };
-    let Some(span) = state
-        .hits
-        .feed_spans
-        .iter()
-        .find(|span| span.row == py && span.cols.contains(&px))
-    else {
-        return;
-    };
-    let SpanTarget::Member(handle) = &span.target else {
-        return;
-    };
-    let text = format!(
-        " @{handle} · {} ",
-        member_summary(&state.snapshot, handle, theme)
-    );
-    let y = if span.row + 1 < area.bottom() {
-        span.row + 1
-    } else {
-        span.row.saturating_sub(1)
-    };
-    let width = (text.width() as u16).min(area.width);
-    let x = span.cols.start.min(area.right().saturating_sub(width));
-    let style = Style::default()
-        .fg(theme.text_primary)
-        .bg(theme.bg_highlight);
-    span_at(buf, x, y, &text, style, x + width);
+    }
+    for span in &state.hits.feed_spans {
+        let SpanTarget::Member(handle) = &span.target else {
+            continue;
+        };
+        let rect = Rect::new(
+            span.cols.start,
+            span.row,
+            span.cols.end - span.cols.start,
+            1,
+        );
+        if let Some(tip) = tooltips.on_hover(rect, || {
+            format!(
+                "@{handle} · {}",
+                member_summary(&state.snapshot, handle, theme)
+            )
+        }) {
+            tip.render(buf, state.hits.feed, theme);
+        }
+    }
 }
 
 /// Purpose: Draw the hub search in the main pane: the query, then the results.
@@ -5797,8 +5799,14 @@ mod tests {
         let mut buf = Buffer::empty(area);
         render_hub_browser(&mut buf, area, &mut state);
         let (x, y) = span_cell(&state, &SpanTarget::Member("front".to_string()));
+        let mut hover = crate::render::tooltip::TooltipHover::default();
+        let theme = Theme::current();
+        render_member_tooltip(&mut buf, &state, &theme, &mut hover);
         state.handle_mouse(MouseEventKind::Moved, x, y);
+        hover.update(Some((x, y).into()), std::time::Instant::now());
+        assert!(hover.reveal(hover.deadline().unwrap()));
         render_hub_browser(&mut buf, area, &mut state);
+        render_member_tooltip(&mut buf, &state, &theme, &mut hover);
         let text = buffer_text(&buf);
         assert!(
             text.contains("@front · main · idle 3m · write the docs"),
