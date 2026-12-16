@@ -1621,15 +1621,15 @@ pub(super) fn render_editing_value(
             return;
         };
         // Snapshot meta fields to release registry borrow.
-        let label = meta.label;
-        let description = meta.description;
+        let label = meta.label_l10n();
+        let description = meta.description_l10n();
         render_int_stepper(
             buf,
             area,
             state,
             setting_key,
-            label,
-            description,
+            &label,
+            &description,
             &buffer,
             theme,
         );
@@ -1791,8 +1791,8 @@ fn render_int_stepper(
     area: Rect,
     state: &mut SettingsModalState,
     setting_key: SettingKey,
-    label: &'static str,
-    description: &'static str,
+    label: &str,
+    description: &str,
     buffer: &str,
     theme: &Theme,
 ) {
@@ -1811,7 +1811,7 @@ fn render_int_stepper(
         // dropped the seed.
         "—".to_string()
     } else {
-        buffer.to_string()
+        crate::settings::registry::display_int(setting_key, buffer)
     };
     let value_style = Style::default()
         .fg(theme.accent_user)
@@ -2319,7 +2319,7 @@ pub(super) fn value_display(
             }
         }
         SettingValue::Enum(e) => display_for_enum_canonical_l10n(meta, e).into_owned(),
-        SettingValue::Int(i) => i.to_string(),
+        SettingValue::Int(i) => crate::settings::registry::display_int(meta.key, i),
     };
     if lock == Some(CodingDataSharingLock::TeamManaged) {
         display.push_str(ROW_ADMIN_MANAGED_SUFFIX);

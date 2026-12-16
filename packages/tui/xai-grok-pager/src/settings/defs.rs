@@ -28,6 +28,7 @@ pub(crate) const MAX_THOUGHTS_WIDTH_MAX: i64 = 500;
 /// Registry key for `max_thoughts_width`. Shared between the registry
 /// definition and the live-wrap-preview gate in the int stepper.
 pub(crate) const MAX_THOUGHTS_WIDTH_KEY: &str = "max_thoughts_width";
+pub(crate) const PROJECT_THREAD_PAGE_SIZE_KEY: &str = "project_thread_page_size";
 pub(crate) const SUBAGENT_MAX_DEPTH_KEY: &str = "subagents.max_depth";
 
 // ---------------------------------------------------------------------------
@@ -1208,6 +1209,29 @@ pub fn default_settings() -> Vec<SettingMeta> {
             },
             restart_required: false,
             hidden_in_minimal: false,
+        },
+        SettingMeta {
+            key: PROJECT_THREAD_PAGE_SIZE_KEY,
+            category: SettingCategory::Appearance,
+            owner: SettingOwner::Shell,
+            label: "Threads per project",
+            description: "Choose 1–100 threads per page. Below 1, Adaptive divides \
+                          the sidebar rows among expanded projects.",
+            keywords: &[
+                "projects",
+                "sidebar",
+                "threads",
+                "chats",
+                "page size",
+                "adaptive",
+            ],
+            kind: SettingKind::Int {
+                default: i64::from(ui_default.project_thread_page_size()),
+                min: 0,
+                max: i64::from(UiConfig::MAX_PROJECT_THREAD_PAGE_SIZE),
+            },
+            restart_required: false,
+            hidden_in_minimal: true,
         },
         // SHELL-owned: `[ui].show_thinking_blocks` + process-wide cache. Default ON.
         SettingMeta {

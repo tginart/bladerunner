@@ -96,7 +96,13 @@ a repository heading. Click **+** beside a project to start a chat at its root.
 The usual worktree preference applies. Click a thread to switch chats or reopen
 it in its original folder. Open chats keep their drafts when you switch.
 
-Scroll over a project's threads to browse up to five at a time. The arrows
+In `/settings` → **Appearance** → **Threads per project**, choose a page size
+from 1 to 100 (default 5). Press ← from 5 to select **Adaptive**. It shares
+the available rows across expanded projects as you resize the terminal or
+open and close projects. In `config.toml`, set `project_thread_page_size`
+under `[ui]` to a number or use `0` for Adaptive.
+
+Scroll over a project's threads to browse its history. The arrows
 beside the first and last chats page through the list. At either end, the
 wheel scrolls the sidebar. Scroll over a heading to move the sidebar directly.
 Drag the divider to resize it. Below 100 columns the list fills the screen.

@@ -1052,6 +1052,9 @@ pub(super) fn action_for_int(key: SettingKey, value: i64) -> Option<Action> {
     match key {
         crate::settings::defs::SUBAGENT_MAX_DEPTH_KEY => Some(Action::SetSubagentMaxDepth(value)),
         "max_thoughts_width" => Some(Action::SetMaxThoughtsWidth(value)),
+        crate::settings::defs::PROJECT_THREAD_PAGE_SIZE_KEY => {
+            Some(Action::SetProjectThreadPageSize(value))
+        }
         "scroll_speed" => Some(Action::SetScrollSpeed(value)),
         "scroll_lines" => Some(Action::SetScrollLines(value)),
         _ => None,

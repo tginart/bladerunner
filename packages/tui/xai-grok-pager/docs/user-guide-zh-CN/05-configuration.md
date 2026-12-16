@@ -44,6 +44,7 @@ stream_tool_calls = true
 simple_mode = true                     # readline 风格提示编辑（默认）；false = 提示区 vim 编辑
 vim_mode = false                       # vim 风格回滚导航键（默认：false）
 max_thoughts_width = 120               # 推理显示最大列宽
+project_thread_page_size = 5           # 每个项目每页显示的会话数（1–100），0 表示自适应
 default_selected_permission = "always_allow_all_sessions" # 会话首次批准提示的预选行
 remember_tool_approvals = false        # 在权限提示上显示按命令「始终允许」选项；
                                        # 授权按项目记忆（默认：false）；见 22-permissions-and-safety.md

@@ -264,6 +264,7 @@ fn setting_row_visible_hides_theme_rows_in_minimal() {
         "auto_dark_theme",
         "auto_light_theme",
         "display_refresh_auto_cadence",
+        "project_thread_page_size",
     ] {
         let meta = meta_for(&reg, key);
         assert!(meta.hidden_in_minimal, "{key} must declare the flag");
@@ -657,6 +658,7 @@ fn rows_contain_categories_and_settings_through_pr_14() {
             "language",
             // Int in Appearance category.
             "max_thoughts_width",
+            "project_thread_page_size",
             // SHELL-owned show_thinking_blocks (Appearance; live cache).
             "show_thinking_blocks",
             // PAGER-owned respect_manual_folds (Appearance,
@@ -707,6 +709,7 @@ fn rows_contain_categories_and_settings_through_pr_14() {
             "toolset.ask_user_question.timeout_enabled",
             // PAGER-owned plan_mode (Agent category).
             "plan_mode",
+            "subagents.max_depth",
             "deadline.enabled",
             "deadline.default",
             "deadline.by_effort.low",
@@ -723,6 +726,7 @@ fn rows_contain_categories_and_settings_through_pr_14() {
             // not exposed in the modal.
             // Advanced category.
             "show_tips",
+            "import_claude",
             // Per-tip contextual-hints GROUP row, repositioned right after
             // `show_tips`. Its 3 child toggles
             // (`contextual_hints.{undo,plan_mode,image_input}`) are hidden
@@ -2151,6 +2155,22 @@ fn int_editing_value_ignores_other_text_input_keys() {
         );
         assert_eq!(int_stepper_buffer(&s), "50");
     }
+}
+
+#[test]
+fn project_thread_page_size_shows_adaptive_in_list_and_editor() {
+    let key = "project_thread_page_size";
+    let mut state = int_stepper_fixture_for(key, 0);
+    let meta = state.registry.find(key).unwrap();
+    let label = rust_i18n::t!("settings_modal.value_adaptive");
+    assert_eq!(value_display(meta, &SettingValue::Int(0), None), label);
+
+    let area = Rect::new(0, 0, 48, 9);
+    let mut buf = Buffer::empty(area);
+    render_editing_value(&mut buf, area, &mut state, &Theme::current());
+    let (left, right) = state.editor_adornment_rects;
+    let value = buf_row_text(&buf, left.y, left.right(), right.x - left.right());
+    assert_eq!(value.trim(), label);
 }
 
 /// Render the stepper and assert the `‹` / `›` arrow glyphs
