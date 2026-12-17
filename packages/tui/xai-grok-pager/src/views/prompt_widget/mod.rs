@@ -510,6 +510,8 @@ pub struct PromptWidget {
     textarea_state: TextAreaState,
     /// Cached textarea render area from last draw (for mouse coordinate mapping).
     textarea_area: Rect,
+    /// Shell paths can start with `@` or `/`. Skip both chat menus in shell mode.
+    pub(crate) chat_completions_enabled: bool,
     /// @-completion file search state.
     pub file_search: FileSearchState,
     /// Pending request to open the line viewer.
@@ -614,6 +616,7 @@ impl PromptWidget {
             textarea,
             textarea_state: TextAreaState::default(),
             textarea_area: Rect::default(),
+            chat_completions_enabled: true,
             file_search: FileSearchState::new(cwd),
             pending_viewer_request: None,
             history_search: HistorySearchState::new(),
@@ -1080,6 +1083,9 @@ impl PromptWidget {
     /// never touches `slash_controller` or `slash_state` directly.
     ///
     pub fn refresh_slash(&mut self, models: &crate::acp::model_state::ModelState) {
+        if !self.chat_completions_enabled {
+            return;
+        }
         let was_in_args = {
             let snap = self.slash_state.snapshot();
             snap.open && !snap.cursor_in_command && !snap.matches.is_empty()
@@ -1492,6 +1498,9 @@ impl PromptWidget {
     /// file reference element — the `@` belongs to the atomic block and
     /// the dropdown can't edit it.
     fn update_file_search_context(&mut self) {
+        if !self.chat_completions_enabled {
+            return;
+        }
         let cursor = self.textarea.cursor();
 
         // Check if cursor is adjacent to a file ref element (on it or right after it).

@@ -46,7 +46,7 @@ impl AgentView {
             && self.prompt.text().is_empty()
         {
             if let Some(command) = text.strip_prefix("! ") {
-                self.prompt_input_mode = super::PromptInputMode::Bash;
+                self.set_prompt_input_mode(super::PromptInputMode::Bash);
                 command
             } else {
                 text
@@ -56,7 +56,7 @@ impl AgentView {
         };
         match self.prompt.handle_paste(paste_text) {
             PromptEvent::Edited => {
-                self.refresh_prompt_completions();
+                self.prompt.refresh_slash(&self.session.models);
                 if let Some(eff) = self.notify_suggestion_text_changed() {
                     self.pending_effects.push(eff);
                 }
@@ -183,7 +183,7 @@ impl AgentView {
                             },
                         );
                     }
-                    self.refresh_prompt_completions();
+                    self.prompt.refresh_slash(&self.session.models);
                     ClipboardPasteCompletion::Handled
                 }
             }
@@ -269,7 +269,7 @@ impl AgentView {
             crate::wrap_clipboard_image::WrapImagePaste::Image(data) => {
                 let pasted = crate::prompt_images::from_clipboard_data(&data);
                 let _ = self.handle_image_paste_from_data(pasted);
-                self.refresh_prompt_completions();
+                self.prompt.refresh_slash(&self.session.models);
                 InputOutcome::Changed
             }
             crate::wrap_clipboard_image::WrapImagePaste::NoImage => InputOutcome::Unchanged,
@@ -377,7 +377,7 @@ impl AgentView {
             self.prompt.textarea.end_undo_group();
         }
         if inserted_image || inserted_non_image {
-            self.refresh_prompt_completions();
+            self.prompt.refresh_slash(&self.session.models);
         }
         if inserted_non_image && let Some(eff) = self.notify_suggestion_text_changed() {
             self.pending_effects.push(eff);
@@ -1344,7 +1344,7 @@ pub(super) mod paste_key_tests {
             "a busy turn must suppress the nudge"
         );
         let mut agent = make_agent();
-        agent.prompt_input_mode = PromptInputMode::Bash;
+        agent.set_prompt_input_mode(PromptInputMode::Bash);
         arm_plan_nudge(&mut agent);
         assert!(
             agent.take_prompt_tip_signal().is_none(),

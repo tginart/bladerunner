@@ -15,14 +15,13 @@ use crate::views::prompt_widget::PromptEvent;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 impl AgentView {
-    /// Shell paths can start with a slash or an @ sign. Keep those words
-    /// out of the chat menus so Tab and Enter stay in the shell prompt.
-    pub(in crate::app) fn refresh_prompt_completions(&mut self) {
-        if self.prompt_input_mode == PromptInputMode::Bash {
+    /// Set the mode before a key, paste, or restored draft can start a chat search.
+    pub(crate) fn set_prompt_input_mode(&mut self, mode: PromptInputMode) {
+        self.prompt_input_mode = mode;
+        self.prompt.chat_completions_enabled = mode != PromptInputMode::Bash;
+        if mode == PromptInputMode::Bash {
             self.prompt.slash_state.replace(Default::default());
             self.prompt.file_search.clear_context();
-        } else {
-            self.prompt.refresh_slash(&self.session.models);
         }
     }
 
@@ -482,7 +481,7 @@ impl AgentView {
             && !self.prompt.file_search_visible()
             && !self.prompt.history_search.is_active()
         {
-            self.prompt_input_mode = PromptInputMode::Bash;
+            self.set_prompt_input_mode(PromptInputMode::Bash);
             return InputOutcome::Changed;
         }
 
@@ -495,7 +494,7 @@ impl AgentView {
             && !self.prompt.history_search.is_active()
             && remember_mode_enabled()
         {
-            self.prompt_input_mode = PromptInputMode::Remember;
+            self.set_prompt_input_mode(PromptInputMode::Remember);
             return InputOutcome::Changed;
         }
 
@@ -503,7 +502,7 @@ impl AgentView {
         //     With non-empty text, Esc falls through to the Esc clear shortcut. Mode is preserved for re-focus.
         if self.prompt_input_mode.is_exit_key(key) && self.prompt.text().is_empty() {
             self.prompt.suggestions.invalidate_draft();
-            self.prompt_input_mode = PromptInputMode::Normal;
+            self.set_prompt_input_mode(PromptInputMode::Normal);
             return InputOutcome::Changed;
         }
 
@@ -514,7 +513,7 @@ impl AgentView {
             use crate::views::prompt_widget::ElementInteraction;
             match interaction {
                 ElementInteraction::Inlined => {
-                    self.refresh_prompt_completions();
+                    self.prompt.refresh_slash(&self.session.models);
                     return InputOutcome::Changed;
                 }
                 ElementInteraction::ImagePreview => {
@@ -544,7 +543,7 @@ impl AgentView {
         if self.multiline_mode && crate::input::is_mod_enter(key) {
             if let Some(text) = self.prompt.try_send() {
                 let action = self.prompt_input_mode.send_action(text);
-                self.prompt_input_mode = PromptInputMode::Normal;
+                self.set_prompt_input_mode(PromptInputMode::Normal);
                 return InputOutcome::Action(action);
             }
             return InputOutcome::Changed;
@@ -600,7 +599,7 @@ impl AgentView {
                             self.prompt_input_mode
                         };
                         let action = action_mode.send_action(text);
-                        self.prompt_input_mode = PromptInputMode::Normal;
+                        self.set_prompt_input_mode(PromptInputMode::Normal);
                         return InputOutcome::Action(action);
                     }
                     // Empty (or backslash continuation). Mid-turn + a queued
@@ -761,7 +760,7 @@ impl AgentView {
                     if let Some(req) = self.prompt.pending_viewer_request.take() {
                         self.open_line_viewer(&req.path, req.initial_range);
                     }
-                    self.refresh_prompt_completions();
+                    self.prompt.refresh_slash(&self.session.models);
                     if let Some(eff) = self.notify_suggestion_text_changed() {
                         self.pending_effects.push(eff);
                     }
@@ -831,10 +830,10 @@ impl AgentView {
     /// activates from Normal input mode.
     fn populate_prompt_from_history(&mut self, text: &str) {
         if let Some(cmd) = text.strip_prefix("! ") {
-            self.prompt_input_mode = PromptInputMode::Bash;
+            self.set_prompt_input_mode(PromptInputMode::Bash);
             self.prompt.set_text(cmd);
         } else {
-            self.prompt_input_mode = PromptInputMode::Normal;
+            self.set_prompt_input_mode(PromptInputMode::Normal);
             self.prompt.set_text(text);
         }
         let len = self.prompt.textarea.text().len();
@@ -868,7 +867,7 @@ impl AgentView {
         if was_browse {
             // Populate may have flipped the composer to Bash for a `! `
             // entry; the restored (pre-open, empty) composer is Normal.
-            self.prompt_input_mode = PromptInputMode::Normal;
+            self.set_prompt_input_mode(PromptInputMode::Normal);
         }
     }
 
@@ -901,10 +900,10 @@ impl AgentView {
                 if self.prompt_input_mode != PromptInputMode::Remember
                     && let Some(cmd) = text.strip_prefix("! ")
                 {
-                    self.prompt_input_mode = PromptInputMode::Bash;
+                    self.set_prompt_input_mode(PromptInputMode::Bash);
                     self.prompt.set_text(cmd);
                 } else if self.prompt_input_mode == PromptInputMode::Bash {
-                    self.prompt_input_mode = PromptInputMode::Normal;
+                    self.set_prompt_input_mode(PromptInputMode::Normal);
                     self.prompt.set_text(&text);
                 } else {
                     self.prompt.set_text(&text);
@@ -971,7 +970,7 @@ impl AgentView {
             self.reclaim_stash_recalled_into_composer();
             self.prompt.history_search.deactivate();
             self.prompt.textarea.input(*key);
-            self.refresh_prompt_completions();
+            self.prompt.refresh_slash(&self.session.models);
             return InputOutcome::Changed;
         }
 
@@ -1490,7 +1489,7 @@ mod history_browse_panel_tests {
     #[test]
     fn bash_mode_up_does_not_open() {
         let mut agent = agent_with_history(&["say cherry"]);
-        agent.prompt_input_mode = PromptInputMode::Bash;
+        agent.set_prompt_input_mode(PromptInputMode::Bash);
         agent.handle_prompt_key_for_test(&key(KeyCode::Up));
         assert!(!agent.prompt.history_search.is_active());
         assert_eq!(agent.prompt.text(), "");
@@ -1680,7 +1679,7 @@ mod prompt_suggestion_key_tests {
     #[test]
     fn bash_mode_gates_ghost_off() {
         let mut agent = suggestion_agent("run the tests");
-        agent.prompt_input_mode = PromptInputMode::Bash;
+        agent.set_prompt_input_mode(PromptInputMode::Bash);
         agent.refresh_prompt_suggestion_gate();
         assert!(!agent.prompt.prompt_suggestion_visible());
     }

@@ -282,6 +282,11 @@ impl AgentView {
             // Set prompt_input_mode based on entry kind so the prompt
             // renders with the correct visual (yellow `!` prefix
             // for bash entries, normal for prompts/commands).
+            self.set_prompt_input_mode(if kind == QueueEntryKind::BashCommand {
+                PromptInputMode::Bash
+            } else {
+                PromptInputMode::Normal
+            });
             self.prompt
                 .restore(crate::views::prompt_widget::StashedPrompt::from_submission(
                     text.clone(),
@@ -296,11 +301,6 @@ impl AgentView {
                 original: text,
                 server_id: server_id.clone(),
                 kind,
-            };
-            self.prompt_input_mode = if kind == QueueEntryKind::BashCommand {
-                PromptInputMode::Bash
-            } else {
-                PromptInputMode::Normal
             };
             self.set_active_pane(AgentPane::Prompt, false);
             if let (Some(sid), Some(session_id)) = (server_id, self.session.session_id.clone()) {
@@ -548,6 +548,7 @@ impl AgentView {
                 });
         }
         let stash = self.stashed_prompt.take().unwrap_or_default();
+        self.set_prompt_input_mode(PromptInputMode::Normal);
         self.prompt.restore(stash);
         self.finish_editing_exit();
     }
@@ -555,7 +556,6 @@ impl AgentView {
     /// Shared tail of every edit exit — stash policy stays with the callers.
     fn finish_editing_exit(&mut self) {
         self.prompt_mode = PromptMode::Normal;
-        self.prompt_input_mode = PromptInputMode::Normal;
         // Editing is over, so a pending EditConfirm is meaningless — left
         // behind it would eat all input without ever rendering. Other
         // modal variants are untouched.

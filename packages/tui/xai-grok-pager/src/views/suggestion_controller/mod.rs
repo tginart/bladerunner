@@ -615,7 +615,15 @@ impl SuggestionController {
         }
         let range = self.validated_replace_range(range, lcp, current_text)?;
         let typed = &current_text[range.clone()];
-        (lcp.len() > typed.len() && lcp.starts_with(typed)).then(|| (range, lcp.to_owned()))
+        // The shell adds ./ to bare local commands so they run from the
+        // session directory. Compare the name but keep ./ in the edit.
+        let local_prefix = !typed.is_empty()
+            && !typed.contains('/')
+            && lcp
+                .strip_prefix("./")
+                .is_some_and(|name| name.starts_with(typed));
+        (lcp.len() > typed.len() && (lcp.starts_with(typed) || local_prefix))
+            .then(|| (range, lcp.to_owned()))
     }
 
     /// Re-validate a completion item's `replace_range` against the current

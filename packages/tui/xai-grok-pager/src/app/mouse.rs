@@ -330,10 +330,10 @@ impl AgentView {
                         if self.prompt_input_mode != PromptInputMode::Remember
                             && let Some(cmd) = text.strip_prefix("! ")
                         {
-                            self.prompt_input_mode = PromptInputMode::Bash;
+                            self.set_prompt_input_mode(PromptInputMode::Bash);
                             self.prompt.set_text(cmd);
                         } else if self.prompt_input_mode == PromptInputMode::Bash {
-                            self.prompt_input_mode = PromptInputMode::Normal;
+                            self.set_prompt_input_mode(PromptInputMode::Normal);
                             self.prompt.set_text(&text);
                         } else {
                             self.prompt.set_text(&text);
@@ -553,7 +553,7 @@ impl AgentView {
                         self.btw_focused = false;
                         if !was_collapsed {
                             if matches!(self.prompt.handle_mouse(mouse), PromptEvent::Edited) {
-                                self.refresh_prompt_completions();
+                                self.prompt.refresh_slash(&self.session.models);
                                 if let Some(eff) = self.notify_suggestion_text_changed() {
                                     self.pending_effects.push(eff);
                                 }
@@ -569,7 +569,7 @@ impl AgentView {
                                         initial_range,
                                     );
                                 } else if self.prompt.expand_paste_element_at_cursor() {
-                                    self.refresh_prompt_completions();
+                                    self.prompt.refresh_slash(&self.session.models);
                                 }
                             }
                         }

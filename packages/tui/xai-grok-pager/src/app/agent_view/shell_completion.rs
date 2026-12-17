@@ -43,7 +43,7 @@ impl AgentView {
             return had_items;
         };
         if self.prompt.apply_completion_splice(splice) {
-            self.prompt_input_mode = PromptInputMode::Bash;
+            self.set_prompt_input_mode(PromptInputMode::Bash);
             // Re-fetch for the accepted text so accepting a directory
             // (trailing `/`) lets the NEXT Tab complete inside it.
             self.kick_shell_suggest_refetch();
@@ -133,7 +133,6 @@ impl AgentView {
     /// else a direct deterministic fetch. Either way the refreshed items
     /// land silently and the NEXT Tab consumes them.
     fn kick_shell_suggest_refetch(&mut self) {
-        self.refresh_prompt_completions();
         if self.prompt.suggestions.enabled {
             if let Some(eff) = self.notify_suggestion_text_changed() {
                 self.pending_effects.push(eff);
@@ -225,7 +224,7 @@ mod shell_suggestion_key_tests {
     /// always-on Tab surface under test.
     fn bash_agent_always_on(text: &str) -> AgentView {
         let mut agent = super::test_fixtures::make_agent();
-        agent.prompt_input_mode = PromptInputMode::Bash;
+        agent.set_prompt_input_mode(PromptInputMode::Bash);
         agent.prompt.suggestions.enabled = false;
         agent.prompt.textarea.insert_str(text);
         agent.prompt.suggestions.dropdown.request_text = text.to_owned();
@@ -464,6 +463,45 @@ mod shell_suggestion_key_tests {
             agent.handle_prompt_key_for_test(&key(KeyCode::Tab));
             assert_eq!(agent.prompt.text(), text);
             assert_eq!(suggest_fetch_count(&agent), 1);
+        }
+    }
+
+    #[test]
+    fn shell_at_paths_skip_the_workspace_walk_until_chat_resumes() {
+        let mut agent = test_fixtures::make_agent();
+        for ch in "!cat @file".chars() {
+            agent.handle_prompt_key_for_test(&key(KeyCode::Char(ch)));
+        }
+        assert_eq!(agent.prompt.text(), "cat @file");
+        assert!(!agent.prompt.file_search.daemon_is_built());
+
+        agent.prompt.set_text("");
+        agent.handle_prompt_key_for_test(&key(KeyCode::Backspace));
+        agent.handle_prompt_key_for_test(&key(KeyCode::Char('@')));
+        assert!(agent.prompt.file_search.daemon_is_built());
+        assert!(agent.prompt.file_search.context().is_some());
+    }
+
+    #[test]
+    fn pasted_shell_at_path_does_not_start_a_workspace_walk() {
+        let mut agent = test_fixtures::make_agent();
+        let _ = agent.insert_bracketed_prompt_text("! cat @file");
+        assert_eq!(agent.prompt.text(), "cat @file");
+        assert!(!agent.prompt.file_search.daemon_is_built());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tab_fills_the_local_command_prefix_with_its_relative_path() {
+        for typed in ["loc", "local_", "./local_"] {
+            let mut agent = bash_agent_always_on(typed);
+            agent.prompt.suggestions.dropdown.items = vec![
+                file_item("./local_one.sh", "./local_one.sh", 0..typed.len()),
+                file_item("./local_two.sh", "./local_two.sh", 0..typed.len()),
+            ];
+            agent.handle_prompt_key_for_test(&key(KeyCode::Tab));
+            assert_eq!(agent.prompt.text(), "./local_");
+            assert_eq!(agent.prompt.completion_dropdown_open(), typed == "./local_");
         }
     }
 
@@ -708,7 +746,7 @@ mod shell_suggestion_key_tests {
     /// when the shell's token range points into the chip's raw text.
     fn chip_agent(items: Vec<CompletionItemParsed>) -> (AgentView, String) {
         let mut agent = super::test_fixtures::make_agent();
-        agent.prompt_input_mode = PromptInputMode::Bash;
+        agent.set_prompt_input_mode(PromptInputMode::Bash);
         agent.prompt.suggestions.enabled = false;
         agent
             .prompt
@@ -897,7 +935,7 @@ mod shell_suggestion_key_tests {
 
         let mut agent = super::test_fixtures::make_agent();
         agent.prompt.suggestions.enabled = true;
-        agent.prompt_input_mode = PromptInputMode::Bash;
+        agent.set_prompt_input_mode(PromptInputMode::Bash);
 
         let _ = agent.handle_prompt_key_for_test(&key(KeyCode::Char('g')));
         assert!(
