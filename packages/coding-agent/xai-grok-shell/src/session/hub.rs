@@ -1287,11 +1287,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let bus = bus_in(root.path(), "s1");
         dispatch(&bus, "new team", "lead").unwrap();
-        assert!(
-            dispatch(&bus, "here", "x")
-                .unwrap()
-                .contains("wake every member")
-        );
+        assert!(dispatch(&bus, "here", "x").unwrap().contains("wake only"));
         assert!(
             dispatch(&bus, "here off", "x")
                 .unwrap()

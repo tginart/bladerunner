@@ -206,7 +206,7 @@ description = "Path to write review notes"
 | `resume_from`     | 继续已完成子智能体的对话。传入其 subagent ID。 |
 | `cwd`             | 子智能体的工作目录。与 `isolation: worktree` 互斥；在设置了 `resume_from` 时忽略（恢复的子会话继承其来源的目录）。 |
 
-在后台运行子智能体时，稍后使用 `get_command_or_subagent_output` 获取其结果。
+如果可以使用 `get_command_or_subagent_output`，完成通知会预览每个结果的前 512 字节，同一批次的预览总计不超过 4 KiB。使用任务 ID 获取完整结果。如果没有可用的查询工具，通知会包含完整结果。
 
 ---
 
@@ -358,7 +358,7 @@ Grok Build 在智能体屏幕的侧边面板中显示运行中与已完成的工
 | URL | 含义 |
 |-----|------|
 | `agent://<subagent_id>` | 子智能体最近一次成功输出 |
-| `history://` | 本父会话下的子智能体 roster |
+| `history://` | 先列出活跃的子智能体，再列出近期的任务。`read_file` 默认返回 20 行，可用 `offset` 和 `limit` 翻页。 |
 | `history://<id>` | 精简 transcript / 最终输出 |
 | `conflict://` | 已注册合并冲突列表 |
 | `conflict://N` | 冲突 N 的完整 marker |
@@ -403,8 +403,8 @@ display_name = "alice"
 |----|------|
 | `list` | 默认列出在线成员（用户名、标签、状态）和频道。将 `includeGone` 设为 `true` 可同时列出标记为 `gone` 的成员。 |
 | `send` | 向 `to`（来自 `list`）发纯文本；最大 8 KiB |
-| `inbox` | 排空本端邮箱（非阻塞） |
-| `wait` | 阻塞直到有邮件或 `timeout_ms`（上限 30s） |
+| `inbox` | 立即读取一页未读私信和提及消息。如有更多消息，请再次调用。 |
+| `wait` | 等待一页消息或 `timeoutMs` 超时（上限 30 秒）。 |
 | `read` | 读取 `#channel`（从读游标之后）、自己的私信（`@handle`）或某个 `thread`（任一消息 id；返回根消息及全部回复） |
 | `search` | 按文本或 `@sender` 在频道和自己的私信中搜索，最新在前；不移动读游标 |
 
@@ -412,7 +412,10 @@ display_name = "alice"
 
 - 发送前先 `list`，不要臆造 peer id。
 - 用自然语言；不要用 hub 问工具能回答的问题（`grep`、`read_file`、构建等）。
-- 邮箱深度 32（满则丢最旧）；软限流约每发送方 20 条/分钟。
+- `inbox` 和 `wait` 每页最多返回 20 条消息和 4 张图片。可用 `limit` 减少条数。长消息可能提前占满一页，后续消息在投递前保持未读。
+- 每个成员默认只看一次新置顶消息。将 `includePins` 设为 `true` 可查看全部置顶消息，设为 `false` 可跳过。使用 `since` 时默认跳过置顶消息。
+- 新建的 hub 默认只唤醒提及的智能体。使用 `@here` 唤醒所有成员，或用 `/hub here on` 广播你发送的所有频道消息。
+- Hub-bot 的 `hub_read` 默认列出在线成员和频道。用 `includeGone` 或 `includeDms` 查看离线成员或历史私信会话标识。读取频道时用 `includePins` 查看较早的置顶消息。
 - 消息可以唤醒空闲的对等体。标记为 `gone` 的对等体拒收新消息。
 - 子智能体可以通过 `agent_hub` 与主智能体和同级子智能体通信。
 

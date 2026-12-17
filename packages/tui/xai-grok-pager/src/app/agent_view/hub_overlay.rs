@@ -711,11 +711,11 @@ mod tests {
             ))
         );
 
-        assert!(meta.person_posts_alert_all);
+        assert!(!meta.person_posts_alert_all);
         view.handle_hub_browser_input(&key_event(KeyCode::Char('h')));
-        assert!(!bus.hub().meta().unwrap().person_posts_alert_all);
+        assert!(bus.hub().meta().unwrap().person_posts_alert_all);
         let notice = view.hub_browser.as_ref().unwrap().notice.clone();
-        assert!(notice.is_some_and(|n| n.starts_with("/hub here off")));
+        assert!(notice.is_some_and(|n| n.starts_with("/hub here on")));
     }
 
     #[test]

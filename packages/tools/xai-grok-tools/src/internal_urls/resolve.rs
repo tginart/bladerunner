@@ -23,6 +23,27 @@ pub struct VirtualRead {
     pub text: String,
 }
 
+impl VirtualRead {
+    /// Purpose: Keep large rosters out of the default read without a limit on grep.
+    /// Input: The first row (one-based) and the requested row count.
+    /// Output: A page with the next offset if more subagents exist.
+    pub fn page(&self, offset: Option<i64>, limit: Option<usize>) -> String {
+        if self.display_path != "history://" {
+            return apply_line_window(&self.text, offset, limit);
+        }
+        let limit = limit.unwrap_or(20).max(1);
+        let start = offset.unwrap_or(1).max(1) as usize;
+        let mut page = apply_line_window(&self.text, offset, Some(limit));
+        let next = start.saturating_add(limit);
+        if next <= self.text.lines().count() {
+            page.push_str(&format!(
+                "\nMore agents: read history:// with offset={next}."
+            ));
+        }
+        page
+    }
+}
+
 /// Apply 1-based offset/limit to raw text (same semantics as read_file lines).
 pub fn apply_line_window(text: &str, offset: Option<i64>, limit: Option<usize>) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
@@ -37,7 +58,7 @@ pub fn apply_line_window(text: &str, offset: Option<i64>, limit: Option<usize>) 
         .unwrap_or(0)
         .min(lines.len());
     let end = match limit {
-        Some(n) => (start + n).min(lines.len()),
+        Some(n) => start.saturating_add(n).min(lines.len()),
         None => lines.len(),
     };
     lines[start..end].join("\n")
@@ -115,7 +136,7 @@ fn resolve_history(rest: &str, ctx: &ResolveContext) -> Result<VirtualRead, Stri
     if rest.is_empty() {
         return Ok(VirtualRead {
             display_path: "history://".into(),
-            text: list_subagents_roster(ctx),
+            text: list_subagents_roster(&parent_session_dir(ctx).join("subagents")),
         });
     }
     if !is_safe_id(rest) {
@@ -184,17 +205,12 @@ fn resolve_history(rest: &str, ctx: &ResolveContext) -> Result<VirtualRead, Stri
     })
 }
 
-fn list_subagents_roster(ctx: &ResolveContext) -> String {
-    let root = parent_session_dir(ctx).join("subagents");
-    let mut lines = vec![
-        "# history:// roster".to_string(),
-        String::new(),
-        format!("Parent session: {}", ctx.session_id),
-        String::new(),
-    ];
-    let Ok(entries) = std::fs::read_dir(&root) else {
-        lines.push("_No subagents directory (none spawned yet)._".into());
-        return lines.join("\n");
+/// Purpose: List active agents first, then the most recent past agents.
+/// Input: The subagent directory of this session.
+/// Output: One compact row per ID. The ID breaks ties for stable pages.
+fn list_subagents_roster(root: &Path) -> String {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return "_No subagents directory (none spawned yet)._".into();
     };
     let mut rows = Vec::new();
     for ent in entries.flatten() {
@@ -213,24 +229,29 @@ fn list_subagents_roster(ctx: &ResolveContext) -> String {
             .and_then(|m| m.get("subagent_type"))
             .and_then(|v| v.as_str())
             .unwrap_or("?");
-        let has_out = ent.path().join("output.json").is_file();
-        rows.push(format!(
-            "- `{name}` [{ty}] status={status}{} → history://{name}{}",
-            if has_out { " has_output" } else { "" },
-            if has_out {
-                format!(" · agent://{name}")
+        let started = meta
+            .as_ref()
+            .and_then(|m| m.get("started_at"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let inactive = !matches!(status, "running" | "initializing");
+        let output =
+            if ent.path().join("output.json").is_file() || ent.path().join("output.md").is_file() {
+                " has_output"
             } else {
-                String::new()
-            }
-        ));
+                ""
+            };
+        let row = format!("{name} [{ty}] {status}{output}");
+        rows.push((inactive, std::cmp::Reverse(started.to_owned()), row));
     }
-    rows.sort();
     if rows.is_empty() {
-        lines.push("_No subagents registered._".into());
-    } else {
-        lines.extend(rows);
+        return "_No subagents registered._".into();
     }
-    lines.join("\n")
+    rows.sort_unstable();
+    rows.into_iter()
+        .map(|(_, _, row)| row)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn read_meta_json(dir: &Path) -> Option<serde_json::Value> {
@@ -489,6 +510,35 @@ mod tests {
         assert_eq!(url.rest, "x");
 
         let _ = ConflictRegistryResource::new();
+    }
+
+    #[test]
+    fn roster_pages_keep_running_agents_first_and_show_each_id_once() {
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..22 {
+            let dir = root.path().join(format!("agent-{n:02}"));
+            std::fs::create_dir(&dir).unwrap();
+            let meta = serde_json::json!({
+                "status": if n == 0 { "running" } else { "completed" },
+                "started_at": format!("2026-01-{:02}", n+1),
+                "subagent_type": "scout"
+            });
+            std::fs::write(dir.join("meta.json"), meta.to_string()).unwrap();
+        }
+        let roster = VirtualRead {
+            display_path: "history://".into(),
+            text: list_subagents_roster(root.path()),
+        };
+        let first = roster.page(None, None);
+        assert!(first.starts_with("agent-00 [scout] running\nagent-21"));
+        assert_eq!(first.matches("agent-").count(), 20);
+        assert!(first.ends_with("offset=21."));
+        let rest = roster.page(Some(21), None);
+        assert_eq!(
+            rest,
+            "agent-02 [scout] completed\nagent-01 [scout] completed"
+        );
+        assert!(roster.page(Some(2), Some(1)).ends_with("offset=3."));
     }
 
     #[test]

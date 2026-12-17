@@ -103,7 +103,7 @@ fn extract_pptx_text(file_bytes: Vec<u8>) -> Result<ReadFileOutput, String> {
 /// Description for default toolset (full/non-concise)
 pub(crate) const DESCRIPTION_FULL: &str = r#"Read a workspace-relative or absolute file. Text output includes line-number anchors; use offset and limit for large files. PDFs, presentations, notebooks, and images are also supported.
 
-Virtual paths: `agent://<id>` for a subagent's last output, `history://[<id>]` for agent history, and `conflict://<id>[/ours|theirs|base|both]` for registered merge conflicts. Append `:conflicts` to a file path to register its conflict markers."#;
+Virtual paths: `agent://<id>` for a subagent's last output, `history://[<id>]` for agent history (roster: 20 rows by default, active first, use offset and limit), and `conflict://<id>[/ours|theirs|base|both]` for registered merge conflicts. Append `:conflicts` to a file path to register its conflict markers."#;
 /// Schema-only advertised default (runtime still treats omit as line 1 via unwrap_or).
 fn schema_default_offset() -> Option<i64> {
     Some(1)
@@ -367,8 +367,7 @@ pub(crate) async fn run_read_file(
         };
         match crate::internal_urls::resolve_virtual_path(&input.path, &ctx) {
             Some(Ok(v)) => {
-                let windowed =
-                    crate::internal_urls::apply_line_window(&v.text, input.offset, input.limit);
+                let windowed = v.page(input.offset, input.limit);
                 let mut out = raw_text_to_file_content(windowed);
                 if let ReadFileOutput::FileContent(ref mut fc) = out {
                     fc.absolute_path = std::path::PathBuf::from(&v.display_path);

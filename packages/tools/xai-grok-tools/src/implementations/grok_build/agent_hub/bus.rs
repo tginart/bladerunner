@@ -25,6 +25,7 @@ use super::store::{
 
 /// Soft cap on message body size (UTF-8 bytes).
 pub const MAX_MESSAGE_BYTES: usize = 8 * 1024;
+pub(super) const INBOX_PAGE_SIZE: usize = 20;
 /// Soft rate limit: max sends per sender per window.
 const RATE_LIMIT_COUNT: u32 = 20;
 const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
@@ -57,6 +58,13 @@ pub const MAIN_PEER_ID: &str = "Main";
 /// attached image files to a peer's live session (typically via
 /// `SessionCommand::Interject`).
 pub type PeerWakeFn = Arc<dyn Fn(String, Vec<PathBuf>) + Send + Sync>;
+
+/// One page of a peer's DMs and mentions. The next page stays unread.
+#[derive(Default)]
+pub(super) struct InboxPage {
+    pub messages: Vec<Message>,
+    pub has_more: bool,
+}
 
 /// Status of a local peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -759,28 +767,43 @@ impl AgentBus {
         into_outcome(outcome)
     }
 
-    /// Drain unread DMs and mentions for peer `id` (non-blocking).
+    /// Read one page of DMs and mentions without a wait.
     pub fn inbox(&self, id: &str) -> Result<Vec<Message>> {
+        Ok(self.inbox_page(id, INBOX_PAGE_SIZE)?.messages)
+    }
+
+    pub(super) fn inbox_page(&self, id: &str, limit: usize) -> Result<InboxPage> {
         let (hub, handle, _) = self.peer_context(id)?;
-        let cursor_lock = hub.lock_cursors(&handle)?;
-        let (pending, cursors) = collect_pending(&hub, &handle)?;
+        let _cursor_lock = hub.lock_cursors(&handle)?;
+        let (page, cursors) = collect_pending(&hub, &handle, limit)?;
         if let Some(cursors) = cursors {
             hub.save_cursors(&handle, &cursors)?;
         }
-        record_tokens(&hub, &handle, &pending)?;
-        drop(cursor_lock);
-        Ok(pending)
+        record_tokens(&hub, &handle, &page.messages)?;
+        Ok(page)
     }
 
-    /// Wait until peer `id` has a DM or mention, or until `timeout`.
+    /// Wait until peer id has a DM or mention, or until timeout.
     pub async fn wait_inbox(&self, id: &str, timeout: Duration) -> Result<Vec<Message>> {
+        Ok(self
+            .wait_inbox_page(id, timeout, INBOX_PAGE_SIZE)
+            .await?
+            .messages)
+    }
+
+    pub(super) async fn wait_inbox_page(
+        &self,
+        id: &str,
+        timeout: Duration,
+        limit: usize,
+    ) -> Result<InboxPage> {
         let _waiting = WaitingGuard::new(self, id);
         let deadline = Instant::now() + timeout;
         loop {
             let notified = self.notify.notified();
-            let drained = self.inbox(id)?;
+            let drained = self.inbox_page(id, limit)?;
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if !drained.is_empty() || remaining.is_zero() {
+            if !drained.messages.is_empty() || remaining.is_zero() {
                 return Ok(drained);
             }
             tokio::select! {
@@ -804,10 +827,28 @@ impl AgentBus {
         limit: usize,
         since: Option<usize>,
     ) -> Result<(Vec<Message>, usize)> {
+        let (messages, remaining, _) = self.read_page(id, channel, limit, since, Some(false))?;
+        Ok((messages, remaining))
+    }
+
+    /// Purpose: Return one channel or DM page and any requested pins.
+    /// Input: The peer, target, page size, optional start, and pin preference.
+    /// Output: The page, unread count, and pins. A DM has no pins.
+    /// Note: Save pin and read positions under the same lock.
+    pub(super) fn read_page(
+        &self,
+        id: &str,
+        channel: &str,
+        limit: usize,
+        since: Option<usize>,
+        include_pins: Option<bool>,
+    ) -> Result<(Vec<Message>, usize, Vec<Message>)> {
         let (hub, handle, _) = self.peer_context(id)?;
-        let conv = resolve_read_conv(&hub.meta()?, &handle, channel)?;
+        let meta = hub.meta()?;
+        let conv = resolve_read_conv(&meta, &handle, channel)?;
         if store::split_dm_conv(&conv).is_some() {
-            return read_dm(&hub, &handle, &conv, limit, since);
+            let (messages, remaining) = read_dm(&hub, &handle, &conv, limit, since)?;
+            return Ok((messages, remaining, Vec::new()));
         }
         let cursor_lock = hub.lock_cursors(&handle)?;
         let mut cursors = hub.cursors(&handle)?;
@@ -819,17 +860,35 @@ impl AgentBus {
             .flatten();
         let slice = hub.messages_from_offset(&conv, start, start_byte, Some(limit))?;
         let end = start + slice.messages.len();
-        // A read of old messages with `since` must not move the cursor back.
+        let before = cursors.clone();
+        // An explicit start must not move the cursor back.
         if end >= read {
-            let before = cursors.clone();
             cursors.set_read(&conv, end, slice.next_byte_offset);
-            if cursors != before {
-                hub.save_cursors(&handle, &cursors)?;
+        }
+        let pins = match include_pins {
+            Some(false) => Vec::new(),
+            None if since.is_some() => Vec::new(),
+            _ => {
+                let channel = meta
+                    .channel(conv.trim_start_matches('#'))
+                    .expect("resolved channel");
+                page_pins(&hub, channel, &mut cursors, include_pins == Some(true))?
             }
+        };
+        if cursors != before {
+            hub.save_cursors(&handle, &cursors)?;
         }
         record_tokens(&hub, &handle, &slice.messages)?;
+        let extra: Vec<_> = pins
+            .iter()
+            .filter(|p| !slice.messages.iter().any(|m| m.id == p.id))
+            .cloned()
+            .collect();
+        if !extra.is_empty() {
+            record_tokens(&hub, &handle, &extra)?;
+        }
         drop(cursor_lock);
-        Ok((slice.messages, slice.remaining))
+        Ok((slice.messages, slice.remaining, pins))
     }
 
     /// Purpose: Read one thread for peer `id`.
@@ -911,6 +970,13 @@ impl AgentBus {
         let hub = self.lock().hub.clone();
         let meta = hub.meta()?;
         let conv = format!("#{}", channel.trim().trim_start_matches('#'));
+        // The unread page can contain a pin. Show its body and attachments once.
+        let unpinned: Vec<_> = messages
+            .iter()
+            .filter(|m| !pins.iter().any(|p| p.id == m.id))
+            .cloned()
+            .collect();
+        let messages = &unpinned;
         let mut images = image_paths(&hub, pins);
         images.extend(image_paths(&hub, messages));
         Ok((format_read(&hub, &meta, &conv, pins, messages), images))
@@ -1249,6 +1315,7 @@ struct WatchStamp {
     hub_dir: PathBuf,
     handles: Vec<String>,
     files: Vec<(PathBuf, store::FileStamp)>,
+    has_backlog: bool,
 }
 
 /// Purpose: Deliver new DMs and mentions only when the hub changed.
@@ -1262,22 +1329,29 @@ fn deliver_if_changed(
     targets: &[(String, PeerWakeFn)],
     previous: Option<WatchStamp>,
 ) -> Result<WatchStamp> {
-    let stamp = WatchStamp {
+    let mut stamp = WatchStamp {
         hub_dir: hub.dir().to_path_buf(),
         handles: targets.iter().map(|(handle, _)| handle.clone()).collect(),
         files: hub.file_stamps(),
+        has_backlog: false,
     };
     if previous.as_ref() == Some(&stamp) {
         return Ok(stamp);
     }
-    deliver(hub, targets)?;
+    // A full page can leave mail even if no file changes before the next tick.
+    stamp.has_backlog = deliver(hub, targets)?;
     Ok(stamp)
 }
 
-fn deliver(hub: &Hub, targets: &[(String, PeerWakeFn)]) -> Result<()> {
+/// Purpose: Send one page per peer and keep excess messages for the next tick.
+/// Input: A hub and its local recipients.
+/// Output: True if a recipient has more mail after delivery.
+fn deliver(hub: &Hub, targets: &[(String, PeerWakeFn)]) -> Result<bool> {
+    let mut has_backlog = false;
     for (handle, wake) in targets {
         let cursor_lock = hub.lock_cursors(handle)?;
-        let (pending, cursors) = collect_pending(hub, handle)?;
+        let (page, cursors) = collect_pending(hub, handle, INBOX_PAGE_SIZE)?;
+        let pending = page.messages;
         if pending.is_empty() {
             if let Some(cursors) = cursors {
                 hub.save_cursors(handle, &cursors)?;
@@ -1310,12 +1384,13 @@ fn deliver(hub: &Hub, targets: &[(String, PeerWakeFn)]) -> Result<()> {
         }
         record_tokens(hub, handle, &pending)?;
         drop(cursor_lock);
+        has_backlog |= page.has_more;
         wake(
             format_messages(hub, &meta, &pending),
             image_paths(hub, &pending),
         );
     }
-    Ok(())
+    Ok(has_backlog)
 }
 
 // A separate CLI process can demote an assistant after the watcher took its snapshot.
@@ -1323,50 +1398,73 @@ fn can_receive(meta: &HubMeta, handle: &str) -> bool {
     !meta.assistants || (!meta.archived && meta.member(handle).is_some_and(Member::is_live))
 }
 
-/// Purpose: Find the DMs and mentions for `handle` after its notify cursor.
-/// Input: The hub and the member handle.
-/// Output: The messages to deliver, oldest first per conversation, and the
-///     cursors moved past every message that was checked (`None` if unchanged).
-/// Note: Messages from before the member joined are not delivered. The read
-///     starts at the saved byte offset of the notify cursor, so only new
-///     bytes are read. A cursor without an offset scans from line 0 once.
-fn collect_pending(hub: &Hub, handle: &str) -> Result<(Vec<Message>, Option<Cursors>)> {
+/// Purpose: Read one page of DMs and mentions in conversation order.
+/// Input: The hub, recipient handle, and maximum message count.
+/// Output: The page and any cursor changes. Leave the first excess message unread.
+/// Note: The caller holds the cursor lock. Channel notifications do not mark posts read.
+fn collect_pending(hub: &Hub, handle: &str, limit: usize) -> Result<(InboxPage, Option<Cursors>)> {
     let meta = hub.meta()?;
+    let mut page = InboxPage::default();
     if !can_receive(&meta, handle) {
-        return Ok((Vec::new(), None));
+        return Ok((page, None));
     }
     let joined_ms = meta.member(handle).map(|m| m.joined_ms).unwrap_or(0);
     let before = hub.cursors(handle)?;
     let mut cursors = before.clone();
-    let mut pending = Vec::new();
-
-    for conv in hub.dm_convs_for(handle)? {
+    let mut bytes_left = xai_interjection_core::LARGE_PROMPT_THRESHOLD;
+    let mut images_left = store::MAX_IMAGES;
+    let dms = hub.dm_convs_for(handle)?;
+    let channels = meta.channels.iter().map(|c| format!("#{}", c.name));
+    for conv in dms.into_iter().chain(channels) {
+        let is_dm = !conv.starts_with('#');
         let start = cursors.notified.get(&conv).copied().unwrap_or(0);
-        let slice = hub.messages_from_offset(&conv, start, cursors.notified_offset(&conv), None)?;
-        let end = start + slice.messages.len();
-        cursors.set_notified(&conv, end, slice.next_byte_offset);
-        cursors.set_read(&conv, end, slice.next_byte_offset);
-        pending.extend(
-            slice
-                .messages
-                .into_iter()
-                .filter(|m| m.from != handle && m.ts_unix_ms >= joined_ms),
-        );
-    }
-
-    for channel in &meta.channels {
-        let conv = format!("#{}", channel.name);
-        let start = cursors.notified.get(&conv).copied().unwrap_or(0);
-        let slice = hub.messages_from_offset(&conv, start, cursors.notified_offset(&conv), None)?;
-        cursors.set_notified(&conv, start + slice.messages.len(), slice.next_byte_offset);
-        pending.extend(slice.messages.into_iter().filter(|m| {
-            m.from != handle
-                && m.ts_unix_ms >= joined_ms
-                && m.mentions.iter().any(|h| h == handle || h == HERE_MENTION)
-        }));
+        let (offset, _, _) = hub.scan_from_offset(
+            &conv,
+            start,
+            cursors.notified_offset(&conv),
+            None,
+            |message| {
+                if message.from == handle || message.ts_unix_ms < joined_ms {
+                    return true;
+                }
+                if !is_dm
+                    && !message
+                        .mentions
+                        .iter()
+                        .any(|h| h == handle || h == HERE_MENTION)
+                {
+                    return true;
+                }
+                // Charge a full header per message. This covers the shorter wake
+                // frame and the longer tool frame with explicit DM keys.
+                let size =
+                    frame_messages(hub, &meta, std::slice::from_ref(&message), DmPlace::WithKey)
+                        .len();
+                if !page.messages.is_empty()
+                    && (page.messages.len() >= limit
+                        || size > bytes_left
+                        || message.images.len() > images_left)
+                {
+                    page.has_more = true;
+                    return false;
+                }
+                bytes_left = bytes_left.saturating_sub(size);
+                images_left = images_left.saturating_sub(message.images.len());
+                page.messages.push(message);
+                true
+            },
+        )?;
+        let end = offset.map_or(start, |offset| offset.lines);
+        cursors.set_notified(&conv, end, offset);
+        if is_dm && end >= cursors.read.get(&conv).copied().unwrap_or(0) {
+            cursors.set_read(&conv, end, offset);
+        }
+        if page.has_more {
+            break;
+        }
     }
     let changed = (cursors != before).then_some(cursors);
-    Ok((pending, changed))
+    Ok((page, changed))
 }
 
 /// Purpose: Post to a hub as a person, from a session or the dashboard.
@@ -1794,6 +1892,45 @@ fn read_dm(
     Ok((window, remaining))
 }
 
+/// Purpose: Show each new pin once per member, even for a previously read post.
+/// Input: The channel, member cursors, and whether to repeat all pins.
+/// Output: Resolved pins in pin order. A pin with a new timestamp is new.
+fn page_pins(
+    hub: &Hub,
+    channel: &store::Channel,
+    cursors: &mut Cursors,
+    include_all: bool,
+) -> Result<Vec<Message>> {
+    let seen = cursors
+        .seen_pins
+        .get(&channel.name)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let requested: Vec<_> = channel
+        .pins
+        .iter()
+        .filter(|pin| include_all || !seen.contains(pin))
+        .cloned()
+        .collect();
+    let mut pins = Vec::new();
+    if !requested.is_empty() {
+        let log = hub.messages(&format!("#{}", channel.name), 0)?;
+        pins = store::resolve_pins(&requested, &log)
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect();
+    }
+    // A partial log can omit a pin. Retry it on the next read.
+    let mut shown = channel.pins.clone();
+    shown.retain(|pin| seen.contains(pin) || pins.iter().any(|m| m.id == pin.message_id));
+    if shown.is_empty() {
+        cursors.seen_pins.remove(&channel.name);
+    } else {
+        cursors.seen_pins.insert(channel.name.clone(), shown);
+    }
+    Ok(pins)
+}
+
 /// Purpose: Cut one thread out of a conversation.
 /// Input: The messages of the conversation, oldest first, the id of any
 ///     message of the thread, and the maximum count.
@@ -1915,8 +2052,11 @@ pub fn format_read(
             out.push_str(&format!("\n[image: {}]", hub.blob_path(image).display()));
         }
     }
-    out.push_str("\nEnd of pins.\n");
-    out.push_str(rest);
+    out.push_str("\nEnd of pins.");
+    if !messages.is_empty() {
+        out.push('\n');
+        out.push_str(rest);
+    }
     out
 }
 
@@ -2722,9 +2862,9 @@ mod tests {
             meta.tokens.insert("#general".to_string(), 1000);
         })
         .unwrap();
-        // A person post wakes every member, so `a` and `c` both have mail.
+        // Address both readers without an implicit broadcast.
         for text in ["one", "two", "three"] {
-            post_as_person(&hub, "me", "#general", text, &[]).unwrap();
+            post_as_person(&hub, "me", "#general", &format!("@here {text}"), &[]).unwrap();
         }
         let wakes = Arc::new(AtomicUsize::new(0));
         let counter = wakes.clone();
@@ -3411,9 +3551,6 @@ mod tests {
             texts(&bus.inbox(MAIN_PEER_ID).unwrap()),
             vec!["@here-2 hello"]
         );
-        // Turn off the implicit @here, so this checks only mention parsing.
-        hub.update_meta(|meta| meta.person_posts_alert_all = false)
-            .unwrap();
         post_as_person(&hub, &person, "#general", "@here-2 just one", &[]).unwrap();
         assert_eq!(
             texts(&bus.inbox(MAIN_PEER_ID).unwrap()),
@@ -3680,7 +3817,12 @@ mod tests {
         bus.register(MAIN_PEER_ID, "main", Some(wake));
         assert!(!hub.meta().unwrap().member("ada").unwrap().active);
         assert_eq!(
-            texts(&collect_pending(&hub, "chief").unwrap().0),
+            texts(
+                &collect_pending(&hub, "chief", INBOX_PAGE_SIZE)
+                    .unwrap()
+                    .0
+                    .messages
+            ),
             vec!["@here before", "@here after"]
         );
     }
@@ -3699,11 +3841,18 @@ mod tests {
     }
 
     #[test]
-    fn person_channel_posts_wake_everyone_unless_turned_off() {
+    fn person_channel_posts_wake_only_mentions_unless_broadcast_is_enabled() {
         let root = tempfile::tempdir().unwrap();
         let bus = session_bus(root.path(), "s1");
         bus.register(MAIN_PEER_ID, "main", None);
         bus.join("team", None, "lead", true).unwrap();
+        let hub = bus.hub();
+        bus.post_as_person("tony", "#general", "a note", &[])
+            .into_result()
+            .unwrap();
+        assert!(bus.inbox(MAIN_PEER_ID).unwrap().is_empty());
+        hub.update_meta(|meta| meta.person_posts_alert_all = true)
+            .unwrap();
         bus.post_as_person("tony", "#general", "status, everyone?", &[])
             .into_result()
             .unwrap();
@@ -3712,7 +3861,6 @@ mod tests {
             vec!["status, everyone?"]
         );
 
-        let hub = bus.hub();
         hub.update_meta(|meta| meta.person_posts_alert_all = false)
             .unwrap();
         bus.post_as_person("tony", "#general", "just a note", &[])
@@ -3740,9 +3888,9 @@ mod tests {
     }
 
     #[test]
-    fn hub_meta_without_the_setting_defaults_to_on() {
+    fn hub_meta_without_the_setting_defaults_to_off() {
         let meta: HubMeta = serde_json::from_str(r#"{"name":"h","created_ms":0}"#).unwrap();
-        assert!(meta.person_posts_alert_all);
+        assert!(!meta.person_posts_alert_all);
     }
 
     #[test]
@@ -3887,6 +4035,39 @@ mod tests {
         assert!(body.contains("schema is ready"), "{body}");
         assert!(!body.contains("status only"), "{body}");
         assert!(backend.inbox(MAIN_PEER_ID).unwrap().is_empty());
+    }
+
+    #[test]
+    fn full_wake_pages_resume_without_another_write_and_never_split_a_dm() {
+        let root = tempfile::tempdir().unwrap();
+        let bus = session_bus(root.path(), "s1");
+        bus.register("a", "a", None);
+        let hub = bus.hub();
+        let mut expected = Vec::new();
+        for n in 0..4 {
+            let text = n.to_string().repeat(MAX_MESSAGE_BYTES);
+            post_as_person(&hub, "me", "@a", &text, &[]).unwrap();
+            expected.push(text);
+        }
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let sink = bodies.clone();
+        let wake: PeerWakeFn = Arc::new(move |body, _| sink.lock().unwrap().push(body));
+        let targets = vec![("a".to_string(), wake)];
+        let stamp = deliver_if_changed(&hub, &targets, None).unwrap();
+        assert!(stamp.has_backlog);
+        let conv = store::dm_conv("a", "me");
+        assert_eq!(hub.cursors("a").unwrap().notified[&conv], 2);
+        let stamp = deliver_if_changed(&hub, &targets, Some(stamp)).unwrap();
+        assert!(!stamp.has_backlog);
+        assert!(bus.inbox("a").unwrap().is_empty());
+
+        let mut received = Vec::new();
+        for body in bodies.lock().unwrap().iter() {
+            assert!(body.len() <= xai_interjection_core::LARGE_PROMPT_THRESHOLD);
+            let delivery = parse_delivery(body).unwrap();
+            received.extend(delivery.messages.into_iter().map(|m| m.text));
+        }
+        assert_eq!(received, expected);
     }
 
     #[test]
@@ -4168,9 +4349,9 @@ mod tests {
         let (messages, _) = bus.read("b", "general", 1, None).unwrap();
         let (framed, _) = bus.frame_read("general", &pins, &messages).unwrap();
         assert!(framed.starts_with(WAKE_SYSTEM_HEADER_OPEN), "{framed}");
-        let pinned_at = framed.find("Pinned in #general (1)").expect("pins section");
-        let message_at = framed.find("1 message(s).").expect("messages");
-        assert!(pinned_at < message_at, "{framed}");
+        assert!(framed.contains("Pinned in #general (1)"), "{framed}");
+        assert_eq!(framed.matches("decision: use REST").count(), 1);
+        assert!(!framed.contains("0 message(s)."), "{framed}");
         assert!(framed.contains("--- pinned · from @a · id="), "{framed}");
         assert_eq!(hub.cursors("b").unwrap().read.get("#general"), Some(&1));
     }
