@@ -11,7 +11,7 @@ use ratatui::layout::Position;
 use uuid::Uuid;
 
 use super::geometry::DragKind;
-use super::{App, Desktop, Drag, Edit, Geometry, Hit, Pin, Placement, Response, Surface};
+use super::{App, Desktop, Dock, Drag, Edit, Geometry, Hit, Pin, Placement, Response, Surface};
 
 impl Desktop {
     pub(crate) fn input(&mut self, event: &Event) -> Response {
@@ -113,7 +113,7 @@ impl Desktop {
                 self.leader = false;
                 return self.shortcut(key.code);
             }
-            if self.dock_open && !self.chat_focus {
+            if self.dock == Dock::Focused && !self.chat_focus {
                 return self.dock_key(key);
             }
         }
@@ -168,7 +168,10 @@ impl Desktop {
         match key {
             Esc | Char('q') => self.toggle(),
             Char('d') => {
-                self.dock_open = !self.dock_open;
+                self.dock = match self.dock {
+                    Dock::Focused => Dock::Hidden,
+                    Dock::Hovered | Dock::Hidden => Dock::Focused,
+                };
                 self.chat_focus = false;
             }
             Char('a') => return self.activate(Hit::Avatar),
@@ -353,7 +356,7 @@ impl Desktop {
         match key.code {
             KeyCode::Left => self.dock_index = self.dock_index.saturating_sub(1),
             KeyCode::Right | KeyCode::Tab => self.dock_index = (self.dock_index + 1) % n.max(1),
-            KeyCode::Esc => self.dock_open = false,
+            KeyCode::Esc => self.dock = Dock::Hidden,
             KeyCode::Enter if self.dock_index < self.preferences.pins.len() => {
                 return self.activate(if key.modifiers.contains(KeyModifiers::SHIFT) {
                     Hit::NewInstance(self.dock_index)
@@ -542,7 +545,6 @@ impl Desktop {
                     {
                         super::attention::jump(&self.state_dir, id, &request)?;
                         self.focus(id);
-                        self.dock_open = false;
                         self.chat_open = false;
                     }
                 } else if let Some(w) = self.window_mut(id)
@@ -580,10 +582,9 @@ impl Desktop {
             Hit::Restore(id) => {
                 self.menu_index = None;
                 self.focus(id);
-                self.dock_open = false;
             }
             Hit::Dock => {
-                self.dock_open = true;
+                self.dock = Dock::Focused;
                 self.chat_focus = false;
             }
             Hit::Pin(i) => {
@@ -843,7 +844,7 @@ impl Desktop {
                 hit,
                 Hit::Dock | Hit::Pin(_) | Hit::Restore(_) | Hit::DockPage(_)
             ) {
-                self.dock_open = false;
+                self.dock = Dock::Hidden;
             }
             if mouse.modifiers.contains(KeyModifiers::SHIFT)
                 && let Hit::Pin(i) = hit
@@ -955,9 +956,11 @@ impl Desktop {
             }
         }
         if mouse.kind == MouseEventKind::Moved {
-            let dock =
-                self.workspace.contains(pos) && pos.y == self.workspace.bottom().saturating_sub(1);
-            self.dock_open = dock;
+            if !self.workspace.contains(pos) || pos.y != self.workspace.bottom() - 1 {
+                self.dock = Dock::Hidden;
+            } else if self.dock == Dock::Hidden {
+                self.dock = Dock::Hovered;
+            }
         }
         if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
             if let Some(path) = self.file_drag.take()

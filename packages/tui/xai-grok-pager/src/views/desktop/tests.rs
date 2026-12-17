@@ -188,3 +188,45 @@ fn one_dock_instance_raises_directly_and_several_offer_a_choice() {
     assert_eq!(desktop.instances, Some(index));
     assert_eq!(desktop.menu_items().len(), 3);
 }
+
+/*
+Purpose: Check which surface gets the keys when the pointer reveals the dock.
+Input: A Settings window, a pointer move, and the dock shortcut.
+Output: Only the shortcut gives keyboard focus to the dock.
+*/
+#[test]
+fn dock_hover_keeps_keyboard_focus_in_the_window() {
+    use crossterm::event::{KeyCode, KeyEvent};
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::open("keys", temp.path(), temp.path().join("profile")).unwrap();
+    let area = Rect::new(0, 0, 80, 24);
+    let mut buf = Buffer::empty(area);
+    desktop.draw(area, &mut buf, |_, _| {});
+    let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    desktop.input(&key(KeyCode::F(12)));
+    desktop.input(&key(KeyCode::Char('s')));
+    desktop.input(&Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: 40,
+        row: 23,
+        modifiers: KeyModifiers::NONE,
+    }));
+    desktop.draw(area, &mut buf, |_, _| {});
+    assert!(
+        desktop
+            .hits
+            .iter()
+            .any(|(_, hit)| matches!(hit, Hit::Pin(_)))
+    );
+    desktop.input(&key(KeyCode::Down));
+    assert_eq!(desktop.settings_row, 1);
+
+    desktop.input(&key(KeyCode::F(12)));
+    desktop.input(&key(KeyCode::Char('d')));
+    desktop.input(&key(KeyCode::Right));
+    assert_eq!(desktop.dock_index, 1);
+    desktop.input(&key(KeyCode::Esc));
+    desktop.input(&key(KeyCode::Down));
+    assert_eq!(desktop.settings_row, 2);
+}
