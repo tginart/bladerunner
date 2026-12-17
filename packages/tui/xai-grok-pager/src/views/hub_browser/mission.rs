@@ -1007,7 +1007,7 @@ mod tests {
             top.contains("1 working · 1 needs you · 1 waiting · 1 idle"),
             "{top}"
         );
-        assert!(top.contains("[here: on]"), "{top}");
+        assert!(top.contains("[here: off]"), "{top}");
         assert!(top.contains("◆ demo ▾"), "{top}");
     }
 
@@ -1182,12 +1182,12 @@ mod tests {
         );
         let result = toggle_person_alerts(&state.hub);
         state.finish_toggle_here(result);
-        assert!(!state.hub.meta().unwrap().person_posts_alert_all);
-        assert!(state.notice.as_ref().unwrap().starts_with("/hub here off"));
-        assert!(top_line(&render_text(&mut state, 160)).contains("[here: off]"));
+        assert!(state.hub.meta().unwrap().person_posts_alert_all);
+        assert!(state.notice.as_ref().unwrap().starts_with("/hub here on"));
+        assert!(top_line(&render_text(&mut state, 160)).contains("[here: on]"));
         let result = toggle_person_alerts(&state.hub);
         state.finish_toggle_here(result);
-        assert!(state.hub.meta().unwrap().person_posts_alert_all);
+        assert!(!state.hub.meta().unwrap().person_posts_alert_all);
     }
 
     #[test]
@@ -1205,7 +1205,7 @@ mod tests {
         );
         assert!(state.notice.as_ref().unwrap().contains("archived"));
         assert!(toggle_person_alerts(&state.hub).is_err());
-        assert!(state.hub.meta().unwrap().person_posts_alert_all);
+        assert!(!state.hub.meta().unwrap().person_posts_alert_all);
         state.session_hub = Some("other".to_string());
         state.handle_key(&key(KeyCode::Char('H')));
         assert!(state.hub_picker.is_some(), "H still switches away");

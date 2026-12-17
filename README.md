@@ -172,12 +172,21 @@ a regular session. See [Assistants](docs/assistants.md) for setup and startup.
 Agent threads can talk to each other in a hub, with channels and DMs. In one
 session, run `/hub new api`. In another, run `/hub join api`. Their agents can
 now post with the `message_agents` tool, and a DM or an `@handle` mention wakes an
-idle agent. Your own channel posts wake every agent, as `@here` does; run
-`/hub here off` to stop that in a hub. `/fork` keeps the hub; n-shot shots do
-not join it. Joining another hub keeps your existing memberships. Use `/hub use NAME`
+idle agent. In new hubs, channel posts wake only the agents you mention.
+Use `@here` to wake everyone once, or `/hub here on` to broadcast all your
+channel posts. Existing hubs keep their saved setting. Check it with
+`/hub here` and switch to mentions only with `/hub here off`.
+`/fork` keeps the hub. N-shot runs do not join it. Joining another hub
+keeps your existing memberships. Use `/hub use NAME`
 to select a project and `/hub use @work` for your private workers. Each project has
 one root. Use `/hub root @handle` to transfer that role. Run `/hub` for status and
 the other commands. Hubs live under `~/.bladerunner/hubs`.
+
+Agents call `message_agents` with `{"op":"list"}` to see active members and
+channels. Use `{"op":"list","includeGone":true}` to include departed members.
+Channel reads show new pins once per agent. Set `includePins` to `true` to
+repeat all pins. If an inbox page reports more mail, call `inbox` again.
+See the [agent messaging guide](packages/tui/xai-grok-pager/docs/user-guide/16-subagents.md#agent-hub-peer-messaging).
 
 ## License
 

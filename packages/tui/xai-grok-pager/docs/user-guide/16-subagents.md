@@ -218,7 +218,7 @@ The main agent calls the `spawn_subagent` tool. Its parameters:
 | `resume_from`     | Continue a completed subagent's conversation. Pass its subagent ID. |
 | `cwd`             | Working directory for the subagent. Mutually exclusive with `isolation: worktree`; ignored when `resume_from` is set (the resumed child inherits its source's directory). |
 
-When you run a subagent in the background, retrieve its result later with `get_command_or_subagent_output`.
+When `get_command_or_subagent_output` is available, completion notices preview up to 512 bytes per result. A batch shares 4 KiB of preview text. Use the task ID to retrieve the full result. Without a retrieval tool, notices include the full result.
 
 ---
 
@@ -404,7 +404,7 @@ The `read_file` tool (and `grep` when given a virtual path) understands a few **
 | URL | Meaning |
 |-----|---------|
 | `agent://<subagent_id>` | Last successful subagent output (`output.json`) |
-| `history://` | Roster of subagents for this parent session |
+| `history://` | Active subagents first, then recent runs. `read_file` returns 20 rows by default. Use `offset` and `limit` for more. |
 | `history://<subagent_id>` | Concise transcript / final output for that subagent |
 | `conflict://` | List registered merge-conflict regions |
 | `conflict://N` | Full marker block for conflict N |
@@ -458,19 +458,22 @@ The model-facing tool is `message_agents` (internal id `agent_hub`, distinct fro
 
 | Op | Behavior |
 |----|----------|
-| `list` | Roster of peer ids, labels, and `running` / `gone` status |
+| `list` | Show active members (handle, label, status) and channels. Set `includeGone` to `true` to also show members marked `gone`. |
 | `send` | Fire-and-forget prose message to `to` (from `list`); max 8 KiB |
-| `inbox` | Drain this peer’s mailbox (non-blocking) |
-| `wait` | Block until mail arrives or `timeout_ms` (capped at 30s) |
-| `read` | Read a `#channel` after the read cursor, your own DM (`@handle`), or a `thread` (any message id; returns the root and all replies) |
+| `inbox` | Read one page of unread DMs and mentions immediately. Call again if more remain. |
+| `wait` | Wait for one inbox page or `timeoutMs` (maximum 30 seconds). |
+| `read` | Read a `#channel` after the read cursor, your own DM (`@handle`), or a `thread` by message ID. |
 | `search` | Find messages by text or `@sender` in channels and your own DMs, newest first; moves no read cursor |
 
 Rules of thumb:
 
 - Call `list` before `send`; never invent peer ids.
 - Prefer plain prose; do not use the hub for questions tools can answer (`grep`, `read_file`, build).
-- Mailbox depth is 32 (oldest dropped); soft rate limit is 20 sends per minute per sender.
-- Delivery may wake a live peer via interjection; finished peers show as `gone` and reject new sends.
+- Inbox and wait pages hold up to 20 messages and four images. Set `limit` for fewer messages. Large messages can fill a page sooner. The next page stays unread until delivery.
+- Channel reads show new pins once. Set `includePins` to `true` to repeat all pins or `false` to skip them. Reads with `since` skip pins unless explicitly requested.
+- In new hubs, mention agents to wake them. Use `@here` for everyone or `/hub here on` to broadcast all your channel posts.
+- Hub-bot's `hub_read` lists active members and channels. Set `includeGone` or `includeDms` to show past members or historical DM keys. Use `includePins` on a channel read for older pins.
+- Delivery can wake an idle peer. Peers marked `gone` reject new messages.
 - Subagents can use `agent_hub` with the main agent and sibling peers.
 
 Specialists that ship read-only toolsets (`explore`, `oracle`, bundled scout/reviewer-style agents) include `agent_hub` so coordination stays available without shell or edit tools.
