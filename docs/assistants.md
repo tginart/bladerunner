@@ -3,7 +3,14 @@
 Use `/promote Jules` in a saved conversation. Blade Runner keeps the session ID,
 project, history and permission mode. It reopens the terminal through the local
 leader. Once Jules is online, you can close the terminal. An idle assistant
-waits for work without sending model requests.
+waits for work without sending model requests. The service checks that the
+session still responds and reconnects if it disappears. Starting a regular chat
+with leader mode disabled leaves active assistants alone.
+
+Automatic cleanup keeps an active assistant’s history and media for 300,000
+idle days. Demotion restores the regular cleanup window, which defaults to
+30 days. Use `--no-memory` to resume a demoted session without loading its
+private notes or saving new ones. The files stay on disk.
 
 From any directory, run the following to see status and reconnect.
 
@@ -14,8 +21,9 @@ bladerunner assistant Jules
 
 Use `/demote` to return to regular chat. The conversation keeps its profile and
 private memory. Assistant checks stop, and project memberships stay in place.
-Use `/promote` in that session to resume its saved duties. Promotion requires an
-idle session. Finish work in other embedded tabs before switching terminals.
+Use `/promote` in that session to resume its saved duties. Promotion requires a
+session with no active turns, background commands, workflows or workers.
+Finish work in other embedded tabs before switching terminals.
 The leader cannot preserve a non-off OS sandbox or CLI permission rules.
 
 ## Personal setup
@@ -91,6 +99,13 @@ Use `/assistants` for status. The Chief can use `message_agents` with
 `hub=assistants` and `op=assign` to give another assistant a task. Each
 recipient uses its own permissions. Other hub messages are informational.
 An assistant's workers stay in its private `@work` hub.
+
+A queue confirmation means the task is saved. The service retries a task if it
+could not send it. If the outcome is uncertain, the service keeps the task text
+in the recipient’s `review/` directory and flags it in `bladerunner assistant list`.
+A change of Chief or demotion also moves obsolete queued tasks there. Check the
+conversation before you reassign work. Move resolved files out of `review/` to
+clear the notice.
 
 ## Project hubs
 

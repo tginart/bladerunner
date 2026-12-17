@@ -731,3 +731,34 @@ fn disconnect_does_not_unload_a_session_mid_attach() {
         );
     });
 }
+
+/// Purpose: Verify the handoff cannot cancel work or finalize the conversation.
+/// Input: Busy and idle actors with no foreground prompt.
+/// Output: Only the idle actor receives a graceful shutdown.
+#[test]
+fn assistant_handoff_preserves_work_and_history() {
+    super::run_local_for_bridge_test(|| async {
+        let agent = super::build_minimal_agent_for_tests();
+        for busy in [true, false] {
+            let sid = acp::SessionId::new(format!("handoff-{busy}"));
+            let (handle, _tx, rx) = super::make_live_session_handle(&sid, None);
+            let mut observed = super::spawn_fake_actor(rx, busy);
+            agent.insert_resident(&sid, handle.clone());
+            let result = agent.unload_for_assistant_handoff(&sid, &handle).await;
+            assert_eq!(result.is_err(), busy);
+            assert_eq!(agent.is_resident(&sid), busy);
+            if busy {
+                tokio::task::yield_now().await;
+                assert!(observed.try_recv().is_err());
+            } else {
+                assert!(matches!(
+                    observed.recv().await,
+                    Some(crate::session::SessionCommand::Shutdown(
+                        crate::session::ShutdownKind::Graceful
+                    ))
+                ));
+            }
+            assert!(agent.finalize_spy.borrow().is_empty());
+        }
+    });
+}

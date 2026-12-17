@@ -60,6 +60,12 @@ impl SessionActor {
                 // would mis-report a turn-on (event, telemetry, and the log line)
                 // that never happened.
                 let actual = self.permissions.is_yolo_mode();
+                crate::assistant::remember_mode(
+                    &self.session_info.id.0,
+                    actual,
+                    self.permissions.is_auto_mode(),
+                )
+                .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
                 if let Some(actual) = yolo_toggle_report(was, actual) {
                     self.emit_event(crate::session::events::Event::YoloToggled { enabled: actual });
                     xai_grok_telemetry::session_ctx::log_event(
@@ -798,7 +804,9 @@ impl SessionActor {
                     enabled,
                     "memory toggle via /memory slash command",
                 );
-                let msg = if enabled && !self.memory.is_enabled() {
+                let msg = if enabled && self.startup_hints.no_memory {
+                    "Memory is disabled by --no-memory for this run.".to_owned()
+                } else if enabled && !self.memory.is_enabled() {
                     if let Some(ref params) = self.memory.backend_params {
                         let storage = match crate::assistant::memory_storage(
                             &self.session_info.id.0,

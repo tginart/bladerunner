@@ -2543,8 +2543,7 @@ impl MvpAgent {
     ///   on reconnect — and crucially does **not** finalize the cloud replica
     ///   (the session remains resumable via `session/load`).
     ///
-    /// The "live work" check is the coarse PR-2 stub (`session_has_live_work`);
-    /// the full `SessionActivity` signal lands in PR-4.
+    /// `session_has_live_work` also checks background tasks and workers.
     pub(super) async fn handle_evict_sessions(
         &self,
         params: &serde_json::value::RawValue,
@@ -2619,10 +2618,7 @@ impl MvpAgent {
                 );
                 continue;
             }
-            self.request_session_shutdown(&id);
-            if self.take_session(&id).is_some() {
-                self.session_registry.clear_resident(&id);
-                self.set_session_live_state(&id, SessionLiveState::Dormant);
+            if self.unload_idle_session(&id) {
                 unloaded += 1;
                 tracing::debug!(session_id = %id.0, "idle session unloaded to disk on disconnect");
             }
@@ -4062,6 +4058,7 @@ impl MvpAgent {
             std::sync::Arc::new(runner)
         };
         let mut startup_hints = startup_hints_from_meta(session_meta, init.meta.as_ref());
+        startup_hints.no_memory = self.cfg.borrow().cli_no_memory;
         // A relocated assistant keeps its history key, but all runtime consumers
         // (hooks, MCP, workflows, watches and workers) need the live workspace.
         startup_hints.set_workspace(&mut session_info, cwd.as_str());

@@ -3109,6 +3109,10 @@ impl acp::Agent for MvpAgent {
                 let mut updated_sessions = 0;
                 self.session_registry
                     .for_each_resident_mut(|_, handle| {
+                        // Legacy broadcasts must never change a saved assistant.
+                        if handle.assistant_generation.is_some() {
+                            return;
+                        }
                         updated_sessions
                             += apply_yolo_mode_to_matching_sessions(
                                 std::iter::once(handle),
@@ -3142,7 +3146,11 @@ impl acp::Agent for MvpAgent {
                 let mut updated = 0;
                 self.session_registry
                     .for_each_resident_mut(|_, h| {
-                        if !matches_sender(h) {
+                        // A policy kill switch only clears Auto and omits yolo_mode.
+                        let policy_clear = !enabled && yolo_signal.is_none();
+                        if (h.assistant_generation.is_some() && !policy_clear)
+                            || !matches_sender(h)
+                        {
                             return;
                         }
                         if h

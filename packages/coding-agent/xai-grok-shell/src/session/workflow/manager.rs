@@ -606,6 +606,11 @@ impl WorkflowManager {
         (manager, tracker)
     }
 
+    pub(crate) fn has_live_work(&mut self) -> bool {
+        self.reap_terminal_runs();
+        !self.active.is_empty() || !self.retiring.is_empty()
+    }
+
     fn reap_terminal_runs(&mut self) {
         let terminal: Vec<String> = self
             .active

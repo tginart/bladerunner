@@ -1471,13 +1471,16 @@ pub(super) async fn run_session(
                                 .send(PersistenceMsg::CopyFile { one_shot: respond_to });
                         }
                         SessionCommand::IsBusy { respond_to } => {
-                            // "Any work pending?" — a running turn or queued
-                            // inputs. Consulted by the leader's idle-unload
-                            // decision. Cheap: a single state lock.
                             let busy = {
                                 let state = session.state.lock().await;
                                 state_is_busy(&state)
                             };
+                            let busy = busy || session.workflow_manager.lock().await.has_live_work();
+                            let busy = busy || session.tool_bridge_handle()
+                                .list_tasks().await.unwrap_or_default().iter().any(|task| {
+                                    !task.completed && task.owner_session_id.as_deref()
+                                        == Some(session.session_info.id.0.as_ref())
+                                });
                             let _ = respond_to.send(busy);
                         }
                         SessionCommand::FlushComplete { respond_to } => {

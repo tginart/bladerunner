@@ -93,6 +93,10 @@ fn change(app: &AppView, command: &str, name: &str) -> Result<ScreenModeRelaunch
             assistant::demote(id, name)?;
             a
         } else {
+            ensure!(
+                !agent.session.has_running_bg_tasks(),
+                "Wait for background tasks to finish before promotion."
+            );
             let cwd =
                 assistant::profile(id)?.map_or_else(|| agent.session.cwd.clone(), |a| a.original);
             assistant::promote(

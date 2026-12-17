@@ -181,6 +181,49 @@ mod cli_catchall_drop_tests {
         assert!(dropped.is_empty());
     }
 }
+/// Purpose: Apply the CLI opt-out before a saved profile can enable memory.
+/// Input: The local launch hints, normal memory policy and optional profile.
+/// Output: The effective configuration for this actor only.
+fn session_memory_config(
+    hints: &StartupHints,
+    config: Option<crate::config::MemoryConfig>,
+    assistant: Option<&crate::assistant::Assistant>,
+) -> Option<crate::config::MemoryConfig> {
+    if hints.no_memory {
+        return None;
+    }
+    let Some(profile) = assistant else {
+        return config;
+    };
+    let mut config = config.unwrap_or_default();
+    config.enabled = true;
+    config.flat_memory_root = true;
+    config.root_dir_override = Some(profile.memory());
+    Some(config)
+}
+
+#[test]
+fn demoted_assistant_respects_explicit_memory_opt_out() {
+    let profile = crate::assistant::Assistant {
+        name: "Ada".into(),
+        id: "ada".into(),
+        original: "/project".into(),
+        cwd: "/project".into(),
+        active: false,
+        chief: false,
+        yolo: false,
+        auto: false,
+        previous_mode: None,
+        generation: 2,
+    };
+    let mut hints = StartupHints::default();
+    let config = session_memory_config(&hints, None, Some(&profile)).unwrap();
+    assert!(config.enabled);
+    assert_eq!(config.root_dir_override, Some(profile.memory()));
+    hints.no_memory = true;
+    assert!(session_memory_config(&hints, Some(config), Some(&profile)).is_none());
+}
+
 /// Spawns a session actor and returns the session handle plus a receiver for permission events.
 ///
 /// The permission events receiver should be used to collect telemetry about permission
@@ -328,15 +371,7 @@ pub(crate) async fn spawn_session_actor(
         crate::assistant::profile(&session_info.id.0)
             .map_err(|e| xai_grok_agent::AgentBuildError::InvalidConfig(e.to_string()))?
     };
-    let memory_config = if let Some(profile) = &assistant {
-        let mut config = memory_config.unwrap_or_default();
-        config.enabled = true;
-        config.flat_memory_root = true;
-        config.root_dir_override = Some(profile.memory());
-        Some(config)
-    } else {
-        memory_config
-    };
+    let memory_config = session_memory_config(&startup_hints, memory_config, assistant.as_ref());
     let mut mcp_servers = mcp_servers;
     if !startup_hints.is_subagent {
         crate::session::agent_mcp::apply_agent_mcp_overlay(
@@ -1100,6 +1135,7 @@ pub(crate) async fn spawn_session_actor(
         persona_instructions: persona_instructions.clone(),
         assistant_instructions: assistant
             .as_ref()
+            .filter(|_| !startup_hints.no_memory)
             .map(crate::assistant::Assistant::instructions)
             .transpose()
             .map_err(|e| xai_grok_agent::AgentBuildError::InvalidConfig(e.to_string()))?,

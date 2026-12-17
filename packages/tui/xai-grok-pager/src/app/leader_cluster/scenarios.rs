@@ -589,6 +589,20 @@ fn assistant_home_message_reaches_the_chief() {
         let cwd = first.agent_for_session(&sid).session.cwd.clone();
         assistant::promote(&sid, "Ada", &cwd, false, false).unwrap();
         first.sever();
+        let mut sidebar = cluster.client("sidebar", false).await;
+        sidebar.app.leader_mode = false;
+        let effects = dispatch::dispatch(
+            Action::LoadSession(sid.clone(), Some(cwd.clone()), false),
+            &mut sidebar.app,
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, super::super::actions::Effect::LoadSession { .. }))
+        );
+        assert_eq!(sidebar.app.relaunch.as_ref().unwrap().session_id, sid);
+        sidebar.sever();
+
         let workspace = cwd.join("new-project");
         std::fs::create_dir(&workspace).unwrap();
         assistant::change_directory("Ada", &workspace).unwrap();
@@ -658,5 +672,144 @@ fn assistant_home_message_reaches_the_chief() {
         home.refresh(false);
         assert!(home.chief.is_none() && home.rows.is_empty());
         terminal.sever();
+    });
+}
+
+/// Purpose: Verify that the service detects loss of its actor on a live socket.
+/// Input: An explicit session close, then a delegated prompt.
+/// Output: A new subscription that can complete and acknowledge the prompt.
+#[test]
+#[ignore = "Uses a local leader socket and isolated BLADERUNNER_HOME. Run alone."]
+#[serial_test::serial(BLADERUNNER_HOME)]
+fn assistant_recovers_after_actor_close_and_completes_assignment() {
+    use xai_grok_shell::assistant;
+    use xai_grok_tools::implementations::grok_build::agent_hub::store;
+    run_cluster_scenario(async {
+        let mut cluster = PagerLeaderCluster::start().await;
+        let mut first = cluster.client("initial", false).await;
+        cluster.server.set_response(format!("{T1} initial turn."));
+        let sid = first.new_session().await;
+        first.run_turn("Initial turn", T1).await;
+        let cwd = first.agent_for_session(&sid).session.cwd.clone();
+        let profile = assistant::promote(&sid, "Ada", &cwd, false, false).unwrap();
+        first.sever();
+        let service = tokio::spawn(assistant::service::run());
+        wait_for_status(&profile, "Online").await;
+
+        let other = cluster.client("other", false).await;
+        let params = serde_json::json!({"sessionId":sid});
+        let close = acp::ExtRequest::new(
+            "x.ai/session/close",
+            serde_json::value::to_raw_value(&params).unwrap().into(),
+        );
+        acp_send(close, &other.app.acp_tx).await.unwrap();
+        wait_for_status(&profile, "Unavailable").await;
+        wait_for_status(&profile, "Online").await;
+
+        cluster
+            .server
+            .set_response(format!("{T2} assignment complete."));
+        let root = cluster._grok_home.path().join(store::HUBS_DIR);
+        let hub = store::Hub::open(&root, "assistants").unwrap();
+        hub.update_meta(|m| {
+            m.assignments
+                .insert(sid.clone(), vec!["Check the project".into()]);
+        })
+        .unwrap();
+        bounded("acknowledge assignment", async {
+            loop {
+                let meta = hub.meta().unwrap();
+                if meta.assignments.is_empty() && meta.assignments_in_flight.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        assert!(
+            !profile.dir().join("review").exists(),
+            "{}",
+            profile.status()
+        );
+        assert!(
+            cluster
+                .server
+                .request_bodies()
+                .iter()
+                .any(|body| body.to_string().contains("Check the project"))
+        );
+        assistant::demote(&sid, "").unwrap();
+        service.await.unwrap().unwrap();
+        other.sever();
+    });
+}
+
+async fn wait_for_status(profile: &xai_grok_shell::assistant::Assistant, status: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !profile.status().starts_with(status) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected {status}, got {}",
+            profile.status()
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
+/// Purpose: Verify that a regular session cannot grant unattended permissions.
+/// Input: A shared leader, a pager mode change and an explicit ACP downgrade.
+/// Output: Only the selected session changes. The downgrade survives a restart.
+#[test]
+#[ignore = "Uses a local leader socket and isolated BLADERUNNER_HOME. Run alone."]
+#[serial_test::serial(BLADERUNNER_HOME)]
+fn assistant_permission_changes_are_scoped_and_durable() {
+    use xai_grok_shell::assistant;
+    run_cluster_scenario(async {
+        let mut cluster = PagerLeaderCluster::start().await;
+        let mut first = cluster.client("grok-shell", false).await;
+        cluster.server.set_response(format!("{T1} initial turn."));
+        let sid = first.new_session().await;
+        first.run_turn("Initial turn", T1).await;
+        let cwd = first.agent_for_session(&sid).session.cwd.clone();
+        let profile = assistant::promote(&sid, "Ada", &cwd, false, false).unwrap();
+        first.sever();
+        let service = tokio::spawn(assistant::service::run());
+        wait_for_status(&profile, "Online").await;
+        let mut viewer = cluster.client("grok-shell", false).await;
+        let regular = viewer.new_session().await;
+        assert!(!viewer.agent_for_session(&regular).session.is_yolo());
+        viewer.act(Action::SetYoloMode(true));
+        bounded("apply regular permission mode", async {
+            while !viewer.tasks.is_empty() {
+                viewer.pump_once();
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await;
+        assert!(viewer.agent_for_session(&regular).session.is_yolo());
+        let id = acp::SessionId::new(sid.clone());
+        let reload = || {
+            acp::LoadSessionRequest::new(id.clone(), cwd.clone())
+                .meta(serde_json::json!({"noReplay":true}).as_object().cloned())
+        };
+        let before = acp_send(reload(), &viewer.app.acp_tx).await.unwrap();
+        assert_eq!(before.meta.unwrap()["assistant"]["yolo"], false);
+        assert!(!assistant::named("Ada").unwrap().yolo);
+        for (command, expected) in [("/always-approve on", true), ("/always-approve off", false)] {
+            let req = acp::PromptRequest::new(id.clone(), vec![acp::ContentBlock::from(command)]);
+            bounded("apply assistant mode", acp_send(req, &viewer.app.acp_tx))
+                .await
+                .unwrap();
+            assert_eq!(assistant::named("Ada").unwrap().yolo, expected);
+        }
+        service.abort();
+        viewer.sever();
+        cluster.kill_leader().await;
+        cluster.respawn_leader().await;
+        let fresh = cluster.client("after-restart", false).await;
+        let after = acp_send(reload(), &fresh.app.acp_tx).await.unwrap();
+        assert_eq!(after.meta.unwrap()["assistant"]["yolo"], false);
+        assistant::demote(&sid, "").unwrap();
+        fresh.sever();
     });
 }

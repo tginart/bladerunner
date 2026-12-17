@@ -1,6 +1,27 @@
 //! Tests for session loading, restore, pickers, and deep search.
 use super::*;
 use xai_grok_shell::session::unified_list::ListScope;
+#[test]
+fn assistant_promotion_waits_for_background_work_on_a_leader() {
+    let mut app = test_app_with_agent();
+    app.leader_mode = true;
+    app.agents[&AgentId(0)]
+        .session
+        .bg_tasks
+        .insert("job".into(), make_bg_task("job"));
+    let effects = crate::app::dispatch::assistant::dispatch_assistant(&mut app, "promote", "Ada");
+    assert!(effects.is_empty());
+    assert!(app.relaunch.is_none());
+    assert!(
+        app.assistant_home
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("background tasks")
+    );
+    assert!(app.agents[&AgentId(0)].session.has_running_bg_tasks());
+}
+
 /// Opening the cancel-turn picker while scrollback is focused must
 /// hand keyboard focus to the picker — otherwise up/down keys go
 /// to scrollback and the modal is only navigable via mouse.

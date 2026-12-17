@@ -1059,6 +1059,7 @@ pub(crate) async fn run(
     // sessions regardless); `leader_mode` only controls whether we additionally
     // poll the leader roster (see the roster-poll arm below).
     app.leader_mode = connection.leader_status_rx.is_some();
+    app.no_memory = args.no_memory;
     app.assistant_incompatible = args.no_leader
         || args.disable_web_search
         || !args.allow_rules.is_empty()

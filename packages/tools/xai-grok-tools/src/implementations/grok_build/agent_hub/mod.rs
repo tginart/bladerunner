@@ -524,14 +524,15 @@ fn assign(bus: &AgentBus, id: &str, input: &AgentHubInput) -> anyhow::Result<Age
             .and_then(|m| m.session_id.clone())
             .ok_or_else(|| anyhow::anyhow!("not an active assistant"))?;
         anyhow::ensure!(target != sender, "choose another assistant");
+        let reserved = usize::from(meta.assignments_in_flight.contains_key(&target));
         let queue = meta.assignments.entry(target).or_default();
-        anyhow::ensure!(queue.len() < 32, "assistant queue full");
+        anyhow::ensure!(queue.len() + reserved < 32, "assistant queue full");
         queue.push(task.into());
         Ok(())
     })??;
     Ok(AgentHubOutput {
         ok: true,
-        summary: format!("Assigned to @{to}"),
+        summary: format!("Queued for @{to}"),
         ..Default::default()
     })
 }

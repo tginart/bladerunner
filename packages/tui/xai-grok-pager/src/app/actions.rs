@@ -1181,20 +1181,19 @@ pub enum Action {
 }
 /// Persist-and-notify semantics for [`Effect::PersistPermissionMode`].
 ///
-/// Both variants write to `~/.grok/config.toml` and route ACP
-/// `x.ai/yolo_mode_changed` notifications. The ACP notification is
-/// gated on disk-write success when `WithRollback` is used.
+/// Both variants save the preference and request a change for one session.
+/// WithRollback requires a successful disk write before the actor request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionModePersist {
     /// Typed-setter path: on disk-write failure, revert in-memory state
-    /// to the prior canonical (`&'static str`). ACP notification is
+    /// to the prior canonical (`&'static str`). The request is
     /// suppressed on failure so the agent never sees the optimistic value.
     /// The soft-default latch is NOT restored — a failed persist leaves the
     /// mode user-claimed until restart, matching the cycle path.
     WithRollback(&'static str),
     /// Cycle-mode path: no clean single-field rollback. On disk failure,
     /// logs a warning and leaves in-memory state at the optimistic value.
-    /// ACP notification fires unconditionally.
+    /// The selected session receives the request even on disk failure.
     BestEffort,
 }
 /// Canonical permission-mode state for the `permission_mode` setting.
