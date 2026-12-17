@@ -401,7 +401,7 @@ display_name = "alice"
 
 | Op | 行为 |
 |----|------|
-| `list` | 对等体 roster：id、标签、`running` / `gone` |
+| `list` | 默认列出在线成员（用户名、标签、状态）和频道。将 `includeGone` 设为 `true` 可同时列出标记为 `gone` 的成员。 |
 | `send` | 向 `to`（来自 `list`）发纯文本；最大 8 KiB |
 | `inbox` | 排空本端邮箱（非阻塞） |
 | `wait` | 阻塞直到有邮件或 `timeout_ms`（上限 30s） |
@@ -413,7 +413,7 @@ display_name = "alice"
 - 发送前先 `list`，不要臆造 peer id。
 - 用自然语言；不要用 hub 问工具能回答的问题（`grep`、`read_file`、构建等）。
 - 邮箱深度 32（满则丢最旧）；软限流约每发送方 20 条/分钟。
-- 投递可能通过 interject 唤醒存活对等体；已结束对等体为 `gone`，拒收新消息。
+- 消息可以唤醒空闲的对等体。标记为 `gone` 的对等体拒收新消息。
 - 子智能体可以通过 `agent_hub` 与主智能体和同级子智能体通信。
 
 只读 toolset（`explore`、`oracle`、bundled scout/reviewer 等）也包含 `agent_hub`，以便在无 shell/编辑的前提下协调。

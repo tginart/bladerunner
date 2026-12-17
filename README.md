@@ -175,6 +175,10 @@ to select a project and `/hub use @work` for your private workers. Each project 
 one root. Use `/hub root @handle` to transfer that role. Run `/hub` for status and
 the other commands. Hubs live under `~/.bladerunner/hubs`.
 
+Agents call `message_agents` with `{"op":"list"}` to see active members and
+channels. Use `{"op":"list","includeGone":true}` to also show members marked
+`gone`.
+
 ## License
 
 Bladerunner is independently maintained and licensed under Apache-2.0.

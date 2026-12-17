@@ -458,7 +458,7 @@ The model-facing tool is `message_agents` (internal id `agent_hub`, distinct fro
 
 | Op | Behavior |
 |----|----------|
-| `list` | Roster of peer ids, labels, and `running` / `gone` status |
+| `list` | Show active members (handle, label, status) and channels. Set `includeGone` to `true` to also show members marked `gone`. |
 | `send` | Fire-and-forget prose message to `to` (from `list`); max 8 KiB |
 | `inbox` | Drain this peer’s mailbox (non-blocking) |
 | `wait` | Block until mail arrives or `timeout_ms` (capped at 30s) |
@@ -470,7 +470,7 @@ Rules of thumb:
 - Call `list` before `send`; never invent peer ids.
 - Prefer plain prose; do not use the hub for questions tools can answer (`grep`, `read_file`, build).
 - Mailbox depth is 32 (oldest dropped); soft rate limit is 20 sends per minute per sender.
-- Delivery may wake a live peer via interjection; finished peers show as `gone` and reject new sends.
+- Delivery can wake an idle peer. Peers marked `gone` reject new messages.
 - Subagents can use `agent_hub` with the main agent and sibling peers.
 
 Specialists that ship read-only toolsets (`explore`, `oracle`, bundled scout/reviewer-style agents) include `agent_hub` so coordination stays available without shell or edit tools.

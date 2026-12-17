@@ -60,6 +60,8 @@ pub const AGENT_HUB_TOOL_NAME: &str = "agent_hub";
 /// text must use this name, or a model looks for a tool that does not exist.
 pub const AGENT_HUB_MODEL_NAME: &str = "message_agents";
 
+const GONE_STATUS: &str = "gone";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentHubOp {
@@ -81,9 +83,12 @@ pub struct AgentHubInput {
     #[serde(default)]
     pub hub: Option<String>,
     #[schemars(
-        description = "Operation: list members and channels, send a message, drain your DMs and mentions, wait for one, read a channel, your DM or a thread, search messages, or create a channel"
+        description = "Operation: list active members and channels, send a message, drain your DMs and mentions, wait for one, read a channel, your DM or a thread, search messages, or create a channel"
     )]
     pub op: AgentHubOp,
+    #[serde(default)]
+    #[schemars(description = "Also show members marked gone (list only, default false).")]
+    pub include_gone: bool,
     #[serde(default)]
     #[schemars(
         description = "Target for send: #channel, @handle, or a peer id from list. For read and search, the same as `channel`."
@@ -325,7 +330,7 @@ Set `hub` to a joined project name, `assistants` for the team or `@work` for you
 Only the Chief of Staff may use `assign` in the assistants hub. Set `to` to one assistant handle and `text` to a task within the user's instructions. The recipient uses its own permissions.
 
 Ops:
-- list: members (@handle, label, status) and channels with unread and pin counts
+- list: active members (@handle, label, status) and channels with unread and pin counts. Set `includeGone` to true to also show members marked `gone`.
 - send: post to `#channel` or DM `@handle` (plain prose, max 8KiB; optional `images`, absolute paths). `@handle` in a channel post wakes that member. `@here` in a channel post wakes every member; use it only when all of them must act. `pin: true` on a channel post pins a key decision for everyone.
 - inbox: drain your unread DMs and mentions (non-blocking)
 - wait: block until a DM or mention arrives, or timeout_ms (max 30000)
@@ -432,7 +437,7 @@ impl xai_tool_runtime::Tool for AgentHubTool {
             ));
         }
         let out = match input.op {
-            AgentHubOp::List => run_list(&bus, &self_id).map(|mut out| {
+            AgentHubOp::List => run_list(&bus, &self_id, &input).map(|mut out| {
                 if self_id == MAIN_PEER_ID && !routes.memberships().is_empty() {
                     out.summary.push_str(&format!(
                         ". Your hubs include @work, {}",
@@ -485,13 +490,13 @@ impl xai_tool_runtime::Tool for AgentHubTool {
 /// The status word of a member for `list`: `gone` for a member that left,
 /// the reported activity of a live agent, or `running` for a live person or
 /// an agent that has not reported yet.
-fn peer_status(member: &Member, presence: Option<&Presence>) -> String {
+fn peer_status(member: &Member, presence: Option<&Presence>) -> &'static str {
     if !member.is_live() {
-        return "gone".to_string();
+        return GONE_STATUS;
     }
     match (member.kind, presence) {
-        (MemberKind::Agent, Some(presence)) => presence.activity.as_str().to_string(),
-        _ => "running".to_string(),
+        (MemberKind::Agent, Some(presence)) => presence.activity.as_str(),
+        _ => "running",
     }
 }
 
@@ -536,16 +541,27 @@ fn assign(bus: &AgentBus, id: &str, input: &AgentHubInput) -> anyhow::Result<Age
     })
 }
 
-fn run_list(bus: &AgentBus, self_id: &str) -> anyhow::Result<AgentHubOutput> {
+/// Purpose: List active hub members and channels.
+/// Input: The bus, the caller ID, and the list options.
+/// Output: The summary and peer rows include gone members only on request.
+fn run_list(
+    bus: &AgentBus,
+    self_id: &str,
+    input: &AgentHubInput,
+) -> anyhow::Result<AgentHubOutput> {
     let view = bus.view(self_id)?;
     let meta = bus.hub_meta()?;
     let presences = bus.hub().presences();
     let peers: Vec<AgentHubPeerRow> = view
         .members
         .iter()
-        .map(|m| {
+        .filter_map(|m| {
             let presence = presences.get(&m.handle);
-            AgentHubPeerRow {
+            let status = peer_status(m, presence);
+            if status == GONE_STATUS && !input.include_gone {
+                return None;
+            }
+            Some(AgentHubPeerRow {
                 id: m.handle.clone(),
                 label: match m.kind {
                     MemberKind::Person => "person".to_string(),
@@ -560,11 +576,11 @@ fn run_list(bus: &AgentBus, self_id: &str) -> anyhow::Result<AgentHubOutput> {
                     }
                     MemberKind::Agent => m.label.clone(),
                 },
-                status: peer_status(m, presence),
+                status: status.to_string(),
                 task: presence
                     .filter(|_| view.is_session_hub)
                     .and_then(|p| p.task.clone()),
-            }
+            })
         })
         .collect();
     let channels: Vec<AgentHubChannelRow> = view
@@ -952,6 +968,33 @@ mod tool_tests {
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].from, MAIN_PEER_ID);
         assert_eq!(msgs[0].text, "look at auth");
+    }
+
+    #[tokio::test]
+    async fn list_hides_gone_peers_unless_requested() {
+        let (_root, bus) = temp_bus();
+        bus.register(MAIN_PEER_ID, "main", None);
+        bus.register("scout", "scout", None);
+        bus.turn_started("scout", Some("Review auth"));
+        bus.mark_gone("scout");
+        let main = hub_resources(MAIN_PEER_ID, bus);
+
+        let input = serde_json::from_str(r#"{"op":"list"}"#).unwrap();
+        let active = run_tool(&main, input).await;
+        assert!(active.ok, "{}", active.summary);
+        let peers = active.peers.as_ref().unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].status, "idle");
+        assert!(active.summary.contains("Members (1)"));
+        assert!(!active.prompt_text().contains("scout"));
+        assert!(!active.prompt_text().contains("Review auth"));
+
+        let input = serde_json::from_str(r#"{"op":"list","includeGone":true}"#).unwrap();
+        let all = run_tool(&main, input).await;
+        assert!(all.ok, "{}", all.summary);
+        assert_eq!(all.peers.as_ref().unwrap().len(), 2);
+        assert!(all.summary.contains("Members (2)"));
+        assert!(all.prompt_text().contains("@scout [scout] status=gone"));
     }
 
     #[tokio::test]
