@@ -14,6 +14,10 @@ Drag the left edge of the session chat to change its width. Drag its title into 
 
 ## Keyboard controls
 
+Press **Ctrl+Option+Arrow** on macOS or **Ctrl+Alt+Arrow** elsewhere to snap the focused window to the left, right, top, or bottom half. To change the shortcut, open **Settings → Snap** and press Enter to cycle through Ctrl+Alt, Ctrl+Shift, Alt+Shift, and prefix only. If your terminal or another app takes the shortcut, use the prefix followed by an arrow.
+
+Click **−** or press **F12** then **-** with the default prefix to minimize a window. It curves into its highlighted dock entry. Click that entry or select it with Enter to watch the window expand back to its previous size and position. You can type as soon as you restore it.
+
 Press the prefix, then the action key. The default prefix is **F12**. Settings also offers F10 and F9. Press the prefix twice to send it to the focused terminal.
 
 | After the prefix | Action |

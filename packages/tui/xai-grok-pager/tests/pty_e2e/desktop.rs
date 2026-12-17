@@ -36,6 +36,13 @@ async fn desktop_preserves_session_and_interactive_shell() {
         .unwrap();
     h.wait_for_text("nested-terminal-ready", wait)
         .unwrap_or_else(|e| panic!("{e}\n{}", h.screen_contents()));
+    // Ctrl+Alt+Right must reach the desktop before the shell.
+    h.inject_keys(b"\x1b[1;7C").unwrap();
+    h.wait_until("terminal snaps to the right half", wait, |p| {
+        locate_screen_text(&p.screen_contents(), "⠿ Terminal")
+            .is_some_and(|(_, column)| column == 61)
+    })
+    .unwrap();
     h.inject_keys(b"\x1b[24~q").unwrap();
     h.wait_for_text("desktop-continuity-sentinel", wait)
         .unwrap();

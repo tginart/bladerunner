@@ -1,6 +1,10 @@
 //! Exercise layout persistence and pointer routing with independent session state.
+use std::time::Duration;
+
 use super::*;
-use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::buffer::Buffer;
 
 #[test]
@@ -196,8 +200,6 @@ Output: Only the shortcut gives keyboard focus to the dock.
 */
 #[test]
 fn dock_hover_keeps_keyboard_focus_in_the_window() {
-    use crossterm::event::{KeyCode, KeyEvent};
-
     let temp = tempfile::tempdir().unwrap();
     let mut desktop = Desktop::open("keys", temp.path(), temp.path().join("profile")).unwrap();
     let area = Rect::new(0, 0, 80, 24);
@@ -229,4 +231,235 @@ fn dock_hover_keeps_keyboard_focus_in_the_window() {
     desktop.input(&key(KeyCode::Esc));
     desktop.input(&key(KeyCode::Down));
     assert_eq!(desktop.settings_row, 2);
+}
+
+/// Purpose: Check the four snap shortcuts with a chat rail and odd dimensions.
+/// Input: A focused window and arrow keys with and without modifiers.
+/// Output: Each half covers the correct cells. The prefix can restore the original frame.
+#[test]
+fn snap_keys_use_the_available_workspace_and_keep_the_floating_frame() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::open("snap", temp.path(), temp.path().join("profile")).unwrap();
+    let area = Rect::new(4, 2, 118, 31);
+    desktop.chat_open = true;
+    desktop.chat_layout.width = Some(37);
+    desktop.draw(area, &mut Buffer::empty(area), |_, _| {});
+    desktop.shortcut_for_test(KeyCode::Char('s'));
+    let id = desktop.focused.unwrap();
+    let rect = |d: &Desktop| d.window(id).unwrap().record.geometry.rect(d.workspace);
+    let floating = rect(&desktop);
+    let modifiers = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    for (key, expected) in [
+        (KeyCode::Left, Rect::new(4, 2, 40, 31)),
+        (KeyCode::Right, Rect::new(44, 2, 41, 31)),
+        (KeyCode::Up, Rect::new(4, 2, 81, 15)),
+        (KeyCode::Down, Rect::new(4, 17, 81, 16)),
+    ] {
+        desktop.input(&Event::Key(KeyEvent::new(key, modifiers)));
+        assert_eq!(rect(&desktop), expected);
+        desktop.draw(area, &mut Buffer::empty(area), |_, _| {});
+        let hit_area = |hit: Hit| desktop.hits.iter().find(|(_, h)| h == &hit).unwrap().0;
+        assert!(!hit_area(Hit::Close(id)).intersects(hit_area(Hit::Avatar)));
+    }
+    desktop.shortcut_for_test(KeyCode::Char('0'));
+    assert_eq!(rect(&desktop), floating);
+    desktop.input(&Event::Key(KeyEvent::new(
+        KeyCode::Down,
+        KeyModifiers::NONE,
+    )));
+    assert_eq!(desktop.settings_row, 1);
+    assert_eq!(rect(&desktop), floating);
+
+    desktop.chat_focus = true;
+    desktop.input(&Event::Key(KeyEvent::new(KeyCode::Up, modifiers)));
+    assert_eq!(desktop.chat_layout.rect(area), Rect::new(4, 2, 118, 15));
+}
+
+impl Desktop {
+    fn shortcut_for_test(&mut self, key: KeyCode) {
+        for code in [KeyCode::F(self.preferences.prefix), key] {
+            self.input(&Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+        }
+    }
+}
+
+/// Purpose: Check the Snap preference and the fallback for reserved shortcuts.
+/// Input: A legacy preference file, a Settings change, and a new desktop session.
+/// Output: Only the selected modifier pair or the prefix can snap a window.
+#[test]
+fn snap_preference_persists_and_can_release_modified_arrows() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("profile");
+    let mut legacy = serde_json::to_value(Preferences::default()).unwrap();
+    legacy.as_object_mut().unwrap().remove("snap_keys");
+    state::save(&root.join("preferences.json"), &legacy).unwrap();
+    let mut desktop = Desktop::open("first", temp.path(), root.clone()).unwrap();
+    assert_eq!(desktop.preferences.snap_keys, state::SnapKeys::CtrlAlt);
+    desktop.activate(Hit::Setting(4)).unwrap();
+    let mut second = Desktop::open("second", temp.path(), root).unwrap();
+    assert_eq!(second.preferences.snap_keys, state::SnapKeys::CtrlShift);
+    second.shortcut_for_test(KeyCode::Char('s'));
+    let chord = |mods| Event::Key(KeyEvent::new(KeyCode::Right, mods));
+    second.input(&chord(KeyModifiers::CONTROL | KeyModifiers::ALT));
+    assert_eq!(
+        second.windows[0].record.geometry.placement,
+        Placement::Floating
+    );
+    second.input(&chord(KeyModifiers::CONTROL | KeyModifiers::SHIFT));
+    assert_eq!(
+        second.windows[0].record.geometry.placement,
+        Placement::Right
+    );
+    second.activate(Hit::Setting(4)).unwrap();
+    second.activate(Hit::Setting(4)).unwrap();
+    assert_eq!(second.preferences.snap_keys, state::SnapKeys::PrefixOnly);
+    second.shortcut_for_test(KeyCode::Left);
+    second.input(&chord(KeyModifiers::CONTROL | KeyModifiers::ALT));
+    assert_eq!(second.windows[0].record.geometry.placement, Placement::Left);
+}
+
+/// Purpose: Check that the dock can restore a window during its animation.
+/// Input: A narrow desktop, a minimize command, and a click on the dock entry.
+/// Output: The animation releases focus and never changes the window geometry.
+#[test]
+fn minimize_reveals_the_correct_dock_page_without_capturing_input() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::open("dock", temp.path(), temp.path().join("profile")).unwrap();
+    let area = Rect::new(2, 1, 34, 18);
+    let mut buf = Buffer::empty(area);
+    desktop.draw(area, &mut buf, |_, _| {});
+    desktop.shortcut_for_test(KeyCode::Char('s'));
+    let first = desktop.focused.unwrap();
+    desktop.shortcut_for_test(KeyCode::Char('f'));
+    let id = desktop.focused.unwrap();
+    desktop.shortcut_for_test(KeyCode::Right);
+    desktop.shortcut_for_test(KeyCode::Char('-'));
+    assert_eq!(desktop.focused, Some(first));
+    assert!(desktop.window(id).unwrap().record.minimized);
+    desktop.flush();
+    assert!(desktop.needs_tick());
+    desktop.draw(area, &mut buf, |_, _| {});
+    assert!(!desktop.hits.iter().any(|(_, hit)| *hit == Hit::Title(id)));
+    let (slot, _) = desktop
+        .hits
+        .iter()
+        .find(|(_, hit)| *hit == Hit::Restore(id))
+        .unwrap();
+    let slot = *slot;
+    desktop.input(&Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: slot.x,
+        row: slot.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(desktop.focused, Some(id));
+    let animation = desktop.dock_animation.as_ref().unwrap();
+    assert_eq!(animation.direction, Direction::Restore);
+    assert_eq!(animation.slot, slot);
+    assert!(!desktop.window(id).unwrap().record.minimized);
+    assert_eq!(
+        desktop.window(id).unwrap().record.geometry.placement,
+        Placement::Right
+    );
+    let ignored = Event::Key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
+    assert!(matches!(desktop.input(&ignored), Response::Consumed));
+    assert!(desktop.dock_animation.is_none());
+    assert!(matches!(desktop.input(&ignored), Response::Unchanged));
+
+    desktop.activate(Hit::Minimize(id)).unwrap();
+    desktop.dock_animation.as_mut().unwrap().started -= Duration::from_secs(1);
+    assert!(desktop.poll());
+    assert!(!desktop.needs_tick());
+    desktop.draw(area, &mut buf, |_, _| {});
+    assert!(!desktop.hits.iter().any(|(_, hit)| *hit == Hit::Restore(id)));
+}
+
+/// Purpose: Verify that the restored window replaces its image only after the transition.
+/// Input: A keyboard restore from a dock page that omits the first app pin.
+/// Output: The dock stays in place. The live window returns to its original frame.
+#[test]
+fn keyboard_restore_keeps_the_dock_page_until_the_window_returns() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::open("restore", temp.path(), temp.path().join("profile")).unwrap();
+    let area = Rect::new(3, 2, 46, 25);
+    let mut buf = Buffer::empty(area);
+    desktop.draw(area, &mut buf, |_, _| {});
+    desktop.shortcut_for_test(KeyCode::Char('s'));
+    let id = desktop.focused.unwrap();
+    desktop.shortcut_for_test(KeyCode::Char('-'));
+    desktop.shortcut_for_test(KeyCode::Char('d'));
+    desktop.draw(area, &mut buf, |_, _| {});
+    let slot = desktop
+        .hits
+        .iter()
+        .find(|(_, h)| *h == Hit::Restore(id))
+        .unwrap()
+        .0;
+    desktop.input(&Event::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    assert_eq!(desktop.focused, Some(id));
+    assert!(!desktop.window(id).unwrap().record.minimized);
+    desktop.flush();
+    assert!(desktop.needs_tick());
+    let animation = desktop.dock_animation.as_mut().unwrap();
+    assert_eq!(animation.direction, Direction::Restore);
+    assert_eq!(animation.slot, slot);
+    animation.started -= Duration::from_millis(180);
+    desktop.draw(area, &mut buf, |_, _| {});
+    assert!(desktop.hits.contains(&(slot, Hit::Restore(id))));
+    assert!(!desktop.hits.iter().any(|(_, h)| *h == Hit::Title(id)));
+    assert!(
+        desktop
+            .hits
+            .iter()
+            .any(|(r, h)| *h == Hit::Restore(id) && r.y < slot.y)
+    );
+
+    desktop.dock_animation.as_mut().unwrap().started -= Duration::from_secs(1);
+    assert!(desktop.poll());
+    assert!(!desktop.needs_tick());
+    desktop.draw(area, &mut buf, |_, _| {});
+    assert!(desktop.hits.iter().any(|(_, h)| *h == Hit::Title(id)));
+    assert!(!desktop.hits.iter().any(|(_, h)| *h == Hit::Restore(id)));
+}
+
+/// Purpose: Check the pin path and the first key after a restore.
+/// Input: A minimized Settings window, its app pin, and an arrow key.
+/// Output: The pin supplies the origin. The window receives the key immediately.
+#[test]
+fn restore_from_pin_accepts_input_and_skips_visible_windows() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::open("pin", temp.path(), temp.path().join("profile")).unwrap();
+    let area = Rect::new(0, 0, 104, 35);
+    let mut buf = Buffer::empty(area);
+    desktop.draw(area, &mut buf, |_, _| {});
+    desktop.shortcut_for_test(KeyCode::Char('s'));
+    desktop.shortcut_for_test(KeyCode::Char('-'));
+    desktop.draw(area, &mut buf, |_, _| {});
+    let pin = desktop
+        .preferences
+        .pins
+        .iter()
+        .position(|p| p.app == App::Settings)
+        .unwrap();
+    let slot = desktop
+        .hits
+        .iter()
+        .find(|(_, hit)| *hit == Hit::Pin(pin))
+        .unwrap()
+        .0;
+    desktop.activate(Hit::Pin(pin)).unwrap();
+    let animation = desktop.dock_animation.as_ref().unwrap();
+    assert_eq!(animation.direction, Direction::Restore);
+    assert_eq!(animation.slot, slot);
+    desktop.input(&Event::Key(KeyEvent::new(
+        KeyCode::Down,
+        KeyModifiers::NONE,
+    )));
+    assert_eq!(desktop.settings_row, 1);
+    assert!(desktop.dock_animation.is_none());
+    desktop.activate(Hit::Pin(pin)).unwrap();
+    assert!(desktop.dock_animation.is_none());
 }

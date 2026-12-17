@@ -7,6 +7,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
 
+use super::dock_animation::{Direction, DockAnimation};
 use super::geometry::{Drag, DragKind};
 use super::{Desktop, Directory, Dock, Edit, Hit, Surface, Window};
 use crate::theme::Theme;
@@ -20,10 +21,20 @@ struct Paint<'a> {
     hits: &'a mut Vec<(Rect, Hit)>,
     pointer: Option<Position>,
     drag: Option<Drag>,
+    avatar: Rect,
     theme: Theme,
 }
 
 impl Paint<'_> {
+    // The avatar sits above the title bar of top- and right-snapped windows.
+    fn title_width(&self, title: Rect) -> u16 {
+        if title.intersects(self.avatar) && self.avatar.x > title.x {
+            self.avatar.x - title.x
+        } else {
+            title.width
+        }
+    }
+
     /// Show the usable size on the captured frame throughout a resize.
     fn resize_dimensions(&mut self, window: Option<Uuid>, body: Rect, label: Rect) {
         if !self.drag.is_some_and(|drag| {
@@ -78,6 +89,84 @@ impl Paint<'_> {
 }
 
 impl Desktop {
+    /// Purpose: Reserve space for the avatar before the desktop draws title buttons.
+    /// Input: The workspace, the selected corner, and the alert state.
+    /// Output: The avatar rectangle and its label.
+    fn avatar(&self, flagged: bool) -> (Rect, String) {
+        let work = self.workspace;
+        let avatar = AVATARS[self.preferences.avatar % AVATARS.len()];
+        let label = format!(" {avatar}{} ", if flagged { " !" } else { "" });
+        let width = (label.width() as u16).min(work.width);
+        let corner = self.preferences.corner % 4;
+        let x = if matches!(corner, 1 | 2) {
+            work.right() - width
+        } else {
+            work.x
+        };
+        let y = if corner < 2 {
+            work.y
+        } else {
+            work.bottom().saturating_sub(2).max(work.y)
+        };
+        (Rect::new(x, y, width, 1), label)
+    }
+
+    /// Purpose: Capture the window and dock while the minimized entry still exists.
+    /// Input: The window index, dock item, and direction of travel.
+    /// Output: A full-size window image and the exact dock page for the transition.
+    pub(super) fn window_animation(
+        &mut self,
+        index: usize,
+        item: Hit,
+        direction: Direction,
+    ) -> Option<DockAnimation> {
+        let dock = self.dock_layout()?;
+        let slot = dock.items.iter().find(|i| i.hit == item)?.rect;
+        let (avatar, _) = self.avatar(!self.attention_items().is_empty());
+        let window = &mut self.windows[index];
+        let rect = window.record.geometry.rect(self.workspace);
+        if rect.is_empty() {
+            return None;
+        }
+        let mut snapshot = Buffer::empty(rect);
+        let mut frame = Paint {
+            buf: &mut snapshot,
+            hits: &mut Vec::new(),
+            pointer: self.pointer,
+            drag: None,
+            avatar,
+            theme: Theme::current(),
+        };
+        let id = window.record.id;
+        draw_window(
+            &mut frame,
+            self.workspace,
+            window,
+            direction == Direction::Restore || (self.focused == Some(id) && !self.chat_focus),
+            &self.preferences,
+            self.settings_row,
+            self.selection.as_ref(),
+        );
+        Some(DockAnimation {
+            window: id,
+            snapshot,
+            dock,
+            slot,
+            direction,
+            started: std::time::Instant::now(),
+        })
+    }
+
+    fn dock_layout(&self) -> Option<DockLayout> {
+        let work = self.workspace;
+        dock_items(
+            row(work, work.height.saturating_sub(1), 0),
+            &self.preferences.pins,
+            &self.windows,
+            self.dock_index,
+        )
+    }
+
     /// Purpose: Draw back to front and reserve the rail for the session's actual chat.
     /// Input: The pager frame and its session chat renderer. Output: Composited cells.
     pub(crate) fn draw(
@@ -102,15 +191,21 @@ impl Desktop {
         };
         let floating = self.chat_layout.floating.is_some();
         let rail_width = if floating { 0 } else { self.rail.width };
-        self.workspace = Rect::new(area.x, area.y, area.width - rail_width, area.height);
+        let work = Rect::new(area.x, area.y, area.width - rail_width, area.height);
+        if self.workspace != work {
+            self.dock_animation = None;
+        }
+        self.workspace = work;
         if area.is_empty() {
             return;
         }
+        let (avatar_area, avatar_label) = self.avatar(has_alerts);
         let mut frame = Paint {
             buf,
             hits: &mut self.hits,
             pointer: self.pointer,
             drag: self.drag,
+            avatar: avatar_area,
             theme: Theme::current(),
         };
         let theme = frame.theme;
@@ -119,7 +214,6 @@ impl Desktop {
             area,
             Style::default().bg(theme.bg_dark).fg(theme.text_primary),
         );
-        let work = self.workspace;
         if !work.is_empty() {
             frame.hits.push((work, Hit::Canvas));
             let actions = Style::default().fg(theme.fuzzy_accent);
@@ -146,7 +240,12 @@ impl Desktop {
                 self.focused.is_none() && !self.chat_focus,
             );
             for window in &mut self.windows {
-                if !window.record.minimized {
+                if !window.record.minimized
+                    && !self
+                        .dock_animation
+                        .as_ref()
+                        .is_some_and(|a| a.window == window.record.id)
+                {
                     if floating
                         && self.chat_open
                         && !self.chat_focus
@@ -178,21 +277,32 @@ impl Desktop {
                 .find(|w| !w.record.minimized)
                 .is_some_and(|w| w.record.geometry.placement == super::Placement::Maximized);
             let dockline = row(work, work.height - 1, 0);
-            let prefix = format!("F{}  Desktop controls", self.preferences.prefix);
+            let mut prefix = format!("F{}  Desktop controls", self.preferences.prefix);
+            if (self.focused.is_some() || self.chat_focus)
+                && let Some((_, keys)) = self.preferences.snap_keys.chord()
+            {
+                let hint = format!(" · {keys}+Arrows snap");
+                if prefix.width() + hint.width() + 2 <= usize::from(dockline.width) {
+                    prefix.push_str(&hint);
+                }
+            }
             let msg = if self.leader {
                 "arrows: halves · 1/3/7/9: corners · m: maximize · -: hide · Tab: next · d: dock · a: chat · Esc: leave"
             } else {
                 self.message.as_deref().unwrap_or(&prefix)
             };
-            if self.dock != Dock::Hidden {
-                draw_dock(
-                    &mut frame,
+            if let Some(animation) = &self.dock_animation {
+                animation.draw(frame.buf, frame.hits);
+                draw_dock(&mut frame, &animation.dock, self.dock, Some(animation.slot));
+            } else if self.dock != Dock::Hidden {
+                if let Some(dock) = dock_items(
                     dockline,
                     &self.preferences.pins,
                     &self.windows,
                     self.dock_index,
-                    self.dock == Dock::Focused,
-                );
+                ) {
+                    draw_dock(&mut frame, &dock, self.dock, None);
+                }
             } else if !full || self.leader || self.message.is_some() {
                 let style = Style::default().fg(theme.gray_bright).bg(theme.bg_light);
                 let width = (msg.width().saturating_add(2)).min(dockline.width as usize) as u16;
@@ -204,28 +314,12 @@ impl Desktop {
                 );
                 frame.label(tab, &format!(" {msg} "), style, Hit::Dock);
             }
-            let avatar = AVATARS[self.preferences.avatar % AVATARS.len()];
-            let flagged = has_alerts;
-            let avatar_label = format!(" {avatar}{} ", if flagged { " !" } else { "" });
-            let width = (avatar_label.width() as u16).min(work.width);
-            let corner = self.preferences.corner % 4;
-            let x = if matches!(corner, 1 | 2) {
-                work.right() - width
-            } else {
-                work.x
-            };
-            let y = if corner < 2 {
-                work.y
-            } else {
-                work.bottom().saturating_sub(2).max(work.y)
-            };
-            let avatar_area = Rect::new(x, y, width, 1);
-            if !full || flagged || self.pointer.is_some_and(|p| avatar_area.contains(p)) {
+            if !full || has_alerts || self.pointer.is_some_and(|p| avatar_area.contains(p)) {
                 frame.label(
                     avatar_area,
                     &avatar_label,
                     Style::default()
-                        .fg(if flagged {
+                        .fg(if has_alerts {
                             theme.accent_error
                         } else {
                             theme.accent_assistant
@@ -382,7 +476,7 @@ fn draw_session_chat(
     frame.buf.set_style(title, style);
     frame.hits.push((title, Hit::ChatTitle));
     frame.label(title, " ⠿  Session chat ", style, Hit::ChatTitle);
-    let hide = rect.width.saturating_sub(3);
+    let hide = frame.title_width(title).saturating_sub(3);
     if floating && hide >= 6 {
         let dock = if hide >= 26 { " Dock ⇥ " } else { " ⇥ " };
         frame.label(
@@ -515,6 +609,10 @@ fn draw_window(
                     }
                 ),
                 format!("Desktop shortcut prefix    F{}", prefs.prefix),
+                match prefs.snap_keys.chord() {
+                    Some((_, keys)) => format!("Snap      {keys}+Arrows"),
+                    None => format!("Snap      F{} then arrows only", prefs.prefix),
+                },
                 "+ Pin command".into(),
             ];
             names.extend(prefs.pins.iter().map(|p| format!("Dock      {}", p.name)));
@@ -583,7 +681,9 @@ fn draw_window(
             );
         }
         Surface::Terminal(pane) => {
-            if let Err(err) = pane.resize(body.width, body.height) {
+            if !window.record.minimized
+                && let Err(err) = pane.resize(body.width, body.height)
+            {
                 frame
                     .buf
                     .set_stringn(body.x, body.y, err.to_string(), body.width as usize, style);
@@ -657,6 +757,7 @@ fn window_chrome(
             .set_style(title, Style::default().bg(theme.bg_hover));
     }
     frame.hits.push((title, Hit::Title(id)));
+    let width = frame.title_width(title);
     if rect.width >= 20 {
         frame
             .buf
@@ -666,10 +767,10 @@ fn window_chrome(
         rect.x.saturating_add(if rect.width >= 20 { 3 } else { 1 }),
         rect.y,
         &window.record.name,
-        rect.width.saturating_sub(14) as usize,
+        width.saturating_sub(14) as usize,
         Style::default().fg(accent).add_modifier(Modifier::BOLD),
     );
-    let mut x = rect.width.saturating_sub(9);
+    let mut x = width.saturating_sub(9);
     for (label, hit) in [
         (" − ", Hit::Minimize(id)),
         (" □ ", Hit::Maximize(id)),
@@ -873,31 +974,30 @@ fn draw_file_list(frame: &mut Paint, area: Rect, dir: &mut Directory, id: Uuid, 
     }
 }
 
-fn draw_dock(
-    frame: &mut Paint,
-    area: Rect,
-    pins: &[super::Pin],
-    windows: &[Window],
-    index: usize,
-    focused: bool,
-) {
-    let Some((dock, items)) = dock_items(area, pins, windows, index) else {
-        return;
-    };
+fn draw_dock(frame: &mut Paint, layout: &DockLayout, dock: Dock, highlight: Option<Rect>) {
     let style = Style::default()
         .bg(frame.theme.bg_light)
         .fg(frame.theme.text_primary);
-    Clear.render(dock, frame.buf);
-    frame.buf.set_style(dock, style);
-    frame.hits.push((dock, Hit::Dock));
-    for item in items {
-        let style = if focused && item.selected {
+    Clear.render(layout.area, frame.buf);
+    frame.buf.set_style(layout.area, style);
+    frame.hits.push((layout.area, Hit::Dock));
+    for item in &layout.items {
+        let style = if highlight == Some(item.rect) {
+            style
+                .bg(frame.theme.bg_highlight)
+                .fg(frame.theme.accent_assistant)
+        } else if dock == Dock::Focused && item.selected {
             style.bg(frame.theme.bg_highlight)
         } else {
             style
         };
-        frame.clickable_row(item.rect, &item.label, style, item.hit);
+        frame.clickable_row(item.rect, &item.label, style, item.hit.clone());
     }
+}
+
+pub(super) struct DockLayout {
+    area: Rect,
+    items: Vec<DockItem>,
 }
 
 struct DockItem {
@@ -909,23 +1009,27 @@ struct DockItem {
 
 pub(super) fn dock_hit(desktop: &Desktop, pos: Position) -> Option<Hit> {
     let workspace = desktop.workspace;
-    if desktop.dock == Dock::Hidden || !workspace.contains(pos) || pos.y != workspace.bottom() - 1 {
+    if (desktop.dock == Dock::Hidden && desktop.dock_animation.is_none())
+        || !workspace.contains(pos)
+        || pos.y != workspace.bottom() - 1
+    {
         return None;
     }
-    let (dock, items) = dock_items(
-        row(workspace, workspace.height - 1, 0),
-        &desktop.preferences.pins,
-        &desktop.windows,
-        desktop.dock_index,
-    )?;
-    if !dock.contains(pos) {
+    let live;
+    let dock = if let Some(animation) = &desktop.dock_animation {
+        &animation.dock
+    } else {
+        live = desktop.dock_layout()?;
+        &live
+    };
+    if !dock.area.contains(pos) {
         return None;
     }
     Some(
-        items
-            .into_iter()
+        dock.items
+            .iter()
             .find(|i| i.rect.contains(pos))
-            .map_or(Hit::Dock, |i| i.hit),
+            .map_or(Hit::Dock, |i| i.hit.clone()),
     )
 }
 
@@ -934,7 +1038,7 @@ fn dock_items(
     pins: &[super::Pin],
     windows: &[Window],
     index: usize,
-) -> Option<(Rect, Vec<DockItem>)> {
+) -> Option<DockLayout> {
     use super::App;
     let entries = pins
         .iter()
@@ -1014,5 +1118,5 @@ fn dock_items(
             selected: false,
         });
     }
-    Some((dock, items))
+    Some(DockLayout { area: dock, items })
 }

@@ -4,6 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use crossterm::event::KeyModifiers;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
@@ -42,6 +43,43 @@ pub(super) struct Pin {
     pub app: App,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) enum SnapKeys {
+    #[default]
+    CtrlAlt,
+    CtrlShift,
+    AltShift,
+    PrefixOnly,
+}
+
+impl SnapKeys {
+    pub fn chord(self) -> Option<(KeyModifiers, &'static str)> {
+        use KeyModifiers as Keys;
+        let mac = cfg!(target_os = "macos");
+        match self {
+            Self::CtrlAlt => Some((
+                Keys::CONTROL | Keys::ALT,
+                if mac { "Ctrl+Option" } else { "Ctrl+Alt" },
+            )),
+            Self::CtrlShift => Some((Keys::CONTROL | Keys::SHIFT, "Ctrl+Shift")),
+            Self::AltShift => Some((
+                Keys::ALT | Keys::SHIFT,
+                if mac { "Option+Shift" } else { "Alt+Shift" },
+            )),
+            Self::PrefixOnly => None,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::CtrlAlt => Self::CtrlShift,
+            Self::CtrlShift => Self::AltShift,
+            Self::AltShift => Self::PrefixOnly,
+            Self::PrefixOnly => Self::CtrlAlt,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct Preferences {
     pub pins: Vec<Pin>,
@@ -50,6 +88,8 @@ pub(super) struct Preferences {
     pub reconnect: bool,
     #[serde(default = "default_prefix")]
     pub prefix: u8,
+    #[serde(default)]
+    pub snap_keys: SnapKeys,
 }
 
 fn default_prefix() -> u8 {
@@ -89,6 +129,7 @@ impl Default for Preferences {
             corner: 1,
             reconnect: false,
             prefix: 12,
+            snap_keys: SnapKeys::default(),
         }
     }
 }
@@ -162,6 +203,9 @@ pub(super) fn update_preferences(
     }
     if before.prefix != edit.prefix {
         current.prefix = edit.prefix;
+    }
+    if before.snap_keys != edit.snap_keys {
+        current.snap_keys = edit.snap_keys;
     }
     if before.reconnect != edit.reconnect {
         current.reconnect = edit.reconnect;
