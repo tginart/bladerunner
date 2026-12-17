@@ -102,16 +102,24 @@ impl Assistant {
     }
 
     pub fn status(&self) -> String {
+        let status = self.connection_status();
+        if self
+            .dir()
+            .join("review")
+            .read_dir()
+            .is_ok_and(|mut d| d.next().is_some())
+        {
+            return format!("{status} · review interrupted assignments in review/");
+        }
+        status
+    }
+
+    fn connection_status(&self) -> String {
         if !self.active {
             return "Regular session".into();
         }
         if let Err(e) = self.check_folder() {
             return e.to_string();
-        }
-        if let Ok(warning) = fs::read_to_string(self.dir().join("watch-error"))
-            && !warning.is_empty()
-        {
-            return warning;
         }
         let path = self.dir().join("status");
         if !path
@@ -123,7 +131,14 @@ impl Assistant {
         {
             return "Offline".into();
         }
-        fs::read_to_string(path).unwrap_or_else(|_| "Offline".into())
+        let status = fs::read_to_string(path).unwrap_or_else(|_| "Offline".into());
+        if status == "Online"
+            && let Ok(warning) = fs::read_to_string(self.dir().join("watch-error"))
+            && !warning.is_empty()
+        {
+            return warning;
+        }
+        status
     }
 
     /// Purpose: Reject explicit launch options that conflict with the saved mode.
@@ -360,7 +375,7 @@ fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_registry(dir: &Path) -> Result<Vec<Assistant>> {
+pub(crate) fn read_registry(dir: &Path) -> Result<Vec<Assistant>> {
     let path = dir.join("registry.json");
     if !path.try_exists()? {
         return Ok(Vec::new());
@@ -397,15 +412,29 @@ fn edit<T>(dir: &Path, change: impl FnOnce(&mut Vec<Assistant>) -> Result<T>) ->
 fn sync_roster(root: &Path, all: &[Assistant]) -> Result<()> {
     let chief = all.iter().find(|a| a.chief);
     let hub = store::Hub::assistants(root, chief.map_or("", |a| a.id.as_str()))?;
-    hub.update_meta(|meta| {
+    let profiles = root.parent().context("Missing home")?.join("assistants");
+    hub.update_meta(|meta| -> Result<()> {
         let new_root = chief.map(|a| a.id.clone());
-        if meta.root_session_id != new_root {
-            meta.assignments.clear();
+        let chief_changed = meta.root_session_id != new_root;
+        for a in all {
+            let dir = profiles.join(a.name.to_ascii_lowercase());
+            if (chief_changed || !a.active)
+                && let Some(queue) = meta.assignments.get(&a.id)
+            {
+                for task in queue {
+                    save_for_review(&dir, uuid::Uuid::new_v4(), task)?;
+                }
+                meta.assignments.remove(&a.id);
+            }
+            if !a.active
+                && let Some(task) = meta.assignments_in_flight.get(&a.id)
+            {
+                save_for_review(&dir, task.id, &task.text)?;
+                meta.assignments_in_flight.remove(&a.id);
+            }
         }
         meta.root_session_id = new_root;
         meta.archived = chief.is_none();
-        meta.assignments
-            .retain(|id, _| all.iter().any(|a| a.active && a.id == *id));
         for m in &mut meta.members {
             if let Some(id) = &m.session_id {
                 m.active = all.iter().any(|a| a.active && a.id == *id);
@@ -432,7 +461,14 @@ fn sync_roster(root: &Path, all: &[Assistant]) -> Result<()> {
                 });
             }
         }
-    })
+        Ok(())
+    })?
+}
+
+fn save_for_review(dir: &Path, id: uuid::Uuid, task: &str) -> Result<()> {
+    let review = dir.join("review");
+    fs::create_dir_all(&review)?;
+    write(&review.join(format!("{id}.txt")), task.as_bytes())
 }
 
 fn init_profile(dir: &Path) -> Result<()> {
@@ -538,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn demotion_keeps_the_profile_and_discards_stale_work() {
+    fn demotion_keeps_the_profile_and_archives_stale_work() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("assistants");
         let team = home.path().join(store::HUBS_DIR);
@@ -557,6 +593,9 @@ mod tests {
         assert_eq!(profiles[1].generation, 1);
         let meta = hub.meta().unwrap();
         assert!(meta.assignments.is_empty());
+        let review = fs::read_dir(root.join("jules/review")).unwrap();
+        let file = review.into_iter().next().unwrap().unwrap();
+        assert_eq!(fs::read_to_string(file.path()).unwrap(), "old");
         assert_eq!(meta.root_session_id.as_deref(), Some("Jules"));
         assert!(!meta.member("ada").unwrap().active);
         edit(&root, |all| demote_in(all, "Jules", "")).unwrap();

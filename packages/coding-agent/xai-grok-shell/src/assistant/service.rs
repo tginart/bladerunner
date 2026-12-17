@@ -154,6 +154,10 @@ async fn maintain(a: Assistant) {
 /// Purpose: Attach to a conversation without a transcript replay.
 /// Input: A saved assistant. Output: A subscription until disconnect or demotion.
 async fn subscribe(a: &Assistant) -> Result<()> {
+    let hub = store::Hub::open(&crate::session::hub::hubs_root(), "assistants")?;
+    if let Some(task) = hub.meta()?.assignments_in_flight.get(&a.id) {
+        finish_assignment(&hub, &a.id, task.id, Outcome::Review(a.dir().as_path()))?;
+    }
     a.check_folder()?;
     if a.yolo {
         ensure!(
@@ -204,7 +208,7 @@ async fn subscribe(a: &Assistant) -> Result<()> {
             && actual["auto"] == a.auto,
         "The leader did not confirm the assistant, working directory and permissions. Check the leader version and permission settings."
     );
-    drive(a, &mut conn, driver).await
+    drive(a, &hub, &mut conn, driver).await
 }
 
 fn request(conn: &LeaderConnection, id: u64, method: &str, params: Value) -> Result<()> {
@@ -353,7 +357,12 @@ impl Driver {
 /// Purpose: Run each due prompt once and record blocked work.
 /// Input: The leader stream and the current checklist. Output: Session turns.
 /// Note: Never replay an interrupted command after the connection breaks.
-async fn drive(a: &Assistant, conn: &mut LeaderConnection, mut driver: Driver) -> Result<()> {
+async fn drive(
+    a: &Assistant,
+    hub: &store::Hub,
+    conn: &mut LeaderConnection,
+    mut driver: Driver,
+) -> Result<()> {
     let mut tasks = HashMap::new();
     let mut tick = tokio::time::interval(POLL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -366,15 +375,23 @@ async fn drive(a: &Assistant, conn: &mut LeaderConnection, mut driver: Driver) -
     if driver.blocked() {
         status = "Blocked · approval required".into();
     }
-    let mut published = Instant::now();
+    let mut assignment = None;
+    let mut last_probe = Instant::now();
+    let mut probe = None;
     write(&a.dir().join("status"), status.as_bytes())?;
     loop {
         tokio::select! {
             _ = tick.tick() => {
                 a.check_folder()?;
-                if published.elapsed().as_secs() >= 10 {
-                    write(&a.dir().join("status"), status.as_bytes())?;
-                    published = Instant::now();
+                if probe.is_some() {
+                    ensure!(last_probe.elapsed() < Duration::from_secs(10),
+                        "Session did not answer the health check");
+                } else if last_probe.elapsed() >= Duration::from_secs(5) {
+                    let params = json!({"sessionId":a.id, "probeOnly":true});
+                    request(conn, next_id, "_x.ai/session/info", params)?;
+                    probe = Some(next_id);
+                    next_id += 1;
+                    last_probe = Instant::now();
                 }
             }
             event = receive(conn) => {
@@ -392,8 +409,25 @@ async fn drive(a: &Assistant, conn: &mut LeaderConnection, mut driver: Driver) -
                         }.into();
                         write(&a.dir().join("status"), status.as_bytes())?;
                     }
+                } else if probe.is_some() && msg["id"].as_u64() == probe {
+                    ensure!(msg["result"]["result"]["sessionId"] == a.id,
+                        "Session unavailable. Reconnecting");
+                    probe = None;
+                    write(&a.dir().join("status"), status.as_bytes())?;
                 } else if driver.complete(&msg) {
-                    fs::remove_file(&interrupted)?;
+                    if let Some(id) = assignment.take() {
+                        let dir = a.dir();
+                        let outcome = if msg.get("error").is_none()
+                            && msg["result"]["stopReason"] == "end_turn"
+                        {
+                            Outcome::Completed
+                        } else {
+                            Outcome::Review(&dir)
+                        };
+                        finish_assignment(hub, &a.id, id, outcome)?;
+                    } else {
+                        fs::remove_file(&interrupted)?;
+                    }
                     if !driver.blocked() {
                         status = match msg.get("error") {
                             Some(error) => format!("Check failed · {error}"),
@@ -410,26 +444,49 @@ async fn drive(a: &Assistant, conn: &mut LeaderConnection, mut driver: Driver) -
         if !driver.idle() {
             continue;
         }
-        let params = if let Some(params) = driver.next_scheduled() {
-            params
-        } else {
-            let prompt = match take_assignment(a)? {
-                Some(task) => Some(task),
-                None => next_check(&a.dir(), &mut tasks)?,
+        let scheduled = driver.next_scheduled();
+        let queued = scheduled.is_none() && hub.meta()?.assignments.contains_key(&a.id);
+        let check = if scheduled.is_none() && !queued {
+            let Some(prompt) = next_check(&a.dir(), &mut tasks)? else {
+                continue;
             };
-            let Some(prompt) = prompt else { continue };
-            json!({"sessionId":a.id, "prompt":[{"type":"text","text":prompt}]})
+            Some(json!({"sessionId":a.id, "prompt":[{"type":"text","text":prompt}]}))
+        } else {
+            None
         };
         let lock = lock_file(&root(), "registry.lock")?;
         lock.lock()?;
         if !list()?.iter().any(|current| {
-            current.active && current.id == a.id && current.generation == a.generation
+            current.active
+                && current.id == a.id
+                && current.generation == a.generation
+                && current.yolo == a.yolo
+                && current.auto == a.auto
         }) {
             return Ok(());
         }
         a.check_folder()?;
-        write(&interrupted, next_id.to_string().as_bytes())?;
-        request(conn, next_id, "session/prompt", params)?;
+        if let Some(params) = scheduled.or(check) {
+            write(&interrupted, next_id.to_string().as_bytes())?;
+            request(conn, next_id, "session/prompt", params)?;
+        } else {
+            let Some(task) = claim_assignment(hub, &a.id)? else {
+                continue;
+            };
+            let prompt = format!(
+                "Delegated by the Chief of Staff under your own permissions. Report back in the assistants hub.\n{}",
+                task.text
+            );
+            let params = json!({
+                "sessionId":a.id, "prompt":[{"type":"text","text":prompt}],
+                "_meta":{"promptId":task.id}
+            });
+            if let Err(error) = request(conn, next_id, "session/prompt", params) {
+                finish_assignment(hub, &a.id, task.id, Outcome::Unsent)?;
+                return Err(error);
+            }
+            assignment = Some(task.id);
+        }
         driver.request_id = Some(next_id);
         next_id += 1;
         status = "Working".into();
@@ -437,20 +494,66 @@ async fn drive(a: &Assistant, conn: &mut LeaderConnection, mut driver: Driver) -
     }
 }
 
-fn take_assignment(a: &Assistant) -> Result<Option<String>> {
-    let hub = store::Hub::open(&crate::session::hub::hubs_root(), "assistants")?;
-    if !hub.meta()?.assignments.contains_key(&a.id) {
-        return Ok(None);
-    }
-    hub.update_meta(|meta| {
-        let queue = meta.assignments.get_mut(&a.id)?;
-        queue.first()?;
-        let task = queue.remove(0);
+/// Purpose: Keep one durable copy until the leader confirms the turn.
+/// Input: The team hub and target session. Output: A claim with a unique prompt ID.
+fn claim_assignment(hub: &store::Hub, session: &str) -> Result<Option<store::Assignment>> {
+    hub.update_meta(|meta| -> Result<_> {
+        ensure!(
+            !meta.assignments_in_flight.contains_key(session),
+            "An earlier assignment still needs review"
+        );
+        let Some(queue) = meta.assignments.get_mut(session) else {
+            return Ok(None);
+        };
+        ensure!(!queue.is_empty(), "Invalid empty assignment queue");
+        let task = store::Assignment {
+            id: uuid::Uuid::new_v4(),
+            text: queue.remove(0),
+        };
         if queue.is_empty() {
-            meta.assignments.remove(&a.id);
+            meta.assignments.remove(session);
         }
-        Some(format!("Delegated by the Chief of Staff under your own permissions. Report back in the assistants hub.\n{task}"))
-    })
+        meta.assignments_in_flight
+            .insert(session.into(), task.clone());
+        Ok(Some(task))
+    })?
+}
+
+enum Outcome<'a> {
+    Unsent,
+    Completed,
+    Review(&'a std::path::Path),
+}
+
+/// Purpose: Retry only work that never entered the transport.
+/// Input: The claim ID and turn outcome. Output: A queue update or a review file.
+/// Note: A late reply cannot clear a newer claim for the same assistant.
+fn finish_assignment(
+    hub: &store::Hub,
+    session: &str,
+    id: uuid::Uuid,
+    outcome: Outcome<'_>,
+) -> Result<()> {
+    hub.update_meta(|meta| -> Result<()> {
+        let Some(task) = meta.assignments_in_flight.get(session) else {
+            return Ok(());
+        };
+        if task.id != id {
+            return Ok(());
+        }
+        match outcome {
+            Outcome::Completed => {}
+            Outcome::Unsent => {
+                meta.assignments
+                    .entry(session.into())
+                    .or_default()
+                    .insert(0, task.text.clone());
+            }
+            Outcome::Review(dir) => super::save_for_review(dir, id, &task.text)?,
+        }
+        meta.assignments_in_flight.remove(session);
+        Ok(())
+    })?
 }
 
 /// Purpose: Reconcile editable recurring checks with the scheduler's interval rules.
@@ -541,6 +644,38 @@ pub async fn activate(a: &Assistant) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delegated_tasks_survive_send_failure_disconnect_and_late_replies() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let hub = store::Hub::assistants(home.path(), "chief")?;
+        hub.update_meta(|m| {
+            m.assignments
+                .insert("ada".into(), vec!["one".into(), "two".into()]);
+        })?;
+        let first = claim_assignment(&hub, "ada")?.unwrap();
+        assert!(claim_assignment(&hub, "ada").is_err());
+        finish_assignment(&hub, "ada", first.id, Outcome::Unsent)?;
+        let retry = claim_assignment(&hub, "ada")?.unwrap();
+        assert_eq!(retry.text, "one");
+        let hub = store::Hub::open(home.path(), "assistants")?;
+        finish_assignment(&hub, "ada", first.id, Outcome::Completed)?;
+        assert_eq!(hub.meta()?.assignments_in_flight["ada"], retry);
+        let profile = home.path().join("ada");
+        fs::write(&profile, b"cannot create directory")?;
+        assert!(finish_assignment(&hub, "ada", retry.id, Outcome::Review(&profile)).is_err());
+        assert_eq!(hub.meta()?.assignments_in_flight["ada"], retry);
+        fs::remove_file(&profile)?;
+        finish_assignment(&hub, "ada", retry.id, Outcome::Review(&profile))?;
+        let archived = profile.join("review").join(format!("{}.txt", retry.id));
+        assert_eq!(fs::read_to_string(archived)?, "one");
+        let second = claim_assignment(&hub, "ada")?.unwrap();
+        assert_eq!(second.text, "two");
+        finish_assignment(&hub, "ada", second.id, Outcome::Completed)?;
+        assert!(hub.meta()?.assignments_in_flight.is_empty());
+        assert!(claim_assignment(&hub, "ada")?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn scheduled_prompts_survive_attach_and_coalesce_until_completion() {

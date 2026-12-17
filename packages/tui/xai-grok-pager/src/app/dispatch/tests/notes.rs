@@ -23,6 +23,16 @@ fn esc() -> crossterm::event::Event {
 }
 
 #[test]
+fn no_memory_blocks_direct_notes_before_rewrite_or_save() {
+    let mut app = test_app_with_agent();
+    app.no_memory = true;
+    let effects = dispatch(Action::SendRememberNote("private".into()), &mut app);
+    assert!(effects.is_empty());
+    assert!(app.agents[&AgentId(0)].active_modal.is_none());
+    assert!(dispatch(Action::SaveRememberNoteFromModal, &mut app).is_empty());
+}
+
+#[test]
 fn recap_unavailable_toast_empty_vs_with_messages() {
     assert_eq!(recap_unavailable_toast(false), "No messages yet");
     assert_eq!(recap_unavailable_toast(true), "Couldn't generate recap");

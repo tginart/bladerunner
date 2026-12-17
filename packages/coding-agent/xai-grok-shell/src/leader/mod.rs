@@ -539,6 +539,16 @@ fn reachable_leader_pids(leaders: &[LeaderDescriptor]) -> Vec<(u32, String)> {
 /// lines are kept for local debug. Errors are logged, never fatal.
 pub async fn kill_stale_reachable_leaders(reason: &'static str) {
     let targets = reachable_leader_pids(&discover_leaders().await);
+    // Discovery cannot tell which leader owns an assistant. Avoid an automatic
+    // kill unless the registry confirms that all sessions are regular.
+    match crate::assistant::list() {
+        Ok(profiles) if profiles.iter().any(|a| a.active) => return,
+        Err(error) => {
+            warn!(%error, "cannot verify assistant ownership, skip leader cleanup");
+            return;
+        }
+        Ok(_) => {}
+    }
     let discovered = targets.len();
     crate::unified_log::info(
         "leader.startup_kill.begin",

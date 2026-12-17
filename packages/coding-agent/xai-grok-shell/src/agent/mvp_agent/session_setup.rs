@@ -653,16 +653,8 @@ impl MvpAgent {
             if let Some(handle) = self.resident_handle(&arguments.session_id)
                 && handle.assistant_generation != Some(profile.generation)
             {
-                if self.session_has_live_work(&arguments.session_id).await {
-                    return Err(acp::Error::invalid_params()
-                        .data("The assistant is finishing its current turn. Retry shortly."));
-                }
-                let outcome = self.close_active_session(&arguments.session_id).await;
-                if matches!(outcome, super::session_lifecycle::CloseOutcome::Superseded) {
-                    return Err(
-                        acp::Error::invalid_params().data("Session changed during handoff. Retry.")
-                    );
-                }
+                self.unload_for_assistant_handoff(&arguments.session_id, &handle)
+                    .await?;
             }
         }
         let _load_guard = self.begin_session_load(&arguments.session_id);

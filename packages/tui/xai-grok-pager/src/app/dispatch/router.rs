@@ -1223,6 +1223,14 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::SetPlanMode(kind) => set_plan_mode(app, kind),
         Action::OpenFeedbackPane => dispatch_open_feedback_pane(app),
         Action::SendFeedback(text) => dispatch_send_feedback(app, text),
+        Action::EnterRememberMode
+        | Action::SendRememberNote(_)
+        | Action::SaveRememberNoteFromModal
+            if app.no_memory =>
+        {
+            app.show_toast("Memory is disabled by --no-memory for this run.");
+            vec![]
+        }
         Action::EnterRememberMode => dispatch_enter_remember_mode(app),
         Action::SendRememberNote(text) => dispatch_send_remember_note(app, text),
         Action::SaveRememberNoteFromModal => dispatch_save_remember_note_from_modal(app),

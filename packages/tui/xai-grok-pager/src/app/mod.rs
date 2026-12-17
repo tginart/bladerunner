@@ -722,7 +722,8 @@ pub async fn run(
         disabled_by_confinement,
     } = resolve_leader_mode(
         args.leader,
-        args.no_leader,
+        // A shared leader cannot inherit the terminal's memory opt-out.
+        args.no_leader || args.no_memory,
         &raw_config,
         remote_settings.as_ref(),
         true,

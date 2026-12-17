@@ -116,6 +116,13 @@ impl Channel {
     }
 }
 
+/// The service keeps the task until the leader confirms a completed turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assignment {
+    pub id: uuid::Uuid,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubMeta {
     #[serde(default)]
@@ -128,6 +135,8 @@ pub struct HubMeta {
     /// Only the assistants hub accepts explicit tasks from its root.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assignments: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assignments_in_flight: BTreeMap<String, Assignment>,
     pub name: String,
     pub created_ms: u64,
     #[serde(default)]
@@ -901,6 +910,7 @@ impl Hub {
             root_session_id: root.map(str::to_owned),
             assistants,
             assignments: BTreeMap::new(),
+            assignments_in_flight: BTreeMap::new(),
             name: self.name.clone(),
             created_ms: now,
             archived: false,
@@ -2290,6 +2300,7 @@ mod tests {
             root_session_id: None,
             assistants: false,
             assignments: BTreeMap::new(),
+            assignments_in_flight: BTreeMap::new(),
             name: "h".into(),
             created_ms: 0,
             archived: false,
@@ -2495,6 +2506,7 @@ mod tests {
             root_session_id: None,
             assistants: false,
             assignments: BTreeMap::new(),
+            assignments_in_flight: BTreeMap::new(),
             name: "h".into(),
             created_ms: 0,
             archived: false,

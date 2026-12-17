@@ -752,6 +752,8 @@ pub struct AppView {
     /// defaults to `false` (non-leader, dashboard hidden).
     pub leader_mode: bool,
     pub assistant_incompatible: bool,
+    /// The local --no-memory flag also blocks direct note writes in the pager.
+    pub no_memory: bool,
     /// App-level credit balance used to show the usage warning on the
     /// welcome screen before any agent session exists.
     pub credit_balance: Option<crate::views::credit_bar::CreditBalance>,
@@ -1744,6 +1746,7 @@ impl AppView {
             tier_restricted_commands: Vec::new(),
             leader_mode: false,
             assistant_incompatible: false,
+            no_memory: false,
             credit_balance: None,
             auto_topup: None,
             billing_poll_wanted: false,
@@ -6907,6 +6910,7 @@ pub(crate) mod tests {
             tier_restricted_commands: Vec::new(),
             leader_mode: true,
             assistant_incompatible: false,
+            no_memory: false,
             credit_balance: None,
             auto_topup: None,
             billing_poll_wanted: false,

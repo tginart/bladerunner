@@ -244,6 +244,13 @@ fn dispatch_load_session_ungated(
                         app.show_toast("The leader cannot preserve these launch flags.");
                         return vec![];
                     }
+                    if !app.leader_mode {
+                        return crate::app::dispatch::assistant::dispatch_assistant(
+                            app,
+                            "assistants",
+                            &profile.name,
+                        );
+                    }
                     auto_before_assistant = Some(auto_mode);
                     yolo_mode = profile.yolo && app.yolo_policy_block.is_none();
                     auto_mode = profile.auto && app.auto_mode_gate && !yolo_mode;

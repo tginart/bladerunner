@@ -595,6 +595,9 @@ pub struct StartupHints {
     /// Only the local loader can select a different history directory.
     #[serde(skip)]
     pub(crate) history: Option<crate::session::info::Info>,
+    /// Explicit CLI opt-out takes priority over a saved profile.
+    #[serde(skip)]
+    pub(crate) no_memory: bool,
     #[serde(default)]
     pub non_interactive: bool,
     #[serde(default)]

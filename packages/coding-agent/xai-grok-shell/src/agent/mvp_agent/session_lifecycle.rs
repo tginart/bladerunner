@@ -47,6 +47,44 @@ impl MvpAgent {
                 .send(SessionCommand::Shutdown(ShutdownKind::Graceful));
         }
     }
+    /// Purpose: Replace an idle actor without a hard stop or session finalization.
+    /// Input: The session and the actor from the previous assistant generation.
+    /// Output: An idle unload, or an error if work or a new actor took its place.
+    pub(super) async fn unload_for_assistant_handoff(
+        &self,
+        id: &acp::SessionId,
+        previous: &crate::session::SessionHandle,
+    ) -> Result<(), acp::Error> {
+        let intake = self.dispatch_lock(id);
+        let busy = || {
+            acp::Error::invalid_params()
+                .data("The session still has active work. Wait for it to finish and retry.")
+        };
+        let _guard = intake.try_lock().map_err(|_| busy())?;
+        if self.session_has_live_work(id).await {
+            return Err(busy());
+        }
+        if self.session_registry.is_attaching(id)
+            || self
+                .resident_handle(id)
+                .is_some_and(|h| !h.cmd_tx.same_channel(&previous.cmd_tx))
+        {
+            return Err(acp::Error::invalid_params().data("Session changed during handoff. Retry."));
+        }
+        self.unload_idle_session(id);
+        Ok(())
+    }
+
+    pub(super) fn unload_idle_session(&self, id: &acp::SessionId) -> bool {
+        self.request_session_shutdown(id);
+        if self.take_session(id).is_none() {
+            return false;
+        }
+        self.session_registry.clear_resident(id);
+        self.set_session_live_state(id, SessionLiveState::Dormant);
+        true
+    }
+
     /// ACP `session/close` and its pre-ACP spelling. Orders behind prompt
     /// intake; every wait spends from [`CLOSE_TOTAL_BUDGET`].
     pub(crate) async fn close_active_session(&self, id: &acp::SessionId) -> CloseOutcome {
@@ -434,11 +472,8 @@ impl MvpAgent {
             }
         });
     }
-    /// Any work in flight? Sync running-turn and parked-plan-approval checks,
-    /// then an async queue probe; conservative (busy) on poison or timeout.
-    ///
-    /// TODO: once the session actor can report its own aggregate activity,
-    /// including background work, move this gate inside the actor.
+    /// Purpose: Protect turns, approvals, queued input, terminal jobs and workers.
+    /// Input: The session ID. Output: True on active work or a probe timeout.
     pub(super) async fn session_has_live_work(&self, id: &acp::SessionId) -> bool {
         let Some(handle) = self.resident_handle(id) else {
             return false;
@@ -456,9 +491,14 @@ impl MvpAgent {
         ) {
             return true;
         }
-        tokio::time::timeout(IDLE_QUERY_TIMEOUT, handle.is_busy())
-            .await
-            .unwrap_or(true)
+        tokio::time::timeout(IDLE_QUERY_TIMEOUT, async {
+            // Before the coordinator takes its receiver, no worker can have started.
+            let started = self.subagent_event_rx.borrow().is_none();
+            handle.is_busy().await
+                || (started && !self.list_running_subagents(&id.0).await.is_empty())
+        })
+        .await
+        .unwrap_or(true)
     }
     /// Counts for `x.ai/debug/agent`, including maps outside the registry.
     pub(crate) async fn registry_snapshot(&self) -> RegistrySnapshot {

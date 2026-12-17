@@ -1196,7 +1196,11 @@ pub(crate) async fn run_shell_child(
     );
     let attribution_callback: Option<xai_grok_sampler::SharedAttributionCallback> =
         effective_sampling_config.attribution_callback.clone();
-    let agent_memory_scope = definition.memory;
+    let no_memory = ctx
+        .agent_config
+        .as_ref()
+        .is_some_and(|cfg| cfg.cli_no_memory);
+    let agent_memory_scope = definition.memory.filter(|_| !no_memory);
     let agent_name_for_memory = definition.name.clone();
     let assistant = match crate::assistant::profile(&ctx.parent_session_id) {
         Ok(profile) => profile,
@@ -1441,6 +1445,7 @@ pub(crate) async fn run_shell_child(
         None,
         initial_child_tokens,
         crate::session::StartupHints {
+            no_memory,
             inherited_prefix_len: Some(inherited_prefix_len),
             is_subagent: true,
             non_interactive: ctx.parent_non_interactive,
