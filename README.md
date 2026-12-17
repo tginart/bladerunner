@@ -1,5 +1,7 @@
 # Bladerunner
 
+https://github.com/user-attachments/assets/73814641-c668-44ec-813c-1b5eb70a6c81
+
 Bladerunner is a fork of the open source
 [Grok Build](https://github.com/xai-org/grok-build) terminal agent.
 
