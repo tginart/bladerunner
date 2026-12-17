@@ -274,17 +274,22 @@ async fn handle_suggest(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
     } = req;
     let ctx = SuggestContext::new(text, cursor, cwd);
 
-    let (history_results, path_results, file_results) = tokio::join!(
-        async {
-            if token_only {
-                Vec::new()
-            } else {
-                HistoryProvider.suggest(&ctx).await
-            }
-        },
-        PathProvider.suggest(&ctx),
-        FilePathProvider.suggest(&ctx),
-    );
+    let (history_results, path_results, file_results) = if token_only {
+        // Give commands on PATH priority over files in the session directory.
+        let commands = PathProvider.suggest(&ctx).await;
+        let files = if commands.is_empty() {
+            FilePathProvider.complete_tab(&ctx).await
+        } else {
+            Vec::new()
+        };
+        (Vec::new(), commands, files)
+    } else {
+        tokio::join!(
+            HistoryProvider.suggest(&ctx),
+            PathProvider.suggest(&ctx),
+            FilePathProvider.suggest(&ctx),
+        )
+    };
 
     let mut ai_results =
         if include_ai && !token_only && !should_skip_ai(&history_results, ctx.prefix()) {

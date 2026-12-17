@@ -103,7 +103,7 @@ impl AgentView {
         }
 
         self.stash_prompt_draft(StashCause::Chord);
-        self.prompt_input_mode = PromptInputMode::Normal;
+        self.set_prompt_input_mode(PromptInputMode::Normal);
     }
 
     /// The router drains the flag and restores the stash, so a handler that rejects the action never triggers a restore.
@@ -253,7 +253,7 @@ impl AgentView {
     }
 
     fn restore_recovered_draft(&mut self, draft: crate::app::actions::BtwDraft) {
-        self.prompt_input_mode = PromptInputMode::Normal;
+        self.set_prompt_input_mode(PromptInputMode::Normal);
         self.prompt.restore(draft.prompt);
         self.prompt.clear_history();
         self.prompt.refresh_slash(&self.session.models);
@@ -261,7 +261,7 @@ impl AgentView {
     }
 
     fn restore_stash_entry(&mut self, entry: PromptStashEntry) {
-        self.prompt_input_mode = entry.input_mode;
+        self.set_prompt_input_mode(entry.input_mode);
         self.prompt.restore(entry.prompt);
         self.prompt.set_cursor(self.prompt.text().len());
         self.prompt.refresh_slash(&self.session.models);
@@ -278,7 +278,7 @@ mod tests {
     fn stash_round_trips_text_mode_and_both_chords() {
         for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
             let mut agent = test_fixtures::make_agent();
-            agent.prompt_input_mode = PromptInputMode::Bash;
+            agent.set_prompt_input_mode(PromptInputMode::Bash);
             agent.prompt.set_text("git status");
             let chord = KeyEvent::new(KeyCode::Char('s'), modifiers);
             agent.handle_prompt_key_for_test(&chord);

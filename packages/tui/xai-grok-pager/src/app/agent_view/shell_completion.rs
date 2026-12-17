@@ -1,13 +1,28 @@
-//! Bash-mode shell completion: the always-on Tab surface (deterministic
-//! fetch arming, terminal Tab semantics execution) and the dropdown accept
-//! path shared by Tab/Enter/mouse.
+//! Purpose: Complete commands and paths in the shell prompt.
+//! Input: User input and shell suggestions for the current draft.
+//! Output: A request for suggestions, a menu, or an edit to the current token.
 
 #[cfg(test)]
 use super::test_fixtures;
-use super::{AgentView, PromptInputMode};
+use super::{AgentPane, AgentView, PromptInputMode};
 use crate::views::suggestion_controller::TabAction;
+use crossterm::event::{Event, KeyCode, KeyEvent};
 
 impl AgentView {
+    // The shell tokenizer and quoting rules only support POSIX shells.
+    pub(super) fn is_shell_tab(&self, key: &KeyEvent) -> bool {
+        cfg!(not(windows))
+            && self.prompt_input_mode == PromptInputMode::Bash
+            && crate::key!(Tab).matches(key)
+    }
+
+    /// A focused workspace pane still handles its own keys.
+    pub(super) fn tab_focuses_workspace(&self, event: &Event) -> bool {
+        matches!(event, Event::Key(key) if key.code == KeyCode::Tab
+            && !self.prompt.any_dropdown_open()
+            && !(self.active_pane == AgentPane::Prompt && self.is_shell_tab(key)))
+    }
+
     /// Accept the selected completion-dropdown item into the prompt (the
     /// what-to-write policy lives in `CompletionSplice`). Returns whether
     /// the key was consumed; `false` only for the empty-items race (callers
@@ -28,7 +43,7 @@ impl AgentView {
             return had_items;
         };
         if self.prompt.apply_completion_splice(splice) {
-            self.prompt_input_mode = PromptInputMode::Bash;
+            self.set_prompt_input_mode(PromptInputMode::Bash);
             // Re-fetch for the accepted text so accepting a directory
             // (trailing `/`) lets the NEXT Tab complete inside it.
             self.kick_shell_suggest_refetch();
@@ -131,7 +146,7 @@ impl AgentView {
 #[cfg(test)]
 mod shell_suggestion_key_tests {
     use super::*;
-    use crate::app::actions::{Action, Effect};
+    use crate::app::actions::Effect;
     use crate::app::app_view::InputOutcome;
     use crate::views::suggestion_controller::{CompletionItemParsed, SuggestionSource};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -209,7 +224,7 @@ mod shell_suggestion_key_tests {
     /// always-on Tab surface under test.
     fn bash_agent_always_on(text: &str) -> AgentView {
         let mut agent = super::test_fixtures::make_agent();
-        agent.prompt_input_mode = PromptInputMode::Bash;
+        agent.set_prompt_input_mode(PromptInputMode::Bash);
         agent.prompt.suggestions.enabled = false;
         agent.prompt.textarea.insert_str(text);
         agent.prompt.suggestions.dropdown.request_text = text.to_owned();
@@ -402,17 +417,121 @@ mod shell_suggestion_key_tests {
         );
     }
 
-    /// An empty bash draft has no token to complete: Tab keeps its
-    /// focus-cycling fallthrough.
+    #[cfg(unix)]
     #[test]
-    fn tab_on_empty_bash_draft_falls_through_to_focus_scrollback() {
-        let mut agent = bash_agent_always_on("");
+    fn tab_after_bang_requests_the_session_directory() {
+        let mut agent = test_fixtures::make_agent();
+        agent.session.cwd = "/project/worktree".into();
+        agent.handle_prompt_key_for_test(&key(KeyCode::Char('!')));
         let outcome = agent.handle_prompt_key_for_test(&key(KeyCode::Tab));
+        assert!(matches!(outcome, InputOutcome::Changed));
         assert!(matches!(
-            outcome,
-            InputOutcome::Action(Action::FocusScrollback)
+            agent.pending_effects.as_slice(),
+            [Effect::FetchShellSuggestions {
+                cwd, text, cursor: 0, token_only: true, ..
+            }] if cwd == "/project/worktree" && text.is_empty()
         ));
-        assert!(agent.pending_effects.is_empty());
+        assert!(agent.prompt.suggestions.tab_fetch_pending());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn changing_directory_discards_cached_and_pending_paths() {
+        let mut agent = bash_agent_always_on("cat no");
+        agent.prompt.suggestions.dropdown.items = vec![file_item("cat notes", "notes", 4..6)];
+        let generation = agent.prompt.suggestions.begin_tab_completion(true);
+        agent.set_session_cwd(std::path::Path::new("/other"));
+        assert!(agent.prompt.suggestions.dropdown.items.is_empty());
+        assert!(!agent.prompt.suggestions.take_pending_tab(generation));
+        assert_eq!(agent.prompt.text(), "cat no");
+        agent.handle_prompt_key_for_test(&key(KeyCode::Tab));
+        assert!(matches!(
+            agent.pending_effects.as_slice(),
+            [Effect::FetchShellSuggestions { cwd, .. }] if cwd == "/other"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_paths_do_not_open_chat_completions() {
+        for text in ["/", "cat /mo", "cat @file"] {
+            let mut agent = bash_agent_always_on("");
+            for ch in text.chars() {
+                agent.handle_prompt_key_for_test(&key(KeyCode::Char(ch)));
+            }
+            assert!(!agent.prompt.any_dropdown_open(), "{text}");
+            agent.handle_prompt_key_for_test(&key(KeyCode::Tab));
+            assert_eq!(agent.prompt.text(), text);
+            assert_eq!(suggest_fetch_count(&agent), 1);
+        }
+    }
+
+    #[test]
+    fn shell_at_paths_skip_the_workspace_walk_until_chat_resumes() {
+        let mut agent = test_fixtures::make_agent();
+        for ch in "!cat @file".chars() {
+            agent.handle_prompt_key_for_test(&key(KeyCode::Char(ch)));
+        }
+        assert_eq!(agent.prompt.text(), "cat @file");
+        assert!(!agent.prompt.file_search.daemon_is_built());
+
+        agent.prompt.set_text("");
+        agent.handle_prompt_key_for_test(&key(KeyCode::Backspace));
+        agent.handle_prompt_key_for_test(&key(KeyCode::Char('@')));
+        assert!(agent.prompt.file_search.daemon_is_built());
+        assert!(agent.prompt.file_search.context().is_some());
+    }
+
+    #[test]
+    fn pasted_shell_at_path_does_not_start_a_workspace_walk() {
+        let mut agent = test_fixtures::make_agent();
+        let _ = agent.insert_bracketed_prompt_text("! cat @file");
+        assert_eq!(agent.prompt.text(), "cat @file");
+        assert!(!agent.prompt.file_search.daemon_is_built());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tab_fills_the_local_command_prefix_with_its_relative_path() {
+        for typed in ["loc", "local_", "./local_"] {
+            let mut agent = bash_agent_always_on(typed);
+            agent.prompt.suggestions.dropdown.items = vec![
+                file_item("./local_one.sh", "./local_one.sh", 0..typed.len()),
+                file_item("./local_two.sh", "./local_two.sh", 0..typed.len()),
+            ];
+            agent.handle_prompt_key_for_test(&key(KeyCode::Tab));
+            assert_eq!(agent.prompt.text(), "./local_");
+            assert_eq!(agent.prompt.completion_dropdown_open(), typed == "./local_");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_tab_keeps_prompt_focus_beside_files_or_a_pull_request() {
+        use crate::actions::ActionRegistry;
+        use crate::views::pull_request::{Viewer, summary::Display};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut agent = bash_agent_always_on("cat no");
+        agent.session.cwd = root.path().into();
+        agent.active_pane = AgentPane::Prompt;
+        agent.open_file_browser();
+        agent.file_browser.as_mut().unwrap().focused = false;
+        let registry = ActionRegistry::defaults();
+        let tab = Event::Key(key(KeyCode::Tab));
+        agent.handle_input(&tab, &registry);
+        assert!(!agent.file_browser.as_ref().unwrap().focused);
+        assert_eq!(suggest_fetch_count(&agent), 1);
+
+        agent.file_browser = None;
+        agent.prompt.suggestions.invalidate_draft();
+        let mut viewer = Viewer::loading();
+        viewer.set_display(Display::Column);
+        viewer.column_focused = false;
+        agent.pull_request = Some(Box::new(viewer));
+        agent.handle_input(&tab, &registry);
+        assert!(!agent.pr_column_focused());
+        assert_eq!(suggest_fetch_count(&agent), 2);
     }
 
     /// The normal (chat) prompt keeps its Tab behavior: no fetch, no
@@ -627,7 +746,7 @@ mod shell_suggestion_key_tests {
     /// when the shell's token range points into the chip's raw text.
     fn chip_agent(items: Vec<CompletionItemParsed>) -> (AgentView, String) {
         let mut agent = super::test_fixtures::make_agent();
-        agent.prompt_input_mode = PromptInputMode::Bash;
+        agent.set_prompt_input_mode(PromptInputMode::Bash);
         agent.prompt.suggestions.enabled = false;
         agent
             .prompt
@@ -816,7 +935,7 @@ mod shell_suggestion_key_tests {
 
         let mut agent = super::test_fixtures::make_agent();
         agent.prompt.suggestions.enabled = true;
-        agent.prompt_input_mode = PromptInputMode::Bash;
+        agent.set_prompt_input_mode(PromptInputMode::Bash);
 
         let _ = agent.handle_prompt_key_for_test(&key(KeyCode::Char('g')));
         assert!(

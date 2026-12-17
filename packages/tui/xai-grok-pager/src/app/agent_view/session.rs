@@ -26,6 +26,20 @@ impl AgentView {
         self.last_turn_summary = summary;
         self.last_turn_summary_gen = self.last_turn_summary_gen.wrapping_add(1);
     }
+
+    /*
+    Purpose: Keep both path menus in sync with the session directory.
+    Input: The directory after a worktree switch or fork.
+    Output: The prompt discards old paths and ignores late shell responses.
+    */
+    pub(crate) fn set_session_cwd(&mut self, cwd: &std::path::Path) {
+        if self.session.cwd != cwd {
+            self.session.cwd = cwd.to_owned();
+            self.prompt.file_search.retarget(cwd);
+            self.prompt.suggestions.invalidate_draft();
+        }
+    }
+
     /// Bind this view to a root session id, resetting the per-session
     /// reconnect cursor and both dedup highwaters (ACP + xAI) when the id
     /// actually changes — all three are meaningless against another session's

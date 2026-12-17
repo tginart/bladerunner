@@ -34,13 +34,13 @@ fn suggestions_env(content: &ContentController) -> Vec<(String, String)> {
 /// - `alpha_one.txt` + `alpha_two.txt` — the common-prefix-fill pair;
 /// - `notes.md` + `Notes Archive/inner_note.txt` — exact vs case-insensitive
 ///   candidates, a spaced directory to drill into, and the file to run;
-/// - `script.sh` — unrelated noise that must never match either prefix.
+/// - `local_run.sh` — a command to complete from the session directory.
 fn seed_cwd(cwd: &Path) {
     std::fs::create_dir_all(cwd.join(".git")).expect("create .git");
     std::fs::write(cwd.join("alpha_one.txt"), "").expect("seed alpha_one");
     std::fs::write(cwd.join("alpha_two.txt"), "").expect("seed alpha_two");
     std::fs::write(cwd.join("notes.md"), "").expect("seed notes.md");
-    std::fs::write(cwd.join("script.sh"), "").expect("seed script.sh");
+    std::fs::write(cwd.join("local_run.sh"), "").expect("seed local_run.sh");
     let dir = cwd.join("Notes Archive");
     std::fs::create_dir_all(&dir).expect("seed spaced dir");
     std::fs::write(dir.join("inner_note.txt"), format!("{INNER_SENTINEL}\n"))
@@ -55,7 +55,8 @@ async fn settle() {
 
 /// **Bash-mode file completion behaves like a real shell — with NO env
 /// flag.** In a seeded sandbox cwd:
-/// - `!cat al` + Tab fills the shared prefix `alpha_` in place (no dropdown
+/// - Tab immediately after `!` lists the cwd, then a bare prefix finds a local file;
+/// - `cat al` + Tab fills the shared prefix `alpha_` in place (no dropdown
 ///   flash); the next Tab opens the dropdown listing both candidates;
 /// - `cat "no` + Tab opens the dropdown (exact `notes.md` above the
 ///   case-insensitive `Notes Archive/`); Down+Tab accepts the directory,
@@ -74,7 +75,6 @@ async fn bash_mode_file_completion_shell_like() {
     let cwd = dunce::canonicalize(project.path()).expect("canonicalize project");
 
     let content = ContentController::start().await.expect("start content");
-    content.set_response(format!("{MOCK_RESPONSE_SENTINEL} session up."));
 
     let env = suggestions_env(&content);
     let env_refs: Vec<(&str, &str)> = env
@@ -97,18 +97,31 @@ async fn bash_mode_file_completion_shell_like() {
         .wait_for_text(WELCOME_SCREEN_SENTINEL, WELCOME_TIMEOUT)
         .expect("welcome text");
 
-    // Establish a session: bash mode lives on the agent-view prompt (the
-    // welcome prompt never completes).
+    // Tab immediately after ! lists the session directory and keeps focus.
     harness
-        .inject_keys(format!("{PROMPT}\r").as_bytes())
-        .expect("start session");
+        .inject_keys(b"!\t")
+        .expect("enter shell mode and list cwd");
     harness
-        .wait_for_text(MOCK_RESPONSE_SENTINEL, Duration::from_secs(30))
-        .expect("session ready");
+        .wait_for_text("alpha_one.txt", Duration::from_secs(10))
+        .expect("empty shell prompt lists cwd files");
+    harness
+        .wait_for_text("Notes Archive/", Duration::from_secs(5))
+        .expect("empty shell prompt lists cwd directories");
+    harness.inject_keys(b"\x1b").expect("dismiss cwd list");
+    wait_for_labels_absent(&mut harness, &["alpha_one.txt"], Duration::from_secs(5));
+
+    // A local command that is absent from PATH gets an explicit relative path.
+    harness
+        .inject_keys(b"local_ru\t")
+        .expect("complete local file");
+    harness
+        .wait_for_text("./local_run.sh", Duration::from_secs(10))
+        .expect("command position falls back to the session directory");
+    harness.inject_keys(b"\x15").expect("clear local path");
 
     // ── Leg 1: Tab fills the common prefix, second Tab opens the list ───
     harness
-        .inject_keys(b"!cat al")
+        .inject_keys(b"cat al")
         .expect("type bash prefix with shared-prefix candidates");
     harness.inject_keys(b"\t").expect("first Tab");
     harness
@@ -131,6 +144,7 @@ async fn bash_mode_file_completion_shell_like() {
 
     // Close the dropdown and clear the draft (non-empty: bash mode sticks).
     harness.inject_keys(b"\x1b").expect("Esc closes dropdown");
+    wait_for_labels_absent(&mut harness, &["alpha_one.txt"], Duration::from_secs(5));
     harness.inject_keys(b"\x15").expect("Ctrl+U clears draft");
 
     // ── Leg 2: quoted dropdown → dir accept → drill-down insta-accept ───

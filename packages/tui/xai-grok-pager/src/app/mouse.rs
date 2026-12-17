@@ -330,10 +330,10 @@ impl AgentView {
                         if self.prompt_input_mode != PromptInputMode::Remember
                             && let Some(cmd) = text.strip_prefix("! ")
                         {
-                            self.prompt_input_mode = PromptInputMode::Bash;
+                            self.set_prompt_input_mode(PromptInputMode::Bash);
                             self.prompt.set_text(cmd);
                         } else if self.prompt_input_mode == PromptInputMode::Bash {
-                            self.prompt_input_mode = PromptInputMode::Normal;
+                            self.set_prompt_input_mode(PromptInputMode::Normal);
                             self.prompt.set_text(&text);
                         } else {
                             self.prompt.set_text(&text);

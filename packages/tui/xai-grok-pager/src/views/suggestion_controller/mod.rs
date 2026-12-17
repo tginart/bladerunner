@@ -547,6 +547,11 @@ impl SuggestionController {
         if current_cursor != self.dropdown.request_cursor + grown {
             return TabAction::Nothing;
         }
+        // At an empty prompt show the directory. All local commands share
+        // "./", which by itself tells the user nothing about the choices.
+        if current_text.trim().is_empty() {
+            return TabAction::Open;
+        }
         // Source alone is not enough: old shells send rangeless `path` rows
         // whose whole-line fallback would clobber the draft on insta-accept
         // (`ls | gr` → `grep`), and a truncated (capped) scan may hide the
@@ -610,7 +615,15 @@ impl SuggestionController {
         }
         let range = self.validated_replace_range(range, lcp, current_text)?;
         let typed = &current_text[range.clone()];
-        (lcp.len() > typed.len() && lcp.starts_with(typed)).then(|| (range, lcp.to_owned()))
+        // The shell adds ./ to bare local commands so they run from the
+        // session directory. Compare the name but keep ./ in the edit.
+        let local_prefix = !typed.is_empty()
+            && !typed.contains('/')
+            && lcp
+                .strip_prefix("./")
+                .is_some_and(|name| name.starts_with(typed));
+        (lcp.len() > typed.len() && (lcp.starts_with(typed) || local_prefix))
+            .then(|| (range, lcp.to_owned()))
     }
 
     /// Re-validate a completion item's `replace_range` against the current

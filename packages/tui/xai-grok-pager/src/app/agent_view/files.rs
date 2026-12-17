@@ -221,6 +221,7 @@ impl AgentView {
         if !self.file_browser_can_draw() {
             return None;
         }
+        let focus_browser = self.tab_focuses_workspace(event);
         let browser = self.file_browser.as_mut()?;
         let action = match event {
             Event::Key(key) if key.kind == KeyEventKind::Release => return None,
@@ -232,7 +233,7 @@ impl AgentView {
                 return None;
             }
             Event::Key(key) if browser.focused => browser.handle_key(key),
-            Event::Key(key) if key.code == KeyCode::Tab && !self.prompt.any_dropdown_open() => {
+            Event::Key(_) if focus_browser => {
                 browser.focus_first_pane();
                 return Some(InputOutcome::Changed);
             }
