@@ -981,10 +981,12 @@ impl SessionActor {
             .unwrap_or("");
         xai_prompt_queue::CombineGate {
             id: item.prompt_id.as_str(),
+            // Send Now carries raw /subtask text. Keep adjacent prompts out of its task.
             // A row with its own override can't merge into another turn (that would drop its bound).
             is_plain_prompt: is_plain_prompt
                 && has_text
                 && !non_text_non_image
+                && slash_commands::subtask_args(text).is_none()
                 && item.tool_overrides_update.is_none(),
             is_synthetic: item.origin.is_synthetic(),
             is_expanded_skill,

@@ -1037,6 +1037,55 @@ fn injected_commands_keep_their_highlight_on_submit_and_replay() {
     }
 }
 
+/// Purpose: Send a queued subtask through the same shortcut as a plain prompt.
+/// Input: A busy session, a subtask, and Enter on the empty prompt.
+/// Output: One Send Now request with the complete command and no local copy.
+#[test]
+fn enter_sends_queued_subtask_now() {
+    use crate::app::app_view::InputOutcome;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = test_app_with_agent();
+    app.contextual_hints.send_now = true;
+    let id = AgentId(0);
+    dispatch(Action::SendPrompt("first".into()), &mut app);
+    let input = "/subtask check the logs\ninclude warnings";
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.last_terminal_size = (100, 40);
+    agent.front_message_committed = true;
+    agent.prompt.set_text(input);
+    assert!(dispatch(Action::SendPrompt(input.into()), &mut app).is_empty());
+
+    let agent = app.agents.get_mut(&id).unwrap();
+    assert!(agent.prompt.text().is_empty());
+    assert!(agent.held_queue_top_sendable());
+    assert_eq!(
+        agent.ephemeral_tip.current_key(),
+        Some(crate::tips::send_now::SEND_NOW_TIP_KEY)
+    );
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    let InputOutcome::Action(action) = agent.handle_prompt_key_for_test(&enter) else {
+        panic!("Enter must send the queued subtask");
+    };
+    assert!(agent.session.pending_prompts.is_empty());
+    let effects = dispatch(action, &mut app);
+    let [
+        Effect::SendPromptNow {
+            blocks, prompt_id, ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("expected one Send Now request, got {effects:?}");
+    };
+    let [acp::ContentBlock::Text(block)] = blocks.as_slice() else {
+        panic!("expected one text block");
+    };
+    assert_eq!(block.text, input);
+    let agent = &app.agents[&id];
+    assert_eq!(agent.expect_send_now_cancel.as_ref(), Some(prompt_id));
+    assert_eq!(agent.session.prompt_history[0], input);
+}
+
 /// A leading skill invocation still takes the InjectSkill path: the drained
 /// block is a skill prompt (`display_as_skill`), not the mid-text styling.
 #[test]

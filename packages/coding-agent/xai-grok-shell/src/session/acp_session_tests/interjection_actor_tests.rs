@@ -184,6 +184,31 @@ async fn drain_interjection_strips_placeholder_paths_from_text() {
         .await;
 }
 
+/// Purpose: Preserve delegation when a goal takes Send Now as an interjection.
+/// Input: A subtask command and a plain message that mentions the command.
+/// Output: Only the command gives the model instructions to start a subagent.
+#[tokio::test]
+async fn drain_interjection_expands_only_leading_subtask() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _rx) = build_actor().await;
+            for text in ["/subtask inspect logs", "explain /subtask inspect logs"] {
+                actor.pending_interjections.push(PendingInterjection {
+                    text: text.into(),
+                    attachments: vec![],
+                });
+                assert!(actor.drain_pending_interjections().await);
+                let conversation = actor.chat_state_handle.get_conversation().await;
+                let message = conversation.last().unwrap().text_content();
+                assert_eq!(
+                    message.contains("run_in_background: true"),
+                    text.starts_with('/')
+                );
+            }
+        })
+        .await;
+}
+
 /// Draining an interjection whose text is a skill slash invocation appends
 /// the loaded `<skill_information>` envelope after the wrapped
 /// `<user_query>` — send-now of a queued `/skill` row (and a typed `/skill`
