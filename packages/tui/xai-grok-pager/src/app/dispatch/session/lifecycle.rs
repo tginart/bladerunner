@@ -1361,7 +1361,7 @@ pub(in crate::app::dispatch) fn handle_worktree_session_created(
         app.pending_effects
             .extend(agent.bind_session_id(session_id));
         agent.scheduler_background_loops = scheduler_background_loops;
-        agent.session.cwd = session_cwd.clone();
+        agent.set_session_cwd(&session_cwd);
         agent.session.is_worktree = true;
         agent.current_branch = None;
         agent.main_repo = None;
@@ -1373,7 +1373,6 @@ pub(in crate::app::dispatch) fn handle_worktree_session_created(
             app.models.reload_config_on_model_command = reload_config;
             agent.session.models = app.models.clone();
         }
-        agent.prompt.file_search.retarget(&session_cwd);
         agent.scrollback.push_block(RenderBlock::system(format!(
             "Worktree ready: {}",
             worktree_path.display()

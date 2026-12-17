@@ -264,7 +264,7 @@ impl AgentView {
         self.prompt_input_mode = entry.input_mode;
         self.prompt.restore(entry.prompt);
         self.prompt.set_cursor(self.prompt.text().len());
-        self.prompt.refresh_slash(&self.session.models);
+        self.refresh_prompt_completions();
     }
 }
 

@@ -553,7 +553,7 @@ impl AgentView {
                         self.btw_focused = false;
                         if !was_collapsed {
                             if matches!(self.prompt.handle_mouse(mouse), PromptEvent::Edited) {
-                                self.prompt.refresh_slash(&self.session.models);
+                                self.refresh_prompt_completions();
                                 if let Some(eff) = self.notify_suggestion_text_changed() {
                                     self.pending_effects.push(eff);
                                 }
@@ -569,7 +569,7 @@ impl AgentView {
                                         initial_range,
                                     );
                                 } else if self.prompt.expand_paste_element_at_cursor() {
-                                    self.prompt.refresh_slash(&self.session.models);
+                                    self.refresh_prompt_completions();
                                 }
                             }
                         }

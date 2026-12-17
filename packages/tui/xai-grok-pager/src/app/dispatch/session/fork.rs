@@ -453,14 +453,13 @@ pub(in crate::app::dispatch) fn handle_worktree_forked(
         agent.scrollback.begin_batch();
         agent.begin_replay_window();
         agent.session.restore_degree = restore_degree;
-        agent.session.cwd = session_cwd.clone();
+        agent.set_session_cwd(&session_cwd);
         agent.session.is_worktree = true;
         agent.current_branch = None;
         agent.main_repo = None;
         agent.is_worktree = true;
         crate::git_info::populate_from_cwd_async(session_cwd.clone());
         app.restore_code = None;
-        agent.prompt.file_search.retarget(&session_cwd);
         agent.scrollback.push_block(RenderBlock::system(format!(
             "Worktree ready: {}",
             worktree_path.display()
@@ -531,7 +530,7 @@ pub(in crate::app::dispatch) fn handle_fork_session_ready(
             .extend(agent.bind_session_id(new_session_id));
         agent.scrollback.begin_batch();
         agent.begin_replay_window();
-        agent.session.cwd = cwd.clone();
+        agent.set_session_cwd(&cwd);
         let effective_chat = conversation_entry || app.chat_mode;
         agent.chat_kind = effective_chat;
         agent.conversation_entry = rename_entry;

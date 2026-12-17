@@ -56,7 +56,7 @@ impl AgentView {
         };
         match self.prompt.handle_paste(paste_text) {
             PromptEvent::Edited => {
-                self.prompt.refresh_slash(&self.session.models);
+                self.refresh_prompt_completions();
                 if let Some(eff) = self.notify_suggestion_text_changed() {
                     self.pending_effects.push(eff);
                 }
@@ -183,7 +183,7 @@ impl AgentView {
                             },
                         );
                     }
-                    self.prompt.refresh_slash(&self.session.models);
+                    self.refresh_prompt_completions();
                     ClipboardPasteCompletion::Handled
                 }
             }
@@ -269,7 +269,7 @@ impl AgentView {
             crate::wrap_clipboard_image::WrapImagePaste::Image(data) => {
                 let pasted = crate::prompt_images::from_clipboard_data(&data);
                 let _ = self.handle_image_paste_from_data(pasted);
-                self.prompt.refresh_slash(&self.session.models);
+                self.refresh_prompt_completions();
                 InputOutcome::Changed
             }
             crate::wrap_clipboard_image::WrapImagePaste::NoImage => InputOutcome::Unchanged,
@@ -377,7 +377,7 @@ impl AgentView {
             self.prompt.textarea.end_undo_group();
         }
         if inserted_image || inserted_non_image {
-            self.prompt.refresh_slash(&self.session.models);
+            self.refresh_prompt_completions();
         }
         if inserted_non_image && let Some(eff) = self.notify_suggestion_text_changed() {
             self.pending_effects.push(eff);

@@ -397,7 +397,7 @@ pub(crate) fn apply_prompt_text(app: &mut AppView, agent_id: AgentId, text: Stri
     agent.prompt.restore(draft);
     agent.prompt.clear_history();
     agent.prompt.set_cursor(text.len());
-    agent.prompt.refresh_slash(&agent.session.models);
+    agent.refresh_prompt_completions();
     agent.prompt.prompt_suggestion.clear();
 }
 

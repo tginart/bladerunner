@@ -15,6 +15,17 @@ use crate::views::prompt_widget::PromptEvent;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 impl AgentView {
+    /// Shell paths can start with a slash or an @ sign. Keep those words
+    /// out of the chat menus so Tab and Enter stay in the shell prompt.
+    pub(in crate::app) fn refresh_prompt_completions(&mut self) {
+        if self.prompt_input_mode == PromptInputMode::Bash {
+            self.prompt.slash_state.replace(Default::default());
+            self.prompt.file_search.clear_context();
+        } else {
+            self.prompt.refresh_slash(&self.session.models);
+        }
+    }
+
     pub fn prompt_history_loading(&self) -> bool {
         self.session.prompt_history_loading && self.prompt.text().is_empty()
     }
@@ -331,11 +342,7 @@ impl AgentView {
                     }
                     _ => {}
                 }
-            } else if cfg!(not(windows))
-                && key!(Tab).matches(key)
-                && self.prompt_input_mode == PromptInputMode::Bash
-                && !self.prompt.text().is_empty()
-            {
+            } else if self.is_shell_tab(key) {
                 // Priority 5: terminal-like Tab in bash mode — always on.
                 // Windows keeps the legacy focus-cycling Tab instead: the
                 // completion stack's tokenizer/quoting is POSIX-only (see
@@ -345,7 +352,7 @@ impl AgentView {
                 // dropdown, per `tab_decision`); `Nothing` (none fetched, or
                 // outdated by an edit or cursor move) fires a deterministic
                 // fetch whose landing runs the same semantics. An empty
-                // draft falls through to focus-cycling: no token to complete.
+                // shell prompt lists the session directory.
                 use crate::views::suggestion_controller::TabAction;
                 match self
                     .prompt
@@ -495,6 +502,7 @@ impl AgentView {
         // 0e. Exit special input mode on empty prompt using per-mode exit keys (Bash/Remember: Backspace/Esc/Ctrl+W/U).
         //     With non-empty text, Esc falls through to the Esc clear shortcut. Mode is preserved for re-focus.
         if self.prompt_input_mode.is_exit_key(key) && self.prompt.text().is_empty() {
+            self.prompt.suggestions.invalidate_draft();
             self.prompt_input_mode = PromptInputMode::Normal;
             return InputOutcome::Changed;
         }
@@ -506,7 +514,7 @@ impl AgentView {
             use crate::views::prompt_widget::ElementInteraction;
             match interaction {
                 ElementInteraction::Inlined => {
-                    self.prompt.refresh_slash(&self.session.models);
+                    self.refresh_prompt_completions();
                     return InputOutcome::Changed;
                 }
                 ElementInteraction::ImagePreview => {
@@ -753,7 +761,7 @@ impl AgentView {
                     if let Some(req) = self.prompt.pending_viewer_request.take() {
                         self.open_line_viewer(&req.path, req.initial_range);
                     }
-                    self.prompt.refresh_slash(&self.session.models);
+                    self.refresh_prompt_completions();
                     if let Some(eff) = self.notify_suggestion_text_changed() {
                         self.pending_effects.push(eff);
                     }
@@ -963,8 +971,7 @@ impl AgentView {
             self.reclaim_stash_recalled_into_composer();
             self.prompt.history_search.deactivate();
             self.prompt.textarea.input(*key);
-            // The populated text may be a slash command — refresh completion.
-            self.prompt.refresh_slash(&self.session.models);
+            self.refresh_prompt_completions();
             return InputOutcome::Changed;
         }
 

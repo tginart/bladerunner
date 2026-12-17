@@ -547,6 +547,11 @@ impl SuggestionController {
         if current_cursor != self.dropdown.request_cursor + grown {
             return TabAction::Nothing;
         }
+        // At an empty prompt show the directory. All local commands share
+        // "./", which by itself tells the user nothing about the choices.
+        if current_text.trim().is_empty() {
+            return TabAction::Open;
+        }
         // Source alone is not enough: old shells send rangeless `path` rows
         // whose whole-line fallback would clobber the draft on insta-accept
         // (`ls | gr` → `grep`), and a truncated (capped) scan may hide the
