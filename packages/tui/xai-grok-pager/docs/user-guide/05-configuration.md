@@ -42,6 +42,7 @@ simple_mode = true                     # readline-style prompt editing (default)
 vim_mode = false                       # vim-style scrollback navigation keys (default: false)
 max_thoughts_width = 120               # max column width for reasoning display
 project_thread_page_size = 5           # threads per project (1–100), or 0 for Adaptive
+project_chat_worktrees = true          # use a new Git worktree for each chat from /projects
 default_selected_permission = "always_allow_all_sessions" # preselected row on the FIRST approval prompt
 remember_tool_approvals = false        # show per-command "Always allow" options on permission prompts;
                                        # grants are remembered per project (default: false); see 22-permissions-and-safety.md

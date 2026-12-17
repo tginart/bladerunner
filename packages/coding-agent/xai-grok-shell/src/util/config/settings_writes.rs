@@ -300,6 +300,10 @@ pub async fn set_project_thread_page_size(value: i64) -> Result<()> {
     update_config(|cfg| cfg.ui.set_project_thread_page_size(value)).await
 }
 
+pub async fn set_project_chat_worktrees(enabled: bool) -> Result<()> {
+    update_config(|cfg| cfg.ui.project_chat_worktrees = Some(enabled)).await
+}
+
 /// Persist `[ui].scroll_speed` via `update_config`.
 /// Defensively clamps to `[1, 100]` at the shell boundary.
 pub async fn set_scroll_speed(value: i64) -> Result<()> {

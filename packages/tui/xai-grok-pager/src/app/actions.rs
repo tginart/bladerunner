@@ -688,6 +688,8 @@ pub enum Action {
     SetMaxThoughtsWidth(i64),
     /// A zero page size shares the sidebar among expanded projects.
     SetProjectThreadPageSize(i64),
+    /// Choose a new Git worktree or the project folder for chats from /projects.
+    SetProjectChatWorktrees(bool),
     /// Commit the fork-secondary model. Typed `ModelId` payload,
     /// persisted to `[ui].fork_secondary_model`. Rebroadcast via
     /// `ConfigUpdate::Ui` so running agents pick up the change.
@@ -915,7 +917,6 @@ pub enum Action {
     /// modal. `worktree: true` creates the new session in a worktree;
     /// `worktree: false` creates it in the current cwd.
     NewSessionAnswered {
-        project_root: Option<std::path::PathBuf>,
         worktree: bool,
         /// When `Some`, also persist this worktree mode preference so
         /// future `/new` invocations skip the popup.

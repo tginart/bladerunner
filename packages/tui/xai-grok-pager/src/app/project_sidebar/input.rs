@@ -82,7 +82,7 @@ impl Sidebar {
                     KeyCode::PageDown => self.move_by(self.height() as isize),
                     KeyCode::PageUp => self.move_by(-(self.height() as isize)),
                     KeyCode::Enter => self.activate(Intent::Open),
-                    KeyCode::Char('n') => self.activate(Intent::New),
+                    KeyCode::Char('n' | '+') => self.activate(Intent::New),
                     KeyCode::Char('c') => self.activate(Intent::Collapse),
                     KeyCode::Char('p') => self.activate(Intent::Pin),
                     KeyCode::Char('h') => self.activate(Intent::Hide),

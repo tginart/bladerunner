@@ -91,12 +91,13 @@ use super::settings::setters::{
     set_default_model, set_default_selected_permission, set_display_refresh_auto_cadence,
     set_fork_secondary_model, set_group_tool_verbs, set_hooks_muted, set_hunk_tracker_mode,
     set_invert_scroll, set_keep_text_selection, set_language, set_max_thoughts_width,
-    set_multiline_mode, set_page_flip_on_send, set_project_thread_page_size,
-    set_prompt_suggestions, set_remember_tool_approvals, set_render_mermaid,
-    set_respect_manual_folds, set_screen_mode, set_scroll_lines, set_scroll_mode, set_scroll_speed,
-    set_show_inference_speed, set_show_thinking_blocks, set_show_tips, set_simple_mode,
-    set_subagent_max_depth, set_theme, set_timeline, set_timestamps, set_turn_complete_sound,
-    set_vim_mode, set_voice_capture_mode, set_voice_keybind_enabled, set_voice_stt_language,
+    set_multiline_mode, set_page_flip_on_send, set_project_chat_worktrees,
+    set_project_thread_page_size, set_prompt_suggestions, set_remember_tool_approvals,
+    set_render_mermaid, set_respect_manual_folds, set_screen_mode, set_scroll_lines,
+    set_scroll_mode, set_scroll_speed, set_show_inference_speed, set_show_thinking_blocks,
+    set_show_tips, set_simple_mode, set_subagent_max_depth, set_theme, set_timeline,
+    set_timestamps, set_turn_complete_sound, set_vim_mode, set_voice_capture_mode,
+    set_voice_keybind_enabled, set_voice_stt_language,
 };
 use super::settings::ui::{
     dispatch_confirm_reset_setting, dispatch_open_command_palette, dispatch_open_howto_guides,
@@ -312,7 +313,7 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
                 }
             }
         }
-        Action::ChooseNewSessionMode => open_new_session_question(app, None),
+        Action::ChooseNewSessionMode => open_new_session_question(app),
         Action::ExitSession | Action::ExitSessionConfirmed => {
             #[cfg(feature = "codex-live")]
             super::live::stop_live_on_teardown(app);
@@ -1313,6 +1314,7 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::ClearForkSecondaryModel => clear_fork_secondary_model(app),
         Action::SetMaxThoughtsWidth(v) => set_max_thoughts_width(app, v),
         Action::SetProjectThreadPageSize(v) => set_project_thread_page_size(app, v),
+        Action::SetProjectChatWorktrees(v) => set_project_chat_worktrees(app, v),
         Action::SetShowTips(v) => set_show_tips(app, v),
         Action::SetAutoUpdate(v) => set_auto_update(app, v),
         Action::SetSubagentMaxDepth(v) => set_subagent_max_depth(v),
@@ -1491,13 +1493,10 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             effects
         }
         Action::NewSessionAnswered {
-            project_root,
             worktree,
             persist_mode,
         } => {
-            let mut effects = if let Some(root) = project_root {
-                super::session::lifecycle::dispatch_new_project_chat(app, root, Some(worktree))
-            } else if worktree {
+            let mut effects = if worktree {
                 dispatch_new_worktree_session(app, None, None, None, None, None, None)
             } else {
                 dispatch_new_session_inner(app, None)
@@ -1750,7 +1749,7 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::RefreshProjects => app.projects.request_history(&app.agents),
         Action::EditProjectList(edit) => app.projects.save(edit),
         Action::NewProjectChat(root) => {
-            super::session::lifecycle::dispatch_new_project_chat(app, root, None)
+            super::session::lifecycle::dispatch_new_project_chat(app, root)
         }
         Action::FocusProjectThread(id) => {
             let Some(agent) = app.agents.get_mut(&id) else {

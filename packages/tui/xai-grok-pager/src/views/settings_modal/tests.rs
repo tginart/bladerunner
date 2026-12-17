@@ -265,6 +265,7 @@ fn setting_row_visible_hides_theme_rows_in_minimal() {
         "auto_light_theme",
         "display_refresh_auto_cadence",
         "project_thread_page_size",
+        "project_chat_worktrees",
     ] {
         let meta = meta_for(&reg, key);
         assert!(meta.hidden_in_minimal, "{key} must declare the flag");
@@ -659,6 +660,7 @@ fn rows_contain_categories_and_settings_through_pr_14() {
             // Int in Appearance category.
             "max_thoughts_width",
             "project_thread_page_size",
+            "project_chat_worktrees",
             // SHELL-owned show_thinking_blocks (Appearance; live cache).
             "show_thinking_blocks",
             // PAGER-owned respect_manual_folds (Appearance,
@@ -4660,14 +4662,12 @@ fn find_text_col(buf: &Buffer, y: u16, needle: &str) -> Option<u16> {
 #[test]
 fn section_headers_have_blank_line_above_except_first() {
     let mut s = make_state();
-    // Allocate a generous viewport so every category fits — the
-    // default registry contains 6 categories with 16 settings;
-    // the blank lines push us to ~23 lines, fits in 60.
+    // Allow a blank line for each category as the registry grows.
     let area = Rect {
         x: 0,
         y: 0,
         width: 80,
-        height: 60,
+        height: (s.rows.len() + SettingCategory::ALL.len()) as u16,
     };
     let mut buf = Buffer::empty(area);
     let theme = Theme::current();
@@ -4689,13 +4689,14 @@ fn section_headers_have_blank_line_above_except_first() {
             continue;
         }
         let label = cat.label();
-        for y in 0..area.height {
+        let y = (0..area.height).find(|&y| {
             let row_text = buf_row_text(&buf, y, area.x, area.width);
-            if row_text.trim_start().starts_with(label) {
-                header_ys.push((y, label));
-                break;
-            }
-        }
+            row_text.trim_start().starts_with(label)
+        });
+        header_ys.push((
+            y.unwrap_or_else(|| panic!("missing section header {label}")),
+            label,
+        ));
     }
     assert!(
         header_ys.len() >= 2,
