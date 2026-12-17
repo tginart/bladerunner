@@ -161,6 +161,11 @@ impl TooltipHover {
         self.targets.clear();
     }
 
+    /// Check the current cells even when the tooltip timer is still active.
+    pub fn is_hovered(&self, anchor: Rect) -> bool {
+        self.pointer.is_some_and(|pos| anchor.contains(pos))
+    }
+
     /// Purpose: Register a control and defer its text until the timer fires.
     /// Input: The same cell rectangle that the control uses for hit tests.
     /// Output: A tooltip only for the active control.
@@ -181,7 +186,7 @@ impl TooltipHover {
 
     /// Purpose: Cancel the old timer as soon as the pointer leaves the control.
     /// Input: The new pointer, or None for a key, scroll, drag, or focus loss.
-    /// Output: True if the caller must erase a visible tooltip.
+    /// Output: True when the caller must redraw the hover highlight or tooltip.
     pub fn update(&mut self, pointer: Option<Position>, now: Instant) -> bool {
         self.pointer = pointer;
         let target = pointer.and_then(|pos| {
@@ -194,10 +199,9 @@ impl TooltipHover {
         if self.target == target {
             return false;
         }
-        let erase = self.target.is_some() && self.deadline.is_none();
         self.target = target;
         self.deadline = target.map(|_| now + HOVER_DELAY);
-        erase
+        true
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -299,8 +303,9 @@ mod tests {
                 .is_none()
         );
         assert!(hover.on_hover(second, || "second").is_none());
-        hover.update(Some((0, 0).into()), start);
-        hover.update(Some((3, 0).into()), start + Duration::from_millis(200));
+        assert!(hover.update(Some((0, 0).into()), start));
+        assert!(hover.is_hovered(first));
+        assert!(!hover.update(Some((3, 0).into()), start + Duration::from_millis(200)));
         assert_eq!(hover.deadline(), Some(at));
         assert!(!hover.reveal(at - Duration::from_millis(1)));
         assert!(hover.reveal(at));
@@ -308,7 +313,8 @@ mod tests {
         assert!(hover.on_hover(first, || "first").is_some());
         assert!(hover.update(Some((4, 0).into()), at));
         assert_eq!(hover.deadline(), Some(at + HOVER_DELAY));
-        assert!(!hover.update(None, at));
+        assert!(hover.update(None, at));
+        assert!(!hover.is_hovered(second));
         assert!(!hover.reveal(at + HOVER_DELAY));
         assert!(hover.on_hover(second, || "second").is_none());
     }

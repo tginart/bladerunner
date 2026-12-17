@@ -82,15 +82,19 @@ pub(crate) fn rename_source_title_raw(agent: &AgentView) -> Option<&str> {
     None
 }
 
-/// Purpose: Give the title text for the status-line chip of an agent view.
+/// Purpose: Give the status line and its tooltip the same full title.
 /// Input: The agent view.
 /// Output: The clean title, or `None` when the session has no real title yet.
 /// Note: The chip uses the same source as [`rename_source_title`]. It does not
 /// use the first-prompt or session-id fallbacks of [`entry_title`].
-pub(crate) fn status_chip_title(agent: &AgentView) -> Option<String> {
+pub(crate) fn full_status_title(agent: &AgentView) -> Option<String> {
     let raw = rename_source_title_raw(agent)?;
     let clean = xai_grok_tools::implementations::skills::skill::extract_skill_display_text(raw);
-    let text = sanitize_display_text(clean.as_deref().unwrap_or(raw)).into_owned();
+    Some(sanitize_display_text(clean.as_deref().unwrap_or(raw)).into_owned())
+}
+
+pub(crate) fn status_chip_title(agent: &AgentView) -> Option<String> {
+    let text = full_status_title(agent)?;
     if text.chars().count() <= MAX_CHIP_TITLE_CHARS {
         return Some(text);
     }

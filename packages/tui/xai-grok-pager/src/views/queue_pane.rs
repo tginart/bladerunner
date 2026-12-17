@@ -583,6 +583,11 @@ impl QueuePane {
         }
     }
 
+    /// First lines in pane order, with in-flight prompts and send-now echoes removed.
+    pub(crate) fn previews(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.entries.iter().map(|row| row.first_line.as_str())
+    }
+
     /// Selection ids of the current rows, in display order.
     pub fn entry_ids(&self) -> Vec<u64> {
         self.entries.iter().map(|e| e.id).collect()
