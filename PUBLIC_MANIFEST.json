@@ -2254,8 +2254,8 @@
     },
     {
       "path": "packages/ai/xai-grok-models/src/platforms.rs",
-      "bytes": 154547,
-      "sha256": "c5504902f122ce8d6e8f99dfc3f46aac21dc480bda09a4a0819ffb1df35d8d3a",
+      "bytes": 154602,
+      "sha256": "9acd859df9efae8b08b96797a4db421c8050ca02ceb79d3bc44f094007e43c1d",
       "mode": "0644"
     },
     {
@@ -3772,8 +3772,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/agent/config.rs",
-      "bytes": 682558,
-      "sha256": "1bc50c5766ce00266102c43201f339ae2ec42ed65b9c889540d67a71af9cb7b0",
+      "bytes": 681467,
+      "sha256": "d17904816acea5cfcc5e94be21c42187c421845081a5b29d6eb8259e941b88d5",
       "mode": "0644"
     },
     {
@@ -4396,8 +4396,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/auth/openai_codex/login.rs",
-      "bytes": 39301,
-      "sha256": "e4e2d2defeddbdfebdbf658fb3892d48adc9508e0ffcac173ba7049de87bc2da",
+      "bytes": 39387,
+      "sha256": "686af7af5eb0be214cfa29bdad1c904392fbe0c8e474c6b44a3a8ea1f763a44a",
       "mode": "0644"
     },
     {
@@ -15124,8 +15124,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/docs/user-guide/28-openai-codex.md",
-      "bytes": 6784,
-      "sha256": "df84186543bd416d3490c90258cddab04e0c27171e80c483e6afb1370a136286",
+      "bytes": 6278,
+      "sha256": "e4c5247b27b71d66ae73621e47354e8b5c6d0fcd946f6900927e752fa2f3cd07",
       "mode": "0644"
     },
     {

@@ -10,7 +10,7 @@ installation is required: Bladerunner talks to the ChatGPT Codex backend directl
 | Platform id | `openai-codex` |
 | Inference | `https://chatgpt.com/backend-api/codex` (Responses API, SSE) |
 | OAuth host | `https://auth.openai.com` |
-| Catalog models | `openai-codex/gpt-6-astra`, `openai-codex/gpt-6.1-sol`, `openai-codex/gpt-6-luna` |
+| Default model | `openai-codex/gpt-6.1-sol` |
 | Protocol | OpenAI Responses API with `store: false`, encrypted reasoning, `instructions` system prompt |
 
 Other provider credentials remain independent. Codex credentials live in
@@ -131,33 +131,28 @@ cannot be exercised in headless environments.
 
 ```bash
 bladerunner models | grep openai-codex
-bladerunner -m openai-codex/gpt-6.1-sol -p "ping"
+bladerunner -m openai-codex/gpt-6.2-sol -p "ping"
 ```
 
-TUI: `/model openai-codex/gpt-6.1-sol`
+In the TUI, use `/model openai-codex/gpt-6.3-astra` to switch to Astra.
 
-### Reasoning effort (Codex catalog)
+### Built-in Codex models
 
-Menus follow the official OpenAI Codex CLI catalog
-(`codex-rs/models-manager/models.json` `supported_reasoning_levels`) —
-**each model has its own ladder**, not a single global low/medium/max.
+| Model ID | Context tokens | Default effort |
+|----------|---------------:|----------------|
+| `openai-codex/gpt-6.1-sol` | 500,000 | medium |
+| `openai-codex/gpt-6.2-sol` | 500,000 | low |
+| `openai-codex/gpt-6.3-astra` | 272,000 | medium |
+| `openai-codex/gpt-6.1-terra` | 500,000 | medium |
+| `openai-codex/gpt-6-luna` | 272,000 | medium |
 
-| Model | Levels | Default |
-|-------|--------|---------|
-| `gpt-6-astra` | low · medium · high · xhigh · **max** · **ultra** | medium |
-| `gpt-6.1-sol` | low · medium · high · xhigh · **max** · **ultra** | medium |
-| `gpt-6-luna` | low · medium · high · xhigh · **max** | medium |
+Bladerunner uses GPT-6 Luna for prompt suggestions and the Codex
+`explore` subagent by default.
 
-- **max** — maximum single-agent reasoning depth (`reasoning.effort: "max"`)
-- **ultra** — UI tier matching the Codex CLI menu; the request body is
-  identical to **max**. Official Codex maps **Ultra → Max on the wire**
-  (`reasoning_effort_for_request` in `codex-rs/core/src/client.rs`); the
-  ChatGPT backend does not accept `effort: "ultra"`. Automatic task
-  delegation is a future client-side policy and is not yet implemented;
-  selecting Ultra today behaves like Max.
+All five models offer `low`, `medium`, `high`, `xhigh`, and `max` in Bladerunner.
+Use `/effort max` in a session or start the CLI with `bladerunner --effort max`.
 
-Override with `/effort max`, `/effort ultra`, or `bladerunner --effort ultra`
-(ultra is accepted; request body uses `max`).
+### Codex subcommand
 
 The `bladerunner codex` convenience subcommand pins a Codex model and drops into
 the standard flows:

@@ -2159,7 +2159,7 @@ fn load_platform_catalog_models() -> Vec<BuiltinPlatformModel> {
 pub fn platform_builtin_models() -> &'static [BuiltinPlatformModel] {
     static MODELS: LazyLock<Vec<BuiltinPlatformModel>> = LazyLock::new(|| {
         let mut out: Vec<BuiltinPlatformModel> = load_platform_catalog_models();
-        // Codex uses the curated 5.6-and-newer lineup below. Remove imported
+        // Codex uses the curated lineup below. Remove imported
         // subscription rows so catalog refreshes cannot reintroduce older models.
         out.retain(|m| m.legacy_platform() != Some(PlatformId::OpenAiCodex));
         let mut existing: std::collections::HashMap<String, usize> = out
@@ -2353,23 +2353,17 @@ fn anthropic_claude_offline_fallbacks() -> Vec<BuiltinPlatformModel> {
 
 /// OpenAI Codex subscription models (`chatgpt.com/backend-api/codex`).
 ///
-/// Model lineup mirrors the Codex app-server `model/list` response and
-/// official Pi `openai-codex` provider. The backend speaks the Responses
-/// API with `store: false` + encrypted reasoning; GPT-5 family window is
-/// 400k with 128k max output.
+/// Use the default context windows from the Codex catalog for local budgets.
+/// The ChatGPT backend rejects `max_output_tokens`, so leave the output cap unset.
 fn openai_codex_offline_fallbacks() -> Vec<BuiltinPlatformModel> {
-    // Context window is for local budget UI only. Do **not** stamp
-    // max_completion_tokens: ChatGPT Codex rejects `max_output_tokens`
-    // (`{"detail":"Unsupported parameter: max_output_tokens"}`).
-    const CTX_400K: u64 = 400_000;
     macro_rules! codex {
-        ($id:literal, $name:literal, $desc:literal) => {
+        ($id:literal, $name:literal, $desc:literal, $ctx:expr) => {
             BuiltinPlatformModel {
                 provider: PlatformId::OpenAiCodex.provider_id(),
                 model: $id.into(),
                 name: $name.into(),
                 description: $desc.into(),
-                context_window: CTX_400K,
+                context_window: $ctx,
                 supports_reasoning_effort: true,
                 supported_in_api: false,
                 max_completion_tokens: None,
@@ -2386,24 +2380,34 @@ fn openai_codex_offline_fallbacks() -> Vec<BuiltinPlatformModel> {
     }
     vec![
         codex!(
-            "gpt-6-astra",
-            "GPT-6 Astra",
-            "Frontier model for complex, demanding work"
-        ),
-        codex!(
             "gpt-6.1-sol",
             "GPT-6.1 Sol (ChatGPT)",
-            "Frontier agentic coding model (ChatGPT subscription)"
+            "Agentic coding and complex tasks",
+            500_000
+        ),
+        codex!(
+            "gpt-6.2-sol",
+            "GPT-6.2 Sol (ChatGPT)",
+            "Everyday coding and multi-step tasks",
+            500_000
+        ),
+        codex!(
+            "gpt-6.3-astra",
+            "GPT-6.3 Astra (ChatGPT)",
+            "Complex engineering and research tasks",
+            272_000
         ),
         codex!(
             "gpt-6.1-terra",
             "GPT-6.1 Terra (ChatGPT)",
-            "Balanced agentic coding model (ChatGPT subscription)"
+            "Visual reasoning and focused coding tasks",
+            500_000
         ),
         codex!(
             "gpt-6-luna",
             "GPT-6 Luna (ChatGPT)",
-            "Fast and affordable agentic coding model (ChatGPT subscription)"
+            "Fast summaries and focused coding tasks",
+            272_000
         ),
     ]
 }
@@ -2852,14 +2856,20 @@ mod tests {
 
     #[test]
     fn codex_catalog_only_offers_requested_gpt6_models() {
-        let ids: Vec<&str> = platform_builtin_models()
+        let models: Vec<_> = platform_builtin_models()
             .iter()
             .filter(|m| m.legacy_platform() == Some(PlatformId::OpenAiCodex))
-            .map(|m| m.model.as_str())
+            .map(|m| (m.model.as_str(), m.context_window))
             .collect();
         assert_eq!(
-            ids,
-            ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"]
+            models,
+            [
+                ("gpt-6.1-sol", 500_000),
+                ("gpt-6.2-sol", 500_000),
+                ("gpt-6.3-astra", 272_000),
+                ("gpt-6.1-terra", 500_000),
+                ("gpt-6-luna", 272_000),
+            ]
         );
     }
 
