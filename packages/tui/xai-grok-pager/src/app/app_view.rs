@@ -2688,9 +2688,9 @@ impl AppView {
             }
             _ => None,
         };
-        let erase = self.tooltips.update(pointer, arrived_at);
+        let hover_changed = self.tooltips.update(pointer, arrived_at);
         let outcome = self.route_input(ev, arrived_at, paste_provenance);
-        if erase && matches!(outcome, InputOutcome::Unchanged) {
+        if hover_changed && matches!(outcome, InputOutcome::Unchanged) {
             return InputOutcome::Changed;
         }
         outcome
