@@ -96,6 +96,13 @@ enum Edit {
     AddPin,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dock {
+    Hidden,
+    Hovered,
+    Focused,
+}
+
 pub(crate) enum Response {
     Consumed,
     Unchanged,
@@ -122,7 +129,7 @@ pub(crate) struct Desktop {
     chat_open: bool,
     chat_layout: ChatLayout,
     chat_focus: bool,
-    dock_open: bool,
+    dock: Dock,
     dock_index: usize,
     leader: bool,
     area: Rect,
@@ -241,7 +248,7 @@ impl Desktop {
             chat_open: false,
             chat_layout: layout.chat,
             chat_focus: false,
-            dock_open: false,
+            dock: Dock::Hidden,
             dock_index: 0,
             leader: false,
             area: Rect::default(),
@@ -275,6 +282,7 @@ impl Desktop {
         self.chat_capture = false;
         self.file_drag = None;
         self.leader = false;
+        self.dock = Dock::Hidden;
         if !self.visible {
             self.flush();
         }
@@ -426,7 +434,7 @@ impl Desktop {
             approvals: vec![],
         });
         self.chat_focus = false;
-        self.dock_open = false;
+        self.dock = Dock::Hidden;
         self.dirty = true;
         Ok(())
     }
@@ -535,6 +543,7 @@ impl Desktop {
         self.windows.push(window);
         self.focused = Some(id);
         self.chat_focus = false;
+        self.dock = Dock::Hidden;
         self.dirty = true;
     }
 

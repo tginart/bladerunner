@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
 
 use super::geometry::{Drag, DragKind};
-use super::{Desktop, Directory, Edit, Hit, Surface, Window};
+use super::{Desktop, Directory, Dock, Edit, Hit, Surface, Window};
 use crate::theme::Theme;
 
 pub(super) const AVATARS: [&str; 4] = ["◈", "◆", "✦", "●"];
@@ -184,13 +184,14 @@ impl Desktop {
             } else {
                 self.message.as_deref().unwrap_or(&prefix)
             };
-            if self.dock_open {
+            if self.dock != Dock::Hidden {
                 draw_dock(
                     &mut frame,
                     dockline,
                     &self.preferences.pins,
                     &self.windows,
                     self.dock_index,
+                    self.dock == Dock::Focused,
                 );
             } else if !full || self.leader || self.message.is_some() {
                 let style = Style::default().fg(theme.gray_bright).bg(theme.bg_light);
@@ -589,6 +590,19 @@ fn draw_window(
                 return;
             }
             pane.render(frame.buf, body, focused);
+            // The PTY can be ready before the child draws its first prompt.
+            if window.record.app == super::App::Agent
+                && pane.is_running()
+                && pane.error.is_none()
+                && body.positions().all(|pos| frame.buf[pos].symbol() == " ")
+            {
+                centered(
+                    frame.buf,
+                    row(body, body.height / 2, 0),
+                    "Starting Bladerunner…",
+                    style,
+                );
+            }
             if let Some(selection) = selection.filter(|s| s.window == id) {
                 selection.paint(frame.buf, body);
             }
@@ -859,7 +873,14 @@ fn draw_file_list(frame: &mut Paint, area: Rect, dir: &mut Directory, id: Uuid, 
     }
 }
 
-fn draw_dock(frame: &mut Paint, area: Rect, pins: &[super::Pin], windows: &[Window], index: usize) {
+fn draw_dock(
+    frame: &mut Paint,
+    area: Rect,
+    pins: &[super::Pin],
+    windows: &[Window],
+    index: usize,
+    focused: bool,
+) {
     let Some((dock, items)) = dock_items(area, pins, windows, index) else {
         return;
     };
@@ -870,7 +891,7 @@ fn draw_dock(frame: &mut Paint, area: Rect, pins: &[super::Pin], windows: &[Wind
     frame.buf.set_style(dock, style);
     frame.hits.push((dock, Hit::Dock));
     for item in items {
-        let style = if item.selected {
+        let style = if focused && item.selected {
             style.bg(frame.theme.bg_highlight)
         } else {
             style
@@ -888,7 +909,7 @@ struct DockItem {
 
 pub(super) fn dock_hit(desktop: &Desktop, pos: Position) -> Option<Hit> {
     let workspace = desktop.workspace;
-    if !desktop.dock_open || !workspace.contains(pos) || pos.y != workspace.bottom() - 1 {
+    if desktop.dock == Dock::Hidden || !workspace.contains(pos) || pos.y != workspace.bottom() - 1 {
         return None;
     }
     let (dock, items) = dock_items(
