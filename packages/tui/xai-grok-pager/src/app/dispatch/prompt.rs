@@ -491,7 +491,7 @@ pub(super) fn dispatch_send_prompt_inner(
     let respect_manual_folds_from_app = app.appearance.scrollback.scroll.respect_manual_folds;
     let auto_mode_gate_from_app = app.auto_mode_gate;
     let ask_user_question_timeout_enabled_from_app = app.ask_user_question_timeout_enabled;
-    // Set when a plain prompt is queued while a turn is running (local path);
+    // Set when a sendable prompt is queued while a turn is running (local path);
     // shown after the agent borrow ends so we can re-enter via the tip helper.
     let mut tip_send_now_after_queue = false;
     let voice_stt_language_from_app = app.voice_config.language.clone();
@@ -815,6 +815,12 @@ pub(super) fn dispatch_send_prompt_inner(
                             crate::app::agent::QueueEntryKind::Prompt,
                         )
                     });
+                // Empty Enter sends the first visible row. Only offer it for
+                // this command if it is that row and can travel as plain text.
+                tip_send_now_after_queue = consume_input
+                    && agent.can_send_now()
+                    && agent.visible_held_queue_len() == 1
+                    && agent.held_queue_top_sendable();
 
                 // Insert a provisional scheduled task so the tasks pane shows
                 // it immediately, before the LLM round-trips through

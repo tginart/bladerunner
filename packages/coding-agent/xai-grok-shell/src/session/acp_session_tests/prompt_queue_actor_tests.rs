@@ -200,6 +200,26 @@ fn combine_front_noop_when_ineligible() {
 }
 
 #[test]
+fn combine_front_keeps_send_now_subtask_separate() {
+    let mut task = user_item("task", "A");
+    let text = "/subtask check the logs";
+    task.send_now = true;
+    task.prompt_blocks = vec![acp::ContentBlock::Text(acp::TextContent::new(text))];
+    task.queue_meta.as_mut().unwrap().text = text.into();
+    let mut pending =
+        std::collections::VecDeque::from([user_item("before", "A"), task, user_item("after", "A")]);
+
+    SessionActor::combine_front_pending_inputs(&mut pending, &[]);
+    assert_eq!(pending.pop_front().unwrap().prompt_id, "before");
+    SessionActor::combine_front_pending_inputs(&mut pending, &[]);
+    assert_eq!(pending.len(), 2);
+    assert_eq!(
+        SessionActor::queue_text_from_blocks(&pending[0].prompt_blocks),
+        text
+    );
+}
+
+#[test]
 fn combine_front_skips_client_expanded_skill() {
     let mut skill = user_item("skill", "A");
     skill.prompt_blocks = vec![acp::ContentBlock::Text(

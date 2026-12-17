@@ -326,12 +326,22 @@ impl SessionActor {
             // shared crate (`format_interjection`).
             let sanitized =
                 crate::session::placeholder_images::strip_paths_from_image_placeholders(text);
-            let skill_information = self.interjection_skill_information(&sanitized).await;
-            // A hub wake is not a message from the user. Its persisted chunk
-            // keeps the wake text, so that a resume shows the hub card and
-            // not a user prompt with the interjection envelope.
-            let hub_wake = parse_delivery(&sanitized).map(|_| sanitized.clone());
-            let mut wrapped = format_interjection(sanitized);
+            // Active goals bypass turn-start slash resolution. Expand the task
+            // only for the model so a resume still shows the short command.
+            let (mut wrapped, display, skill_information) =
+                if let Some(task) = slash_commands::subtask_args(&sanitized) {
+                    let instruction = slash_commands::subtask_instruction(task);
+                    (
+                        format_interjection(instruction),
+                        Some(format_interjection(sanitized)),
+                        None,
+                    )
+                } else {
+                    let skills = self.interjection_skill_information(&sanitized).await;
+                    // Preserve the raw hub delivery so a resume shows its card.
+                    let hub_wake = parse_delivery(&sanitized).map(|_| sanitized.clone());
+                    (format_interjection(sanitized), hub_wake, skills)
+                };
             let images = self
                 .prepare_interjection_images(&mut wrapped, attachments)
                 .await;
@@ -353,7 +363,7 @@ impl SessionActor {
             for img in &images {
                 item.add_image(pick_user_image_url(img));
             }
-            let persisted_text = hub_wake.as_deref().unwrap_or(&wrapped);
+            let persisted_text = display.as_deref().unwrap_or(&wrapped);
             self.inject_synthetic_user_message(persisted_text, item, false, &images)
                 .await;
             tracing::info!("Injected mid-turn interjection as standalone synthetic user message");
