@@ -1482,6 +1482,14 @@ pub(crate) async fn persist_setting(
                 .await
                 .map_err(|e| e.to_string())
         }
+        key @ crate::settings::defs::PROJECT_CHAT_WORKTREES_KEY => {
+            let SettingValue::Bool(enabled) = value else {
+                return Err(kind_mismatch(key, "Bool", &value));
+            };
+            xai_grok_shell::util::config::set_project_chat_worktrees(enabled)
+                .await
+                .map_err(|e| e.to_string())
+        }
         "show_tips" => {
             let SettingValue::Bool(b) = value else {
                 return Err(kind_mismatch("show_tips", "Bool", &value));

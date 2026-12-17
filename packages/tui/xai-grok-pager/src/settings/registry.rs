@@ -811,6 +811,9 @@ pub fn current_value_for(
         super::defs::PROJECT_THREAD_PAGE_SIZE_KEY => {
             Some(SettingValue::Int(i64::from(ui.project_thread_page_size())))
         }
+        super::defs::PROJECT_CHAT_WORKTREES_KEY => {
+            Some(SettingValue::Bool(ui.project_chat_worktrees_enabled()))
+        }
         // coding_data_sharing: inverts the `_opt_out` bool.
         "coding_data_sharing" => Some(SettingValue::Enum(if pager.coding_data_sharing_opt_out {
             "opt-out"
@@ -1122,6 +1125,9 @@ mod tests {
                 }
                 ("project_thread_page_size", SettingKind::Int { default, .. }) => {
                     assert_eq!(*default, i64::from(ui.project_thread_page_size()));
+                }
+                ("project_chat_worktrees", SettingKind::Bool { default }) => {
+                    assert_eq!(*default, ui.project_chat_worktrees_enabled());
                 }
                 // coding_data_sharing: no UiConfig field; default pinned
                 // against auth metadata (opt_out=true → "opt-out").

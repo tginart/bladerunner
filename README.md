@@ -92,9 +92,13 @@ invalid-request errors pause the goal immediately.
 ## Project sidebar
 
 Type `/projects` in a fullscreen chat to toggle the sidebar. Worktrees share
-a repository heading. Click **+** beside a project to start a chat at its root.
-The usual worktree preference applies. Click a thread to switch chats or reopen
-it in its original folder. Open chats keep their drafts when you switch.
+a repository heading. Click a thread to switch chats or reopen it in its
+original folder. Open chats keep their drafts when you switch.
+
+Click **+** beside a Git project to start a chat in a new worktree. To use
+the main project folder, turn off **Worktrees for project chats** under
+`/settings` → **Appearance**. Folders outside Git always open directly.
+This preference is independent of `/new` and `/fork`.
 
 In `/settings` → **Appearance** → **Threads per project**, choose a page size
 from 1 to 100 (default 5). Press ← from 5 to select **Adaptive**. It shares
@@ -118,7 +122,7 @@ to expand it.
 
 | Key | Mouse | Action |
 | --- | --- | --- |
-| `n` | + | Start a chat in the selected project |
+| `n` or `+` | + | Start a chat in the selected project |
 | `c` | Project name | Collapse or expand the project and keep its scroll position |
 | `p` or Ctrl+T | ☆ / ★ | Pin or unpin a project or chat |
 | `h` | − | Hide a project or chat from this sidebar |

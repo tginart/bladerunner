@@ -2245,6 +2245,34 @@ pub(in crate::app::dispatch) fn set_project_thread_page_size(
     }]
 }
 
+/*
+Purpose: Set the worktree preference for new chats from the Projects sidebar.
+Input: The app and the new preference.
+Output: A save request with the previous value for rollback, or no change.
+*/
+pub(in crate::app::dispatch) fn set_project_chat_worktrees(
+    app: &mut AppView,
+    enabled: bool,
+) -> Vec<Effect> {
+    use crate::settings::SettingValue;
+    use crate::settings::defs::PROJECT_CHAT_WORKTREES_KEY as KEY;
+    let previous = app.current_ui.project_chat_worktrees_enabled();
+    if previous == enabled {
+        return vec![];
+    }
+    app.current_ui.project_chat_worktrees = Some(enabled);
+    refresh_open_settings_modals(app);
+    app.show_toast(&save_success_toast(
+        &setting_label_l10n(KEY, "Worktrees for project chats"),
+        enabled,
+    ));
+    vec![Effect::PersistSetting {
+        key: KEY,
+        value: SettingValue::Bool(enabled),
+        rollback_value: SettingValue::Bool(previous),
+    }]
+}
+
 // `auto_compact_threshold_percent` setter was removed alongside its
 // registry entry. Mirror field stays for compat.
 

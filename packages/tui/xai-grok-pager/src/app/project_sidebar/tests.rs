@@ -423,13 +423,32 @@ fn new_chat_uses_selected_root_even_when_all_chats_are_pinned() {
 }
 
 #[test]
-fn worktree_question_keeps_project_in_the_narrow_picker() {
-    use crate::app::app_view::WorktreeMode;
-    use crate::views::question_view::QuestionSelection;
-
+fn plus_starts_a_new_worktree_for_the_clicked_project_by_default() {
     let mut app = test_app_with_agent();
     app.next_agent_id = 1;
-    app.new_session_worktree_mode = WorktreeMode::Ask;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    let mut history = History::default();
+    history.prefs.projects.insert(dir.path().to_owned());
+    open(&mut app, history);
+    let (_, text) = draw(&mut app, 120, 16);
+    let name = dir.path().file_name().unwrap().to_str().unwrap();
+    let y = text.lines().position(|line| line.contains(name)).unwrap() as u16;
+    let new_chat = action(&mut app, click(23, y));
+    let effects = dispatch(new_chat, &mut app);
+    assert!(
+        matches!(&effects[..], [Effect::CreateWorktreeSession { source_cwd, load_session_id: None, .. }]
+        if source_cwd == dir.path())
+    );
+    assert_eq!(app.cwd, Path::new("/tmp"));
+    assert!(!app.projects.focused());
+}
+
+#[test]
+fn project_shortcut_uses_the_main_folder_when_worktrees_are_off() {
+    let mut app = test_app_with_agent();
+    app.next_agent_id = 1;
+    app.new_session_worktree_mode = crate::app::app_view::WorktreeMode::Always;
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join(".git")).unwrap();
     let mut history = History::default();
@@ -438,22 +457,10 @@ fn worktree_question_keeps_project_in_the_narrow_picker() {
     draw(&mut app, 80, 16);
     app.handle_input(&key(KeyCode::Up));
     app.handle_input(&key(KeyCode::Up));
-    let new_chat = action(&mut app, key(KeyCode::Char('n')));
-    assert!(dispatch(new_chat, &mut app).is_empty());
-    assert!(!app.projects.open);
-    let mut question = app.agents[&AgentId(0)].question_view.take().unwrap();
-    question.selections[0] = QuestionSelection::Single(Some(0));
-    let kind = question.local_kind.take().unwrap();
-    let InputOutcome::Action(answer) =
-        crate::app::agent_view::translate_local_submit_for_test(&question, kind, false)
-    else {
-        panic!("no answer")
-    };
-    let effects = dispatch(answer, &mut app);
-    assert!(
-        matches!(&effects[..], [Effect::CreateWorktreeSession { source_cwd, .. }]
-        if source_cwd == dir.path())
-    );
+    dispatch(Action::SetProjectChatWorktrees(false), &mut app);
+    let new_chat = action(&mut app, key(KeyCode::Char('+')));
+    let effects = dispatch(new_chat, &mut app);
+    assert!(matches!(&effects[..], [Effect::CreateSession { cwd, .. }] if cwd == dir.path()));
     assert_eq!(app.active_agent().unwrap().session.cwd, dir.path());
     assert!(!app.projects.open);
 }

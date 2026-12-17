@@ -314,6 +314,8 @@ settings.max_thoughts_width.label: "Макс. ширина размышлени�
 settings.max_thoughts_width.description: "Бюджет ширины колонок для панели размышлений агента (40-500, по умолчанию 120)."
 settings.project_thread_page_size.label: "Чатов на проект"
 settings.project_thread_page_size.description: "Выберите от 1 до 100 чатов на странице в боковой панели проектов. Ниже 1 находится режим «Адаптивно». Он распределяет доступные строки между развёрнутыми проектами."
+settings.project_chat_worktrees.label: "Рабочие деревья для чатов проекта"
+settings.project_chat_worktrees.description: "Каждый чат из /projects открывается в новом рабочем дереве Git. Отключите этот параметр, чтобы использовать папку проекта."
 settings.show_thinking_blocks.label: "Показывать блоки размышлений"
 settings.show_thinking_blocks.description: "Показывать блоки размышлений/рассуждений агента в ленте во время стриминга."
 settings.prompt_suggestions.label: "Подсказки промптов"

@@ -196,7 +196,7 @@ pub(in crate::app::dispatch) fn dispatch_new_session(app: &mut AppView) -> Vec<E
             WorktreeMode::Never => dispatch_new_session_inner(app, None),
             WorktreeMode::Ask => {
                 if matches!(app.active_view, ActiveView::Agent(_)) {
-                    open_new_session_question(app, None)
+                    open_new_session_question(app)
                 } else {
                     dispatch_new_session_inner(app, None)
                 }
@@ -208,13 +208,12 @@ pub(in crate::app::dispatch) fn dispatch_new_session(app: &mut AppView) -> Vec<E
 }
 /*
 Purpose: Start a chat at the selected project root. Keep the launch folder intact.
-Input: The project root and the user's worktree choice, if any.
-Output: A new agent, a worktree question, or an error in the sidebar.
+Input: The app with the Projects preference and the selected project root.
+Output: A new agent in a worktree or the project folder, or a sidebar error.
 */
 pub(in crate::app::dispatch) fn dispatch_new_project_chat(
     app: &mut AppView,
     root: PathBuf,
-    worktree: Option<bool>,
 ) -> Vec<Effect> {
     if !app.session_startup_allowed() {
         app.projects
@@ -226,20 +225,8 @@ pub(in crate::app::dispatch) fn dispatch_new_project_chat(
             .creation_error(&format!("Folder unavailable: {}", root.display()));
         return vec![];
     }
-    let isolated = match worktree {
-        Some(choice) => choice,
-        None if !root.join(".git").exists() => false,
-        None => match app.new_session_worktree_mode {
-            WorktreeMode::Ask => {
-                app.projects.focus_chat();
-                return open_new_session_question(app, Some(root));
-            }
-            WorktreeMode::Always => true,
-            WorktreeMode::Never => false,
-        },
-    };
     app.projects.enter_project(&root);
-    if isolated {
+    if app.current_ui.project_chat_worktrees_enabled() && root.join(".git").exists() {
         create_worktree_session(app, root, None, None, None, None, None, None)
     } else {
         create_session_at(app, None, root, false).1
@@ -250,10 +237,7 @@ pub(in crate::app::dispatch) fn dispatch_new_project_chat(
 /// [`open_fork_question`] but uses [`LocalQuestionKind::NewSession`] so
 /// the answer routes to [`dispatch_new_session_inner`] or
 /// [`dispatch_new_worktree_session`].
-pub(in crate::app::dispatch) fn open_new_session_question(
-    app: &mut AppView,
-    project_root: Option<PathBuf>,
-) -> Vec<Effect> {
+pub(in crate::app::dispatch) fn open_new_session_question(app: &mut AppView) -> Vec<Effect> {
     use crate::views::question_view::{LocalQuestionKind, QuestionViewState};
     use xai_grok_tools::implementations::grok_build::ask_user_question::{
         Question, QuestionOption,
@@ -277,24 +261,14 @@ pub(in crate::app::dispatch) fn open_new_session_question(
         },
         QuestionOption {
             label: "No".into(),
-            description: match &project_root {
-                Some(_) => "New session in the project folder".into(),
-                None => "New session in the current cwd".into(),
-            },
+            description: "New session in the current cwd".into(),
             preview: None,
             id: None,
         },
     ];
     options.extend(worktree_persist_options());
     let question = Question {
-        question: match &project_root {
-            Some(root) => {
-                let path = root.to_string_lossy();
-                let path = crate::views::session_title::sanitize_display_text(&path);
-                format!("Start the new session in an isolated git worktree of {path}?")
-            }
-            None => "Start the new session in an isolated git worktree?".into(),
-        },
+        question: "Start the new session in an isolated git worktree?".into(),
         id: None,
         options,
         multi_select: Some(false),
@@ -306,7 +280,7 @@ pub(in crate::app::dispatch) fn open_new_session_question(
         vec![question],
         stashed,
     )
-    .with_local_kind(LocalQuestionKind::NewSession { project_root })
+    .with_local_kind(LocalQuestionKind::NewSession)
     .with_no_freeform();
     agent.question_view = Some(state);
     agent.prompt.set_text("");

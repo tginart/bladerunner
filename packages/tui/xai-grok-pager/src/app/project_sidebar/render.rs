@@ -222,7 +222,7 @@ impl Sidebar {
             Target::Row(index, intent) => (index, intent),
         };
         match (&self.rows[index], intent) {
-            (_, Intent::New) => "New chat in project (n)",
+            (_, Intent::New) => "New chat in project (n or +)",
             (Row::Thread(t), Intent::Collapse) if self.collapsed.contains(&t.root) => {
                 "Expand project (c)"
             }

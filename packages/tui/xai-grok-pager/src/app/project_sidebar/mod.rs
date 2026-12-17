@@ -131,7 +131,7 @@ impl Sidebar {
         self.focus_chat();
     }
 
-    pub(super) fn focus_chat(&mut self) {
+    fn focus_chat(&mut self) {
         if self.narrow && self.open {
             self.toggle();
         }

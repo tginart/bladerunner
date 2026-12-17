@@ -1705,7 +1705,6 @@ fn dispatch_new_session_answered_with_persist_never_updates_mode_and_emits_effec
     app.new_session_worktree_mode = crate::app::app_view::WorktreeMode::Ask;
     let effects = dispatch(
         Action::NewSessionAnswered {
-            project_root: None,
             worktree: false,
             persist_mode: Some(crate::app::app_view::WorktreeMode::Never),
         },
@@ -1964,13 +1963,12 @@ fn translate_local_submit_always_returns_persist_always_for_new_session() {
         vec![q],
         crate::views::prompt_widget::StashedPrompt::default(),
     )
-    .with_local_kind(LocalQuestionKind::NewSession { project_root: None });
+    .with_local_kind(LocalQuestionKind::NewSession);
     state.selections[0] = crate::views::question_view::QuestionSelection::Single(Some(2));
     let kind = state.local_kind.take().unwrap();
     let outcome = crate::app::agent_view::translate_local_submit_for_test(&state, kind, false);
     match outcome {
         crate::app::app_view::InputOutcome::Action(Action::NewSessionAnswered {
-            project_root: None,
             worktree,
             persist_mode,
         }) => {
@@ -2007,13 +2005,12 @@ fn translate_local_submit_never_returns_persist_never_for_new_session() {
         vec![q],
         crate::views::prompt_widget::StashedPrompt::default(),
     )
-    .with_local_kind(LocalQuestionKind::NewSession { project_root: None });
+    .with_local_kind(LocalQuestionKind::NewSession);
     state.selections[0] = crate::views::question_view::QuestionSelection::Single(Some(3));
     let kind = state.local_kind.take().unwrap();
     let outcome = crate::app::agent_view::translate_local_submit_for_test(&state, kind, false);
     match outcome {
         crate::app::app_view::InputOutcome::Action(Action::NewSessionAnswered {
-            project_root: None,
             worktree,
             persist_mode,
         }) => {
