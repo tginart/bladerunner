@@ -1019,10 +1019,8 @@
         assert_eq!(agent.context_state.as_ref().map(|c| c.used), Some(112_000));
     }
 
-    /// design-oracle.md Phase 1: an oracle resolving to the SAME model as the
-    /// parent session is no upgrade — spawn must surface a non-fatal pin hint.
     #[test]
-    fn oracle_spawn_with_same_model_as_parent_shows_pin_warning() {
+    fn oracle_spawn_with_same_model_warns_only_when_visible() {
         use xai_grok_shell::extensions::notification::SessionUpdate as XaiSessionUpdate;
 
         let mut app = make_app_with_agent("sess-parent");
@@ -1051,6 +1049,10 @@
         );
 
         let agent = app.agents.get(&AgentId(0)).unwrap();
+        if cfg!(feature = "community-build") {
+            assert!(agent.toast.is_none());
+            return;
+        }
         let toast = agent
             .toast
             .as_ref()

@@ -235,6 +235,10 @@ impl crate::types::tool_metadata::ToolMetadata for TaskTool {
             let subagents: Vec<xai_tool_types::SubagentDescriptor> =
                 xai_tool_types::BUILTIN_SUBAGENTS
                     .iter()
+                    .filter(|agent| {
+                        !cfg!(feature = "bladerunner-product")
+                            || matches!(agent.name, "general-purpose" | "explore" | "plan")
+                    })
                     .map(|b| xai_tool_types::SubagentDescriptor {
                         name: b.name.to_owned(),
                         description: b.description.to_owned(),
@@ -542,7 +546,7 @@ impl xai_tool_runtime::Tool for TaskTool {
                 fork_snapshot: None,
                 model,
                 model_override_provenance: ModelOverrideProvenance::Tool,
-                reasoning_effort: None,
+                reasoning_effort: input.reasoning_effort,
                 persona: None,
                 capability_mode: input.capability_mode,
                 isolation: input.isolation,
@@ -703,7 +707,20 @@ mod tests {
     use crate::types::tool_metadata::test_ctx;
     use std::sync::Arc;
     use tokio::sync::mpsc;
-    use xai_tool_types::SubagentCapabilityMode;
+    use xai_tool_types::{SubagentCapabilityMode, SubagentReasoningEffort};
+
+    #[cfg(feature = "bladerunner-product")]
+    #[test]
+    fn fallback_task_description_only_advertises_default_subagents() {
+        use crate::types::tool_metadata::ToolMetadata;
+
+        let description = TaskTool.description_template();
+        for name in ["general-purpose", "explore", "plan"] {
+            assert!(description.contains(&format!("**{name}**")));
+        }
+        assert!(!description.contains("oracle"));
+        assert!(!description.contains("xdotcom"));
+    }
 
     /// Backend whose `ValidateType` events are auto-acked with `Ok`.
     fn make_backend() -> (
@@ -785,6 +802,7 @@ mod tests {
                 resume_from: None,
                 cwd: None,
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -817,6 +835,7 @@ mod tests {
                 resume_from: None,
                 cwd: None,
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -852,6 +871,7 @@ mod tests {
                 resume_from: None,
                 cwd: None,
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -883,6 +903,7 @@ mod tests {
                 resume_from: None,
                 cwd: None,
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -941,6 +962,7 @@ mod tests {
                 resume_from: None,
                 cwd: None,
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -997,6 +1019,7 @@ mod tests {
                 resume_from: None,
                 cwd: None,
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -1040,6 +1063,7 @@ mod tests {
                 resume_from: None,
                 cwd: None,
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -1148,6 +1172,7 @@ mod tests {
             resume_from: None,
             cwd: None,
             model: None,
+            reasoning_effort: None,
             task_id: None,
         }
     }
@@ -1737,17 +1762,13 @@ mod tests {
     }
 
     #[test]
-    fn task_tool_input_schema_includes_model() {
+    fn task_tool_input_schema_includes_model_and_effort() {
         let schema = serde_json::to_value(schemars::schema_for!(TaskToolInput)).unwrap();
-        assert_eq!(
-            schema["properties"]["model"]["description"],
-            "Optional model slug for this agent. If provided, it must resolve to one of the \
-             available model slugs. If omitted, the runtime resolves the configured per-agent \
-             pin, then the agent definition, then the parent model. Do not pass if resume_from \
-             is set (the source model will be used). To apply a changed model pin, start a fresh \
-             child without resume_from and omit this field. Only choose an explicit model when \
-             the user directly requests it."
-        );
+        let properties = &schema["properties"];
+        let description = properties["model"]["description"].as_str().unwrap();
+        assert!(description.contains("provider/model"));
+        assert!(description.contains("inherit"));
+        assert!(properties["reasoning_effort"].is_object());
     }
 
     #[test]
@@ -1771,6 +1792,7 @@ mod tests {
             resume_from: None,
             cwd: None,
             model: Some("test-model".into()),
+            reasoning_effort: Some(SubagentReasoningEffort::High),
             task_id: Some("task-123".into()),
         };
         let json = serde_json::to_string(&input).unwrap();
@@ -1781,6 +1803,7 @@ mod tests {
             Some(SubagentCapabilityMode::ReadOnly)
         );
         assert_eq!(parsed.model.as_deref(), Some("test-model"));
+        assert_eq!(parsed.reasoning_effort, Some(SubagentReasoningEffort::High));
     }
 
     #[test]
@@ -2041,6 +2064,7 @@ mod tests {
             resume_from: None,
             cwd: None,
             model: None,
+            reasoning_effort: None,
             task_id: None,
         })
         .unwrap();
@@ -2051,20 +2075,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn model_task_spawn_sets_fork_context_false() {
+    async fn model_task_forwards_model_and_effort_without_forking() {
         let (backend, mut rx) = make_backend();
-        let mut resources = Resources::new();
-        resources.insert(backend);
-        resources.insert(SubagentDepthCounter(0));
-        resources.insert(SessionIdResource("parent".to_string()));
-        resources.insert(CurrentPromptIdResource("prompt-1".to_string()));
-
+        let resources = resources_for_task(backend);
         let shared = resources.into_shared();
         let handle = tokio::spawn(async move {
             let request = unwrap_spawn(rx.recv().await.unwrap());
             assert!(
                 !request.fork_context,
                 "model-spawned task must not set fork_context"
+            );
+            let overrides = &request.runtime_overrides;
+            assert_eq!(overrides.model.as_deref(), Some("provider/model"));
+            assert_eq!(
+                overrides.reasoning_effort,
+                Some(SubagentReasoningEffort::High)
             );
             request
                 .respond_with(|request| SubagentResult {
@@ -2077,24 +2102,12 @@ mod tests {
                 .unwrap();
         });
 
-        let _ = xai_tool_runtime::Tool::run(
-            &TaskTool,
-            test_ctx(shared),
-            TaskToolInput {
-                description: "d".into(),
-                prompt: "p".into(),
-                subagent_type: "general-purpose".into(),
-                run_in_background: false,
-                capability_mode: None,
-                isolation: None,
-                resume_from: None,
-                cwd: None,
-                model: None,
-                task_id: None,
-            },
-        )
-        .await
-        .unwrap();
+        let mut input = task_input("explore", false);
+        input.model = Some("provider/model".into());
+        input.reasoning_effort = Some(SubagentReasoningEffort::High);
+        xai_tool_runtime::Tool::run(&TaskTool, test_ctx(shared), input)
+            .await
+            .unwrap();
         handle.await.unwrap();
     }
 
@@ -2126,6 +2139,7 @@ mod tests {
             resume_from: None,
             cwd: None,
             model: None,
+            reasoning_effort: None,
             task_id: None,
         };
         let json = serde_json::to_string(&input).unwrap();
@@ -2172,6 +2186,7 @@ mod tests {
                 resume_from: Some("prev-id".into()),
                 cwd: None,
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -2238,6 +2253,7 @@ mod tests {
                     resume_from: Some(sentinel.into()),
                     cwd: None,
                     model: None,
+                    reasoning_effort: None,
                     task_id: None,
                 },
             )
@@ -2284,6 +2300,7 @@ mod tests {
             resume_from: None,
             cwd: None,
             model: None,
+            reasoning_effort: None,
             task_id: None,
         };
         let json = serde_json::to_string(&input).unwrap();
@@ -2312,6 +2329,7 @@ mod tests {
                 resume_from: None,
                 cwd: Some("/tmp".into()),
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -2366,6 +2384,7 @@ mod tests {
                 resume_from: None,
                 cwd: Some("".into()),
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -2416,6 +2435,7 @@ mod tests {
                 resume_from: None,
                 cwd: Some("null".into()),
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -2466,6 +2486,7 @@ mod tests {
                 resume_from: None,
                 cwd: Some("  ".into()),
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -2519,6 +2540,7 @@ mod tests {
                 resume_from: None,
                 cwd: Some("/nonexistent/path/that/does/not/exist".into()),
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -2553,6 +2575,7 @@ mod tests {
                 resume_from: None,
                 cwd: Some("/nonexistent/path/that/does/not/exist".into()),
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -2608,6 +2631,7 @@ mod tests {
                     resume_from: None,
                     cwd: Some(sentinel.into()),
                     model: None,
+                    reasoning_effort: None,
                     task_id: None,
                 },
             )
@@ -2661,6 +2685,7 @@ mod tests {
                 resume_from: None,
                 cwd: Some("/tmp".into()),
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -2718,6 +2743,7 @@ mod tests {
                 resume_from: None,
                 cwd: Some("\"/tmp".into()),
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -2770,6 +2796,7 @@ mod tests {
                 resume_from: None,
                 cwd: Some("/tmp".into()),
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )
@@ -2818,6 +2845,7 @@ mod tests {
                 resume_from: Some("prev-id".into()),
                 cwd: Some("/tmp/some-dir".into()),
                 model: None,
+                reasoning_effort: None,
                 task_id: None,
             },
         )

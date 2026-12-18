@@ -1,5 +1,4 @@
 use super::*;
-use xai_grok_sampling_types::ReasoningEffort;
 use xai_grok_tools::implementations::{grok_build, opencode};
 /// Bounds each wait on the parent session in the child completion path.
 /// The parent's select polls its event channels before `cmd_rx`, so a busy
@@ -315,7 +314,7 @@ pub(crate) async fn run_shell_child(
         .parent_session_info
         .as_ref()
         .map(|i| std::path::Path::new(&i.cwd));
-    let mut config_effort_pin = ctx
+    let config_effort_pin = ctx
         .subagent_effort_overrides
         .get(&request.subagent_type)
         .and_then(|raw| {
@@ -329,13 +328,6 @@ pub(crate) async fn run_shell_child(
                 })
                 .ok()
         });
-    #[cfg(feature = "bladerunner-product")]
-    if config_effort_pin.is_none() {
-        config_effort_pin = super::community_default_subagent_effort(
-            ctx.model_id.0.as_ref(),
-            &request.subagent_type,
-        );
-    }
     let mut effective_runtime = xai_grok_subagent_resolution::resolve_runtime_config(
         &request.subagent_type,
         &request.runtime_overrides,
@@ -440,6 +432,48 @@ pub(crate) async fn run_shell_child(
         ctx.auth_manager
             .current_or_expired()
             .is_some_and(|a| a.is_session_auth()),
+    ) {
+        return child_run_output(failure_result(&request, &error), completion_data, None);
+    }
+    // Reject invalid model and effort combinations before we create a worktree.
+    if request.fork_context {
+        effective_runtime.model = Some(fork_model_override(&request, ctx.model_id.0.as_ref()));
+    }
+    let (mut effective_sampling_config, mut effective_model_id) = resolve_child_sampling_config(
+        &request,
+        effective_runtime.model.as_deref(),
+        &definition.model,
+        &ctx,
+    )
+    .await;
+    if let Some(ref source) = resume_source
+        && let Some(ref source_model) = source.model_id
+        && effective_model_id.0.as_ref() != source_model.as_str()
+    {
+        if let Some(resolved) = resolve_model_override_to_config(source_model, &ctx) {
+            tracing::info!(
+                subagent_id = %request.id,
+                resolved_model = %effective_model_id.0,
+                source_model = source_model,
+                "Pinning resumed child to source model"
+            );
+            effective_sampling_config = resolved.0;
+            effective_model_id = resolved.1;
+        } else {
+            let msg = format!(
+                "Cannot resume from subagent '{}': source model '{source_model}' \
+                 is no longer available in the model catalogue.",
+                source.subagent_id,
+            );
+            return child_run_output(failure_result(&request, &msg), completion_data, None);
+        }
+    }
+    if let Err(error) = apply_subagent_effort(
+        &ctx.models_manager,
+        &mut effective_sampling_config,
+        effective_model_id.0.as_ref(),
+        &request.subagent_type,
+        effective_runtime.reasoning_effort,
     ) {
         return child_run_output(failure_result(&request, &error), completion_data, None);
     }
@@ -788,63 +822,7 @@ pub(crate) async fn run_shell_child(
             )
         });
     }
-    if request.fork_context {
-        effective_runtime.model = Some(fork_model_override(&request, ctx.model_id.0.as_ref()));
-    }
-    let (mut effective_sampling_config, mut effective_model_id) = resolve_child_sampling_config(
-        &request,
-        effective_runtime.model.as_deref(),
-        &definition.model,
-        &ctx,
-    )
-    .await;
     let subagent_max_turns = resolve_subagent_max_turns(definition.max_turns, ctx.parent_max_turns);
-    if let Some(ref source) = resume_source
-        && let Some(ref source_model) = source.model_id
-        && effective_model_id.0.as_ref() != source_model.as_str()
-    {
-        if let Some(resolved) = resolve_model_override_to_config(source_model, &ctx) {
-            tracing::info!(
-                subagent_id = %request.id,
-                resolved_model = %effective_model_id.0,
-                source_model = source_model,
-                "Pinning resumed child to source model"
-            );
-            effective_sampling_config = resolved.0;
-            effective_model_id = resolved.1;
-        } else {
-            let msg = format!(
-                "Cannot resume from subagent '{}': source model '{source_model}' \
-                 is no longer available in the model catalogue.",
-                source.subagent_id,
-            );
-            return child_run_output(failure_result(&request, &msg), completion_data, None);
-        }
-    }
-    if let Some(effort) = effective_runtime.reasoning_effort
-        && ctx
-            .models_manager
-            .model_supports_reasoning_effort(effective_model_id.0.as_ref())
-    {
-        // Fork's typed effort enum; strings align 1:1 with the sampler's
-        // canonical tokens (none..ultra), so parse is total.
-        match effort.as_str().parse::<ReasoningEffort>() {
-            Ok(eff) => {
-                ctx.models_manager.apply_supported_effort(
-                    &mut effective_sampling_config,
-                    effective_model_id.0.as_ref(),
-                    Some(eff),
-                );
-            }
-            Err(err) => {
-                tracing::warn!(
-                    value = %effort,
-                    error = %err,
-                    "subagent reasoning_effort: parse failed, ignoring override"
-                )
-            }
-        }
-    }
     let subagent_id = request.id.clone();
     let child_session_id = acp::SessionId::new(subagent_id.clone());
     if let Some(source) = &resume_source {
@@ -985,9 +963,8 @@ pub(crate) async fn run_shell_child(
             None,
             None,
             None,
-            effective_runtime
+            effective_sampling_config
                 .reasoning_effort
-                .as_ref()
                 .map(|e| e.as_str()),
             effective_runtime.role_name.as_deref(),
             request.parent_prompt_id.as_deref(),
@@ -1005,7 +982,7 @@ pub(crate) async fn run_shell_child(
         upload_method: ctx.gcs_upload_method.clone(),
         model_id: Some(effective_model_id.0.to_string()),
         cwd: Some(child_session_info.cwd.clone()),
-        reasoning_effort: effective_runtime
+        reasoning_effort: effective_sampling_config
             .reasoning_effort
             .map(|e| e.as_str().to_string()),
         role_name: effective_runtime.role_name.clone(),
@@ -1052,7 +1029,7 @@ pub(crate) async fn run_shell_child(
         cwd: None,
         isolation_mode: None,
         capability_mode: None,
-        reasoning_effort: effective_runtime
+        reasoning_effort: effective_sampling_config
             .reasoning_effort
             .map(|e| e.as_str().to_string()),
         role_name: effective_runtime.role_name.clone(),
