@@ -1,8 +1,8 @@
 # Assistants
 
 Use `/promote Jules` in a saved conversation. Blade Runner keeps the session ID,
-project, history and permission mode. It reopens the terminal through the local
-leader. Once Jules is online, you can close the terminal. An idle assistant
+project, history and permission mode. The chat stays open in the same terminal
+and screen mode. Once Jules is online, you can close the terminal. An idle assistant
 waits for work without sending model requests. The service checks that the
 session still responds and reconnects if it disappears. Starting a regular chat
 with leader mode disabled leaves active assistants alone.
@@ -23,7 +23,7 @@ Use `/demote` to return to regular chat. The conversation keeps its profile and
 private memory. Assistant checks stop, and project memberships stay in place.
 Use `/promote` in that session to resume its saved duties. Promotion requires a
 session with no active turns, background commands, workflows or workers.
-Finish work in other embedded tabs before switching terminals.
+Finish work in other embedded tabs before the first connection to the leader.
 The leader cannot preserve a non-off OS sandbox or CLI permission rules.
 
 ## Personal setup
@@ -84,18 +84,24 @@ type, clear the draft before you address the new Chief.
 | Shortcut | Action on Home |
 | --- | --- |
 | Ctrl+G | Open the Chief’s conversation |
-| Ctrl+A | Show the assistants and open one or change the Chief |
+| Ctrl+A | Open the Assistants list |
 | Ctrl+N | Start a regular session |
 | Ctrl+W | Create a worktree in a Git repository |
 | Ctrl+S | Resume a session |
 
 Without an active Chief, typing starts a regular session as usual.
-Use Change Chief of Staff in the roster or `/chief Jules` to transfer the role.
+
+Open **Assistants** with `/assistants` in a chat or Ctrl+A on Home. Use ↑ and ↓
+to highlight an assistant. Press Enter to move the Chief of Staff badge to that
+assistant. Only one assistant holds the role. Press Esc to return to your draft
+or `o` to open the highlighted chat in this terminal.
+
+You can also use `/chief Jules` to transfer the role directly.
 `/demote Jules` names Jules as successor when you demote the current Chief.
 Without a name, the next active assistant takes over. The last demotion archives
 the assistants hub.
 
-Use `/assistants` for status. The Chief can use `message_agents` with
+The Chief can use `message_agents` with
 `hub=assistants` and `op=assign` to give another assistant a task. Each
 recipient uses its own permissions. Other hub messages are informational.
 An assistant's workers stay in its private `@work` hub.

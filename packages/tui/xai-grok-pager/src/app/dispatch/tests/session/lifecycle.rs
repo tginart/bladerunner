@@ -836,6 +836,30 @@ fn agent_type_mismatch_start_new_creates_session_with_model_id() {
     }
 }
 #[test]
+fn assistant_leader_session_retires_only_the_startup_spinner() {
+    for total in [0, 2] {
+        let mut app = test_app_with_agent();
+        app.leader_mode = true;
+        let id = AgentId(0);
+        app.agents[&id].mcp_init_progress = Some(crate::app::agent_view::McpInitProgress {
+            total,
+            connected: 0,
+            started_at: std::time::Instant::now(),
+        });
+        dispatch(
+            Action::TaskComplete(TaskResult::SessionCreated {
+                agent_id: id,
+                session_id: acp::SessionId::new("test-session"),
+                models: None,
+                scheduler_background_loops: None,
+            }),
+            &mut app,
+        );
+        assert_eq!(app.agents[&id].mcp_init_progress.is_some(), total > 0);
+    }
+}
+
+#[test]
 fn new_session_seeds_mcp_init_progress() {
     let mut app = test_app();
     dispatch(Action::NewSession, &mut app);

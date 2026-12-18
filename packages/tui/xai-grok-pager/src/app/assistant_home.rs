@@ -10,15 +10,13 @@ use super::actions::Action;
 use super::app_view::InputOutcome;
 
 const REFRESH: Duration = Duration::from_secs(3);
-const PAGE_SIZE: usize = 5;
 
 #[derive(Default)]
 pub(crate) struct AssistantHome {
     pub(super) rows: Vec<AssistantRow>,
     pub(super) chief: Option<Briefing>,
     updated: Option<Instant>,
-    pub(super) page: Option<usize>,
-    pub(super) choosing: bool,
+    pub(super) pending: Option<super::dispatch::assistant::Handoff>,
     pub(super) error: Option<String>,
 }
 
@@ -76,13 +74,13 @@ impl AssistantHome {
         self.rows.clear();
         self.chief = None;
         if let Some(chief) = chief {
-            self.fill(chief, &all);
+            self.fill(chief);
         }
     }
 
     /// Purpose: Show the Chief first and keep ordinary session actions available.
-    /// Input: The current Chief and roster. Output: The briefing and visible actions.
-    fn fill(&mut self, chief: &Assistant, roster: &[Assistant]) {
+    /// Input: The current Chief. Output: The briefing and visible actions.
+    fn fill(&mut self, chief: &Assistant) {
         let name = &chief.name;
         let status = chief.status();
         let needs_help = status != "Online" && status != "Working" && status != "Connecting";
@@ -119,54 +117,7 @@ impl AssistantHome {
         if retry || self.error.is_some() {
             push("retry", "", "Retry connection".into(), name);
         }
-        let team = if self.page.is_some() {
-            "Hide assistants"
-        } else {
-            "View assistants"
-        };
-        push("team", "ctrl+a", team.into(), name);
-        if let Some(page) = self.page {
-            let candidates: Vec<_> = roster
-                .iter()
-                .filter(|a| a.active && !(self.choosing && a.chief))
-                .collect();
-            let pages = candidates.len().div_ceil(PAGE_SIZE).max(1);
-            let page = page % pages;
-            self.page = Some(page);
-            for a in candidates.iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
-                if self.choosing {
-                    push(
-                        "chief",
-                        "select",
-                        format!("  Make {} Chief of Staff", a.name),
-                        &a.name,
-                    );
-                } else {
-                    push(
-                        "assistants",
-                        "open",
-                        format!("  {} · {}", a.name, a.status()),
-                        &a.name,
-                    );
-                }
-            }
-            if pages > 1 {
-                push(
-                    "more",
-                    "",
-                    format!("Next page · {} of {pages}", page + 1),
-                    name,
-                );
-            }
-            if self.choosing || candidates.len() > 1 {
-                let label = if self.choosing {
-                    "Cancel transfer"
-                } else {
-                    "Change Chief of Staff"
-                };
-                push("choose", "", label.into(), name);
-            }
-        }
+        push("team", "ctrl+a", "Assistants".into(), name);
         push("new", "ctrl+n", "New session".into(), name);
     }
 }

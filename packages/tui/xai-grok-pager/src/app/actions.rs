@@ -2539,6 +2539,10 @@ impl TaskResult {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum TaskResult {
+    AssistantAttached {
+        agent_id: AgentId,
+        result: Result<String, String>,
+    },
     SetContextWindowComplete {
         agent_id: AgentId,
         model_id: acp::ModelId,

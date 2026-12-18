@@ -14,6 +14,7 @@ pub mod agent;
 pub mod agent_view;
 pub mod app_view;
 pub(crate) mod assistant_home;
+pub mod assistant_picker;
 pub mod bundle;
 pub mod cli;
 pub use crate::link_opener;
@@ -956,6 +957,7 @@ pub async fn run(
         set_terminal_title(t);
     }
     const CONNECT_UI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+    let assistant_flags = connect_flags.clone();
     let fallback_flags = use_leader.then(|| connect_flags.clone());
     let primary_target = if use_leader {
         crate::acp::AgentKind::Leader
@@ -1044,7 +1046,7 @@ pub async fn run(
             return Err(f.error);
         }
     };
-    let agent_guard =
+    let mut agent_guard =
         crate::acp::spawn::AgentShutdownGuard::new(cancel.clone(), connection.agent_thread.take());
     let effective_args = PagerArgs {
         resume_session: None,
@@ -1065,6 +1067,8 @@ pub async fn run(
     let result = event_loop::run(
         &mut terminal,
         connection,
+        &mut agent_guard,
+        assistant_flags,
         pending_startup,
         &mut config_watcher,
         &effective_args,
@@ -1120,35 +1124,6 @@ pub async fn run(
                 return Ok(true);
             }
             if let Some(relaunch) = run_result.relaunch.as_ref() {
-                if let Some(target) = &relaunch.assistant {
-                    let name = &target.name;
-                    let profile = xai_grok_shell::assistant::named(name)?;
-                    anyhow::ensure!(
-                        profile.id == relaunch.session_id,
-                        "Assistant changed during handoff"
-                    );
-                    if target.activate {
-                        if let Err(e) = xai_grok_shell::assistant::service::activate(&profile).await
-                        {
-                            eprintln!("Promotion failed. Returning to regular chat. {e:#}");
-                        } else {
-                            eprintln!(
-                                "{} is online as {}.",
-                                name,
-                                if profile.chief {
-                                    "Chief of Staff"
-                                } else {
-                                    "an assistant"
-                                }
-                            );
-                        }
-                    }
-                    return screen_mode_relaunch::open_assistant(
-                        &profile,
-                        relaunch.minimal,
-                        target.message.as_deref(),
-                    );
-                }
                 if let Err(e) = screen_mode_relaunch::exec_screen_mode_relaunch(
                     &relaunch.session_id,
                     relaunch.minimal,

@@ -40,6 +40,20 @@ impl AgentView {
         }
     }
 
+    /// Purpose: Keep the transcript when the leader starts a new actor.
+    /// Input: The new ACP sender. Output: A view ready for the new event sequence.
+    /// Note: The new actor can reuse event numbers from the old actor.
+    pub(crate) fn attach_to_new_actor(&mut self, tx: xai_acp_lib::AcpAgentTx) {
+        self.session.acp_tx = tx.clone();
+        self.mcp_init_progress = None;
+        self.last_seen_event_id = None;
+        self.last_applied_event_seq = None;
+        self.last_applied_xai_event_seq = None;
+        for child in self.subagent_views.values_mut() {
+            child.attach_to_new_actor(tx.clone());
+        }
+    }
+
     /// Bind this view to a root session id, resetting the per-session
     /// reconnect cursor and both dedup highwaters (ACP + xAI) when the id
     /// actually changes — all three are meaningless against another session's

@@ -156,10 +156,11 @@ pane. **Refresh** reloads the snapshot, **[-]** minimizes it to a chip, and
 ## Assistants
 
 Use `/promote Jules` in a saved conversation to keep it available after the
-terminal closes. Reconnect with `bladerunner assistant Jules` and use `/demote`
-to return to regular chat. Your first assistant becomes Chief of Staff. Type
-on Home to message the Chief, press Ctrl+A for assistants, or press Ctrl+N for
-a regular session. See [Assistants](docs/assistants.md) for setup and startup.
+terminal closes. Your first assistant becomes Chief of Staff. Open `/assistants`
+or press Ctrl+A on Home. Use ↑ and ↓ to highlight an assistant, then Enter
+to make them Chief or `o` to open their chat. Press Esc to return.
+Use `/demote` to return to regular chat. See [Assistants](docs/assistants.md)
+for setup and startup.
 
 ## Hubs
 

@@ -253,6 +253,43 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
         app.finish_startup(xai_grok_telemetry::startup::StartupOutcome::Ok);
     }
     match result {
+        TaskResult::AssistantAttached { agent_id, result } => {
+            app.assistant_home.invalidate();
+            let Some(agent) = app.agents.get_mut(&agent_id) else {
+                return vec![];
+            };
+            if agent.session_reload.is_some() {
+                return vec![];
+            }
+            agent.session.loading_replay = false;
+            if agent
+                .toast
+                .as_ref()
+                .is_some_and(|(text, _)| text == "Connecting to assistants…")
+            {
+                agent.toast = None;
+            }
+            let message = match result {
+                Ok(message) => message,
+                Err(error) => {
+                    agent
+                        .scrollback
+                        .push_block(crate::scrollback::block::RenderBlock::system(format!(
+                            "Assistant connection failed. {error}"
+                        )));
+                    return vec![];
+                }
+            };
+            if !message.is_empty() {
+                agent
+                    .scrollback
+                    .push_block(crate::scrollback::block::RenderBlock::system(message));
+            }
+            if app.active_view == ActiveView::Agent(agent_id) {
+                return dispatch(crate::app::actions::Action::DrainQueue, app);
+            }
+            vec![]
+        }
         TaskResult::SessionCreated {
             agent_id,
             session_id,

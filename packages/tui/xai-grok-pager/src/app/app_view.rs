@@ -597,17 +597,10 @@ fn is_official_xai_model(model_id: &str) -> bool {
 pub(crate) fn is_api_key_label(s: &str) -> bool {
     s.trim().to_ascii_lowercase().replace([' ', '_', '-'], "") == "apikey"
 }
-#[derive(Debug, Clone)]
-pub struct AssistantRelaunch {
-    pub name: String,
-    pub activate: bool,
-    pub message: Option<String>,
-}
 
 /// Pending re-exec into another screen mode (see `/minimal` / `/fullscreen`).
 #[derive(Debug, Clone)]
 pub struct ScreenModeRelaunch {
-    pub assistant: Option<AssistantRelaunch>,
     /// `true` → `--minimal`; `false` → fullscreen (non-minimal).
     pub minimal: bool,
     /// Active session to reopen via `--resume`.
@@ -864,6 +857,7 @@ pub struct AppView {
     /// Hit-test rects for welcome menu items (populated during render).
     pub welcome_menu_rects: Vec<ratatui::layout::Rect>,
     pub(crate) assistant_home: AssistantHome,
+    pub assistant_picker: Option<super::assistant_picker::AssistantPicker>,
     /// Whether the welcome menu currently includes a "Changelog" row (above
     /// Quit). Set during render; the input handler uses it to size the menu and
     /// map the extra row to the release-notes action.
@@ -1597,6 +1591,7 @@ impl AppView {
             welcome_menu_index: None,
             welcome_menu_rects: Vec::new(),
             assistant_home: Default::default(),
+            assistant_picker: None,
             welcome_show_changelog_action: false,
             welcome_import_banner_rect: None,
             last_mouse_pos: None,
@@ -2691,6 +2686,11 @@ impl AppView {
             }
             _ => None,
         };
+        if !matches!(ev, Event::Resize(..))
+            && let Some(picker) = &mut self.assistant_picker
+        {
+            return picker.input(ev);
+        }
         let hover_changed = self.tooltips.update(pointer, arrived_at);
         let outcome = self.route_input(ev, arrived_at, paste_provenance);
         if hover_changed && matches!(outcome, InputOutcome::Unchanged) {
@@ -4200,6 +4200,10 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
             && key.modifiers.is_empty()
             && (*ctx.prompt_focused || ctx.menu_index.is_none())
         {
+            if matches!(ctx.prompt.text().trim(), "/assistants" | "/chief") {
+                ctx.prompt.set_text("");
+                return InputOutcome::Action(Action::Assistant("team", String::new()));
+            }
             if let Some(chief) = ctx.assistant_rows.first() {
                 if ctx.prompt.text().trim().is_empty() {
                     return chief.action();
@@ -4217,12 +4221,12 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
             if key!('w', CONTROL).matches(key) && ctx.cwd_has_git_ancestor {
                 return InputOutcome::Action(Action::OpenNewWorktreeDialog);
             }
+            if key!('a', CONTROL).matches(key) {
+                return InputOutcome::Action(Action::Assistant("team", String::new()));
+            }
             if let Some(chief) = ctx.assistant_rows.first() {
                 if key!('g', CONTROL).matches(key) {
                     return chief.action();
-                }
-                if key!('a', CONTROL).matches(key) {
-                    return InputOutcome::Action(Action::Assistant("team", chief.name.clone()));
                 }
                 if key!('n', CONTROL).matches(key) {
                     return InputOutcome::Action(Action::NewSession);
@@ -5111,6 +5115,16 @@ impl AppView {
             if !allow_projects || view_area.height == 0 {
                 self.projects.reset_area();
             }
+            let mut overlay_picker =
+                |buf: &mut ratatui::buffer::Buffer, links: &mut Vec<_>, cursor| {
+                    if let Some(picker) = &mut self.assistant_picker {
+                        links.clear();
+                        picker.draw(buf, view_area);
+                        None
+                    } else {
+                        cursor
+                    }
+                };
             if view_area.height > 0 {
                 match *active_view {
                     ActiveView::Welcome => {
@@ -5373,7 +5387,10 @@ impl AppView {
                             }
                         }
                         self.welcome_on_auth_url = on_url;
-                        return (cursor, post_flush);
+                        return (
+                            overlay_picker(f.buffer_mut(), link_spans, cursor),
+                            post_flush,
+                        );
                     }
                     ActiveView::Agent(id) => {
                         let overlay_focused = false;
@@ -5564,7 +5581,10 @@ impl AppView {
                             } else {
                                 cursor_pos
                             };
-                            return (cursor, Self::merge_escapes(notif_escapes, post_flush));
+                            return (
+                                overlay_picker(f.buffer_mut(), link_spans, cursor),
+                                Self::merge_escapes(notif_escapes, post_flush),
+                            );
                         }
                     }
                     ActiveView::AgentDashboard => {
@@ -5686,7 +5706,10 @@ impl AppView {
                             } else {
                                 dash_cursor
                             };
-                            return (cursor, Self::merge_escapes(notif_escapes, popup_post_flush));
+                            return (
+                                overlay_picker(f.buffer_mut(), link_spans, cursor),
+                                Self::merge_escapes(notif_escapes, popup_post_flush),
+                            );
                         }
                     }
                 }
@@ -5808,7 +5831,8 @@ impl AppView {
     /// True when any modal that should swallow scroll input is open.
     fn is_scroll_blocking_modal_open(&self) -> bool {
         let cloud_modal_open = false;
-        matches!(self.active_view, ActiveView::Agent(id) if self.agents.get(&id).is_some_and(|a| a.extensions_modal.is_some() || a.active_modal.is_some()))
+        self.assistant_picker.is_some()
+            || matches!(self.active_view, ActiveView::Agent(id) if self.agents.get(&id).is_some_and(|a| a.extensions_modal.is_some() || a.active_modal.is_some()))
             || self.import_claude_modal.is_some()
             || self.new_worktree_dialog.is_some()
             || self.welcome_doc_viewer.is_some()
@@ -6834,6 +6858,7 @@ pub(crate) mod tests {
             welcome_menu_index: None,
             welcome_menu_rects: Vec::new(),
             assistant_home: Default::default(),
+            assistant_picker: None,
             welcome_show_changelog_action: false,
             welcome_import_banner_rect: None,
             last_mouse_pos: None,
@@ -10135,6 +10160,17 @@ pub(crate) mod tests {
         let sent = app.handle_input(&key_event(KeyCode::Enter, KeyModifiers::NONE));
         assert!(matches!(sent,
             InputOutcome::Action(Action::Assistant("send-chief", name)) if name == "Ada"));
+    }
+
+    #[test]
+    fn welcome_assistants_command_never_goes_to_the_chief() {
+        let mut app = welcome_with_chief();
+        app.welcome_prompt.set_text("/assistants");
+        assert!(matches!(
+            app.handle_input(&key_event(KeyCode::Enter, KeyModifiers::NONE)),
+            InputOutcome::Action(Action::Assistant("team", _))
+        ));
+        assert!(app.welcome_prompt.text().is_empty());
     }
 
     #[test]
