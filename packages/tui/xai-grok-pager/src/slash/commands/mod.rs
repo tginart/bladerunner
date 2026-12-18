@@ -128,11 +128,11 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(home::AssistantCommand(
             "chief",
             "Designate the Chief of Staff",
-            "/chief <name>",
+            "/chief [name]",
         )),
         Arc::new(home::AssistantCommand(
             "assistants",
-            "List assistants or open one",
+            "View assistants and choose a Chief of Staff",
             "/assistants [name]",
         )),
         Arc::new(delete::DeleteCommand),

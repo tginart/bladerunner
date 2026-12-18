@@ -22,6 +22,22 @@ fn assistant_promotion_waits_for_background_work_on_a_leader() {
     assert!(app.agents[&AgentId(0)].session.has_running_bg_tasks());
 }
 
+#[test]
+fn assistant_handoff_preserves_draft_and_accepts_events_from_new_actor() {
+    let mut app = test_app_with_agent();
+    let agent = &mut app.agents[&AgentId(0)];
+    agent.last_seen_event_id = Some("old-50".into());
+    agent.last_applied_event_seq = Some(50);
+    agent.last_applied_xai_event_seq = Some(51);
+    agent.prompt.set_text("Keep this draft");
+    agent.attach_to_new_actor(app.acp_tx.clone());
+    assert!(agent.last_seen_event_id.is_none());
+    assert!(agent.last_applied_event_seq.is_none());
+    assert!(agent.last_applied_xai_event_seq.is_none());
+    assert_eq!(agent.prompt.text(), "Keep this draft");
+    assert_eq!(app.active_session_id(), Some("test-session"));
+}
+
 /// Opening the cancel-turn picker while scrollback is focused must
 /// hand keyboard focus to the picker — otherwise up/down keys go
 /// to scrollback and the modal is only navigable via mouse.

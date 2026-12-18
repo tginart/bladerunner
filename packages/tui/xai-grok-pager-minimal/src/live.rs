@@ -113,6 +113,7 @@ pub fn draw_live(app: &mut AppView, terminal: &mut PagerTerminal) {
     };
     let transcript_progress = minimal_api::minimal_transcript_progress(app);
     let AppView {
+        assistant_picker,
         cursor,
         agents,
         active_view,
@@ -173,6 +174,10 @@ pub fn draw_live(app: &mut AppView, terminal: &mut PagerTerminal) {
             return (None, None);
         }
         Clear.render(area, frame.buffer_mut());
+        if let Some(picker) = assistant_picker {
+            picker.draw(frame.buffer_mut(), area);
+            return (None, None);
+        }
         let agent = agent_id.and_then(|id| agents.get_mut(&id));
         let Some(agent) = agent else {
             crate::auth::render_auth(frame.buffer_mut(), area, &theme, &auth_hint);

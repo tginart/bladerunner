@@ -1,120 +1,224 @@
-//! Purpose: Transfer a saved conversation at an idle boundary.
-//! Input: A slash command or Home selection. Output: A message or a relaunch.
+//! Purpose: Manage the assistant roster without a terminal restart.
+//! Input: A slash command or a choice on Home.
+//! Output: An updated list, an open chat or a request for a leader connection.
 
 use anyhow::{Context, Result, ensure};
-use xai_grok_shell::assistant;
+use xai_grok_shell::assistant::{self, Assistant};
 
 use crate::app::actions::{Action, Effect};
-use crate::app::app_view::{AppView, AssistantRelaunch, ScreenModeRelaunch};
+use crate::app::app_view::AppView;
 use crate::scrollback::block::RenderBlock;
 
-pub(super) fn dispatch_assistant(app: &mut AppView, command: &str, name: &str) -> Vec<Effect> {
-    if matches!(command, "team" | "choose" | "more" | "chief" | "retry") {
-        let home = &mut app.assistant_home;
-        let result = match command {
-            "chief" => assistant::designate(name),
-            "retry" => assistant::service::start(),
-            "team" => {
-                home.page = home.page.is_none().then_some(0);
-                home.choosing = false;
-                Ok(())
-            }
-            "choose" => {
-                home.page = Some(0);
-                home.choosing = !home.choosing;
-                Ok(())
-            }
-            _ => {
-                home.page = Some(home.page.unwrap_or(0) + 1);
-                Ok(())
-            }
-        };
-        if command == "chief" && result.is_ok() {
-            home.choosing = false;
-            home.page = None;
-        }
-        home.error = result.err().map(|e| e.to_string());
-        home.invalidate();
-        app.welcome_menu_index = None;
-        app.welcome_prompt_focused = true;
-        return vec![];
-    }
-    match change(app, command, name) {
-        Ok(relaunch) => {
-            app.relaunch = Some(relaunch);
-            super::dispatch(Action::Quit, app)
-        }
-        Err(e) => {
-            app.assistant_home.error = Some(e.to_string());
-            app.assistant_home.invalidate();
-            super::ctx::with_active_agent(app, |agent| {
-                agent
-                    .scrollback
-                    .push_block(RenderBlock::system(e.to_string()));
-            });
-            if let Some(d) = app.dashboard.as_mut() {
-                d.set_error_toast(&e.to_string());
-            }
-            vec![]
-        }
-    }
+/// Purpose: Keep the target fixed while the pager connects to the leader.
+/// Input: A validated user action. Output: One session to open or update.
+pub(in crate::app) enum Handoff {
+    Open {
+        profile: Assistant,
+        message: Option<String>,
+    },
+    Promote {
+        id: String,
+        name: String,
+    },
+    Demote {
+        id: String,
+        successor: String,
+    },
 }
 
-/// Purpose: Check the handoff before the terminal exits.
-/// Input: Current session state. Output: A saved target for terminal reattachment.
-fn change(app: &AppView, command: &str, name: &str) -> Result<ScreenModeRelaunch> {
+/// Purpose: Keep the picker independent of the session and its permissions.
+/// Input: A local action. Output: Immediate feedback or a deferred handoff.
+pub(super) fn dispatch_assistant(app: &mut AppView, command: &str, name: &str) -> Vec<Effect> {
+    let result = match command {
+        "team" => {
+            app.assistant_picker = Some(Default::default());
+            refresh_picker(app)
+        }
+        "close" => {
+            app.assistant_picker = None;
+            Ok(vec![])
+        }
+        "chief" => assistant::designate(name).and_then(|()| {
+            if app.active_agent().is_some() || app.assistant_picker.is_none() {
+                app.show_toast(&format!("{name} is Chief of Staff."));
+            }
+            if app.assistant_picker.is_some() {
+                return refresh_picker(app);
+            }
+            Ok(vec![])
+        }),
+        "retry" => assistant::service::start().map(|()| vec![]),
+        _ => request_handoff(app, command, name),
+    };
+    app.assistant_home.error = None;
+    app.assistant_home.invalidate();
+    result.unwrap_or_else(|error| {
+        report_error(app, error.to_string());
+        vec![]
+    })
+}
+
+fn refresh_picker(app: &mut AppView) -> Result<Vec<Effect>> {
+    let profiles = assistant::list()?;
+    app.assistant_picker.as_mut().unwrap().update(profiles);
+    Ok(vec![])
+}
+
+pub(in crate::app) fn report_error(app: &mut AppView, error: String) {
+    if let Some(picker) = &mut app.assistant_picker {
+        picker.error = Some(error);
+        return;
+    }
+    app.assistant_home.error = Some(error.clone());
+    app.assistant_home.invalidate();
+    super::ctx::with_active_agent(app, |agent| {
+        agent
+            .scrollback
+            .push_block(RenderBlock::system(error.clone()));
+    });
+    app.show_toast(&error);
+}
+
+/// Purpose: Protect active work before a change of session owner.
+/// Input: The command and its argument. Output: A request for the event loop.
+fn request_handoff(app: &mut AppView, command: &str, name: &str) -> Result<Vec<Effect>> {
     ensure!(
         !app.assistant_incompatible,
         "The leader cannot preserve this terminal's launch flags. Resume without overrides first."
     );
     ensure!(
-        app.agents.values().all(|a| !a.session.state.is_busy()
-            && !a.session.loading_replay
-            && (app.leader_mode || !a.session.has_running_bg_tasks())),
-        "Finish active work before switching the terminal to an assistant."
+        !app.reconnect_pending && app.assistant_home.pending.is_none(),
+        "Wait for the current connection first."
     );
-    let target = if matches!(command, "assistants" | "send-chief") {
-        let a = assistant::named(name)?;
-        if command == "send-chief" {
-            ensure!(
-                a.active && a.chief,
-                "Chief changed. Clear the draft to refresh Home."
-            );
+    if !app.leader_mode {
+        ensure!(
+            app.agents.values().all(|a| a.session.state.is_idle()
+                && !a.wake_turn_active()
+                && !a.session.loading_replay
+                && !a.session.model_switch_pending
+                && !a.session.has_running_bg_tasks()
+                && a.session.pending_prompts.is_empty()),
+            "Finish active work before connecting to an assistant."
+        );
+    }
+    let handoff = if matches!(command, "assistants" | "send-chief") {
+        let profile = assistant::named(name)?;
+        ensure!(
+            app.assistant_picker.is_none() || profile.active,
+            "That assistant is no longer active."
+        );
+        profile.check_folder()?;
+        let message = (command == "send-chief").then(|| app.welcome_prompt.text().to_owned());
+        if app.leader_mode || !profile.active {
+            return open(app, profile, message);
         }
-        a.check_folder()?;
-        a
+        Handoff::Open { profile, message }
     } else {
         let id = app
             .active_session_id()
-            .context("Open a saved session first")?;
+            .context("Open a saved session first")?
+            .to_owned();
         let agent = app.active_agent().context("No current agent")?;
+        if command == "promote" && name.is_empty() && assistant::profile(&id)?.is_none() {
+            anyhow::bail!("Give this assistant a name with /promote NAME.");
+        }
+        ensure!(
+            agent.session.state.is_idle()
+                && !agent.wake_turn_active()
+                && !agent.session.loading_replay
+                && !agent.session.model_switch_pending
+                && agent.session.pending_prompts.is_empty(),
+            "Wait for this session to finish work."
+        );
         if command == "demote" {
-            let a = assistant::profile(id)?.context("This is a regular session")?;
-            assistant::demote(id, name)?;
-            a
+            Handoff::Demote {
+                id,
+                successor: name.into(),
+            }
         } else {
             ensure!(
                 !agent.session.has_running_bg_tasks(),
                 "Wait for background tasks to finish before promotion."
             );
-            let cwd =
-                assistant::profile(id)?.map_or_else(|| agent.session.cwd.clone(), |a| a.original);
-            assistant::promote(
+            Handoff::Promote {
                 id,
-                name,
-                &cwd,
-                agent.session.is_yolo(),
-                agent.session.is_auto(),
-            )?
+                name: name.into(),
+            }
         }
     };
-    Ok(ScreenModeRelaunch {
-        minimal: app.screen_mode.is_minimal(),
-        session_id: target.id,
-        assistant: Some(AssistantRelaunch {
-            name: target.name,
-            activate: command == "promote",
-            message: (command == "send-chief").then(|| app.welcome_prompt.text().to_owned()),
-        }),
-    })
+    app.assistant_home.pending = Some(handoff);
+    if let Some(agent) = super::ctx::get_active_agent_mut(app) {
+        agent.show_toast_ticks("Connecting to assistants…", 10);
+    }
+    Ok(vec![])
+}
+
+/// Purpose: Reuse the open tab or load the saved session with its own permissions.
+/// Input: The selected profile and an optional Home draft.
+/// Output: Session effects. Only the original Chief can receive the draft.
+pub(in crate::app) fn open(
+    app: &mut AppView,
+    profile: Assistant,
+    message: Option<String>,
+) -> Result<Vec<Effect>> {
+    let current = assistant::named(&profile.name)?;
+    ensure!(
+        current.id == profile.id && current.generation == profile.generation,
+        "Assistant changed. Reopen the list."
+    );
+    if message.is_some() {
+        ensure!(
+            current.active && current.chief,
+            "Chief changed. Clear the draft to refresh Home."
+        );
+    }
+    if current.active {
+        assistant::service::start()?;
+    }
+    app.assistant_picker = None;
+    let mut effects = super::dispatch(
+        Action::LoadSession(current.id.clone(), Some(current.cwd), false),
+        app,
+    );
+    if let Some(text) = message {
+        ensure!(
+            app.active_session_id() == Some(&current.id),
+            "Could not open the Chief's chat."
+        );
+        app.welcome_prompt.set_text("");
+        // The draft belongs to Home. Keep any draft already in the target chat.
+        effects.extend(super::prompt::dispatch_send_prompt_inner(
+            app, text, false, true, false,
+        ));
+    }
+    Ok(effects)
+}
+
+impl Handoff {
+    /// Purpose: Change the registry only after a leader connection succeeds.
+    /// Input: The original tab. Output: The profile for the new session actor.
+    pub(in crate::app) fn apply(&self, app: &AppView) -> Result<Option<Assistant>> {
+        match self {
+            Self::Open { .. } => Ok(None),
+            Self::Demote { id, successor } => {
+                ensure!(app.active_session_id() == Some(id), "Session changed");
+                assistant::demote(id, successor)?;
+                Ok(Some(assistant::profile(id)?.context("Missing profile")?))
+            }
+            Self::Promote { id, name } => {
+                ensure!(app.active_session_id() == Some(id), "Session changed");
+                let agent = app.active_agent().context("No current agent")?;
+                let cwd = assistant::profile(id)?
+                    .map_or_else(|| agent.session.cwd.clone(), |a| a.original);
+                assistant::promote(
+                    id,
+                    name,
+                    &cwd,
+                    agent.session.is_yolo(),
+                    agent.session.is_auto(),
+                )
+                .map(Some)
+            }
+        }
+    }
 }

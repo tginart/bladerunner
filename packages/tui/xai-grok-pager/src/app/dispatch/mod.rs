@@ -12,7 +12,7 @@
 //! Imports in this tree use at most one `super::` hop (absolute `crate::` paths
 //! otherwise); tests/ shares a fixture prelude via `use super::*;`.
 
-mod assistant;
+pub(super) mod assistant;
 mod auth;
 mod billing;
 mod cta;

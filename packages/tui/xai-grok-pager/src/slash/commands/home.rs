@@ -45,12 +45,10 @@ impl SlashCommand for AssistantCommand {
     }
     fn run(&self, _: &mut CommandExecCtx, args: &str) -> CommandResult {
         let name = args.trim();
-        let result = match self.0 {
-            "assistants" if name.is_empty() => xai_grok_shell::assistant::summary(),
-            "chief" => xai_grok_shell::assistant::designate(name)
-                .map(|_| format!("{name} is Chief of Staff.")),
-            _ => return CommandResult::Action(Action::Assistant(self.0, name.into())),
+        let command = match self.0 {
+            "assistants" | "chief" if name.is_empty() => "team",
+            command => command,
         };
-        CommandResult::Message(result.unwrap_or_else(|e| e.to_string()))
+        CommandResult::Action(Action::Assistant(command, name.into()))
     }
 }

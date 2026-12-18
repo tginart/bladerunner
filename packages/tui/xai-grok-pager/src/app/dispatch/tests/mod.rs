@@ -208,6 +208,7 @@ fn test_app() -> AppView {
         welcome_menu_index: None,
         welcome_menu_rects: Vec::new(),
         assistant_home: Default::default(),
+        assistant_picker: None,
         welcome_show_changelog_action: false,
         welcome_import_banner_rect: None,
         last_mouse_pos: None,

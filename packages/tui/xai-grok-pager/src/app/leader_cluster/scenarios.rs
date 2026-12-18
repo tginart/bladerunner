@@ -600,7 +600,9 @@ fn assistant_home_message_reaches_the_chief() {
                 .iter()
                 .any(|effect| matches!(effect, super::super::actions::Effect::LoadSession { .. }))
         );
-        assert_eq!(sidebar.app.relaunch.as_ref().unwrap().session_id, sid);
+        assert!(sidebar.app.relaunch.is_none());
+        assert!(matches!(sidebar.app.assistant_home.pending,
+            Some(crate::app::dispatch::assistant::Handoff::Open { ref profile, .. }) if profile.id == sid));
         sidebar.sever();
 
         let workspace = cwd.join("new-project");
@@ -613,6 +615,12 @@ fn assistant_home_message_reaches_the_chief() {
             "# Today\nBuild passed.\nTwo reviews ready.",
         )
         .unwrap();
+        let mut picker = cluster.client("picker", false).await;
+        let second = picker.new_session().await;
+        cluster.server.set_response("Second assistant");
+        picker.run_turn("Another turn", "Second assistant").await;
+        let second_cwd = picker.agent_for_session(&second).session.cwd.clone();
+        assistant::promote(&second, "Jules", &second_cwd, false, false).unwrap();
         let requests = cluster.server.request_bodies().len();
         let mut home = crate::app::assistant_home::AssistantHome::default();
         home.refresh(false);
@@ -621,14 +629,20 @@ fn assistant_home_message_reaches_the_chief() {
             ["Build passed.", "Two reviews ready."]
         );
         assert_eq!(home.rows[0].label, "Talk to Ada");
-        home.page = Some(0);
-        home.invalidate();
-        home.refresh(false);
-        assert!(
-            home.rows
-                .iter()
-                .any(|row| row.label.starts_with("  Ada · "))
-        );
+        assert!(home.rows.iter().any(|row| row.command == "team"));
+        picker.act(Action::SendPrompt("/assistants".into()));
+        assert!(picker.app.assistant_picker.is_some());
+        picker.act(Action::Assistant("chief", "Jules".into()));
+        let roster = assistant::list().unwrap();
+        assert_eq!(roster.iter().filter(|a| a.chief).count(), 1);
+        assert!(assistant::named("Jules").unwrap().chief);
+        assert_eq!(picker.app.active_session_id(), Some(second.as_str()));
+        assert!(picker.app.assistant_picker.is_some());
+        assert!(picker.app.relaunch.is_none());
+        picker.act(Action::Assistant("close", String::new()));
+        assert!(picker.app.assistant_picker.is_none());
+        picker.sever();
+        assistant::demote(&second, "Ada").unwrap();
         assert_eq!(cluster.server.request_bodies().len(), requests);
         let file = profile
             .prepare_home_message("Check reviews\nand report")

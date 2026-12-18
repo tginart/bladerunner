@@ -980,7 +980,6 @@ fn run_pending_mode_switch(
             tracing::error!(%reason, "screen-mode switch failed; falling back to exec relaunch");
             if let Some(session_id) = app.active_session_id().map(str::to_owned) {
                 app.relaunch = Some(crate::app::app_view::ScreenModeRelaunch {
-                    assistant: None,
                     minimal: target.is_minimal(),
                     session_id,
                 });
@@ -1001,6 +1000,110 @@ fn run_pending_mode_switch(
         }
     }
 }
+
+/// Purpose: Connect before the registry changes. Keep the old client on failure.
+/// Input: An idle session and its launch options.
+/// Output: A new connection only when the pager still uses an embedded agent.
+async fn prepare_assistant(
+    app: &AppView,
+    request: &dispatch::assistant::Handoff,
+    flags: &crate::acp::ConnectFlags,
+) -> anyhow::Result<(
+    Option<crate::acp::AcpConnection>,
+    Option<xai_grok_shell::assistant::Assistant>,
+)> {
+    if app.leader_mode {
+        return Ok((None, request.apply(app)?));
+    }
+    let config =
+        xai_grok_shell::config::load_effective_config().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let guard = cancel.clone().drop_guard();
+    let connection = tokio::time::timeout(
+        Duration::from_secs(30),
+        crate::acp::connect_via_leader(&cancel, flags.clone(), &config),
+    )
+    .await
+    .context("Assistant connection timed out")??;
+    anyhow::ensure!(!connection.needs_login, "Sign in to connect to assistants.");
+    let profile = request.apply(app)?;
+    guard.disarm();
+    Ok((Some(connection), profile))
+}
+
+/// Purpose: Keep each tab and its transcript while the leader takes ownership.
+/// Input: The tabs, the connection change and the profile with a new role.
+/// Output: One load per affected session. The pager retains its local transcript.
+fn attach_assistant_sessions(
+    app: &mut AppView,
+    tasks: &mut JoinSet<TaskResult>,
+    migrated: bool,
+    profile: Option<xai_grok_shell::assistant::Assistant>,
+) {
+    for (&agent_id, agent) in &mut app.agents {
+        let session_id = agent.session.session_id.as_ref().map(|id| id.0.as_ref());
+        let changed = profile
+            .as_ref()
+            .filter(|a| Some(a.id.as_str()) == session_id)
+            .cloned();
+        if !migrated && changed.is_none() {
+            continue;
+        }
+        agent.attach_to_new_actor(app.acp_tx.clone());
+        if let Some(a) = &changed {
+            agent.auto_before_assistant = a.active.then(|| agent.session.is_auto());
+            agent.session.yolo_mode = a.yolo && app.yolo_policy_block.is_none();
+            agent.session.auto_mode = a.auto && app.auto_mode_gate && !agent.session.is_yolo();
+        }
+        let Some(mut plan) = plan_reconnect_load(agent, &app.cwd) else {
+            continue;
+        };
+        plan.meta["noReplay"] = true.into();
+        plan.meta["x.ai/restore_code"] = false.into();
+        agent.session.loading_replay = true;
+        let tx = app.acp_tx.clone();
+        tasks.spawn(async move {
+            let result = attach_assistant(&tx, plan, changed).await;
+            TaskResult::AssistantAttached {
+                agent_id,
+                result: result.map_err(|e| e.to_string()),
+            }
+        });
+    }
+}
+
+/// Purpose: Subscribe to live events without a second copy of the transcript.
+/// Input: An idle tab and the profile to activate, if any.
+/// Output: A confirmation for the tab or the reason the handoff failed.
+async fn attach_assistant(
+    tx: &xai_acp_lib::AcpAgentTx,
+    plan: ReconnectLoadPlan,
+    changed: Option<xai_grok_shell::assistant::Assistant>,
+) -> anyhow::Result<String> {
+    let notice = match changed {
+        Some(a) if a.active => {
+            let activated = xai_grok_shell::assistant::service::activate(&a).await;
+            let role = if a.chief {
+                "Chief of Staff"
+            } else {
+                "an assistant"
+            };
+            activated.map(|()| format!("{} is now {role}.", a.name))
+        }
+        Some(a) => Ok(format!("{} is now a regular chat.", a.name)),
+        None => Ok(String::new()),
+    };
+    // Activation rolls back on failure. Load the regular chat in that case.
+    let servers = effects::discover_mcp_servers(plan.cwd.clone()).await;
+    let req = acp::LoadSessionRequest::new(plan.session_id, plan.cwd)
+        .mcp_servers(servers)
+        .meta(plan.meta.as_object().cloned());
+    tokio::time::timeout(Duration::from_secs(45), acp_send(req, tx))
+        .await
+        .context("Session attachment timed out")??;
+    notice
+}
+
 /// Run the main event loop until quit.
 ///
 /// Returns a [`RunResult`] with optional exit info (for the resume hint)
@@ -1013,6 +1116,8 @@ fn run_pending_mode_switch(
 pub(crate) async fn run(
     terminal: &mut PagerTerminal,
     connection: crate::acp::AcpConnection,
+    agent_guard: &mut crate::acp::spawn::AgentShutdownGuard,
+    assistant_flags: crate::acp::ConnectFlags,
     pending_startup: xai_grok_telemetry::startup::PendingStartup,
     config_watcher: &mut ConfigWatcher,
     args: &PagerArgs,
@@ -1847,7 +1952,7 @@ pub(crate) async fn run(
     });
     let _reader_thread = super::reader_thread::ReaderThread::new(reader_handle, reader_stop);
     let mut acp_rx = connection.rx;
-    let connection_cancel = connection.cancel;
+    let mut connection_cancel = connection.cancel;
     let mut leader_status_rx = connection.leader_status_rx;
     let mut tasks: JoinSet<TaskResult> = JoinSet::new();
     let mut session_load_barrier = SessionLoadBarrier::new();
@@ -2217,6 +2322,41 @@ pub(crate) async fn run(
     crate::app::signal_handler::set_quit_notify(quit_notify.clone());
 
     loop {
+        if let Some(handoff) = app.assistant_home.pending.take() {
+            let prepared = prepare_assistant(&app, &handoff, &assistant_flags).await;
+            match prepared {
+                Err(error) => dispatch::assistant::report_error(&mut app, error.to_string()),
+                Ok((connection, profile)) => {
+                    let migrated = connection.is_some();
+                    if let Some(conn) = connection {
+                        // Stop the embedded writer before the leader loads the same history.
+                        *agent_guard =
+                            crate::acp::spawn::AgentShutdownGuard::new(conn.cancel.clone(), None);
+                        connection_cancel = conn.cancel;
+                        acp_rx = conn.rx;
+                        acp_peek = None;
+                        leader_status_rx = conn.leader_status_rx;
+                        app.leader_mode = true;
+                        app.acp_tx = conn.tx;
+                        crate::unified_log::replace_sender(app.acp_tx.clone());
+                        app.models = conn.models;
+                        app.bootstrap_acp_commands = conn.available_commands;
+                    }
+                    attach_assistant_sessions(&mut app, &mut tasks, migrated, profile);
+                    if let dispatch::assistant::Handoff::Open { profile, message } = handoff {
+                        match dispatch::assistant::open(&mut app, profile, message) {
+                            Ok(effects) => {
+                                process_effects(effects, &mut tasks, &mut app, &progress_tx);
+                            }
+                            Err(error) => {
+                                dispatch::assistant::report_error(&mut app, error.to_string())
+                            }
+                        }
+                    }
+                }
+            }
+            presenter.request(false);
+        }
         if run_pending_mode_switch(
             &mut app,
             terminal,

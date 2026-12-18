@@ -1226,6 +1226,16 @@ pub(in crate::app::dispatch) fn handle_session_created(
     let switch_hint =
         crate::views::dashboard::session_switch_hint_command(app.screen_mode.is_minimal());
     if let Some(agent) = app.agents.get_mut(&agent_id) {
+        // The leader can finish startup before this tab receives its session ID.
+        // Keep real server progress, but retire the local startup spinner.
+        if app.leader_mode
+            && agent
+                .mcp_init_progress
+                .as_ref()
+                .is_some_and(|p| p.total == 0)
+        {
+            agent.mcp_init_progress = None;
+        }
         let session_id_clone = session_id.clone();
         if agent.session.created_via_new
             && agent_count > 1
