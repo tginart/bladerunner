@@ -23,6 +23,3 @@ Prebuilt beta releases support Apple Silicon macOS and x86_64 Linux (glibc 2.17+
 
 Explain the problem, your change, and how you tested it. Run the tests for the
 packages you change and include the results in your pull request.
-
-Use synthetic test data. Keep credentials, local Foundry settings, and real user
-sessions out of commits.

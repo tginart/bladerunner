@@ -4,9 +4,8 @@ https://github.com/user-attachments/assets/73814641-c668-44ec-813c-1b5eb70a6c81
 
 Bladerunner is a fork of the open source
 [Grok Build](https://github.com/xai-org/grok-build) terminal agent.
-
-It supports OpenAI Codex and Palantir AIP (Foundry). It edits files, runs
-commands, and works with MCP servers and skills.
+It uses OpenAI Codex to edit files, run commands, and work with MCP servers
+and skills.
 
 ## Install
 
@@ -37,26 +36,19 @@ bladerunner --version
 The installer verifies SHA-256 checksums. You can also download releases from
 [GitHub Releases](https://github.com/tginart/bladerunner/releases).
 
-## Sign in and start
+## Sign in with OpenAI Codex
 
-For Codex, sign in with your ChatGPT account:
+Sign in with your ChatGPT account in the browser, then start Bladerunner.
 
 ```sh
 bladerunner login --openai
 bladerunner
 ```
 
-For AIP, provide your own Foundry hostname and personal token:
-
-```sh
-bladerunner login --palantir-aip --token
-bladerunner models
-bladerunner
-```
-
-For browser sign-in, a Foundry administrator must register an OAuth client
-once. See [Foundry setup](docs/foundry-app.md). Your provider account determines
-available models and usage limits.
+On a machine without a browser, run `bladerunner login --openai --device-code`
+and follow the prompts on another device. See the
+[Codex guide](packages/tui/xai-grok-pager/docs/user-guide/28-openai-codex.md)
+for more sign-in options and how to sign out.
 
 At the prompt, **Ctrl+C** quits immediately. **Esc** clears the draft and saves
 its text in prompt history. Press **Esc twice** within 800 ms to interrupt a
@@ -194,5 +186,5 @@ See the [agent messaging guide](packages/tui/xai-grok-pager/docs/user-guide/16-s
 
 Bladerunner is independently maintained and licensed under Apache-2.0.
 See [LICENSE](LICENSE), [NOTICE](NOTICE), and
-[third-party notices](THIRD-PARTY-NOTICES). It is not an official OpenAI,
-Palantir, or xAI product.
+[third-party notices](THIRD-PARTY-NOTICES). Bladerunner is not an official
+OpenAI or xAI product.
