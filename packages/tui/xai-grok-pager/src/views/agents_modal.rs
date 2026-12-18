@@ -326,8 +326,8 @@ pub struct AgentsModalState {
 /// Built-in agent names that should be shown to the user.
 /// Skips internal variants (GrokBuildConcise, GrokBuildPlan,
 /// GrokBuildPlanNoSubagents, GrokBuildAskUser, Codex, Opencode,
-/// CursorExtended, GrokBuildOrchestrator). The community build also hides the
-/// legacy Grok Build top-level profile.
+/// CursorExtended, GrokBuildOrchestrator). Bladerunner also hides Oracle
+/// and the legacy Grok Build top-level profile.
 fn user_visible_builtins() -> &'static [BuiltinAgentName] {
     #[cfg(feature = "community-build")]
     {
@@ -335,7 +335,6 @@ fn user_visible_builtins() -> &'static [BuiltinAgentName] {
             BuiltinAgentName::GeneralPurpose,
             BuiltinAgentName::Explore,
             BuiltinAgentName::Plan,
-            BuiltinAgentName::Oracle,
             BuiltinAgentName::BrowserUse,
         ]
     }
@@ -502,10 +501,6 @@ pub fn build_agent_list(cwd: &Path, toggle: &HashMap<String, bool>) -> Vec<Agent
             definition: def,
         });
     }
-    let subagent_names: Vec<String> = BuiltinAgentName::subagent_variants()
-        .iter()
-        .map(|b| b.definition().name)
-        .collect();
     let discovered = xai_grok_agent::discovery::discover(cwd);
     fn scope_priority(scope: AgentScope) -> usize {
         match scope {
@@ -523,8 +518,9 @@ pub fn build_agent_list(cwd: &Path, toggle: &HashMap<String, bool>) -> Vec<Agent
         if def.scope == AgentScope::Bundled {
             continue;
         }
-        let is_subagent_name = subagent_names.contains(&def.name);
-        if is_subagent_name && def.scope != AgentScope::Project {
+        if def.scope != AgentScope::Project
+            && xai_grok_agent::discovery::builtin_subagent_name(&def.name).is_some()
+        {
             continue;
         }
         if let Some(pos) = entries.iter().position(|e| e.name == def.name) {
@@ -3492,6 +3488,17 @@ pub fn handle_agents_mouse(state: &mut AgentsModalState, mouse: &MouseEvent) -> 
 mod tests {
     use super::*;
     use xai_grok_shell::agent::config::DEFAULT_AGENT_TYPE;
+
+    #[cfg(feature = "community-build")]
+    #[test]
+    fn bladerunner_agents_menu_hides_oracle() {
+        use BuiltinAgentName::*;
+        assert_eq!(
+            user_visible_builtins(),
+            &[GeneralPurpose, Explore, Plan, BrowserUse]
+        );
+    }
+
     #[test]
     fn agents_tab_next_cycles() {
         assert_eq!(AgentsTab::Agents.next(), AgentsTab::Personas);

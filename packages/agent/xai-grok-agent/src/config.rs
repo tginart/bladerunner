@@ -745,8 +745,8 @@ where
 /// agents for centralized name management and `by_name()` dispatch.
 ///
 /// `subagent_variants()` returns the built-ins exposed to the LLM via the
-/// `TaskTool` description. The remaining variants are top-level agent
-/// profiles resolvable by name but not advertised as subagent types.
+/// `TaskTool` description. Other profiles, including Oracle in Bladerunner,
+/// still resolve by name.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, EnumIter, AsRefStr, IntoStaticStr,
 )]
@@ -799,14 +799,13 @@ impl BuiltinAgentName {
             Self::GrokBuildOrchestrator => AgentDefinition::grok_build_orchestrator(),
         }
     }
-    /// Built-in agents available as subagents via the Task tool.
+    /// Built-in subagents advertised for automatic delegation.
     pub fn subagent_variants() -> &'static [Self] {
         #[cfg(feature = "bladerunner-product")]
         const SUBAGENTS: &[BuiltinAgentName] = &[
             BuiltinAgentName::GeneralPurpose,
             BuiltinAgentName::Explore,
             BuiltinAgentName::Plan,
-            BuiltinAgentName::Oracle,
         ];
         #[cfg(not(feature = "bladerunner-product"))]
         const SUBAGENTS: &[BuiltinAgentName] = &[
@@ -1774,8 +1773,8 @@ impl AgentDefinition {
     /// consults when stuck. Read-only at the toolset (same tools as
     /// explore); the working agent keeps ownership of every edit.
     ///
-    /// Pairs with a stronger pinned model: `/agents` → `m`, or
-    /// `[subagents.models] oracle = "..."` in config.toml.
+    /// Bladerunner bundles Oracle for explicit calls. Users can pin a model
+    /// with `[subagents.models] oracle = "..."` in config.toml.
     pub fn oracle() -> Self {
         use crate::prompt::subagent_prompts;
         Self {
@@ -2888,23 +2887,12 @@ description: Test default tool config
     }
     #[test]
     fn test_builtin_agent_name_subagent_variants() {
-        let variants = BuiltinAgentName::subagent_variants();
-        assert_eq!(
-            variants.len(),
-            if cfg!(feature = "bladerunner-product") {
-                4
-            } else {
-                5
-            }
-        );
-        assert!(variants.contains(&BuiltinAgentName::GeneralPurpose));
-        assert!(variants.contains(&BuiltinAgentName::Explore));
-        assert!(variants.contains(&BuiltinAgentName::Plan));
-        assert!(variants.contains(&BuiltinAgentName::Oracle));
-        assert_eq!(
-            variants.contains(&BuiltinAgentName::Xdotcom),
-            !cfg!(feature = "bladerunner-product")
-        );
+        use BuiltinAgentName::*;
+        let mut expected = vec![GeneralPurpose, Explore, Plan];
+        if !cfg!(feature = "bladerunner-product") {
+            expected.extend([Oracle, Xdotcom]);
+        }
+        assert_eq!(BuiltinAgentName::subagent_variants(), expected);
     }
     #[test]
     fn test_all_builtins_have_inherit_model() {

@@ -433,10 +433,9 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
             let persona_display = persona.clone();
             let role_display = role.clone();
             let model_display = model.clone();
-            // Oracle upgrade (design-oracle.md Phase 1): an oracle that resolves
-            // to the SAME model as the parent session is no upgrade at all —
-            // the point is a *stronger* second opinion. Warn (non-fatal) so the
-            // user pins `[subagents.models] oracle` to something stronger.
+            // Bladerunner hides Oracle in /agents and can use the same model
+            // as the parent with a higher reasoning effort.
+            #[cfg(not(feature = "community-build"))]
             if subagent_type == "oracle"
                 && let Some(child_model) = model.as_deref()
                 && agent.session.models.current_model_id_str() == Some(child_model)

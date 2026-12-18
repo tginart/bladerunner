@@ -107,6 +107,10 @@ fn voice_missing_finding(error: String) -> DiagnosticFinding {
 /// `session_model` is `None` for headless `grok doctor` (no live session), so
 /// only the unpinned case is reported there.
 pub fn apply_oracle_model_pin_probe(report: &mut DiagnosticReport, session_model: Option<&str>) {
+    // Bladerunner does not offer Oracle in /agents.
+    if cfg!(feature = "community-build") {
+        return;
+    }
     let pins = crate::views::agents_modal::load_agent_model_pins();
     for finding in oracle_model_pin_findings(&pins, session_model) {
         report.findings.push(finding);

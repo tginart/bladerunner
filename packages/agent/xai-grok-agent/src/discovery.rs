@@ -56,7 +56,7 @@ pub struct SubagentEntry {
 /// Where a subagent entry came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubagentSource {
-    /// One of the 3 built-in subagent types, not shadowed by a user agent.
+    /// An advertised built-in subagent with no project override.
     Builtin(BuiltinAgentName),
     /// User-defined agent from project, user, or bundled discovery.
     UserDefined { scope: AgentScope },
@@ -154,17 +154,15 @@ fn merge_subagents(
         }
 
         // Exact built-in name match (strum kebab-case wire name).
-        let is_builtin_name = BuiltinAgentName::from_str(&def.name)
-            .ok()
-            .filter(|b| BuiltinAgentName::subagent_variants().contains(b));
+        let is_builtin_name = builtin_subagent_name(&def.name);
 
         // Reject non-canonical case variants of built-in names so they cannot
         // appear beside (or silently collide with) the built-in on case-
         // insensitive filesystems. Display and lookup stay identical.
         if is_builtin_name.is_none() {
-            let case_collision = BuiltinAgentName::subagent_variants().iter().any(|b| {
-                b.as_ref().eq_ignore_ascii_case(&def.name) && b.as_ref() != def.name.as_str()
-            });
+            let case_collision = xai_tool_types::BUILTIN_SUBAGENTS
+                .iter()
+                .any(|agent| agent.name.eq_ignore_ascii_case(&def.name));
             if case_collision {
                 tracing::warn!(
                     name = %def.name,
@@ -393,11 +391,13 @@ fn by_name_in_cwd_with_home(
     by_name_with_home(name, home, grok_home)
 }
 
-/// Return all built-in subagent definitions.
-///
-/// These are the pre-defined agent profiles that can be launched via the
-/// Task tool. User/project-level agent files can shadow these by name.
-/// The full list is defined by [`BuiltinAgentName::subagent_variants()`].
+/// A hidden built-in still takes precedence over user files on direct lookup.
+pub fn builtin_subagent_name(name: &str) -> Option<BuiltinAgentName> {
+    xai_tool_types::builtin_subagent_by_name(name)?;
+    BuiltinAgentName::from_str(name).ok()
+}
+
+/// Return the advertised built-in subagent definitions.
 pub fn builtin_subagents() -> Vec<AgentDefinition> {
     BuiltinAgentName::subagent_variants()
         .iter()
@@ -1242,24 +1242,18 @@ mod tests {
         assert!(def.prompt_body.is_some());
     }
 
+    fn default_subagent_names() -> Vec<&'static str> {
+        BuiltinAgentName::subagent_variants()
+            .iter()
+            .map(|name| name.as_ref())
+            .collect()
+    }
+
     #[test]
     fn test_merge_returns_product_builtins_when_no_user_agents() {
         let entries = merge_subagents(vec![], &HashMap::new());
-        let expected = if cfg!(feature = "bladerunner-product") {
-            4
-        } else {
-            5
-        };
-        assert_eq!(entries.len(), expected);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-        assert!(names.contains(&"general-purpose"));
-        assert!(names.contains(&"explore"));
-        assert!(names.contains(&"plan"));
-        assert!(names.contains(&"oracle"));
-        assert_eq!(
-            names.contains(&"xdotcom"),
-            !cfg!(feature = "bladerunner-product")
-        );
+        assert_eq!(names, default_subagent_names());
         // All should be Builtin source
         for entry in &entries {
             assert!(
@@ -1275,21 +1269,10 @@ mod tests {
     fn test_merge_filters_toggled_off_builtins() {
         let toggle = HashMap::from([("plan".to_string(), false)]);
         let entries = merge_subagents(vec![], &toggle);
-        let expected = if cfg!(feature = "bladerunner-product") {
-            3
-        } else {
-            4
-        };
-        assert_eq!(entries.len(), expected);
+        let mut expected = default_subagent_names();
+        expected.retain(|name| *name != "plan");
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-        assert!(names.contains(&"general-purpose"));
-        assert!(names.contains(&"explore"));
-        assert!(names.contains(&"oracle"));
-        assert_eq!(
-            names.contains(&"xdotcom"),
-            !cfg!(feature = "bladerunner-product")
-        );
-        assert!(!names.contains(&"plan"));
+        assert_eq!(names, expected);
     }
 
     #[test]
@@ -1383,6 +1366,14 @@ mod tests {
             ),
             "user-level explore should not shadow built-in"
         );
+    }
+
+    #[cfg(feature = "bladerunner-product")]
+    #[test]
+    fn user_file_cannot_advertise_the_hidden_oracle() {
+        let agent = synthetic_agent("oracle", "User oracle", AgentScope::User);
+        let entries = merge_subagents(vec![agent], &HashMap::new());
+        assert!(!entries.iter().any(|entry| entry.name == "oracle"));
     }
 
     #[test]
@@ -1596,18 +1587,10 @@ mod tests {
         );
 
         let entries = all_subagents_with_home(tmp.path(), &HashMap::new(), None, None);
-        assert_eq!(entries.len(), 5);
+        let mut expected = default_subagent_names();
+        expected.push("test-agent");
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "general-purpose",
-                "explore",
-                "plan",
-                "oracle",
-                "test-agent"
-            ]
-        );
+        assert_eq!(names, expected);
     }
 
     #[test]
@@ -1815,9 +1798,6 @@ mod tests {
         let toggle = HashMap::from([("test-agent".to_string(), false)]);
         let entries = all_subagents_with_home(tmp.path(), &toggle, None, None);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec!["general-purpose", "explore", "plan", "oracle"]
-        );
+        assert_eq!(names, default_subagent_names());
     }
 }

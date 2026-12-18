@@ -846,7 +846,8 @@ impl CompactionsRemaining {
     }
 }
 
-/// Reasoning effort level. `None`/`Minimal` are omitted on the Anthropic Messages API.
+/// Reasoning effort levels in ascending order, independent of provider labels.
+/// `None`/`Minimal` are omitted on the Anthropic Messages API.
 ///
 /// Canonical serialize token for [`Self::Xhigh`] is **`xhigh`** (session
 /// persistence, Responses API mapping, UI). Chat Completions requests map
@@ -856,7 +857,7 @@ impl CompactionsRemaining {
 /// (Responses API, Codex, Kimi K3 catalogs). `"ultra"` is Hyper/Codex's
 /// subagent-delegation tier and maps to `"max"` on Chat Completions and
 /// Messages wire forms.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningEffort {
     None,

@@ -66,24 +66,122 @@ async fn live_fork_without_images_keeps_inherited_request_evidence() {
     }
 }
 
+/// Purpose: Check the default model, provider and effort for each agent.
+/// Input: A parent with a custom endpoint and both former Codex defaults available.
+/// Output: All agents keep the parent route. Only Explore and Oracle change effort.
+#[cfg(feature = "bladerunner-product")]
+#[tokio::test]
+async fn community_agents_inherit_route_and_use_supported_efforts() {
+    use xai_grok_sampling_types::ReasoningEffort::{High, Minimal, Xhigh};
+
+    let mut ctx = ctx_with_toggle(HashMap::new());
+    let parent = "openai-codex/custom";
+    ctx.model_id = acp::ModelId::new(parent);
+    ctx.sampling_config.model = "custom-wire".into();
+    ctx.sampling_config.base_url = "https://custom.invalid/v1".into();
+    ctx.sampling_config.reasoning_effort = Some(High);
+    let mut entry = test_model_entry("custom-wire");
+    entry.info.supports_reasoning_effort = true;
+    entry.info.reasoning_efforts = serde_json::from_str(
+        r#"["high", {"id":"deep","value":"xhigh"}, "minimal"]"#,
+    ).unwrap();
+    ctx.models_manager.insert_test_entry(parent, entry.clone());
+    ctx.available_models.insert(parent.into(), entry);
+    for id in ["openai-codex/gpt-6-luna", "openai-codex/gpt-6.1-sol"] {
+        ctx.available_models.insert(id.into(), test_model_entry(id));
+    }
+
+    for (name, expected) in [
+        ("general-purpose", High),
+        ("plan", High),
+        ("explore", Minimal),
+        ("oracle", Xhigh),
+    ] {
+        let (mut config, id) =
+            resolve_effective_model_config(None, name, &ModelOverride::Inherit, &ctx).await;
+        apply_subagent_effort(&ctx.models_manager, &mut config, &id.0, name, None).unwrap();
+        assert_eq!(id.0.as_ref(), parent);
+        assert_eq!(config.model, "custom-wire");
+        assert_eq!(config.base_url, ctx.sampling_config.base_url);
+        assert_eq!(config.reasoning_effort, Some(expected), "{name}");
+    }
+}
+
 #[cfg(feature = "bladerunner-product")]
 #[test]
-fn community_agent_defaults_are_provider_aware() {
-    assert_eq!(community_default_subagent_model("grok-4.6", "general-purpose"), None);
-    assert_eq!(community_default_subagent_model("grok-4.6", "explore"), Some("grok-4.6"));
-    assert_eq!(community_default_subagent_effort("grok-4.6", "explore"), Some(SubagentReasoningEffort::Low));
-    assert_eq!(community_default_subagent_effort("grok-4.6", "plan"), Some(SubagentReasoningEffort::High));
-    assert_eq!(community_default_subagent_effort("grok-4.6", "oracle"), Some(SubagentReasoningEffort::Xhigh));
+fn effort_selection_respects_explicit_values_and_sparse_menus() {
+    use xai_grok_sampling_types::ReasoningEffort::{Low, Max};
 
-    let codex = "openai-codex/gpt-6.1-sol";
-    assert_eq!(community_default_subagent_model(codex, "general-purpose"), None);
-    assert_eq!(community_default_subagent_model(codex, "explore"), Some("openai-codex/gpt-6-luna"));
-    assert_eq!(community_default_subagent_model(codex, "plan"), Some("openai-codex/gpt-6.1-sol"));
-    assert_eq!(community_default_subagent_model(codex, "oracle"), Some("openai-codex/gpt-6.1-sol"));
-    assert_eq!(community_default_subagent_effort(codex, "explore"), Some(SubagentReasoningEffort::Low));
-    assert_eq!(community_default_subagent_effort(codex, "plan"), Some(SubagentReasoningEffort::Medium));
-    assert_eq!(community_default_subagent_effort(codex, "oracle"), Some(SubagentReasoningEffort::Max));
+    let menu = serde_json::from_str::<Vec<_>>(r#"["max", "low"]"#).unwrap();
+    assert_eq!(resolve_subagent_effort("explore", None, &menu), Ok(Some(Low)));
+    assert_eq!(resolve_subagent_effort("oracle", None, &menu), Ok(Some(Max)));
+    assert_eq!(
+        resolve_subagent_effort("explore", Some(SubagentReasoningEffort::Max), &menu),
+        Ok(Some(Max)),
+    );
+    let error = resolve_subagent_effort(
+        "oracle", Some(SubagentReasoningEffort::Medium), &menu,
+    ).unwrap_err();
+    assert!(error.contains("max, low"));
 }
+
+/// Purpose: Check that the child uses the selected provider's effort levels.
+/// Input: A model override with two effort levels and a separate high-effort ID.
+/// Output: The provider stays fixed when an explicit effort replaces the default.
+#[cfg(feature = "bladerunner-product")]
+#[tokio::test]
+async fn community_agent_uses_the_override_models_effort_menu() {
+    use crate::agent::config::ModelVariant;
+    use xai_grok_sampling_types::ReasoningEffort::{High, Low};
+
+    let mut ctx = ctx_with_toggle(HashMap::new());
+    let model = "other/provider-model";
+    let mut entry = test_model_entry("base");
+    entry.info.base_url = "https://other.invalid/v1".into();
+    entry.info.supports_reasoning_effort = true;
+    entry.info.reasoning_efforts = serde_json::from_str(r#"["high", "low"]"#).unwrap();
+    entry.info.variants = vec![ModelVariant {
+        effort: High,
+        model_id: "deep".into(),
+    }];
+    ctx.models_manager.insert_test_entry(model, entry.clone());
+    ctx.available_models.insert(model.into(), entry);
+    let (mut config, id) =
+        resolve_effective_model_config(Some(model), "oracle", &ModelOverride::Inherit, &ctx).await;
+    assert_eq!(id.0.as_ref(), model);
+    apply_subagent_effort(&ctx.models_manager, &mut config, &id.0, "oracle", None).unwrap();
+    assert_eq!(config.model, "deep");
+    assert_eq!(config.reasoning_effort, Some(High));
+
+    apply_subagent_effort(
+        &ctx.models_manager, &mut config, &id.0, "oracle", Some(SubagentReasoningEffort::Low),
+    ).unwrap();
+    assert_eq!(config.base_url, "https://other.invalid/v1");
+    assert_eq!(config.model, "base");
+    assert_eq!(config.reasoning_effort, Some(Low));
+}
+
+#[cfg(feature = "bladerunner-product")]
+#[test]
+fn community_agent_uses_legacy_levels_only_if_the_model_supports_effort() {
+    use xai_grok_sampling_types::ReasoningEffort::{Minimal, Xhigh};
+
+    let ctx = ctx_with_toggle(HashMap::new());
+    let mut config = ctx.sampling_config.clone();
+    config.reasoning_effort = None;
+    let mut entry = test_model_entry("legacy");
+    ctx.models_manager.insert_test_entry("legacy", entry.clone());
+    apply_subagent_effort(&ctx.models_manager, &mut config, "legacy", "oracle", None).unwrap();
+    assert_eq!(config.reasoning_effort, None);
+
+    entry.info.supports_reasoning_effort = true;
+    ctx.models_manager.insert_test_entry("legacy", entry);
+    for (name, expected) in [("explore", Minimal), ("oracle", Xhigh)] {
+        apply_subagent_effort(&ctx.models_manager, &mut config, "legacy", name, None).unwrap();
+        assert_eq!(config.reasoning_effort, Some(expected));
+    }
+}
+
 #[test]
 fn canonical_total_tokens_does_not_double_count_reasoning() {
     let totals = xai_chat_state::UsageTotals {
@@ -2083,17 +2181,36 @@ fn validate_subagent_type_returns_ok_for_known_enabled_agent() {
             "expected Ok, got {outcome:?}",
         );
 }
+#[cfg(feature = "bladerunner-product")]
+#[test]
+fn explicit_oracle_calls_respect_the_user_toggle() {
+    let ctx = make_validation_ctx(HashMap::new());
+    assert!(matches!(
+        validate_subagent_type("oracle", &ctx),
+        SubagentValidateTypeOutcome::Ok
+    ));
+    let ctx = make_validation_ctx(HashMap::from([("oracle".to_owned(), false)]));
+    assert!(matches!(
+        validate_subagent_type("oracle", &ctx),
+        SubagentValidateTypeOutcome::Disabled
+    ));
+}
 #[test]
 fn validate_subagent_type_returns_unknown_for_invented_type() {
     let ctx = make_validation_ctx(HashMap::new());
     let outcome = validate_subagent_type("totally-invented-agent-name", &ctx);
     match outcome {
         SubagentValidateTypeOutcome::Unknown { available } => {
-            for expected in ["general-purpose", "explore", "plan", "oracle", "xdotcom"] {
+            for expected in xai_grok_agent::config::BuiltinAgentName::subagent_variants() {
                 assert!(
-                        available.iter().any(|n| n == expected),
-                        "available list must include built-in {expected:?}: {available:?}",
-                    );
+                    available.iter().any(|n| n == expected.as_ref()),
+                    "available list must include built-in {expected:?}: {available:?}",
+                );
+            }
+            #[cfg(feature = "bladerunner-product")]
+            {
+                assert!(!available.iter().any(|name| name == "oracle"));
+                assert!(!available.iter().any(|name| name == "xdotcom"));
             }
             let mut sorted = available.clone();
             sorted.sort();
