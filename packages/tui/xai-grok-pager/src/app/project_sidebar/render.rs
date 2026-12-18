@@ -100,7 +100,8 @@ impl Sidebar {
             Some(target) => self.hover_hint(target),
             None if self.focused && width < 30 => "↑↓ move  Enter open",
             None if self.focused => "↑↓ move  Enter open  q close",
-            None => "! needs input  ✓ finished",
+            None if width < 28 => "ᶻᶻ closed ! ask ✓ done",
+            None => "ᶻᶻ closed  ! input  ✓ done",
         };
         let dim = base.fg(theme.gray_bright);
         let len = usize::from(width - 2);
@@ -255,6 +256,7 @@ impl Sidebar {
             {
                 "Open chat · Scroll for more"
             }
+            (Row::Thread(t), _) if t.agent.is_some() => "Switch to open chat (Enter)",
             _ => "Open chat (Enter)",
         }
     }
@@ -364,7 +366,7 @@ impl Sidebar {
                 (x + 3, name(root))
             }
             Row::Thread(t) => {
-                let mut badge_x = x + 2;
+                let mut badge_x = x + 1;
                 for (column, delta) in self.page_arrows(index).into_iter().flatten() {
                     let arrow = if delta < 0 { "↑" } else { "↓" };
                     let arrow_style = button_style(
@@ -378,13 +380,23 @@ impl Sidebar {
                         .or(tooltips
                             .on_hover(Rect::new(column, y, 1, 1), || help(Intent::Page(delta))));
                 }
-                let status = if current && !self.narrow && t.status == Status::Finished {
-                    Status::Idle
-                } else {
-                    t.status
-                };
-                let (symbol, color) = badge(status, theme);
-                buf.set_string(badge_x, y, symbol, style.fg(color));
+                let start = x + 4;
+                if t.agent.is_none() {
+                    // A one-row page can have both arrows in the status column.
+                    let marker = if start - badge_x == 1 {
+                        "ᶻ"
+                    } else {
+                        "ᶻᶻ"
+                    };
+                    buf.set_string(badge_x, y, marker, style.fg(theme.gray_bright));
+                    let rect = Rect::new(badge_x, y, marker.width() as u16, 1);
+                    tooltip = tooltip.or(tooltips.on_hover(rect, || {
+                        "Not open in this window.\nOnce open, it stays open when you switch chats."
+                    }));
+                } else if !current || self.narrow || t.status != Status::Finished {
+                    let (symbol, color) = badge(t.status, theme);
+                    buf.set_string(badge_x.max(x + 2), y, symbol, style.fg(color));
+                }
                 pin = t.id.as_ref().map(|id| prefs.threads.contains(id));
                 if pin.is_some() {
                     end = self.button_rect(HIDE, y).x;
@@ -400,7 +412,7 @@ impl Sidebar {
                         tooltip = tooltip.or(tooltips.on_hover(rect, || project));
                     }
                 }
-                (x + 4, t.title.clone())
+                (start, t.title.clone())
             }
             Row::Hidden(count) => {
                 let arrow = if self.show_hidden { "▾" } else { "▸" };
