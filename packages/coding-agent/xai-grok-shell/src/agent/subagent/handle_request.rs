@@ -435,6 +435,48 @@ pub(crate) async fn run_shell_child(
     ) {
         return child_run_output(failure_result(&request, &error), completion_data, None);
     }
+    // Reject invalid model and effort combinations before we create a worktree.
+    if request.fork_context {
+        effective_runtime.model = Some(fork_model_override(&request, ctx.model_id.0.as_ref()));
+    }
+    let (mut effective_sampling_config, mut effective_model_id) = resolve_child_sampling_config(
+        &request,
+        effective_runtime.model.as_deref(),
+        &definition.model,
+        &ctx,
+    )
+    .await;
+    if let Some(ref source) = resume_source
+        && let Some(ref source_model) = source.model_id
+        && effective_model_id.0.as_ref() != source_model.as_str()
+    {
+        if let Some(resolved) = resolve_model_override_to_config(source_model, &ctx) {
+            tracing::info!(
+                subagent_id = %request.id,
+                resolved_model = %effective_model_id.0,
+                source_model = source_model,
+                "Pinning resumed child to source model"
+            );
+            effective_sampling_config = resolved.0;
+            effective_model_id = resolved.1;
+        } else {
+            let msg = format!(
+                "Cannot resume from subagent '{}': source model '{source_model}' \
+                 is no longer available in the model catalogue.",
+                source.subagent_id,
+            );
+            return child_run_output(failure_result(&request, &msg), completion_data, None);
+        }
+    }
+    if let Err(error) = apply_subagent_effort(
+        &ctx.models_manager,
+        &mut effective_sampling_config,
+        effective_model_id.0.as_ref(),
+        &request.subagent_type,
+        effective_runtime.reasoning_effort,
+    ) {
+        return child_run_output(failure_result(&request, &error), completion_data, None);
+    }
     // Fail-closed: when isolation=worktree is requested, never silently fall
     // back to the shared parent workspace. A silent fallback would let a child
     // mutate the parent tree under the caller's belief that isolation holds.
@@ -780,48 +822,7 @@ pub(crate) async fn run_shell_child(
             )
         });
     }
-    if request.fork_context {
-        effective_runtime.model = Some(fork_model_override(&request, ctx.model_id.0.as_ref()));
-    }
-    let (mut effective_sampling_config, mut effective_model_id) = resolve_child_sampling_config(
-        &request,
-        effective_runtime.model.as_deref(),
-        &definition.model,
-        &ctx,
-    )
-    .await;
     let subagent_max_turns = resolve_subagent_max_turns(definition.max_turns, ctx.parent_max_turns);
-    if let Some(ref source) = resume_source
-        && let Some(ref source_model) = source.model_id
-        && effective_model_id.0.as_ref() != source_model.as_str()
-    {
-        if let Some(resolved) = resolve_model_override_to_config(source_model, &ctx) {
-            tracing::info!(
-                subagent_id = %request.id,
-                resolved_model = %effective_model_id.0,
-                source_model = source_model,
-                "Pinning resumed child to source model"
-            );
-            effective_sampling_config = resolved.0;
-            effective_model_id = resolved.1;
-        } else {
-            let msg = format!(
-                "Cannot resume from subagent '{}': source model '{source_model}' \
-                 is no longer available in the model catalogue.",
-                source.subagent_id,
-            );
-            return child_run_output(failure_result(&request, &msg), completion_data, None);
-        }
-    }
-    if let Err(error) = apply_subagent_effort(
-        &ctx.models_manager,
-        &mut effective_sampling_config,
-        effective_model_id.0.as_ref(),
-        &request.subagent_type,
-        effective_runtime.reasoning_effort,
-    ) {
-        return child_run_output(failure_result(&request, &error), completion_data, None);
-    }
     let subagent_id = request.id.clone();
     let child_session_id = acp::SessionId::new(subagent_id.clone());
     if let Some(source) = &resume_source {
