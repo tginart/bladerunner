@@ -103,6 +103,50 @@ fn one_project_per_repo_and_no_duplicate_live_thread() {
         if id == "fix-picker" && cwd == PathBuf::from("/worktrees/picker")));
 }
 
+/*
+Purpose: Check that the sleep marker follows the open chat across focus changes.
+Input: A saved chat, then a live agent with the same session ID.
+Output: The marker returns only when the agent leaves this window.
+*/
+#[test]
+fn sleep_marker_tracks_open_chats_even_after_a_switch() {
+    let mut app = test_app_with_agent();
+    let mut history = History::default();
+    history
+        .threads
+        .push(history_thread("review", "/tmp", "/tmp"));
+    open(&mut app, history);
+    let (_, text) = draw(&mut app, 128, 18);
+    let row = text
+        .lines()
+        .position(|s| s.starts_with(" ᶻᶻ review"))
+        .unwrap() as u16;
+    app.handle_input(&mouse(MouseEventKind::Moved, 2, row));
+    assert!(app.tooltips.reveal(app.tooltips.deadline().unwrap()));
+    assert!(
+        draw(&mut app, 128, 18)
+            .1
+            .contains("Not open in this window")
+    );
+    assert!(matches!(action(&mut app, click(2, row)),
+        Action::LoadSession(id, _, false) if id == "review"));
+
+    let mut agent = test_agent_view(Some("review"), "/tmp".into());
+    agent.session.id = AgentId(1);
+    agent.display_name = Some("review".into());
+    app.agents.insert(AgentId(1), agent);
+    for id in [AgentId(1), AgentId(0)] {
+        dispatch(Action::FocusProjectThread(id), &mut app);
+        let (_, text) = draw(&mut app, 128, 18);
+        assert_eq!(text.matches("review").count(), 1, "{text}");
+        let line = text.lines().find(|line| line.contains("review")).unwrap();
+        assert_eq!(line.chars().position(|c| c == 'r'), Some(4), "{text}");
+        assert!(!line.contains('ᶻ'), "{text}");
+    }
+    app.agents.shift_remove(&AgentId(1));
+    assert!(draw(&mut app, 128, 18).1.contains("ᶻᶻ review"));
+}
+
 #[test]
 fn global_pins_are_independent_of_project_visibility_and_order() {
     let mut app = test_app_with_agent();
@@ -117,6 +161,7 @@ fn global_pins_are_independent_of_project_visibility_and_order() {
     open(&mut app, history);
     let (_, text) = draw(&mut app, 120, 20);
     assert_eq!(text.matches("review").count(), 1);
+    assert!(text.contains("ᶻᶻ review"), "{text}");
     assert!(text.find("review").unwrap() < text.find("Projects").unwrap());
     assert!(text.find("▾ tools").unwrap() < text.find("▾ tmp").unwrap());
     assert!(text.contains("Hidden (1)"));
@@ -595,7 +640,7 @@ fn one_row_pages_allow_both_arrows_and_never_skip_a_chat() {
     draw(&mut app, 120, 7);
     app.handle_input(&mouse(MouseEventKind::ScrollDown, 6, 3));
     let (_, text) = draw(&mut app, 120, 7);
-    assert!(text.contains("↑↓") && text.contains("tmp-01"), "{text}");
+    assert!(text.contains("↑↓ᶻtmp-01"), "{text}");
     app.handle_input(&click(2, 3));
     assert!(draw(&mut app, 120, 7).1.contains("tmp-02"));
     app.handle_input(&click(1, 3));
