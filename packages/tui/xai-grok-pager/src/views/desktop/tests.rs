@@ -152,11 +152,7 @@ fn concurrent_pin_moves_keep_the_new_order_without_restoring_missing_pins() {
     }
 }
 
-/// Purpose: Keep the selected copy of a repeated pin distinct from the others.
-/// Input: One desktop deletes a duplicate. Another removes the first dock item.
-/// Output: The remaining pins retain their relative order in either save order.
-#[test]
-fn a_stale_desktop_removes_the_selected_copy_of_a_repeated_pin() {
+fn preferences_with_repeated_command() -> Preferences {
     let mut original = Preferences::default();
     original.pins.truncate(3);
     let command = Pin {
@@ -170,6 +166,37 @@ fn a_stale_desktop_removes_the_selected_copy_of_a_repeated_pin() {
     for index in [1, 3, 5] {
         original.pins.insert(index, command.clone());
     }
+    original
+}
+
+/// Purpose: Preserve the selected occurrence on either side of a dock move.
+/// Input: A second desktop removes the first pin before the middle copy moves.
+/// Output: Only the selected pair changes order, even if the same move arrives twice.
+#[test]
+fn a_stale_desktop_moves_the_selected_copy_of_a_repeated_pin() {
+    let original = preferences_with_repeated_command();
+    let mut other = original.clone();
+    other.pins.remove(0);
+
+    for neighbor in [2, 4] {
+        let root = tempfile::tempdir().unwrap();
+        state::save(&root.path().join("preferences.json"), &original).unwrap();
+        state::update_preferences(root.path(), &original, &other).unwrap();
+        let mut local = original.clone();
+        local.pins.swap(3, neighbor);
+        for _ in 0..2 {
+            let saved = state::update_preferences(root.path(), &original, &local).unwrap();
+            assert_eq!(saved.pins, &local.pins[1..], "swap with pin {neighbor}");
+        }
+    }
+}
+
+/// Purpose: Keep the selected copy of a repeated pin distinct from the others.
+/// Input: One desktop deletes a duplicate. Another removes the first dock item.
+/// Output: The remaining pins retain their relative order in either save order.
+#[test]
+fn a_stale_desktop_removes_the_selected_copy_of_a_repeated_pin() {
+    let original = preferences_with_repeated_command();
     let mut other = original.clone();
     other.pins.remove(0);
 

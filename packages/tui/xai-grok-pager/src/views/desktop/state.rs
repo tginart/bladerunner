@@ -229,15 +229,13 @@ fn merge_pins(current: &mut Vec<Pin>, before: &[Pin], edit: &[Pin]) {
     // Settings saves each move as a swap. Locate both pins again after concurrent edits.
     if before.len() == edit.len()
         && let Some(i) = before.iter().zip(edit).position(|(a, b)| a != b)
-        && let Some(from) = current.iter().position(|pin| pin == &before[i])
-        && let Some(to) = current.iter().position(|pin| pin == &edit[i])
+        && let Some(from) = pin_position(current, &before[i], &before[..i])
+        && let Some(to) = pin_position(current, &edit[i], &edit[..i])
         && from < to
     {
         current.swap(from, to);
     }
 
-    // A command can be pinned twice. Apply only the change in its copy count.
-    let copies = |pins: &[Pin], pin: &Pin| pins.iter().filter(|p| *p == pin).count();
     // Match the retained prefix so a deletion targets the same occurrence,
     // even if another desktop shifted the pin's absolute index.
     let mut kept = 0;
@@ -246,24 +244,34 @@ fn merge_pins(current: &mut Vec<Pin>, before: &[Pin], edit: &[Pin]) {
             kept += 1;
             continue;
         }
-        let wanted = copies(edit, pin);
-        if wanted < copies(before, pin) && copies(current, pin) > wanted {
-            let occurrence = copies(&edit[..kept], pin);
-            let (index, _) = current
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| *item == pin)
-                .nth(occurrence)
-                .expect("extra pin");
+        let wanted = pin_count(edit, pin);
+        if wanted < pin_count(before, pin) && pin_count(current, pin) > wanted {
+            let index = pin_position(current, pin, &edit[..kept]).expect("extra pin");
             current.remove(index);
         }
     }
     for pin in edit {
-        let wanted = copies(edit, pin);
-        if wanted > copies(before, pin) && copies(current, pin) < wanted {
+        let wanted = pin_count(edit, pin);
+        if wanted > pin_count(before, pin) && pin_count(current, pin) < wanted {
             current.push(pin.clone());
         }
     }
+}
+
+/// Purpose: Locate the same copy of a pin after unrelated dock edits.
+/// Input: Saved pins, the target pin, and the pins that preceded it in the snapshot.
+/// Output: The saved index of that occurrence, if it still exists.
+fn pin_position(pins: &[Pin], pin: &Pin, prefix: &[Pin]) -> Option<usize> {
+    let occurrence = pin_count(prefix, pin);
+    pins.iter()
+        .enumerate()
+        .filter(|(_, item)| *item == pin)
+        .nth(occurrence)
+        .map(|(index, _)| index)
+}
+
+fn pin_count(pins: &[Pin], pin: &Pin) -> usize {
+    pins.iter().filter(|item| *item == pin).count()
 }
 
 pub(super) fn load<T: DeserializeOwned>(path: &Path) -> anyhow::Result<Option<T>> {
