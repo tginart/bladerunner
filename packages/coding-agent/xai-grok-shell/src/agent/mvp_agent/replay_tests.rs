@@ -1,11 +1,139 @@
 //! Replay of records earlier builds wrote, asserted on what reaches the client.
 
+use std::io::Write;
+use std::path::Path;
+
 use agent_client_protocol as acp;
 use serde_json::Value;
 
 use super::MvpAgent;
+use crate::session::info::Info;
+use crate::session::{interrupted_turn, persistence};
 use crate::tools::task_completed_frame::FRAME_MAX_BYTES;
 use xai_acp_lib::{AcpAgentGatewaySender as GatewaySender, AcpClientMessage};
+use xai_grok_paths::AbsPathBuf;
+
+/*
+Purpose: Verify that a partial UTF-8 write does not hide other transcript rows.
+Input: A saved prompt, a partial reply, recovery, and a later turn.
+Output: Both cold and delta replay deliver the correct messages in order.
+*/
+#[tokio::test]
+async fn replay_survives_a_torn_utf8_row_across_cold_resumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let info = Info {
+        id: acp::SessionId::new("s"),
+        cwd: dir.path().to_string_lossy().into_owned(),
+    };
+    let model = acp::ModelId::new("test-model");
+    let summary = persistence::Summary::new(&info, model.clone()).unwrap();
+    let handle = persistence::new_with_explicit_dir(&info, dir.path().to_owned(), model)
+        .await
+        .unwrap();
+    let path = dir.path().join("updates.jsonl");
+    std::fs::write(
+        dir.path().join("events.jsonl"),
+        r#"{"type":"turn_started","prompt_id":"p1"}"#,
+    )
+    .unwrap();
+    let prompt = message_line("user_message_chunk", "café");
+    let reply = message_line("agent_message_chunk", "hello");
+    let torn = message_line("agent_message_chunk", "🌎");
+    let cut = torn.find('🌎').unwrap() + 2;
+    let mut bytes = format!("{prompt}\n{reply}\n").into_bytes();
+    bytes.extend_from_slice(&torn.as_bytes()[..cut]);
+    std::fs::write(&path, &bytes).unwrap();
+    interrupted_turn::record(&info.id, &summary, &path, &handle)
+        .await
+        .unwrap();
+
+    let (offset, messages) = cold_replay(&info, &path).await;
+    assert_eq!(messages, ["café", "hello", "interrupted"]);
+    assert_eq!(offset, path.metadata().unwrap().len());
+
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    writeln!(file, "{}", message_line("user_message_chunk", "retry")).unwrap();
+    writeln!(file, "{}", message_line("agent_message_chunk", "done ✓")).unwrap();
+    drop(file);
+
+    let (agent, mut rx) = build_agent_with_gateway();
+    let expected = ["café", "hello", "interrupted", "retry", "done ✓"];
+    for (start, expected) in [(0, &expected[..]), (offset, &expected[3..])] {
+        let completions = agent.replay_session_updates_from_offset_enqueue(
+            &info.id,
+            &Some(path.clone()),
+            start,
+            None,
+            None,
+            /*mark_replay*/ true,
+        );
+        let messages: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(replayed_message)
+            .collect();
+        assert_eq!(messages, expected);
+        assert_eq!(completions.len(), expected.len());
+    }
+
+    let (end, messages) = cold_replay(&info, &path).await;
+    assert_eq!(messages, expected);
+    assert_eq!(end, path.metadata().unwrap().len());
+    assert!(std::fs::read(&path).unwrap().starts_with(&bytes));
+}
+
+fn message_line(kind: &str, text: &str) -> String {
+    serde_json::json!({
+        "method": "session/update",
+        "params": {"sessionId": "s", "update": {
+            "sessionUpdate": kind, "content": {"type": "text", "text": text}
+        }}
+    })
+    .to_string()
+}
+
+/*
+Purpose: Read the transcript through a fresh agent and acknowledge each notification.
+Input: The session and its transcript path.
+Output: The byte offset for delta replay and the messages that reached the client.
+*/
+async fn cold_replay(info: &Info, path: &Path) -> (u64, Vec<String>) {
+    let (agent, mut rx) = build_agent_with_gateway();
+    let cwd = AbsPathBuf::new(info.cwd.as_str().into()).unwrap();
+    let path = Some(path.to_owned());
+    let replay = agent.replay_session_updates(&info.id, &cwd, &path, None, None, None);
+    tokio::pin!(replay);
+    let mut messages = Vec::new();
+    loop {
+        tokio::select! {
+            result = &mut replay => return (result.unwrap().1, messages),
+            Some(msg) = rx.recv() => messages.push(replayed_message(msg)),
+        }
+    }
+}
+
+/*
+Purpose: Acknowledge a replay notification and extract its visible text or stop reason.
+Input: A message from the client gateway.
+Output: The text or stop reason for the expected session update.
+*/
+fn replayed_message(message: AcpClientMessage) -> String {
+    match message {
+        AcpClientMessage::SessionNotification(args) => {
+            args.response_tx.send(Ok(())).unwrap();
+            let update = serde_json::to_value(args.request.update).unwrap();
+            update["content"]["text"].as_str().unwrap().to_owned()
+        }
+        AcpClientMessage::ExtNotification(args) => {
+            args.response_tx.send(Ok(())).unwrap();
+            let params: Value = serde_json::from_str(args.request.params.get()).unwrap();
+            assert_eq!(params["update"]["prompt_id"], "p1");
+            params["update"]["stop_reason"].as_str().unwrap().to_owned()
+        }
+        other => panic!("unexpected replay notification: {other:?}"),
+    }
+}
 
 /// The record is built from the real notification type, so renaming a field
 /// the refit looks up by name fails this test rather than silently putting

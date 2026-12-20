@@ -218,15 +218,16 @@ impl MvpAgent {
             .unwrap_or(0);
 
         // Inline blocking I/O: spawn_blocking has multi-second latency on LocalSet.
-        let raw_contents = match std::fs::read_to_string(updates_path) {
-            Ok(s) if !s.is_empty() => s,
+        let raw_contents = match std::fs::read(updates_path) {
+            Ok(bytes) if !bytes.is_empty() => bytes,
             _ => return Ok((0, 0, Vec::new())),
         };
+        // Delta replay must start after every byte read, including torn rows.
         let end_offset = raw_contents.len() as u64;
 
         let mut prepared = {
             let _timer = crate::instrumentation_timer!("session.replay.read_and_filter");
-            crate::session::storage::prepare_replay_lines(&raw_contents, cursor)
+            crate::session::storage::prepare_replay_bytes(&raw_contents, cursor)
         };
         let unfinished_subagents = std::mem::take(&mut prepared.unfinished_subagents);
 
@@ -336,8 +337,8 @@ impl MvpAgent {
         if file.seek(SeekFrom::Start(from_offset)).is_err() {
             return Vec::new();
         }
-        let mut contents = String::new();
-        if file.read_to_string(&mut contents).is_err() || contents.is_empty() {
+        let mut contents = Vec::new();
+        if file.read_to_end(&mut contents).is_err() || contents.is_empty() {
             return Vec::new();
         }
 

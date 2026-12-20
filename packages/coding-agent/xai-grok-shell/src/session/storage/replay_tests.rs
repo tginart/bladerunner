@@ -6,8 +6,8 @@ use agent_client_protocol as acp;
 use super::replay::{
     ReplayPathHint, ReplayToolCollapser, collect_unfinished_subagents, filter_delta_replay_lines,
     for_each_replay_update_in_file, line_is_available_commands_update, line_is_dropped_on_replay,
-    line_is_in_progress_tool_call_update, prepare_replay_lines, resolve_replay_updates_path,
-    stream_replay_updates_at, stream_replay_updates_at_hinted,
+    line_is_in_progress_tool_call_update, prepare_replay_bytes, prepare_replay_lines,
+    resolve_replay_updates_path, stream_replay_updates_at, stream_replay_updates_at_hinted,
 };
 use super::{
     PromptExtractEvent, ReplayEmission, SUMMARY_FILE, SessionUpdate, SessionUpdateEnvelope,
@@ -77,6 +77,45 @@ fn restore_context_uses_the_latest_surviving_usage_or_compaction() {
     }
 }
 
+/*
+Purpose: Verify that all readers skip an invalid UTF-8 record without a lossy decode.
+Input: Two valid rows and a corrupt copy of the first row between them.
+Output: The cursor, token count, and child transcript use only valid rows.
+*/
+#[test]
+fn invalid_utf8_row_does_not_change_replay_state() {
+    let first = acp_envelope_with_meta(
+        r#"{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"first"}}"#,
+        r#"{"eventId":"s-1","totalTokens":42}"#,
+    );
+    let last = acp_envelope_with_meta(
+        r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"last"}}"#,
+        r#"{"eventId":"s-2"}"#,
+    );
+    let mut raw = format!("{first}\r\n{first}\r\n{last}").into_bytes();
+    raw[first.len() + 2 + first.find("first").unwrap()] = 0xff;
+    let prepared = prepare_replay_bytes(&raw, Some("s-1"));
+    assert!(!prepared.mark_replay);
+    assert_eq!(prepared.total_live, 2);
+    assert_eq!(prepared.lines, [last.as_str()]);
+    assert_eq!(prepared.last_tokens, 42);
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("sessions/cwd/s");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(SUMMARY_FILE), "{}").unwrap();
+    let path = dir.join(UPDATES_FILE);
+    std::fs::write(&path, raw).unwrap();
+    assert_eq!(super::read_last_context_tokens(&path).unwrap(), Some(42));
+    let mut typed = Vec::new();
+    assert!(for_each_replay_update_in_file(&path, |u| typed.push(u)).unwrap());
+    let mut streamed = Vec::new();
+    let emission = stream_replay_updates_at("s", home.path(), |u| streamed.push(u)).unwrap();
+    assert_eq!(emission, ReplayEmission::Emitted);
+    assert_eq!(streamed.len(), 2);
+    assert_eq!(streamed, typed);
+}
+
 /// A session with no `updates.jsonl` streams nothing, so the emission gate
 /// reports `Empty` and forwards no updates.
 #[test]
@@ -95,7 +134,7 @@ fn stream_replay_updates_at_missing_session_is_empty() {
 /// A resolvable session whose `updates.jsonl` cannot be read surfaces the
 /// error rather than folding to `Empty`, so the caller logs a real fault
 /// instead of mistaking it for an absent transcript. (The path is a
-/// directory, which `read_to_string` rejects.)
+/// directory, which `std::fs::read` rejects.)
 #[test]
 fn stream_replay_updates_at_surfaces_read_errors() {
     let grok_home = tempfile::tempdir().unwrap();
@@ -662,7 +701,7 @@ fn filter_delta_replay_drops_blank_acu_and_rewinds() {
     );
     let raw = format!("{u1}\n\n{acu}\n{a1}\n{u2}\n{a2}\n{rw}\n");
 
-    let live = filter_delta_replay_lines(&raw);
+    let live = filter_delta_replay_lines(raw.as_bytes());
     // Blank + ACU dropped; the rewind to prompt 1 truncates the dead branch
     // (u2/a2) and consumes the marker, leaving only p1/a1.
     assert_eq!(live.len(), 2);
@@ -938,7 +977,7 @@ fn filter_delta_replay_drops_in_progress_tool_call_update() {
         r#"{"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"}"#,
     );
     let raw = format!("{u}\n{ip}\n{done}\n");
-    let live = filter_delta_replay_lines(&raw);
+    let live = filter_delta_replay_lines(raw.as_bytes());
     assert_eq!(live.len(), 2);
     assert!(live[0].contains("hi"));
     assert!(live[1].contains("completed"));

@@ -252,7 +252,7 @@ pub fn stream_replay_updates_at_hinted<F: FnMut(acp::SessionUpdate)>(
     let Some(updates_path) = resolve_replay_updates_path(session_id, grok_home, hint)? else {
         return Ok(ReplayEmission::Empty);
     };
-    let raw_contents = std::fs::read_to_string(&updates_path)?;
+    let raw_contents = std::fs::read(&updates_path)?;
     let live = rewind_filtered_live(&raw_contents);
     let mut collapser = ReplayToolCollapser::new();
     let mut forwarded = false;
@@ -289,7 +289,7 @@ pub(crate) fn for_each_replay_update_in_file<F: FnMut(acp::SessionUpdate)>(
     updates_path: &std::path::Path,
     mut f: F,
 ) -> std::io::Result<bool> {
-    let raw_contents = std::fs::read_to_string(updates_path)?;
+    let raw_contents = std::fs::read(updates_path)?;
     let live = rewind_filtered_live(&raw_contents);
     let mut forwarded = false;
     for line in live {
@@ -305,8 +305,24 @@ pub(crate) fn for_each_replay_update_in_file<F: FnMut(acp::SessionUpdate)>(
     Ok(forwarded)
 }
 
-fn rewind_filtered_live(raw: &str) -> Vec<&str> {
-    filter_rewind_lines(raw.lines().filter(|l| !l.trim().is_empty()).collect())
+/*
+Purpose: Isolate a torn UTF-8 row before rewind and cursor checks.
+Input: Raw transcript bytes, which can include a partial code point.
+Output: Borrowed, nonblank UTF-8 rows on both sides of any damaged row.
+*/
+fn replay_rows(raw: &[u8]) -> impl DoubleEndedIterator<Item = &str> {
+    raw.split(|&byte| byte == b'\n')
+        .filter_map(|row| {
+            std::str::from_utf8(row)
+                .inspect_err(|error| tracing::debug!(%error, "replay: skipping invalid UTF-8 row"))
+                .ok()
+        })
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .filter(|line| !line.trim().is_empty())
+}
+
+fn rewind_filtered_live(raw: &[u8]) -> Vec<&str> {
+    filter_rewind_lines(replay_rows(raw).collect())
 }
 
 /// Unpaired spawns across the rewind-filtered timeline. Substring pre-filter
@@ -425,9 +441,9 @@ pub(crate) fn read_last_context_tokens(path: &Path) -> io::Result<Option<u64>> {
         reader.seek(SeekFrom::Start(start - 1))?;
         reader.skip_until(b'\n')?;
     }
-    let mut contents = String::new();
-    reader.read_to_string(&mut contents)?;
-    for line in contents.lines().rev() {
+    let mut contents = Vec::new();
+    reader.read_to_end(&mut contents)?;
+    for line in replay_rows(&contents).rev() {
         if line.contains(&*REWIND_MARKER) {
             break;
         }
@@ -440,7 +456,7 @@ pub(crate) fn read_last_context_tokens(path: &Path) -> io::Result<Option<u64>> {
     if start > 0 {
         reader.rewind()?;
         contents.clear();
-        reader.read_to_string(&mut contents)?;
+        reader.read_to_end(&mut contents)?;
     }
     Ok(rewind_filtered_live(&contents)
         .into_iter()
@@ -468,6 +484,16 @@ fn line_has_event_id(line: &str, cursor_id: &str) -> bool {
     line_event_id(line).as_deref() == Some(cursor_id)
 }
 
+/// Keep the string API for callers that already have a decoded transcript.
+#[doc(hidden)]
+pub fn prepare_replay_lines<'a>(contents: &'a str, cursor: Option<&str>) -> PreparedReplay<'a> {
+    prepare_replay_bytes(contents.as_bytes(), cursor)
+}
+
+/// Purpose: Prepare the live transcript for full or incremental replay.
+/// Input: The raw transcript and an optional reconnect cursor.
+/// Output: Borrowed lines to send and session state from all live lines.
+///
 /// Rewind-filter, resolve the reconnect cursor, drop redundant command
 /// catalogs and InProgress tool_call_updates, and scan `totalTokens`. Pure
 /// data processing, no I/O.
@@ -476,12 +502,11 @@ fn line_has_event_id(line: &str, cursor_id: &str) -> bool {
 /// idle client often reconnects with one of those `eventId`s as its cursor;
 /// resolving against the inclusive set keeps reconnect incremental instead of
 /// a full replay.
-///
-/// `#[doc(hidden)] pub` (not stable API): production replay uses it, and the
-/// session-load memory test drives it to check the peek stays zero-copy.
-#[doc(hidden)]
-pub fn prepare_replay_lines<'a>(contents: &'a str, cursor: Option<&str>) -> PreparedReplay<'a> {
-    let filtered = filter_rewind_lines(contents.lines().filter(|l| !l.trim().is_empty()).collect());
+pub(crate) fn prepare_replay_bytes<'a>(
+    contents: &'a [u8],
+    cursor: Option<&str>,
+) -> PreparedReplay<'a> {
+    let filtered = rewind_filtered_live(contents);
 
     let mut max_event_seq: Option<u64> = None;
     for line in &filtered {
@@ -548,12 +573,11 @@ pub fn prepare_replay_lines<'a>(contents: &'a str, cursor: Option<&str>) -> Prep
 /// Blank-strip, drop redundant command catalogs and InProgress tool updates,
 /// and rewind-filter a raw `updates.jsonl` segment. Shared by the delta-replay
 /// path (which has no reconnect cursor); the initial replay path is
-/// [`prepare_replay_lines`], which additionally resolves a cursor (and so must
+/// [`prepare_replay_bytes`], which additionally resolves a cursor (and so must
 /// see ACUs / InProgress lines) before dropping them.
-pub(crate) fn filter_delta_replay_lines(contents: &str) -> Vec<&str> {
-    let live: Vec<&str> = contents
-        .lines()
-        .filter(|l| !l.trim().is_empty() && !line_is_dropped_on_replay(l))
+pub(crate) fn filter_delta_replay_lines(contents: &[u8]) -> Vec<&str> {
+    let live: Vec<&str> = replay_rows(contents)
+        .filter(|line| !line_is_dropped_on_replay(line))
         .collect();
     filter_rewind_lines(live)
 }
