@@ -16,6 +16,7 @@ pub(crate) struct AssistantHome {
     pub(super) rows: Vec<AssistantRow>,
     pub(super) chief: Option<Briefing>,
     updated: Option<Instant>,
+    refresh_after_clear: bool,
     pub(super) pending: Option<super::dispatch::assistant::Handoff>,
     pub(super) error: Option<String>,
 }
@@ -51,11 +52,24 @@ impl AssistantHome {
     /// Purpose: Refresh local status without changing the recipient of a draft.
     /// Input: The draft state and the local registry. Output: Updated menu rows.
     pub(super) fn refresh(&mut self, has_draft: bool) {
-        if self.updated.is_some_and(|t| t.elapsed() < REFRESH) {
+        self.refresh_with(has_draft, assistant::list);
+    }
+
+    /// Purpose: Keep both the prompt label and Enter action on the same recipient.
+    /// Input: The draft state and a source for the local roster.
+    /// Output: The Home snapshot. A clear draft permits an immediate recipient change.
+    fn refresh_with(
+        &mut self,
+        has_draft: bool,
+        list: impl FnOnce() -> anyhow::Result<Vec<Assistant>>,
+    ) {
+        if self.refresh_after_clear && !has_draft {
+            self.refresh_after_clear = false;
+        } else if self.updated.is_some_and(|t| t.elapsed() < REFRESH) {
             return;
         }
         self.updated = Some(Instant::now());
-        let all = match assistant::list() {
+        let all = match list() {
             Ok(all) => all,
             Err(e) => {
                 tracing::warn!(error=%e, "Cannot read assistant roster");
@@ -63,12 +77,13 @@ impl AssistantHome {
             }
         };
         let chief = all.iter().find(|a| a.active && a.chief);
-        if has_draft
-            && let Some(old) = &mut self.chief
-            && chief.map(|a| &a.name) != Some(&old.name)
-        {
-            old.status = "Chief changed".into();
-            old.lines = vec!["Clear your draft to refresh the recipient.".into()];
+        let current = self.chief.as_ref().map(|old| &old.name);
+        self.refresh_after_clear = has_draft && current != chief.map(|a| &a.name);
+        if self.refresh_after_clear {
+            if let Some(old) = &mut self.chief {
+                old.status = "Chief changed".into();
+                old.lines = vec!["Clear your draft to refresh the recipient.".into()];
+            }
             return;
         }
         self.rows.clear();
@@ -133,5 +148,85 @@ fn read_briefing(chief: &Assistant) -> Vec<String> {
             .collect(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
         Err(e) => vec![format!("Could not read the briefing · {e}")],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::app_view::{AuthState, tests::test_app};
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+    fn chief(name: &str) -> Assistant {
+        Assistant {
+            name: name.into(),
+            id: name.into(),
+            original: "/missing".into(),
+            cwd: "/missing".into(),
+            active: true,
+            chief: true,
+            yolo: false,
+            auto: false,
+            generation: 1,
+            previous_mode: None,
+        }
+    }
+
+    /// Purpose: Check Enter and the Home snapshot if a draft predates the first Chief.
+    /// Input: A new-chat draft and a new Chief in the local roster.
+    /// Output: The draft stays in a new chat until the user clears it.
+    #[test]
+    fn home_draft_stays_in_a_new_chat_when_the_first_chief_appears() {
+        let mut app = test_app();
+        app.auth_state = AuthState::Done;
+        app.welcome_prompt_focused = true;
+        app.assistant_home.refresh_with(false, || Ok(vec![]));
+        app.welcome_prompt.set_text("new chat");
+        app.assistant_home.invalidate();
+        app.assistant_home
+            .refresh_with(true, || Ok(vec![chief("Ada")]));
+        assert!(app.assistant_home.chief.is_none());
+        assert!(app.assistant_home.rows.is_empty());
+        let enter = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(
+            app.handle_input(&enter),
+            InputOutcome::Action(Action::NewSession)
+        ));
+
+        app.welcome_prompt.set_text("");
+        app.assistant_home
+            .refresh_with(false, || Ok(vec![chief("Ada")]));
+        assert_eq!(app.assistant_home.chief.as_ref().unwrap().name, "Ada");
+        assert_eq!(app.assistant_home.rows[0].name, "Ada");
+    }
+
+    /// Purpose: Verify that the prompt label and Enter still refer to the original Chief.
+    /// Input: A draft for Ada and a roster that replaces Ada with Jules.
+    /// Output: Home selects Jules only after the user clears the draft.
+    #[test]
+    fn home_draft_keeps_the_original_chief_until_clear() {
+        let mut app = test_app();
+        app.auth_state = AuthState::Done;
+        app.welcome_prompt_focused = true;
+        app.assistant_home
+            .refresh_with(false, || Ok(vec![chief("Ada")]));
+        app.welcome_prompt.set_text("for Ada");
+        app.assistant_home.invalidate();
+        app.assistant_home
+            .refresh_with(true, || Ok(vec![chief("Jules")]));
+        let previous = app.assistant_home.chief.as_ref().unwrap();
+        assert_eq!(previous.name, "Ada");
+        assert_eq!(previous.status, "Chief changed");
+        let enter = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(
+            app.handle_input(&enter),
+            InputOutcome::Action(Action::Assistant("send-chief", name)) if name == "Ada"
+        ));
+
+        app.welcome_prompt.set_text("");
+        app.assistant_home
+            .refresh_with(false, || Ok(vec![chief("Jules")]));
+        assert_eq!(app.assistant_home.chief.as_ref().unwrap().name, "Jules");
+        assert_eq!(app.assistant_home.rows[0].name, "Jules");
     }
 }
