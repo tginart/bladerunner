@@ -297,7 +297,7 @@ fn unwrapped_ssh_recommendation_with_no_issues_output_is_stable() {
             "\n",
             "  i terminal.ssh-wrap  Use local SSH wrapping for more reliable clipboard copy and terminal recovery\n",
             "      Automatic setup: `grok doctor fix ssh-wrap`\n",
-            "      One-off: `grok wrap ssh <host>`\n",
+            "      One-off: `bladerunner wrap ssh <host>`\n",
             "      Note: Run this on your local computer instead of plain `ssh`. It forwards copies to your local clipboard and restores terminal modes if the connection drops.\n",
         )
     );

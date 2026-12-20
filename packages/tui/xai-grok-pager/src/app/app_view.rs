@@ -829,6 +829,8 @@ pub struct AppView {
     pub welcome_tip_typing_dismissed: bool,
     /// Effects queued by notification handlers (drained by the event loop).
     pub pending_effects: Vec<crate::app::actions::Effect>,
+    pub(crate) ssh_client: Option<crate::ssh::Client>,
+    pub(crate) pending_ssh: Option<crate::ssh::Request>,
     /// Typed `$EDITOR` work consumed by the event loop after the current cycle.
     /// Both configuration-file and prompt-draft edits share the existing
     /// leave-raw-mode / child / restore handoff.
@@ -1584,6 +1586,8 @@ impl AppView {
             welcome_prompt_focused: true,
             welcome_tip_typing_dismissed: false,
             pending_effects: Vec::new(),
+            ssh_client: None,
+            pending_ssh: None,
             pending_editor: None,
             pending_pager_path: None,
             pending_pager_ansi: false,
@@ -4200,6 +4204,14 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
             && key.modifiers.is_empty()
             && (*ctx.prompt_focused || ctx.menu_index.is_none())
         {
+            let text = ctx.prompt.text().trim();
+            if let Some(args) = text.strip_prefix("/ssh")
+                && (args.is_empty() || args.starts_with(char::is_whitespace))
+            {
+                let action = Action::Ssh(args.trim().to_owned());
+                ctx.prompt.set_text("");
+                return InputOutcome::Action(action);
+            }
             if matches!(ctx.prompt.text().trim(), "/assistants" | "/chief") {
                 ctx.prompt.set_text("");
                 return InputOutcome::Action(Action::Assistant("team", String::new()));
@@ -6922,6 +6934,8 @@ pub(crate) mod tests {
             welcome_doc_viewer: None,
             screen_mode: ScreenMode::Inline,
             pending_effects: Vec::new(),
+            ssh_client: None,
+            pending_ssh: None,
             pending_editor: None,
             pending_pager_path: None,
             pending_pager_ansi: false,

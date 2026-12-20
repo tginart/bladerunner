@@ -187,6 +187,7 @@ pub fn no_color_env() -> std::collections::HashMap<String, String> {
 }
 
 mod streaming_local_terminal;
+pub(crate) use streaming_local_terminal::has_background_terminal;
 pub use streaming_local_terminal::{
     ExitStatus, GatedNotifier, KillOutcome, OutputSnapshot, SessionNotificationSender,
     StreamingLocalTerminalRunner, background_terminal, create_terminal,

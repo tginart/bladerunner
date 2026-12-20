@@ -25,7 +25,7 @@ mod jemalloc_malloc_conf {
     #[unsafe(export_name = "_rjem_malloc_conf")]
     static MALLOC_CONF: MallocConfPtr = MallocConfPtr(CONF.as_ptr());
 }
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::env;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
@@ -2239,6 +2239,17 @@ async fn async_main(args: PagerArgs) -> Result<()> {
     xai_grok_shell::main_runtime::set_main_runtime_handle(&tokio::runtime::Handle::current());
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut args = args.apply_cwd()?;
+    if let Some(Command::SshPortal { command }) = &args.command {
+        return command.run().await;
+    }
+    if args.ssh_client.is_some()
+        && let Some(id) = &args.resume_session
+    {
+        let cwd = xai_grok_shell::session::persistence::resolve_local_session_any_cwd(id)
+            .context("Session not found on this SSH host")?;
+        std::env::set_current_dir(&cwd)?;
+        args.cwd = Some(cwd.into());
+    }
     if let Some(ref mode) = args.compaction_mode {
         unsafe { std::env::set_var("GROK_COMPACTION_MODE", mode) };
     }
@@ -2421,7 +2432,9 @@ async fn async_main(args: PagerArgs) -> Result<()> {
                     .map_err(|e| anyhow::anyhow!("Failed to create agent config: {e}"))?;
                 return xai_grok_pager::models::list_available_models(&agent_config).await;
             }
-            Command::Assistant { .. } => unreachable!("handled before resume"),
+            Command::SshPortal { .. } | Command::Assistant { .. } => {
+                unreachable!("handled before resume")
+            }
             Command::Leader(leader_args) => {
                 init_tracing_simple("cli");
                 let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();

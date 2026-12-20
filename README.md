@@ -153,6 +153,15 @@ Hover or click **Layout** to choose Left, Right, Top, Bottom, or Full. Press
 pane. **Refresh** reloads the snapshot, **[-]** minimizes it to a chip, and
 **Close** or Esc closes the pane. Click the chip or type `/pr` to reopen it.
 
+## SSH sessions
+
+Use `/ssh dev ~/project` to start a session on an SSH host or
+`/ssh portal dev ~/project` to continue your current conversation there.
+Bladerunner checks the host and installs itself if missing. On the host,
+`/ssh local` brings the conversation back. Use `/ssh detach` to leave a
+server running and return to your local tab. See the [SSH guide](docs/ssh.md)
+for sign-in, reconnect commands, and what transfers.
+
 ## Assistants
 
 Use `/promote Jules` in a saved conversation to keep it available after the

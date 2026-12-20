@@ -517,6 +517,7 @@ impl MvpAgent {
             // Before the coordinator takes its receiver, no worker can have started.
             let started = self.subagent_event_rx.borrow().is_none();
             handle.is_busy().await
+                || crate::terminal::has_background_terminal(&id.0).await
                 || (started && !self.list_running_subagents(&id.0).await.is_empty())
         })
         .await
