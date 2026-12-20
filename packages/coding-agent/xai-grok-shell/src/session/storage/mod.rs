@@ -1553,7 +1553,7 @@ pub use replay::{
 };
 pub(crate) use replay::{
     ReplayToolCollapser, completed_compaction_usage, filter_delta_replay_lines,
-    read_last_context_tokens,
+    prepare_replay_bytes, read_last_context_tokens,
 };
 
 /// Extracts `method` and raw `params` from an updates.jsonl envelope
