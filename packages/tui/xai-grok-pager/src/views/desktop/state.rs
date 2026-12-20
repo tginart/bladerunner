@@ -211,18 +211,46 @@ pub(super) fn update_preferences(
         current.reconnect = edit.reconnect;
     }
     if before.pins != edit.pins {
-        // Retain pins that another session added after this editor opened.
-        let additions = current
-            .pins
-            .iter()
-            .filter(|pin| !before.pins.contains(pin) && !edit.pins.contains(pin))
-            .cloned()
-            .collect::<Vec<_>>();
-        current.pins = edit.pins.clone();
-        current.pins.extend(additions);
+        merge_pins(&mut current.pins, &before.pins, &edit.pins);
     }
     save(&path, &current)?;
     Ok(current)
+}
+
+/// Purpose: Apply dock changes without restoring pins another desktop removed.
+/// Input: The saved pins, the desktop's last snapshot, and its edit.
+/// Output: The new dock order, with independent edits from other desktops intact.
+fn merge_pins(current: &mut Vec<Pin>, before: &[Pin], edit: &[Pin]) {
+    if current.as_slice() == before {
+        edit.clone_into(current);
+        return;
+    }
+
+    // Settings saves each move as a swap. Locate both pins again after concurrent edits.
+    if before.len() == edit.len()
+        && let Some(i) = before.iter().zip(edit).position(|(a, b)| a != b)
+        && let Some(from) = current.iter().position(|pin| pin == &before[i])
+        && let Some(to) = current.iter().position(|pin| pin == &edit[i])
+        && from < to
+    {
+        current.swap(from, to);
+    }
+
+    // A command can be pinned twice. Apply only the change in its copy count.
+    let copies = |pins: &[Pin], pin: &Pin| pins.iter().filter(|p| *p == pin).count();
+    for pin in before {
+        let wanted = copies(edit, pin);
+        if wanted < copies(before, pin) && copies(current, pin) > wanted {
+            let i = current.iter().rposition(|p| p == pin).expect("extra pin");
+            current.remove(i);
+        }
+    }
+    for pin in edit {
+        let wanted = copies(edit, pin);
+        if wanted > copies(before, pin) && copies(current, pin) < wanted {
+            current.push(pin.clone());
+        }
+    }
 }
 
 pub(super) fn load<T: DeserializeOwned>(path: &Path) -> anyhow::Result<Option<T>> {

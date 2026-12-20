@@ -101,6 +101,74 @@ fn concurrent_preference_edits_keep_other_session_choices() {
     assert!(!saved.pins.iter().any(|p| p.app == App::Files));
 }
 
+/// Purpose: Verify that two desktops can edit the same set of pins.
+/// Input: One desktop removes Files. The other adds a command.
+/// Output: Both changes persist in either save order.
+#[test]
+fn concurrent_pin_edits_keep_additions_and_removals_in_either_order() {
+    let original = Preferences::default();
+    let mut unpin = original.clone();
+    unpin.pins.retain(|pin| pin.app != App::Files);
+    let mut add = original.clone();
+    let command = Pin {
+        name: "git".into(),
+        app: App::Command {
+            program: "git".into(),
+            args: vec!["status".into()],
+            cwd: None,
+        },
+    };
+    add.pins.push(command.clone());
+    let mut expected = unpin.pins.clone();
+    expected.push(command);
+
+    for edits in [[&unpin, &add], [&add, &unpin]] {
+        let root = tempfile::tempdir().unwrap();
+        for edit in edits {
+            state::update_preferences(root.path(), &original, edit).unwrap();
+        }
+        let saved: Preferences = state::load(&root.path().join("preferences.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.pins, expected);
+    }
+}
+
+#[test]
+fn concurrent_pin_moves_keep_the_new_order_without_restoring_missing_pins() {
+    let root = tempfile::tempdir().unwrap();
+    let original = Preferences::default();
+    let mut unpin = original.clone();
+    unpin.pins.remove(0);
+    let mut reorder = original.clone();
+    reorder.pins.swap(1, 2);
+    let mut expected = unpin.pins.clone();
+    expected.swap(0, 1);
+
+    state::update_preferences(root.path(), &original, &unpin).unwrap();
+    for _ in 0..2 {
+        let saved = state::update_preferences(root.path(), &original, &reorder).unwrap();
+        assert_eq!(saved.pins, expected);
+    }
+}
+
+#[test]
+fn a_stale_desktop_can_remove_one_copy_of_a_repeated_pin() {
+    let root = tempfile::tempdir().unwrap();
+    let mut original = Preferences::default();
+    let terminal = original.pins[1].clone();
+    original.pins.push(terminal);
+    state::save(&root.path().join("preferences.json"), &original).unwrap();
+    let mut first = original.clone();
+    first.pins.remove(0);
+    let mut second = original.clone();
+    second.pins.pop();
+
+    state::update_preferences(root.path(), &original, &first).unwrap();
+    let saved = state::update_preferences(root.path(), &original, &second).unwrap();
+    assert_eq!(saved.pins, &original.pins[1..original.pins.len() - 1]);
+}
+
 #[test]
 fn resizing_at_the_workspace_boundary_keeps_the_opposite_edge_fixed() {
     use super::geometry::DragKind;
