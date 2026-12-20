@@ -1850,10 +1850,15 @@ fn first_text_mut(blocks: &mut [acp::ContentBlock]) -> &mut acp::TextContent {
 
 /// Identify goal pause commands before they can queue behind a retry sleep.
 pub(super) fn is_goal_pause_command(prompt_blocks: &[acp::ContentBlock]) -> bool {
-    let Some((name, args)) = parse_slash_prefix(prompt_blocks) else {
+    first_text(prompt_blocks).is_some_and(is_goal_pause_text)
+}
+
+/// Match the same text in the pager and in the shell's retry interrupt path.
+pub fn is_goal_pause_text(text: &str) -> bool {
+    let Some((name, args)) = parse_slash_text(text) else {
         return false;
     };
-    slash_key(name) == "goal"
+    name.eq_ignore_ascii_case("goal")
         && matches!(args.trim().to_ascii_lowercase().as_str(), "pause" | "stop")
 }
 

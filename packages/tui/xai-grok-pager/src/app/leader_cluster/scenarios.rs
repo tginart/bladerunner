@@ -9,6 +9,77 @@ use super::*;
 const T1: &str = "CLUSTER_SENTINEL_T1";
 const T2: &str = "CLUSTER_SENTINEL_T2";
 
+/// Purpose: Test a goal control from the pager to the shell during retry backoff.
+/// Input: A mock provider returns 429 and a one-minute Retry-After interval.
+/// Output: Both controls pause the goal before a second foreground request.
+#[test]
+#[ignore = "leader-cluster: requires an isolated process with its own home"]
+#[serial_test::serial(BLADERUNNER_HOME)]
+fn goal_controls_interrupt_provider_backoff() {
+    use crate::app::agent::GoalDisplayStatus;
+    use crate::test_util::EnvVarGuard;
+    use xai_grok_test_support::{InferenceEndpoint, InferenceRequestMatcher, ScriptedResponse};
+
+    run_cluster_scenario(Box::pin(async {
+        // Disable sampler retries so the first failure reaches the goal retry loop.
+        let _env = [
+            EnvVarGuard::set("GROK_MAX_RETRIES", "0"),
+            EnvVarGuard::set("GROK_GOAL", "1"),
+            EnvVarGuard::set("GROK_WORKFLOWS", "1"),
+            EnvVarGuard::set("GROK_GOAL_PLANNER", "0"),
+            EnvVarGuard::set("GROK_GOAL_CLASSIFIER", "0"),
+            EnvVarGuard::set("GROK_GOAL_MAX_CONSECUTIVE_RETRIES", "1"),
+        ];
+        let mut cluster = PagerLeaderCluster::start().await;
+        for command in ["/goal pause", "/goal stop"] {
+            let mut client = cluster.client("goal-control", false).await;
+            client.new_session().await;
+            let mut error = ScriptedResponse::text(429, "slow down");
+            error.headers.push(("retry-after".into(), "60".into()));
+            let rate_limit = cluster.server.expect_response(
+                "rate limit the goal turn",
+                InferenceRequestMatcher::foreground(InferenceEndpoint::ChatCompletions),
+                error,
+            );
+            client.act(Action::SendPrompt("/goal verify the project build".into()));
+            let notice = client.pump_until("goal retry notice", |app| {
+                app.agents
+                    .values()
+                    .any(|a| agent_message_text(a).contains("Transient turn error"))
+            });
+            if tokio::time::timeout(Duration::from_secs(15), notice)
+                .await
+                .is_err()
+            {
+                panic!(
+                    "no goal retry notice: {} / {}",
+                    cluster.server.request_log_summary(),
+                    agent_message_text(client.latest_agent())
+                );
+            }
+            assert!(rate_limit.is_satisfied());
+            let previous = cluster.server.requests().len();
+            client.act(Action::SendPrompt(command.into()));
+            client
+                .pump_until("user pause during retry", |app| {
+                    app.agents.values().any(|a| {
+                        a.session.state.is_idle()
+                            && a.goal_state.as_ref().is_some_and(|goal| {
+                                matches!(goal.status, GoalDisplayStatus::UserPaused)
+                            })
+                    })
+                })
+                .await;
+            assert!(
+                !cluster.server.requests()[previous..]
+                    .iter()
+                    .any(|request| request.header("x-grok-turn-idx").is_some())
+            );
+            client.sever();
+        }
+    }));
+}
+
 /// Two clients share one session: the driver's turn streams into the
 /// attached viewer live, replay renders exactly once, and the
 /// driver/viewer roles flip for the next turn. In-process port of the
