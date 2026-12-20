@@ -7,6 +7,57 @@ use super::super::task_result::{
 use super::*;
 use xai_grok_shell::session::unified_list::ListScope;
 
+/// Purpose: Verify that a tab switch does not strand a prompt during attachment.
+/// Input: A queued prompt, another active tab and a successful attachment.
+/// Output: One send to the original session. Focus stays on the other tab.
+#[test]
+fn assistant_attachment_drains_the_original_tab_after_a_switch() {
+    let mut app = three_agent_app();
+    let original = AgentId(0);
+    let other = AgentId(1);
+    app.agents[&original].session.loading_replay = true;
+    let effects = dispatch(Action::SendPrompt("queued draft".into()), &mut app);
+    assert!(effects.is_empty());
+    assert_eq!(app.agents[&original].session.queue_len(), 1);
+    switch_to_agent(&mut app, other, SwitchCause::Picker);
+
+    let effects = dispatch_task_result(
+        TaskResult::AssistantAttached {
+            agent_id: original,
+            result: Ok("Ada is now Chief of Staff.".into()),
+        },
+        &mut app,
+    );
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::SendPrompt { agent_id, session_id, text, .. }]
+            if *agent_id == original && session_id.0.as_ref() == "test-session"
+                && text == "queued draft"
+    ));
+    assert_eq!(app.active_view, ActiveView::Agent(other));
+    assert_eq!(app.agents[&original].session.queue_len(), 0);
+    assert!(!app.agents[&original].session.loading_replay);
+}
+
+#[test]
+fn assistant_attachment_defers_queued_work_during_reconnect() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    app.agents[&id].session.loading_replay = true;
+    enqueue_local(&mut app, id, "queued draft");
+    app.reconnect_pending = true;
+
+    let effects = dispatch_task_result(
+        TaskResult::AssistantAttached {
+            agent_id: id,
+            result: Ok(String::new()),
+        },
+        &mut app,
+    );
+    assert!(effects.is_empty());
+    assert_eq!(app.agents[&id].session.queue_len(), 1);
+}
+
 #[test]
 fn subagent_model_reload_result_releases_origin_modal_only_after_ack() {
     let mut app = two_agent_app_with_bg_task();

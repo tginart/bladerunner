@@ -285,10 +285,10 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
                     .scrollback
                     .push_block(crate::scrollback::block::RenderBlock::system(message));
             }
-            if app.active_view == ActiveView::Agent(agent_id) {
-                return dispatch(crate::app::actions::Action::DrainQueue, app);
+            if app.reconnect_pending {
+                return vec![];
             }
-            vec![]
+            super::queue::maybe_drain_queue_and_note_peek(app, agent_id)
         }
         TaskResult::SessionCreated {
             agent_id,
