@@ -22,7 +22,7 @@ use crate::scrollback::block::RenderBlock;
 use crate::scrollback::blocks::SessionEvent;
 use crate::scrollback::state::ScrollbackState;
 use agent_client_protocol as acp;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use xai_grok_shell::sampling::types::ReasoningEffort;
 /// A deferred model switch to apply once the session exists, plus any effort
@@ -161,6 +161,29 @@ pub(crate) fn apply_deferred_switch_outcome(
     }
     outcome.switch
 }
+
+/*
+Purpose: Use the same Git context for the /new question and its answer.
+Input: The active session and the cached Git state of the launch folder.
+Output: The source folder for a new worktree, if it belongs to a repository.
+*/
+fn new_worktree_source(app: &AppView) -> Option<&Path> {
+    let Some(agent) = get_active_agent(app) else {
+        return app.cwd_has_git_ancestor.then_some(&app.cwd);
+    };
+    let cwd = &agent.session.cwd;
+    if agent.current_branch.is_some() {
+        return Some(cwd);
+    }
+    if cwd == &app.cwd {
+        return app.cwd_has_git_ancestor.then_some(cwd);
+    }
+    // The first branch update may still be pending after a project switch.
+    cwd.ancestors()
+        .any(|dir| dir.join(".git").exists())
+        .then_some(cwd)
+}
+
 /// Top-level `/new` dispatcher. If the working directory is inside a
 /// git repository, consults the persisted `new_session_worktree_mode`
 /// preference: `Always` skips the popup and creates a worktree, `Never`
@@ -185,25 +208,16 @@ pub(in crate::app::dispatch) fn dispatch_new_session(app: &mut AppView) -> Vec<E
             return effects;
         }
     }
-    let in_git_repo = get_active_agent(app)
-        .map(|a| a.current_branch.is_some())
-        .unwrap_or(app.cwd_has_git_ancestor);
-    if in_git_repo {
-        match app.new_session_worktree_mode {
-            WorktreeMode::Always => {
-                dispatch_new_worktree_session(app, None, None, None, None, None, None)
-            }
-            WorktreeMode::Never => dispatch_new_session_inner(app, None),
-            WorktreeMode::Ask => {
-                if matches!(app.active_view, ActiveView::Agent(_)) {
-                    open_new_session_question(app)
-                } else {
-                    dispatch_new_session_inner(app, None)
-                }
-            }
+    match app.new_session_worktree_mode {
+        WorktreeMode::Never => dispatch_new_session_inner(app, None),
+        _ if new_worktree_source(app).is_none() => dispatch_new_session_inner(app, None),
+        WorktreeMode::Always => {
+            dispatch_new_worktree_session(app, None, None, None, None, None, None)
         }
-    } else {
-        dispatch_new_session_inner(app, None)
+        WorktreeMode::Ask if matches!(app.active_view, ActiveView::Agent(_)) => {
+            open_new_session_question(app)
+        }
+        WorktreeMode::Ask => dispatch_new_session_inner(app, None),
     }
 }
 /*
@@ -949,7 +963,12 @@ pub(in crate::app::dispatch) fn dispatch_new_worktree_session(
         }
         return vec![];
     }
-    if !app.cwd_has_git_ancestor {
+    let source_cwd = if load_session_id.is_some() {
+        app.cwd_has_git_ancestor.then_some(app.cwd.as_path())
+    } else {
+        new_worktree_source(app)
+    };
+    let Some(source_cwd) = source_cwd.map(Path::to_owned) else {
         let msg: String = rust_i18n::t!("warn.not_git_repo").into_owned();
         if !app.startup_warnings.iter().any(|w| w.message == msg) {
             app.startup_warnings.push(crate::startup::StartupWarning {
@@ -964,10 +983,10 @@ pub(in crate::app::dispatch) fn dispatch_new_worktree_session(
             app.welcome_history_load_as_build = false;
         }
         return vec![];
-    }
+    };
     create_worktree_session(
         app,
-        app.cwd.clone(),
+        source_cwd,
         load_session_id,
         label,
         prompt,

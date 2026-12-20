@@ -958,6 +958,96 @@ fn slash_new_dispatches_new_session() {
             .any(|e| matches!(e, Effect::CreateSession { .. }))
     );
 }
+
+/*
+Purpose: Check both ways to request a worktree after a project switch.
+Input: An active Git session in a different folder from the launch folder.
+Output: The new agent and the worktree request both use the active folder.
+*/
+#[test]
+fn slash_new_worktree_uses_the_active_project_after_a_switch() {
+    use crate::app::app_view::WorktreeMode;
+
+    for (mode, launch_has_git) in [(WorktreeMode::Always, true), (WorktreeMode::Ask, false)] {
+        let mut app = new_session_test_app();
+        app.new_session_worktree_mode = mode;
+        app.cwd_has_git_ancestor = launch_has_git;
+        let launch = app.cwd.clone();
+        let project = PathBuf::from("/other/project/src");
+        app.agents.get_mut(&AgentId(0)).unwrap().session.cwd = project.clone();
+
+        let mut effects = dispatch(Action::SendPrompt("/new".into()), &mut app);
+        if mode == WorktreeMode::Ask {
+            assert!(app.agents[&AgentId(0)].question_view.is_some());
+            effects = dispatch(
+                Action::NewSessionAnswered {
+                    worktree: true,
+                    persist_mode: None,
+                },
+                &mut app,
+            );
+        }
+
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect, Effect::CreateWorktreeSession { source_cwd, .. } if source_cwd == &project
+            )),
+            "{mode:?} should create a worktree from {project:?}, got {effects:?}"
+        );
+        assert_eq!(app.active_agent().unwrap().session.cwd, project);
+        assert_eq!(app.cwd, launch);
+    }
+}
+
+#[test]
+fn slash_new_does_not_borrow_git_status_from_the_launch_folder() {
+    let mut app = test_app_with_agent();
+    app.new_session_worktree_mode = crate::app::app_view::WorktreeMode::Always;
+    app.cwd_has_git_ancestor = true;
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().to_owned();
+    app.agents.get_mut(&AgentId(0)).unwrap().session.cwd = project.clone();
+
+    let effects = dispatch(Action::SendPrompt("/new".into()), &mut app);
+    assert!(effects.iter().any(|effect| matches!(
+        effect, Effect::CreateSession { cwd, .. } if cwd == &project
+    )));
+}
+
+#[test]
+fn slash_new_finds_the_active_repository_before_the_first_branch_update() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    let project = dir.path().join("src");
+    std::fs::create_dir(&project).unwrap();
+    let mut app = test_app_with_agent();
+    app.new_session_worktree_mode = crate::app::app_view::WorktreeMode::Always;
+    app.agents.get_mut(&AgentId(0)).unwrap().session.cwd = project.clone();
+
+    let effects = dispatch(Action::SendPrompt("/new".into()), &mut app);
+    assert!(effects.iter().any(|effect| matches!(
+        effect, Effect::CreateWorktreeSession { source_cwd, .. } if source_cwd == &project
+    )));
+}
+
+#[test]
+fn worktree_restore_keeps_the_launch_folder_with_an_active_project() {
+    let mut app = new_session_test_app();
+    app.agents.get_mut(&AgentId(0)).unwrap().session.cwd = "/other/project".into();
+    let effects = dispatch(
+        Action::NewWorktreeSession {
+            load_session_id: Some("restore".into()),
+            label: None,
+            git_ref: None,
+        },
+        &mut app,
+    );
+    assert!(matches!(
+        &effects[..],
+        [Effect::CreateWorktreeSession { source_cwd, .. }] if source_cwd == &app.cwd
+    ));
+}
+
 #[test]
 fn new_session_falls_back_to_app_cwd_on_welcome_screen() {
     let mut app = test_app();
