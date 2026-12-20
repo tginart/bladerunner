@@ -849,6 +849,23 @@ pub(super) fn dispatch_send_prompt_inner(
                     .prompt
                     .slash_controller
                     .recognized_token_ranges(&pass_text, &agent.session.models);
+                // The shell interrupts goal backoff on receipt. Waiting for the turn to
+                // finish here would let the retry fire before the control arrived.
+                if agent.session.state.is_turn_running()
+                    && agent.session.session_id.is_some()
+                    && !agent.session.loading_replay
+                    && !agent.session.model_switch_pending
+                    && (!consume_input || agent.prompt.images.is_empty())
+                    && xai_grok_shell::session::is_goal_pause_text(&pass_text)
+                {
+                    return send_to_server_queue(
+                        app,
+                        id,
+                        pass_text,
+                        skill_token_ranges,
+                        consume_input,
+                    );
+                }
                 agent
                     .session
                     .enqueue_prompt_with_skill_tokens(pass_text, skill_token_ranges);
@@ -948,60 +965,11 @@ pub(super) fn dispatch_send_prompt_inner(
         }
 
         if immediate_server_send {
-            let session_id = agent
-                .session
-                .session_id
-                .clone()
-                .expect("session_id is_some checked");
-            let agent_id = agent.session.id;
-            let prompt_id = uuid::Uuid::new_v4().to_string();
-            // Self-originated: when this prompt becomes the running turn (via the
-            // `running_prompt_id` adoption + turn-start shim), the ACP gate must
-            // treat its deltas as ours, not adopt them as another client's turn.
-            agent.note_self_originated_prompt(&prompt_id);
-            let draft = consume_input.then(|| {
-                let prompt = agent.prompt.stash();
-                agent.prompt.set_text("");
-                agent.note_draft_consumed();
-                interject::record_interject_prompt_history(agent, &text);
-                crate::app::actions::BtwDraft {
-                    session_id: session_id.clone(),
-                    session_binding_epoch: agent.session_binding_epoch,
-                    prompt: if prompt.text.is_empty() {
-                        prompt.with_transformed_text(text.clone())
-                    } else {
-                        prompt
-                    },
-                }
-            });
-
-            // A new prompt is taking the wheel: the previous response's
-            // follow-up chips must not linger into it. The local drain
-            // (`maybe_drain_queue`) and the turn-start shim clear them on
-            // their paths; this immediate-send path returns early, so it must
-            // clear them here too (notably a chip click, which submits while
-            // a turn is running). `clear_follow_ups` keeps `follow_up_seen`
-            // (turn-boundary semantics) so a stale re-delivery stays rejected.
-            agent.clear_follow_ups();
-
-            // `agent` borrow ends here; push the optimistic echo via `app`.
-            let sid_str = session_id.0.to_string();
-            push_server_queue_echo(app, agent_id, &sid_str, &prompt_id, &text, "prompt", draft);
-            crate::unified_log::info(
-                "prompt.send_server_authoritative",
-                Some(&sid_str),
-                Some(serde_json::json!({ "kind": "prompt", "len": text.len() })),
-            );
+            let effects = send_to_server_queue(app, id, text, skill_token_ranges, consume_input);
             if queued_while_running && !parked_sendable_wait {
                 maybe_show_send_now_tip(app);
             }
-            return vec![Effect::SendPrompt {
-                agent_id,
-                session_id,
-                text,
-                prompt_id,
-                skill_token_ranges,
-            }];
+            return effects;
         }
 
         agent
@@ -1056,6 +1024,70 @@ pub(super) fn dispatch_send_prompt_inner(
     effects.extend(drain.effects);
     note_peek_page_flip(app, id, drain.page_flip_entry);
     effects
+}
+
+/// Purpose: Submit a prompt to the shell queue without starting another local turn.
+/// Input: A bound session, its prompt text, and the state of the composer.
+/// Output: The send effect and an optimistic queue entry for the same prompt ID.
+fn send_to_server_queue(
+    app: &mut AppView,
+    id: AgentId,
+    text: String,
+    skill_token_ranges: Vec<std::ops::Range<usize>>,
+    consume_input: bool,
+) -> Vec<Effect> {
+    let agent = app.agents.get_mut(&id).expect("active agent");
+    let session_id = agent
+        .session
+        .session_id
+        .clone()
+        .expect("session_id is_some checked");
+    let agent_id = agent.session.id;
+    let prompt_id = uuid::Uuid::new_v4().to_string();
+    // Self-originated: when this prompt becomes the running turn (via the
+    // `running_prompt_id` adoption + turn-start shim), the ACP gate must
+    // treat its deltas as ours, not adopt them as another client's turn.
+    agent.note_self_originated_prompt(&prompt_id);
+    let draft = consume_input.then(|| {
+        let prompt = agent.prompt.stash();
+        agent.prompt.set_text("");
+        agent.note_draft_consumed();
+        interject::record_interject_prompt_history(agent, &text);
+        crate::app::actions::BtwDraft {
+            session_id: session_id.clone(),
+            session_binding_epoch: agent.session_binding_epoch,
+            prompt: if prompt.text.is_empty() {
+                prompt.with_transformed_text(text.clone())
+            } else {
+                prompt
+            },
+        }
+    });
+
+    // A new prompt is taking the wheel: the previous response's
+    // follow-up chips must not linger into it. The local drain
+    // (`maybe_drain_queue`) and the turn-start shim clear them on
+    // their paths; this immediate-send path returns early, so it must
+    // clear them here too (notably a chip click, which submits while
+    // a turn is running). `clear_follow_ups` keeps `follow_up_seen`
+    // (turn-boundary semantics) so a stale re-delivery stays rejected.
+    agent.clear_follow_ups();
+
+    // `agent` borrow ends here; push the optimistic echo via `app`.
+    let sid_str = session_id.0.to_string();
+    push_server_queue_echo(app, agent_id, &sid_str, &prompt_id, &text, "prompt", draft);
+    crate::unified_log::info(
+        "prompt.send_server_authoritative",
+        Some(&sid_str),
+        Some(serde_json::json!({ "kind": "prompt", "len": text.len() })),
+    );
+    vec![Effect::SendPrompt {
+        agent_id,
+        session_id,
+        text,
+        prompt_id,
+        skill_token_ranges,
+    }]
 }
 
 /// Enqueue a bash command and try to drain immediately.

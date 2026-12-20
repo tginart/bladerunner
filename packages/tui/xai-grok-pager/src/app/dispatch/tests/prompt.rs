@@ -2961,6 +2961,79 @@ fn palette_dispatch_preserves_prompt_draft() {
     );
 }
 
+/// Purpose: Check that a running goal can leave retry backoff before its turn ends.
+/// Input: A goal control between two ordinary prompts in a busy session.
+/// Output: Only the control reaches the shell immediately. The prompts keep their order.
+#[test]
+fn goal_controls_reach_the_shell_while_a_turn_is_running() {
+    let id = AgentId(0);
+    for command in ["/goal pause", "/goal stop", "/goal STOP"] {
+        for leader in [true, false] {
+            let mut app = test_app_with_agent();
+            app.leader_mode = leader;
+            let agent = app.agents.get_mut(&id).unwrap();
+            agent.prompt.sync_acp_commands(
+                &[acp::AvailableCommand::new("goal", "Set a goal")],
+                None,
+                &agent.session.models,
+            );
+            agent.session.state = AgentState::TurnRunning;
+            agent.session.enqueue_prompt("one".into());
+            agent.prompt.set_text(command);
+            let effects = dispatch(Action::SendPrompt(command.into()), &mut app);
+
+            let [
+                Effect::SendPrompt {
+                    agent_id,
+                    session_id,
+                    text,
+                    prompt_id,
+                    ..
+                },
+            ] = effects.as_slice()
+            else {
+                panic!("{command} must reach the shell before the turn ends");
+            };
+            assert_eq!(*agent_id, id);
+            assert_eq!(session_id.0.as_ref(), "test-session");
+            assert_eq!(text, command);
+            let agent = &app.agents[&id];
+            assert!(agent.prompt.text().is_empty());
+            assert!(agent.session.state.is_turn_running());
+            assert!(agent.is_self_originated_prompt(prompt_id));
+            assert_eq!(agent.shared_queue.len(), 1);
+            assert_eq!(&agent.shared_queue[0].id, prompt_id);
+            assert!(dispatch(Action::SendPrompt("two".into()), &mut app).is_empty());
+            let pending = &app.agents[&id].session.pending_prompts;
+            assert_eq!(pending.len(), 2);
+            assert_eq!(pending[0].text, "one");
+            assert_eq!(pending[1].text, "two");
+        }
+    }
+}
+
+#[test]
+fn only_exact_goal_controls_bypass_a_busy_queue() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.session.state = AgentState::TurnRunning;
+    agent.prompt.set_text("unfinished draft");
+    for command in [
+        "/goal resume",
+        "/goal pause after deployment",
+        "/goal status",
+    ] {
+        let action = Action::SendSlashCommandPreservingDraft(command.into());
+        assert!(dispatch(action, &mut app).is_empty());
+    }
+    let action = Action::SendSlashCommandPreservingDraft("/goal pause".into());
+    assert!(matches!(dispatch(action, &mut app).as_slice(),
+        [Effect::SendPrompt { text, .. }] if text == "/goal pause"));
+    assert_eq!(app.agents[&id].prompt.text(), "unfinished draft");
+    assert_eq!(app.agents[&id].session.queue_len(), 3);
+}
+
 #[test]
 fn goal_detail_buttons_submit_commands_and_keep_the_draft() {
     use crate::app::agent::{GoalDisplayState, GoalDisplayStatus};
