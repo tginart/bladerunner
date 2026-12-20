@@ -2539,6 +2539,7 @@ impl TaskResult {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum TaskResult {
+    AssistantStartup(Option<String>),
     AssistantAttached {
         agent_id: AgentId,
         result: Result<String, String>,

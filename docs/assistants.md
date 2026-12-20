@@ -131,18 +131,36 @@ Only the Chief of Staff can delegate across independent assistants.
 
 ## Startup and recovery
 
+Your first successful promotion enables login startup for the Chief and all
+active assistants. If you already have a Chief, open Blade Runner once after
+the update. After a reboot, sign in to your account. You can leave the
+terminal closed. The service restores the saved sessions and permissions.
+
+Use `off` to disable automatic startup, even before the first promotion.
+This choice survives future promotions. Use `login` to enable it again.
+
 ```sh
-bladerunner assistant startup login
 bladerunner assistant startup off
+bladerunner assistant startup login
 bladerunner assistant retry
 bladerunner assistant directory Jules /path/to/project
 ```
 
-Startup is optional. On macOS the login option installs a user LaunchAgent.
-On Linux it enables a systemd user unit. Use `bladerunner assistant startup boot`
-on Linux when user lingering is enabled. Startup uses the current executable.
-After moving it, re-run the startup command. Ensure credentials are available
-to the user service. Disabling startup leaves any current conversation intact.
+On macOS a user LaunchAgent starts at login so the user keychain is
+available. On Linux a systemd user unit starts with the user manager.
+For startup before login on Linux, use `bladerunner assistant startup boot`
+if user lingering is already enabled. Make credentials available to the
+user service.
+
+The login job waits for an existing service to exit before it takes over.
+This keeps current work intact and lets the job recover from a crash.
+After the last demotion the service exits. A later promotion wakes the job.
+
+Automatic setup uses the default `~/.bladerunner` home. With a custom
+`BLADERUNNER_HOME`, run `bladerunner assistant startup login` explicitly.
+Each account has one login job. The standard install follows updates to
+`~/.bladerunner/bin/bladerunner`. If you move a standalone binary, run the
+login command again.
 
 If a folder is missing, restore it or use the directory command. Open a replacement
 project in Blade Runner first to review trust. The original session ID and
