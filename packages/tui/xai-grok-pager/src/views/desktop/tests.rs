@@ -152,21 +152,42 @@ fn concurrent_pin_moves_keep_the_new_order_without_restoring_missing_pins() {
     }
 }
 
+/// Purpose: Keep the selected copy of a repeated pin distinct from the others.
+/// Input: One desktop deletes a duplicate. Another removes the first dock item.
+/// Output: The remaining pins retain their relative order in either save order.
 #[test]
-fn a_stale_desktop_can_remove_one_copy_of_a_repeated_pin() {
-    let root = tempfile::tempdir().unwrap();
+fn a_stale_desktop_removes_the_selected_copy_of_a_repeated_pin() {
     let mut original = Preferences::default();
-    let terminal = original.pins[1].clone();
-    original.pins.push(terminal);
-    state::save(&root.path().join("preferences.json"), &original).unwrap();
-    let mut first = original.clone();
-    first.pins.remove(0);
-    let mut second = original.clone();
-    second.pins.pop();
+    original.pins.truncate(3);
+    let command = Pin {
+        name: "git".into(),
+        app: App::Command {
+            program: "git".into(),
+            args: vec!["status".into()],
+            cwd: None,
+        },
+    };
+    for index in [1, 3, 5] {
+        original.pins.insert(index, command.clone());
+    }
+    let mut other = original.clone();
+    other.pins.remove(0);
 
-    state::update_preferences(root.path(), &original, &first).unwrap();
-    let saved = state::update_preferences(root.path(), &original, &second).unwrap();
-    assert_eq!(saved.pins, &original.pins[1..original.pins.len() - 1]);
+    for selected in [1, 3, 5] {
+        let mut local = original.clone();
+        local.pins.remove(selected);
+        for edits in [[&other, &local], [&local, &other]] {
+            let root = tempfile::tempdir().unwrap();
+            state::save(&root.path().join("preferences.json"), &original).unwrap();
+            state::update_preferences(root.path(), &original, edits[0]).unwrap();
+            let saved = state::update_preferences(root.path(), &original, edits[1]).unwrap();
+            assert_eq!(
+                saved.pins,
+                &local.pins[1..],
+                "removed pin at index {selected}"
+            );
+        }
+    }
 }
 
 #[test]

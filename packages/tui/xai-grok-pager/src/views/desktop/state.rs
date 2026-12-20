@@ -238,11 +238,24 @@ fn merge_pins(current: &mut Vec<Pin>, before: &[Pin], edit: &[Pin]) {
 
     // A command can be pinned twice. Apply only the change in its copy count.
     let copies = |pins: &[Pin], pin: &Pin| pins.iter().filter(|p| *p == pin).count();
+    // Match the retained prefix so a deletion targets the same occurrence,
+    // even if another desktop shifted the pin's absolute index.
+    let mut kept = 0;
     for pin in before {
+        if edit.get(kept) == Some(pin) {
+            kept += 1;
+            continue;
+        }
         let wanted = copies(edit, pin);
         if wanted < copies(before, pin) && copies(current, pin) > wanted {
-            let i = current.iter().rposition(|p| p == pin).expect("extra pin");
-            current.remove(i);
+            let occurrence = copies(&edit[..kept], pin);
+            let (index, _) = current
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| *item == pin)
+                .nth(occurrence)
+                .expect("extra pin");
+            current.remove(index);
         }
     }
     for pin in edit {
