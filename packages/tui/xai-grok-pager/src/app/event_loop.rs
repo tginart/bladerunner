@@ -1013,7 +1013,7 @@ async fn prepare_assistant(
     Option<xai_grok_shell::assistant::Assistant>,
 )> {
     if app.leader_mode {
-        return Ok((None, request.apply(app)?));
+        return Ok((None, request.apply(app, &app.acp_tx).await?));
     }
     let config =
         xai_grok_shell::config::load_effective_config().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -1026,7 +1026,7 @@ async fn prepare_assistant(
     .await
     .context("Assistant connection timed out")??;
     anyhow::ensure!(!connection.needs_login, "Sign in to connect to assistants.");
-    let profile = request.apply(app)?;
+    let profile = request.apply(app, &connection.tx).await?;
     guard.disarm();
     Ok((Some(connection), profile))
 }

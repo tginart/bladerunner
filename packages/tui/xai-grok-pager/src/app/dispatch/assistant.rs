@@ -2,8 +2,11 @@
 //! Input: A slash command or a choice on Home.
 //! Output: An updated list, an open chat or a request for a leader connection.
 
+use agent_client_protocol as acp;
 use anyhow::{Context, Result, ensure};
+use xai_acp_lib::{AcpAgentTx, acp_send};
 use xai_grok_shell::assistant::{self, Assistant};
+use xai_grok_shell::session::ExtMethodResult;
 
 use crate::app::actions::{Action, Effect};
 use crate::app::app_view::AppView;
@@ -130,16 +133,16 @@ fn request_handoff(app: &mut AppView, command: &str, name: &str) -> Result<Vec<E
                 && agent.session.pending_prompts.is_empty(),
             "Wait for this session to finish work."
         );
+        ensure!(
+            !agent.session.has_running_bg_tasks(),
+            "Finish or stop background tasks before changing the assistant role."
+        );
         if command == "demote" {
             Handoff::Demote {
                 id,
                 successor: name.into(),
             }
         } else {
-            ensure!(
-                !agent.session.has_running_bg_tasks(),
-                "Wait for background tasks to finish before promotion."
-            );
             Handoff::Promote {
                 id,
                 name: name.into(),
@@ -197,13 +200,16 @@ pub(in crate::app) fn open(
 impl Handoff {
     /// Purpose: Change the registry only after a leader connection succeeds.
     /// Input: The original tab. Output: The profile for the new session actor.
-    pub(in crate::app) fn apply(&self, app: &AppView) -> Result<Option<Assistant>> {
+    pub(in crate::app) async fn apply(
+        &self,
+        app: &AppView,
+        tx: &AcpAgentTx,
+    ) -> Result<Option<Assistant>> {
         match self {
             Self::Open { .. } => Ok(None),
             Self::Demote { id, successor } => {
                 ensure!(app.active_session_id() == Some(id), "Session changed");
-                assistant::demote(id, successor)?;
-                Ok(Some(assistant::profile(id)?.context("Missing profile")?))
+                demote_on_leader(tx, id, successor).await.map(Some)
             }
             Self::Promote { id, name } => {
                 ensure!(app.active_session_id() == Some(id), "Session changed");
@@ -221,4 +227,37 @@ impl Handoff {
             }
         }
     }
+}
+
+/// Purpose: Keep the current permission display until the leader releases the actor.
+/// Input: The leader connection, the session ID and the successor name.
+/// Output: The regular profile from the leader. Older leaders must refuse safely.
+async fn demote_on_leader(tx: &AcpAgentTx, id: &str, successor: &str) -> Result<Assistant> {
+    let profile = assistant::profile(id)?
+        .filter(|a| a.active)
+        .context("This is a regular session")?;
+    let params = assistant::DemoteRequest {
+        session_id: id.into(),
+        generation: profile.generation,
+        successor: successor.into(),
+    };
+    let request = acp::ExtRequest::new(
+        assistant::DEMOTE_METHOD,
+        serde_json::value::to_raw_value(&params)?.into(),
+    );
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(5), acp_send(request, tx))
+        .await
+        .context("Timed out waiting for the leader to demote the assistant")?;
+    if let Err(error) = &reply
+        && error.code == acp::ErrorCode::MethodNotFound
+    {
+        anyhow::bail!("Restart the leader on the current version before demoting an assistant.");
+    }
+    let result: ExtMethodResult<Assistant> = serde_json::from_str(reply?.0.get())?;
+    let restored = result.result.context("Leader did not confirm demotion")?;
+    ensure!(
+        restored.id == id && !restored.active && restored.generation == profile.generation + 1,
+        "Assistant changed. Reopen it."
+    );
+    Ok(restored)
 }

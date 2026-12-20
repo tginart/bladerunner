@@ -23,6 +23,34 @@ fn assistant_promotion_waits_for_background_work_on_a_leader() {
 }
 
 #[test]
+fn assistant_demotion_waits_for_background_work_without_changing_permissions() {
+    let mut app = test_app_with_agent();
+    app.leader_mode = true;
+    let session = &mut app.agents[&AgentId(0)].session;
+    session.yolo_mode = true;
+    session.bg_tasks.insert("job".into(), make_bg_task("job"));
+
+    let effects = crate::app::dispatch::assistant::dispatch_assistant(&mut app, "demote", "");
+    assert!(effects.is_empty());
+    assert!(app.assistant_home.pending.is_none());
+    assert!(
+        app.assistant_home
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("background tasks")
+    );
+    assert!(app.agents[&AgentId(0)].session.is_yolo());
+
+    app.agents[&AgentId(0)].session.bg_tasks.clear();
+    crate::app::dispatch::assistant::dispatch_assistant(&mut app, "demote", "");
+    assert!(matches!(
+        app.assistant_home.pending,
+        Some(crate::app::dispatch::assistant::Handoff::Demote { .. })
+    ));
+}
+
+#[test]
 fn assistant_handoff_preserves_draft_and_accepts_events_from_new_actor() {
     let mut app = test_app_with_agent();
     let agent = &mut app.agents[&AgentId(0)];

@@ -15,6 +15,16 @@ use crate::util::grok_home::grok_home;
 pub mod service;
 pub mod startup;
 
+pub const DEMOTE_METHOD: &str = "x.ai/session/demote_assistant";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DemoteRequest {
+    pub session_id: String,
+    pub generation: u64,
+    pub successor: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assistant {
     pub name: String,
@@ -284,7 +294,20 @@ pub fn promote(id: &str, name: &str, cwd: &Path, yolo: bool, auto: bool) -> Resu
 }
 
 pub fn demote(id: &str, successor: &str) -> Result<()> {
-    edit(&root(), |all| demote_in(all, id, successor))
+    edit(&root(), |all| demote_in(all, id, successor)).map(|_| ())
+}
+
+/// Purpose: Check the actor generation under the same lock as the profile update.
+/// Input: The session ID, the generation on the leader and the successor name.
+/// Output: The restored profile, or an error if the assistant changed.
+pub(crate) fn demote_generation(id: &str, generation: u64, successor: &str) -> Result<Assistant> {
+    edit(&root(), |all| {
+        ensure!(
+            all.iter().any(|a| a.id == id && a.generation == generation),
+            "Assistant changed. Reopen it."
+        );
+        demote_in(all, id, successor)
+    })
 }
 
 pub fn designate(name: &str) -> Result<()> {
@@ -329,7 +352,7 @@ pub fn change_directory(name: &str, path: &Path) -> Result<()> {
     })
 }
 
-fn demote_in(all: &mut [Assistant], id: &str, successor: &str) -> Result<()> {
+fn demote_in(all: &mut [Assistant], id: &str, successor: &str) -> Result<Assistant> {
     let a = all
         .iter_mut()
         .find(|a| a.id == id && a.active)
@@ -342,6 +365,7 @@ fn demote_in(all: &mut [Assistant], id: &str, successor: &str) -> Result<()> {
     a.active = false;
     a.chief = false;
     a.generation += 1;
+    let restored = a.clone();
     if was_chief && all.iter().any(|a| a.active) {
         let next = all
             .iter_mut()
@@ -349,7 +373,7 @@ fn demote_in(all: &mut [Assistant], id: &str, successor: &str) -> Result<()> {
             .context("Choose an active successor")?;
         next.chief = true;
     }
-    Ok(())
+    Ok(restored)
 }
 
 fn validate_name(name: &str) -> Result<()> {

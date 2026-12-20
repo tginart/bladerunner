@@ -641,6 +641,17 @@ impl MvpAgent {
     ) -> Result<acp::LoadSessionResponse, acp::Error> {
         let assistant = crate::assistant::profile(&arguments.session_id.0)
             .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
+        // A delayed service reconnect must not restore the old assistant permissions.
+        if let Some(expected) = arguments
+            .meta
+            .as_ref()
+            .and_then(|m| m.get("assistantGeneration"))
+            && !assistant
+                .as_ref()
+                .is_some_and(|a| a.active && Some(a.generation) == expected.as_u64())
+        {
+            return Err(acp::Error::invalid_params().data("Assistant changed. Reconnect."));
+        }
         if let Some(profile) = &assistant {
             let meta = arguments.meta.as_ref();
             if profile.active && !meta.is_some_and(|m| m.contains_key("x.ai/leaderClientId")) {
@@ -653,7 +664,7 @@ impl MvpAgent {
             if let Some(handle) = self.resident_handle(&arguments.session_id)
                 && handle.assistant_generation != Some(profile.generation)
             {
-                self.unload_for_assistant_handoff(&arguments.session_id, &handle)
+                self.unload_for_assistant_handoff(&arguments.session_id, &handle, || Ok(()))
                     .await?;
             }
         }

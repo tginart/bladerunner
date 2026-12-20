@@ -47,14 +47,15 @@ impl MvpAgent {
                 .send(SessionCommand::Shutdown(ShutdownKind::Graceful));
         }
     }
-    /// Purpose: Replace an idle actor without a hard stop or session finalization.
-    /// Input: The session and the actor from the previous assistant generation.
-    /// Output: An idle unload, or an error if work or a new actor took its place.
-    pub(super) async fn unload_for_assistant_handoff(
+    /// Purpose: Commit a role change and retire the old actor under one intake lock.
+    /// Input: The session, the expected actor and a synchronous registry operation.
+    /// Output: The result of the operation. A busy actor keeps its original role.
+    pub(super) async fn unload_for_assistant_handoff<T>(
         &self,
         id: &acp::SessionId,
         previous: &crate::session::SessionHandle,
-    ) -> Result<(), acp::Error> {
+        commit: impl FnOnce() -> Result<T, acp::Error>,
+    ) -> Result<T, acp::Error> {
         let intake = self.dispatch_lock(id);
         let busy = || {
             acp::Error::invalid_params()
@@ -67,12 +68,33 @@ impl MvpAgent {
         if self.session_registry.is_attaching(id)
             || self
                 .resident_handle(id)
-                .is_some_and(|h| !h.cmd_tx.same_channel(&previous.cmd_tx))
+                .is_none_or(|h| !h.cmd_tx.same_channel(&previous.cmd_tx))
         {
             return Err(acp::Error::invalid_params().data("Session changed during handoff. Retry."));
         }
+        let result = commit()?;
         self.unload_idle_session(id);
-        Ok(())
+        Ok(result)
+    }
+
+    /// Purpose: Reject a stale or busy demotion before it changes permissions.
+    /// Input: The session, its expected generation and an optional successor name.
+    /// Output: The regular profile after the leader releases the assistant.
+    pub(crate) async fn demote_assistant(
+        &self,
+        id: &acp::SessionId,
+        generation: u64,
+        successor: &str,
+    ) -> Result<crate::assistant::Assistant, acp::Error> {
+        let handle = self
+            .resident_handle(id)
+            .filter(|h| h.assistant_generation == Some(generation))
+            .ok_or_else(|| acp::Error::invalid_params().data("Assistant changed. Reopen it."))?;
+        self.unload_for_assistant_handoff(id, &handle, || {
+            crate::assistant::demote_generation(&id.0, generation, successor)
+                .map_err(|e| acp::Error::invalid_params().data(e.to_string()))
+        })
+        .await
     }
 
     pub(super) fn unload_idle_session(&self, id: &acp::SessionId) -> bool {

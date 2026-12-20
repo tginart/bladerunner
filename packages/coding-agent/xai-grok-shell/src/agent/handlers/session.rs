@@ -35,6 +35,7 @@ pub(crate) async fn handle(
 ) -> Result<acp::ExtResponse, acp::Error> {
     match args.method.as_ref() {
         "x.ai/session/permission_mode" => handle_session_permission_mode(agent, args).await,
+        crate::assistant::DEMOTE_METHOD => handle_demote_assistant(agent, args).await,
         "x.ai/session/info" => handle_session_info(agent, args).await,
         "x.ai/session/close" => handle_session_close(agent, args).await,
         "x.ai/session/list" => handle_session_list(agent, args).await,
@@ -44,6 +45,21 @@ pub(crate) async fn handle(
         }
         _ => Err(acp::Error::method_not_found()),
     }
+}
+
+async fn handle_demote_assistant(
+    agent: &MvpAgent,
+    args: &acp::ExtRequest,
+) -> Result<acp::ExtResponse, acp::Error> {
+    let req: crate::assistant::DemoteRequest = serde_json::from_str(args.params.get())
+        .map_err(|e| acp::Error::invalid_params().data(e.to_string()))?;
+    let id = acp::SessionId::new(req.session_id);
+    let profile = agent
+        .demote_assistant(&id, req.generation, &req.successor)
+        .await?;
+    ExtMethodResult::success(profile)
+        .to_ext_response()
+        .map_err(|e| acp::Error::internal_error().data(e.to_string()))
 }
 
 /// `x.ai/sessions/list` — the FleetView roster. Returns every
