@@ -2709,7 +2709,7 @@ impl acp::Agent for MvpAgent {
                 crate::extensions::auth::handle(self, &args).await
             }
             "x.ai/session/permission_mode" | "x.ai/session/info" | "x.ai/session/close" | "x.ai/session/list"
-            | "x.ai/sessions/list" => {
+            | crate::assistant::DEMOTE_METHOD | "x.ai/sessions/list" => {
                 crate::agent::handlers::session::handle(self, &args).await
             }
             "x.ai/workspaces/list" => {

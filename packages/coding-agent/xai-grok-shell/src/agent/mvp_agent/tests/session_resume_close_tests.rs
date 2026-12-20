@@ -744,7 +744,15 @@ fn assistant_handoff_preserves_work_and_history() {
             let (handle, _tx, rx) = super::make_live_session_handle(&sid, None);
             let mut observed = super::spawn_fake_actor(rx, busy);
             agent.insert_resident(&sid, handle.clone());
-            let result = agent.unload_for_assistant_handoff(&sid, &handle).await;
+            let mut committed = false;
+            let result = agent
+                .unload_for_assistant_handoff(&sid, &handle, || {
+                    assert!(agent.dispatch_lock(&sid).try_lock().is_err());
+                    committed = true;
+                    Ok(())
+                })
+                .await;
+            assert_eq!(committed, !busy);
             assert_eq!(result.is_err(), busy);
             assert_eq!(agent.is_resident(&sid), busy);
             if busy {

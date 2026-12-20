@@ -770,6 +770,89 @@ async fn wait_for_status(profile: &xai_grok_shell::assistant::Assistant, status:
     }
 }
 
+/// Purpose: Verify that the leader rejects demotion if another client starts work.
+/// Input: An assistant with Always Approve, a pending demotion and a held turn.
+/// Output: The assistant keeps its permissions until an idle retry restores Ask.
+#[test]
+#[ignore = "Uses a local leader socket and isolated BLADERUNNER_HOME. Run alone."]
+#[serial_test::serial(BLADERUNNER_HOME)]
+fn assistant_demotion_retries_after_live_work() {
+    use xai_grok_shell::assistant;
+    // The scenario holds several pager clients across awaits on a test thread.
+    run_cluster_scenario(Box::pin(async {
+        let mut cluster = PagerLeaderCluster::start().await;
+        let mut first = cluster.client("original", false).await;
+        cluster.server.set_response(T1);
+        let sid = first.new_session().await;
+        first.run_turn("Initial turn", T1).await;
+        let cwd = first.agent_for_session(&sid).session.cwd.clone();
+        let profile = assistant::promote(&sid, "Ada", &cwd, false, false).unwrap();
+        first.sever();
+        let service = tokio::spawn(assistant::service::run());
+        wait_for_status(&profile, "Online").await;
+        let mut driver = cluster.client("driver", false).await;
+        driver.load_session(&sid).await;
+        let mode = acp::PromptRequest::new(
+            acp::SessionId::new(sid.clone()),
+            vec![acp::ContentBlock::from("/always-approve on")],
+        );
+        acp_send(mode, &driver.app.acp_tx).await.unwrap();
+        let active = assistant::named("Ada").unwrap();
+        assert!(active.yolo);
+
+        let mut viewer = cluster.client("viewer", false).await;
+        viewer.load_session(&sid).await;
+        viewer.act(Action::Assistant("demote", String::new()));
+        let request = viewer.app.assistant_home.pending.take().unwrap();
+        cluster.server.hold_agent_completions();
+        cluster.server.set_response(T2);
+        driver.act(Action::SendPrompt("Work from the other tab".into()));
+        driver
+            .pump_until("held turn", |app| {
+                agent_message_text(app.active_agent().unwrap()).contains(T2)
+            })
+            .await;
+        let error = request
+            .apply(&viewer.app, &viewer.app.acp_tx)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("active work"), "{error}");
+        assert_eq!(assistant::named("Ada").unwrap(), active);
+        assert!(viewer.agent_for_session(&sid).session.is_yolo());
+
+        cluster.server.release_agent_completions();
+        driver
+            .pump_until("turn ends", |app| {
+                app.active_agent().unwrap().session.state.is_idle()
+            })
+            .await;
+        let restored = request
+            .apply(&viewer.app, &viewer.app.acp_tx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(assistant::named("Ada").unwrap(), restored);
+        assert!(!restored.active && !restored.yolo && !restored.auto);
+        service.await.unwrap().unwrap();
+        let stale = acp::LoadSessionRequest::new(acp::SessionId::new(sid.clone()), cwd).meta(
+            serde_json::json!({
+                "assistantGeneration": active.generation,
+                "yoloMode": true,
+                "noReplay": true
+            })
+            .as_object()
+            .cloned(),
+        );
+        assert!(acp_send(stale, &driver.app.acp_tx).await.is_err());
+        let mut fresh = cluster.client("regular", false).await;
+        fresh.load_session(&sid).await;
+        assert!(!fresh.agent_for_session(&sid).session.is_yolo());
+        fresh.sever();
+        driver.sever();
+        viewer.sever();
+    }));
+}
+
 /// Purpose: Verify that a regular session cannot grant unattended permissions.
 /// Input: A shared leader, a pager mode change and an explicit ACP downgrade.
 /// Output: Only the selected session changes. The downgrade survives a restart.

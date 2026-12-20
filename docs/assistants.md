@@ -19,8 +19,11 @@ bladerunner assistant list
 bladerunner assistant Jules
 ```
 
-Use `/demote` to return to regular chat. The conversation keeps its profile and
-private memory. Assistant checks stop, and project memberships stay in place.
+Use `/demote` to return to regular chat. Finish or stop active work first,
+including background commands and monitors. If the leader reports that the
+session is busy, the assistant keeps its role and permissions. Retry when idle.
+The conversation keeps its profile and private memory. Assistant checks stop,
+and project memberships stay in place.
 Use `/promote` in that session to resume its saved duties. Promotion requires a
 session with no active turns, background commands, workflows or workers.
 Finish work in other embedded tabs before the first connection to the leader.
