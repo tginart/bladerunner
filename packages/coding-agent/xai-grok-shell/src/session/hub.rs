@@ -63,23 +63,21 @@ fn connect_in(root: PathBuf, session_id: &str) -> Result<AgentBus> {
     let bus = AgentBus::new(root.clone(), session_id)?;
     let saved = bus.hub_meta()?.selected_hub;
     let memberships = store::memberships(&root, session_id)?;
-    for (hub, handle) in memberships {
-        bus.add_membership(&hub, Some(&handle), &handle)?;
+    for (hub, handle) in &memberships {
+        bus.add_membership(hub, Some(handle), handle)?;
     }
-    if let Some(name) = saved
-        && (name == "@work" || bus.memberships().contains(&name))
-    {
-        bus.select(&name)?;
-    } else if let Some(first) = bus.memberships().first() {
-        bus.select(first)?;
+    let selected = store::selected_membership(&memberships, saved.as_deref());
+    if let Some((name, _)) = selected {
+        bus.select(name)?;
+    } else if saved.is_some() {
+        bus.select("@work")?;
     }
     Ok(bus)
 }
 
-/// Purpose: Give a forked session its parent's hub membership.
+/// Purpose: Give a forked session its parent's project memberships and selection.
 /// Input: The parent and child session ids.
-/// Output: The hub name and the child's handle, or `None` when the parent is
-///     in no named hub.
+/// Output: The first project and the child's handle, or `None` for no projects.
 /// Note: The child's handle is `<parent handle>-fork`, made unique. n-shot
 ///     shots do not call this, so they stay independent.
 pub fn inherit_membership(
@@ -89,13 +87,30 @@ pub fn inherit_membership(
     inherit_membership_in(&hubs_root(), parent_session_id, child_session_id)
 }
 
+/// Purpose: Preserve the parent's destination if the fork copies only some projects.
+/// Input: The hubs directory and both session ids.
+/// Output: The first inherited project and handle, if any.
 fn inherit_membership_in(
     root: &std::path::Path,
     parent_session_id: &str,
     child_session_id: &str,
 ) -> Result<Option<(String, String)>> {
+    let memberships = store::memberships(root, parent_session_id)?;
+    if memberships.is_empty() {
+        return Ok(None);
+    }
+    // A fork can still open after a partial copy. Save its route before any
+    // project membership can become the default.
+    let saved = store::Hub::open_session_hub(root, parent_session_id)?
+        .meta()?
+        .selected_hub;
+    let selected = store::selected_membership(&memberships, saved.as_deref())
+        .map_or("@work", |(name, _)| name.as_str());
+    store::Hub::open_session_hub(root, child_session_id)?.update_meta(|meta| {
+        meta.selected_hub = Some(selected.to_owned());
+    })?;
     let mut first = None;
-    for (hub_name, parent_handle) in store::memberships(root, parent_session_id)? {
+    for (hub_name, parent_handle) in memberships {
         let hub = store::Hub::open(root, &hub_name)?;
         if hub.meta()?.assistants {
             continue;
@@ -1071,6 +1086,80 @@ mod tests {
     }
 
     #[test]
+    fn fork_keeps_the_first_project_as_the_legacy_default() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let parent = bus_in(root.path(), "parent");
+        dispatch(&parent, "new alpha", "ada")?;
+        dispatch(&parent, "new beta", "ada")?;
+        parent.hub().update_meta(|meta| meta.selected_hub = None)?;
+
+        inherit_membership_in(root.path(), "parent", "child")?;
+        let child = connect_in(root.path().into(), "child")?;
+        assert_eq!(child.selected().hub_name(), "alpha");
+        Ok(())
+    }
+
+    /// Purpose: Verify that the person and agent both post to the private hub.
+    /// Input: A fork whose parent chose private work after it joined a project.
+    /// Output: Only the child's private hub has the note.
+    #[test]
+    fn fork_keeps_private_posts_out_of_shared_projects() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let parent = bus_in(root.path(), "parent");
+        dispatch(&parent, "new project", "ada")?;
+        let project = parent.selected().hub();
+        dispatch(&parent, "use @work", "ada")?;
+
+        inherit_membership_in(root.path(), "parent", "child")?;
+        let child = connect_in(root.path().into(), "child")?;
+        child.register(MAIN_PEER_ID, "main", None);
+        assert_eq!(child.memberships(), ["project"]);
+        dispatch(&child, "post #general private note", "ada")?;
+        assert!(!project.has_messages());
+        assert_eq!(child.hub().messages("#general", 0)?[0].text, "private note");
+        assert!(
+            child
+                .route(MAIN_PEER_ID, None, Some("#general"), None)?
+                .is_session_hub()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fork_stays_private_if_the_project_is_archived_before_load() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let parent = bus_in(root.path(), "parent");
+        dispatch(&parent, "new project", "ada")?;
+        dispatch(&parent, "new second", "ada")?;
+        inherit_membership_in(root.path(), "parent", "child")?;
+        dispatch(&parent, "archive second", "ada")?;
+
+        assert!(store::find_membership(root.path(), "child").is_none());
+        let child = connect_in(root.path().into(), "child")?;
+        assert_eq!(child.memberships(), ["project"]);
+        assert!(child.selected().is_session_hub());
+        assert_eq!(child.hub_meta()?.selected_hub.as_deref(), Some("@work"));
+        Ok(())
+    }
+
+    #[test]
+    fn fork_does_not_replace_the_assistants_hub_with_a_shared_project() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let parent = bus_in(root.path(), "parent");
+        dispatch(&parent, "new project", "ada")?;
+        let team = store::Hub::assistants(root.path(), "parent")?;
+        team.update_meta(|meta| reserve_member(meta, "ada", "main", "parent"))?;
+        parent.add_membership("assistants", None, "ada")?;
+        parent.select("assistants")?;
+
+        inherit_membership_in(root.path(), "parent", "child")?;
+        let child = connect_in(root.path().into(), "child")?;
+        assert_eq!(child.memberships(), ["project"]);
+        assert!(child.selected().is_session_hub());
+        Ok(())
+    }
+
+    #[test]
     fn root_exit_ends_presence_and_resume_restores_membership() {
         let root = tempfile::tempdir().unwrap();
         let bus = bus_in(root.path(), "root");
@@ -1457,6 +1546,8 @@ mod tests {
         assert_eq!(resumed.selected().hub_name(), "project-two");
         inherit_membership_in(root.path(), "root", "fork").unwrap();
         assert_eq!(store::memberships(root.path(), "fork").unwrap().len(), 2);
+        let fork = connect_in(root.path().into(), "fork").unwrap();
+        assert_eq!(fork.selected().hub_name(), "project-two");
         dispatch(&resumed, "leave project-one", "ada").unwrap();
         assert_eq!(
             first.hub_meta().unwrap().root_session_id.as_deref(),

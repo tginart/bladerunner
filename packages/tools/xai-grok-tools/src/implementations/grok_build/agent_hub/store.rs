@@ -1304,6 +1304,20 @@ pub fn memberships(root: &Path, session_id: &str) -> Result<Vec<(String, String)
     Ok(result)
 }
 
+/// Purpose: Keep the browser and the live session on the same hub.
+/// Input: Active memberships and the selection from the private hub.
+/// Output: The selected membership, or `None` for private or unavailable hubs.
+/// Note: Only sessions without a saved selection default to the first hub.
+pub fn selected_membership<'a>(
+    members: &'a [(String, String)],
+    saved: Option<&str>,
+) -> Option<&'a (String, String)> {
+    match saved {
+        Some(name) => members.iter().find(|(hub, _)| hub == name),
+        None => members.first(),
+    }
+}
+
 pub fn find_membership(hubs_root: &Path, session_id: &str) -> Option<(String, String)> {
     let members = memberships(hubs_root, session_id).ok()?;
     if members.is_empty() {
@@ -1313,15 +1327,7 @@ pub fn find_membership(hubs_root: &Path, session_id: &str) -> Option<(String, St
         .ok()
         .and_then(|h| h.meta().ok())
         .and_then(|m| m.selected_hub);
-    if let Some(name) = selected {
-        if name == "@work" {
-            return None;
-        }
-        if let Some(saved) = members.iter().find(|m| m.0 == name) {
-            return Some(saved.clone());
-        }
-    }
-    members.first().cloned()
+    selected_membership(&members, selected.as_deref()).cloned()
 }
 
 /// The closest visible hub name to a name that does not exist.
@@ -1451,13 +1457,16 @@ fn hub_names(hubs_root: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// True when a session hub is old, has no live member, and holds no message.
+/// A saved selection still controls the destination of the next post on resume.
 fn is_idle_session_hub(hub: &Hub) -> bool {
     let Ok(meta) = hub.meta() else {
         return false;
     };
     let is_old = now_ms().saturating_sub(meta.created_ms) > IDLE_SESSION_HUB_MS;
-    is_old && !meta.members.iter().any(Member::is_live) && !hub.has_messages()
+    is_old
+        && meta.selected_hub.is_none()
+        && !meta.members.iter().any(Member::is_live)
+        && !hub.has_messages()
 }
 
 fn known_offset(
@@ -2371,6 +2380,9 @@ mod tests {
             hub
         };
         age("old-empty", 0);
+        age("old-selected", 0)
+            .update_meta(|meta| meta.selected_hub = Some("@work".into()))
+            .unwrap();
         let old_with_message = age("old-message", 0);
         old_with_message
             .append(&message("#general", "Main", "note"))
@@ -2381,6 +2393,7 @@ mod tests {
         assert_eq!(prune_idle_session_hubs(root.path(), "me").unwrap(), 1);
         let left = |id: &str| root.path().join(session_hub_name(id)).exists();
         assert!(!left("old-empty"));
+        assert!(left("old-selected"));
         assert!(left("old-message"));
         assert!(left("new-empty"));
         assert!(left("me"));
