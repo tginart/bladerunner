@@ -494,8 +494,8 @@ impl AgentView {
             && !self.prompt.history_search.is_active()
             && remember_mode_enabled()
         {
-            self.set_prompt_input_mode(PromptInputMode::Remember);
-            return InputOutcome::Changed;
+            // Use the same session and storage checks as /remember.
+            return InputOutcome::Action(Action::EnterRememberMode);
         }
 
         // 0e. Exit special input mode on empty prompt using per-mode exit keys (Bash/Remember: Backspace/Esc/Ctrl+W/U).

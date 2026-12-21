@@ -1231,9 +1231,13 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::EnterRememberMode
         | Action::SendRememberNote(_)
         | Action::SaveRememberNoteFromModal
-            if app.no_memory =>
+            if app.no_memory || app.active_agent().is_some_and(|a| a.ssh_link.is_some()) =>
         {
-            app.show_toast("Memory is disabled by --no-memory for this run.");
+            app.show_toast(if app.no_memory {
+                "Memory is disabled by --no-memory for this run."
+            } else {
+                "Remember saves notes locally. Use /ssh local first."
+            });
             vec![]
         }
         Action::EnterRememberMode => dispatch_enter_remember_mode(app),

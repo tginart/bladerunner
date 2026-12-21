@@ -135,6 +135,14 @@ fn source_session(app: &AppView) -> Result<Uuid> {
         "Return to the parent chat first"
     );
     ensure!(
+        agent.prompt_input_mode != crate::app::agent_view::PromptInputMode::Remember
+            && !matches!(
+                agent.active_modal,
+                Some(crate::views::modal::ActiveModal::RememberNoteReview { .. })
+            ),
+        "Finish or cancel the memory note before you portal"
+    );
+    ensure!(
         !app.reconnect_pending
             && agent.session.state.is_idle()
             && !agent.wake_turn_active()
@@ -362,6 +370,11 @@ fn install(
     let registry = agent.prompt.slash_controller.registry_mut();
     if let Some(stream) = session.stream {
         registry.use_remote_ssh_menu();
+        agent.close_hub_browser();
+        // A late refresh can still update the read marks of a suspended browser.
+        if let Some(saved) = &mut agent.suspended_for_minimal {
+            saved.hub = None;
+        }
         agent.session.available_commands = session.commands;
         let generation = Uuid::new_v4();
         agent.ssh_host = Some(request.host.clone());
@@ -591,10 +604,6 @@ pub(in crate::app) fn sender<'a>(app: &'a AppView, effect: &Effect) -> &'a AcpAg
         | FetchRewindPoints { session_id, .. }
         | RewindExecute { session_id, .. }
         | FetchSessionUsage { session_id, .. }
-        | SaveMemoryNote {
-            session_id: Some(session_id),
-            ..
-        }
         | PersistPermissionMode {
             session_id: Some(session_id),
             ..

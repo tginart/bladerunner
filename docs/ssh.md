@@ -51,9 +51,10 @@ The transfer limit is 64 MiB.
 For a fresh chat, use `/ssh new local` from either machine or `/ssh new dev`
 from the local machine. Use `/new` to start another chat on the connected host.
 
-Files, Desktop, `/pr`, `/fork`, and `/n-shot` need a local session. Run
-`/ssh local` first. To inspect remote files without leaving the remote session,
-use shell commands such as `!ls`.
+Files, Desktop, `/pr`, `/fork`, `/n-shot`, the Hub browser, and Remember notes
+(`#` or `/remember`) need a local session. Run `/ssh local` first. In an SSH
+session, use `!ls` to inspect remote files and `/hub list` or `/hub post` to
+work with hubs on the remote host.
 
 ## Leave a server running
 

@@ -107,14 +107,19 @@ fn invalid_commands_never_connect() {
 async fn ssh_portal_changes_the_sender_without_replacing_the_view() {
     use crate::app::dispatch::ssh::{Event, receive, sender};
     use crate::ssh::backend::{Attached, Response, Stream};
+    use crate::views::hub_browser::HubBrowserState;
     use tokio::sync::mpsc::unbounded_channel;
     use tokio_util::sync::CancellationToken;
+    use xai_grok_tools::implementations::grok_build::agent_hub::store::Hub;
 
     let mut app = test_app_with_agent();
     let source = Uuid::new_v4();
     let agent = app.agents.get_mut(&AgentId(0)).unwrap();
     agent.session.session_id = Some(acp::SessionId::new(source.to_string()));
     agent.session.cwd = "/local".into();
+    let root = tempfile::tempdir().unwrap();
+    let hub = Hub::create(root.path(), "team").unwrap();
+    agent.hub_browser = Some(HubBrowserState::open(hub, "me", None).unwrap());
     agent
         .scrollback
         .push_block(crate::scrollback::block::RenderBlock::system("history"));
@@ -154,6 +159,7 @@ async fn ssh_portal_changes_the_sender_without_replacing_the_view() {
         assert_eq!(app.active_view, ActiveView::Agent(AgentId(0)));
         let agent = app.active_agent().unwrap();
         assert_eq!(agent.ssh_host.as_deref(), host);
+        assert!(!agent.has_hub_browser());
         assert_eq!(agent.scrollback.len(), before);
         assert!(agent.session.acp_tx.same_channel(&tx));
         assert_eq!(agent.session.cwd, std::path::Path::new(cwd));
@@ -308,6 +314,66 @@ fn resume_ssh(app: &mut AppView, id: Uuid, replay: Vec<xai_acp_lib::AcpClientMes
         notifications,
         events: event_rx,
     }
+}
+
+#[tokio::test]
+async fn ssh_rejects_local_hub_browser_before_lookup() {
+    let mut app = test_app_with_agent();
+    resume_ssh(&mut app, Uuid::new_v4(), vec![]);
+    let open = Action::OpenHubBrowser {
+        hub: Some("team".into()),
+        channel: None,
+    };
+    assert!(dispatch(open, &mut app).is_empty());
+    let agent = app.active_agent().unwrap();
+    assert!(!agent.has_hub_browser());
+    assert!(agent.toast.as_ref().unwrap().0.contains("/ssh local"));
+}
+
+#[tokio::test]
+async fn ssh_blocks_remember_before_rewrite_and_local_save() {
+    use crate::app::agent_view::PromptInputMode;
+    let mut app = test_app_with_agent();
+    let local = AgentId(0);
+    app.agents.get_mut(&local).unwrap().session.session_id =
+        Some(acp::SessionId::new(Uuid::new_v4().to_string()));
+    let rewrite = dispatch(Action::SendRememberNote("local note".into()), &mut app);
+    assert!(matches!(
+        rewrite.as_slice(),
+        [Effect::RewriteMemoryNote { .. }]
+    ));
+    let _ = dispatch(Action::Ssh("portal dev".into()), &mut app);
+    assert!(
+        app.pending_ssh.is_none(),
+        "preserve the local note until review"
+    );
+    let review = app
+        .agents
+        .get_mut(&local)
+        .unwrap()
+        .active_modal
+        .take()
+        .unwrap();
+
+    resume_ssh(&mut app, Uuid::new_v4(), vec![]);
+    assert!(dispatch(Action::EnterRememberMode, &mut app).is_empty());
+    let agent = app.active_agent().unwrap();
+    assert_eq!(agent.prompt_input_mode, PromptInputMode::Normal);
+    assert!(agent.toast.as_ref().unwrap().0.contains("/ssh local"));
+    let remote = agent.session.id;
+    assert!(dispatch(Action::SendRememberNote("private".into()), &mut app).is_empty());
+    assert!(app.active_agent().unwrap().active_modal.is_none());
+
+    // Even a stale review cannot issue a local disk write from this tab.
+    app.agents.get_mut(&remote).unwrap().active_modal = Some(review);
+    assert!(dispatch(Action::SaveRememberNoteFromModal, &mut app).is_empty());
+    let review = app.agents.get_mut(&remote).unwrap().active_modal.take();
+    app.agents.get_mut(&local).unwrap().active_modal = review;
+    app.active_view = ActiveView::Agent(local);
+    assert!(matches!(
+        dispatch(Action::SaveRememberNoteFromModal, &mut app).as_slice(),
+        [Effect::SaveMemoryNote { text, .. }] if text == "local note"
+    ));
 }
 
 #[tokio::test]
