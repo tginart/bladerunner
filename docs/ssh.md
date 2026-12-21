@@ -1,8 +1,12 @@
 # SSH sessions
 
 Use a trusted SSH host such as `me@server` or an alias from `~/.ssh/config`.
-The examples below use the alias `dev`. Enter `/ssh` on Home or in a chat for
-command help. The remote status line shows the host.
+On Home or in a chat, type `/ssh` and press Space to see named hosts from
+`~/.ssh/config` and its `Include` files. Type to filter, use the arrow keys
+to select a host, then press Tab to fill it in or Enter to connect. Host
+suggestions also appear after commands such as `/ssh portal ` and `/ssh check `.
+Use `/ssh help` for command help. The remote status line shows the host.
+The examples below use the alias `dev`.
 
 ## First connection
 

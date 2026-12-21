@@ -116,7 +116,7 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(help::HelpCommand),
         Arc::new(docs::DocsCommand),
         Arc::new(home::HomeCommand),
-        Arc::new(ssh::SshCommand),
+        Arc::new(ssh::SshCommand::default()),
         Arc::new(home::AssistantCommand(
             "promote",
             "Make this session a named assistant",

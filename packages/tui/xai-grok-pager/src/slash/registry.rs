@@ -203,6 +203,14 @@ impl CommandRegistry {
         reg
     }
 
+    /// A remote terminal can only detach or return to the originating computer.
+    pub(crate) fn use_remote_ssh_menu(&mut self) {
+        if self.is_builtin("ssh") {
+            self.commands[self.key_to_index["ssh"]] =
+                Arc::new(super::commands::ssh::SshCommand::remote());
+        }
+    }
+
     fn set_command_visible(&mut self, name: &str, visible: bool) {
         if visible {
             self.hidden.remove(name);

@@ -2,6 +2,7 @@
 //! Input: A slash command or a private request from the other terminal.
 //! Output: A leader-backed remote session or a local conversation to open.
 
+pub(crate) mod hosts;
 mod transport;
 
 use std::fs;

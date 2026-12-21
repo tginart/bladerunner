@@ -1185,6 +1185,12 @@ pub(crate) async fn run(
         connection.available_commands,
     );
     app.ssh_client = args.ssh_client.clone();
+    if app.ssh_client.is_some() {
+        app.welcome_prompt
+            .slash_controller
+            .registry_mut()
+            .use_remote_ssh_menu();
+    }
     app.desktop_parent = args
         .desktop_parent_window
         .map(crate::views::desktop::ChildLink::new);
