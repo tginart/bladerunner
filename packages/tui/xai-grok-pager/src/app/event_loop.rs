@@ -742,12 +742,7 @@ fn run_pending_suspends(
     }
     *suspend_retry_after = None;
 
-    if app
-        .pending_ssh
-        .as_ref()
-        .is_some_and(|r| r.operation == crate::ssh::Operation::Login)
-        && let Some(request) = app.pending_ssh.take()
-    {
+    if let Some(connection) = app.pending_ssh_login.take() {
         let mut result = None;
         let moved_cursor = match suspend_for_child(
             app.screen_mode,
@@ -755,11 +750,11 @@ fn run_pending_suspends(
             input_paused,
             reader_parked,
             input_rx,
-            || result = Some(request.run()),
+            || result = Some(connection.login()),
         ) {
             Ok(cursor) => cursor,
             Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
-                app.pending_ssh = Some(request);
+                app.pending_ssh_login = Some(connection);
                 if defer_suspend_retry(
                     suspend_retry_after,
                     &mut suspend_wait_reports.ssh_reported,
@@ -3966,10 +3961,7 @@ struct RoutedInputEvent {
 fn tty_suspend_armed(app: &AppView) -> bool {
     app.pending_editor.is_some()
         || app.pending_pager_path.is_some()
-        || app
-            .pending_ssh
-            .as_ref()
-            .is_some_and(|r| r.operation == crate::ssh::Operation::Login)
+        || app.pending_ssh_login.is_some()
 }
 
 fn normalize_input_event(timed: TimedInputEvent) -> RoutedInputEvent {
@@ -5204,6 +5196,7 @@ mod tests {
         let mut app = crate::app::app_view::tests::test_app();
         app.pending_ssh = Some(crate::ssh::Request {
             host: "test".into(),
+            approved: None,
             operation: crate::ssh::Operation::Portal(uuid::Uuid::new_v4()),
             remote_dir: None,
             local_dir: app.cwd.clone(),
@@ -5212,6 +5205,8 @@ mod tests {
         app.pending_ssh.as_mut().unwrap().operation = crate::ssh::Operation::Check;
         assert!(!tty_suspend_armed(&app));
         app.pending_ssh.as_mut().unwrap().operation = crate::ssh::Operation::Login;
+        assert!(!tty_suspend_armed(&app));
+        app.pending_ssh_login = Some(crate::ssh::Connection::new("test").unwrap());
         assert!(tty_suspend_armed(&app));
     }
 

@@ -11,21 +11,12 @@ use uuid::Uuid;
 use xai_grok_shell::session::storage::jsonl::portal;
 
 use super::PROTOCOL;
+use super::setup::{Probe, Setup, Source};
 
-const INSTALLER: &[u8] = include_bytes!("../../../../../install.sh");
 const SETUP: &str = r#"set -eu
 PATH="$PATH:$HOME/.bladerunner/bin:/opt/homebrew/bin:/usr/local/bin"
 export PATH
 "#;
-const PROBE: &str = r#"if command -v bladerunner >/dev/null; then
-    if ! bladerunner ssh-portal probe 2>/dev/null; then
-        printf 'unsupported '
-        exec bladerunner --version
-    fi
-else
-    echo missing
-fi"#;
-
 const LAUNCH: &str = r#"dir=$1
 shift
 case "$dir" in
@@ -34,7 +25,7 @@ case "$dir" in
     -*) dir=./$dir ;;
 esac
 CDPATH='' cd "$dir"
-exec bladerunner "$@""#;
+exec "$cli" "$@""#;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub(crate) enum Operation {
@@ -54,10 +45,13 @@ pub(crate) struct Request {
     pub operation: Operation,
     pub remote_dir: Option<String>,
     pub local_dir: PathBuf,
+    pub approved: Option<Source>,
 }
 
 pub(crate) enum Outcome {
     Message(String),
+    NeedsSetup(Setup),
+    Login(Connection),
     Load(Uuid, PathBuf),
     Connect(Command, PathBuf, Option<Uuid>, Connection),
 }
@@ -65,11 +59,28 @@ pub(crate) enum Outcome {
 impl Request {
     /// Purpose: Check compatibility before any conversation leaves this computer.
     /// Input: The host, operation and both folders. Output: An action for the local UI.
-    pub(crate) fn run(&self) -> Result<Outcome> {
+    pub(crate) fn run(&self, progress: impl Fn(u8)) -> Result<Outcome> {
         let host = &self.host;
-        let ssh = Connection::new(host)?;
-
-        let version = ssh.prepare(&self.operation)?;
+        let mut ssh = Connection::new(host)?;
+        // OpenSSH negotiates compression at the first probe on this control socket.
+        ssh.compress = self.approved == Some(Source::Local);
+        let version = match ssh.probe()? {
+            Probe::Ready(version) => version,
+            Probe::NeedsSetup(setup) => {
+                let Some(source) = self.approved else {
+                    return Ok(Outcome::NeedsSetup(setup));
+                };
+                ensure!(
+                    source == setup.source,
+                    "Remote platform changed. Retry /ssh"
+                );
+                ssh.install(source, progress)?;
+                let Probe::Ready(version) = ssh.probe()? else {
+                    anyhow::bail!("SSH backend verification failed on {host}");
+                };
+                version
+            }
+        };
         match self.operation {
             Operation::Check | Operation::Install => {
                 return Ok(Outcome::Message(format!("{host} · {version}")));
@@ -87,10 +98,7 @@ impl Request {
                     "{host} · /ssh resume {host} ID\n{rows}"
                 )));
             }
-            Operation::Login => {
-                ssh.interactive(&["login", "--openai", "--device-code"], None)?;
-                return Ok(Outcome::Message(format!("Signed in on {host}")));
-            }
+            Operation::Login => return Ok(Outcome::Login(ssh)),
             _ => {}
         }
         let dir = self.remote_dir.as_deref();
@@ -143,16 +151,20 @@ impl Request {
 
 /// Keep the SSH control socket private for the lifetime of the stream.
 pub(crate) struct Connection {
-    host: String,
+    pub(super) host: String,
+    pub(super) private_backend: bool,
+    compress: bool,
     #[cfg(unix)]
     socket_dir: tempfile::TempDir,
 }
 
 impl Connection {
-    fn new(host: &str) -> Result<Self> {
+    pub(crate) fn new(host: &str) -> Result<Self> {
         super::validate_host(host)?;
         Ok(Self {
             host: host.into(),
+            private_backend: false,
+            compress: false,
             #[cfg(unix)]
             socket_dir: {
                 use std::os::unix::fs::PermissionsExt;
@@ -164,60 +176,20 @@ impl Connection {
         })
     }
 
-    /// Purpose: Use the bundled release installer only when the binary is absent.
-    /// Input: The requested operation. Output: A compatible remote version or a setup hint.
-    fn prepare(&self, operation: &Operation) -> Result<String> {
-        let mut reply = self
-            .exchange(PROBE, &[], None)
-            .context("Check SSH access and update Bladerunner on the host if needed")?;
-        if reply == b"missing\n" {
-            ensure!(
-                !matches!(operation, Operation::Return(_)),
-                "Remote Bladerunner is missing"
-            );
-            if *operation == Operation::Check {
-                return Ok(format!("Not installed. Run /ssh install {}", self.host));
-            }
-            self.exchange("exec sh -s >&2", &[], Some(INSTALLER))
-                .context("Remote Bladerunner installation failed")?;
-            reply = self.exchange(PROBE, &[], None)?;
-        }
-        let response = std::str::from_utf8(&reply)?.trim();
-        if let Some(version) = response
-            .strip_prefix("unsupported ")
-            .or_else(|| response.strip_prefix("bladerunner-ssh-v1 "))
-        {
-            let message = format!(
-                "{version} is installed but lacks the SSH backend protocol. Update Bladerunner on {}.",
-                self.host
-            );
-            if *operation == Operation::Check {
-                return Ok(message);
-            }
-            anyhow::bail!(message);
-        }
-        let version = response
-            .strip_prefix(PROTOCOL)
-            .and_then(|value| value.strip_prefix(' '))
-            .context("Incompatible remote Bladerunner. Update it and retry")?;
-        Ok(format!("Bladerunner {}", version.trim()))
-    }
-
     fn helper(&self, args: &[&str], dir: Option<&str>, data: Option<&[u8]>) -> Result<Vec<u8>> {
         let mut argv = vec![dir.unwrap_or("."), "ssh-portal"];
         argv.extend(args);
         self.exchange(LAUNCH, &argv, data)
     }
 
-    fn interactive(&self, args: &[&str], dir: Option<&str>) -> Result<()> {
-        let mut argv = vec![dir.unwrap_or(".")];
-        argv.extend(args);
+    pub(crate) fn login(&self) -> Result<String> {
+        let argv = [".", "login", "--openai", "--device-code"];
         let status = self
             .command("-t", LAUNCH, &argv)?
             .stdout(xai_tty_utils::dup_tui_stderr()?)
             .status()?;
         ensure!(status.success(), "Remote Bladerunner exited with {status}");
-        Ok(())
+        Ok(format!("Signed in on {}", self.host))
     }
 
     /// Purpose: Keep terminal escapes and prompts out of the data channel.
@@ -227,7 +199,12 @@ impl Connection {
         clippy::disallowed_methods,
         reason = "The caller waits for the SSH child on all paths"
     )]
-    fn exchange(&self, script: &str, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+    pub(super) fn exchange(
+        &self,
+        script: &str,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>> {
         let mut child = self
             .command("-T", script, args)?
             .stdin(if input.is_some() {
@@ -273,8 +250,15 @@ impl Connection {
 
     /// Purpose: Pass directories as literal positional arguments through the remote login shell.
     /// Input: A PTY switch, a fixed POSIX script and arguments. Output: One OpenSSH command.
-    fn command(&self, tty: &str, script: &str, args: &[&str]) -> Result<Command> {
-        let script = format!("{SETUP}{script}");
+    pub(super) fn command(&self, tty: &str, script: &str, args: &[&str]) -> Result<Command> {
+        let cli = if self.private_backend {
+            "$backend"
+        } else {
+            "bladerunner"
+        };
+        let script = format!(
+            "{SETUP}protocol={PROTOCOL}\nbackend=\"$HOME/.bladerunner/ssh/$protocol/bladerunner\"\ncli=\"{cli}\"\n{script}"
+        );
         let mut argv = vec!["sh", "-c", &script, "bladerunner"];
         argv.extend(args);
         let remote = shlex::try_join(argv).context("Invalid SSH argument")?;
@@ -283,6 +267,9 @@ impl Connection {
         cmd.arg("-S")
             .arg(self.socket_dir.path().join("socket"))
             .args(["-o", "ControlMaster=auto", "-o", "ControlPersist=10"]);
+        if self.compress {
+            cmd.arg("-C");
+        }
         if tty == "-T" {
             // Background SSH must never read the TUI keyboard or print over the prompt.
             cmd.args([

@@ -16,7 +16,7 @@ const HOST_COMMANDS: &[(&str, &str)] = &[
     ("list", "List recent sessions on HOST"),
     ("resume", "Reconnect with HOST and session ID"),
     ("check", "Check the installation on HOST"),
-    ("install", "Install Bladerunner on HOST if missing"),
+    ("install", "Install or update the SSH backend on HOST"),
     ("login", "Sign in with a device code on HOST"),
 ];
 

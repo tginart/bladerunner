@@ -183,3 +183,82 @@ fn ssh_failed_setup_preserves_the_original_session() {
     assert_eq!(app.agents.len(), 1);
     assert!(app.active_agent().unwrap().ssh_link.is_none());
 }
+
+fn show_setup(app: &mut AppView, command: &str, installed: Option<&str>) -> Vec<String> {
+    use crate::app::dispatch::ssh::{Event, receive};
+    use crate::ssh::{Setup, Source, backend::Response};
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    let _ = dispatch(Action::Ssh(command.into()), app);
+    let request = app.pending_ssh.take().unwrap();
+    assert!(request.approved.is_none());
+    app.ssh_busy = Some(app.active_view);
+    let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let setup = Setup {
+        installed: installed.map(String::from),
+        source: Source::Local,
+    };
+    let _ = receive(
+        app,
+        Event::Ready(request, Ok(Response::NeedsSetup(setup))),
+        &events,
+    );
+    assert!(app.pending_ssh.is_none());
+    let area = Rect::new(0, 0, 80, 24);
+    let mut buf = Buffer::empty(area);
+    app.ssh_setup.as_mut().unwrap().draw(&mut buf, area);
+    buf.content
+        .chunks(80)
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+        .collect()
+}
+
+#[test]
+fn ssh_click_retries_the_same_portal_once() {
+    use crossterm::event::{Event, MouseButton, MouseEvent, MouseEventKind};
+    let mut app = test_app_with_agent();
+    let source = Uuid::new_v4();
+    app.agents.get_mut(&AgentId(0)).unwrap().session.session_id =
+        Some(acp::SessionId::new(source.to_string()));
+    let rows = show_setup(
+        &mut app,
+        "portal mini 'project files'",
+        Some("1.2.0 (08de7f8)"),
+    );
+    assert!(rows.iter().any(|line| line.contains("SSH backend on mini")));
+    let (row, column) = rows
+        .iter()
+        .enumerate()
+        .find_map(|(y, line)| line.find("Update & retry").map(|x| (y as u16, x as u16)))
+        .unwrap();
+    let click = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    });
+    let _ = app.handle_input(&click);
+    let retry = app.pending_ssh.take().unwrap();
+    assert_eq!(retry.approved, Some(crate::ssh::Source::Local));
+    assert_eq!(retry.host, "mini");
+    assert_eq!(retry.operation, Operation::Portal(source));
+    assert_eq!(retry.remote_dir.as_deref(), Some("project files"));
+    let _ = app.handle_input(&click);
+    assert!(app.pending_ssh.is_none());
+}
+
+#[test]
+fn ssh_home_offers_install_and_escape_cancels() {
+    use crossterm::event::{Event, KeyCode, KeyEvent};
+    let mut app = test_app();
+    let rows = show_setup(&mut app, "check mini", None);
+    assert!(rows.iter().any(|row| row.contains("Install")));
+    let key = |code| Event::Key(KeyEvent::new(code, crossterm::event::KeyModifiers::NONE));
+    let _ = app.handle_input(&key(KeyCode::Esc));
+    assert!(app.ssh_setup.is_none() && app.pending_ssh.is_none());
+    show_setup(&mut app, "new mini", None);
+    let _ = app.handle_input(&key(KeyCode::Enter));
+    let retry = app.pending_ssh.unwrap();
+    assert_eq!(retry.operation, Operation::New);
+    assert_eq!(retry.approved, Some(crate::ssh::Source::Local));
+}

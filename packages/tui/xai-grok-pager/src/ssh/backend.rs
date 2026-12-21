@@ -18,6 +18,8 @@ use crate::acp::{ConnectFlags, leader_bridge};
 
 pub(crate) enum Response {
     Message(String),
+    NeedsSetup(super::Setup),
+    Login(super::Connection),
     Attached(Box<Attached>),
 }
 
@@ -41,15 +43,21 @@ pub(crate) struct Stream {
 
 /// Purpose: Keep blocking SSH probes and file copies off the rendering thread.
 /// Input: An SSH action and the local agent. Output: A ready session or a status message.
-pub(crate) async fn open(request: Request, local: AcpAgentTx) -> Result<Response> {
+pub(crate) async fn open(
+    request: Request,
+    local: AcpAgentTx,
+    progress: impl Fn(u8) + Send + 'static,
+) -> Result<Response> {
     let transfer = matches!(
         request.operation,
         Operation::Portal(_) | Operation::Return(_)
     );
     let host = request.host.clone();
-    let prepared = tokio::task::spawn_blocking(move || request.run()).await??;
+    let prepared = tokio::task::spawn_blocking(move || request.run(progress)).await??;
     let (tx, mut stream, cwd, id) = match prepared {
         Outcome::Message(message) => return Ok(Response::Message(message)),
+        Outcome::NeedsSetup(setup) => return Ok(Response::NeedsSetup(setup)),
+        Outcome::Login(ssh) => return Ok(Response::Login(ssh)),
         Outcome::Load(id, cwd) => (local, None, cwd, Some(id)),
         Outcome::Connect(command, cwd, id, connection) => {
             let (tx, stream) = connect(command, connection)?;

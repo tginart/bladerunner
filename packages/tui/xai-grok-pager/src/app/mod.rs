@@ -89,6 +89,7 @@ pub(crate) mod replica_picker;
 pub(crate) mod screen_mode_relaunch;
 mod session_load_barrier;
 pub mod signal_handler;
+pub mod ssh_setup;
 mod startup_failure;
 mod turn_completion;
 pub(crate) mod turn_speed;

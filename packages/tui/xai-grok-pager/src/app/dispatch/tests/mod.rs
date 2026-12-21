@@ -274,6 +274,8 @@ fn test_app() -> AppView {
         pending_effects: Vec::new(),
         pending_ssh: None,
         ssh_busy: None,
+        pending_ssh_login: None,
+        ssh_setup: None,
         pending_editor: None,
         pending_pager_path: None,
         pending_pager_ansi: false,

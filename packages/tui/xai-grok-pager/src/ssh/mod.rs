@@ -4,6 +4,7 @@
 
 pub(crate) mod backend;
 pub(crate) mod hosts;
+mod setup;
 mod transport;
 
 use std::io::{self, Read, Write};
@@ -14,7 +15,8 @@ use uuid::Uuid;
 use xai_grok_shell::session::persistence;
 use xai_grok_shell::session::storage::jsonl::portal;
 
-pub(crate) use transport::{Operation, Outcome, Request};
+pub(crate) use setup::{Setup, Source};
+pub(crate) use transport::{Connection, Operation, Outcome, Request};
 
 const PROTOCOL: &str = "bladerunner-ssh-v2";
 

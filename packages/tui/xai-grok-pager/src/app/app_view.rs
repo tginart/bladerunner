@@ -831,6 +831,8 @@ pub struct AppView {
     pub pending_effects: Vec<crate::app::actions::Effect>,
     pub(crate) pending_ssh: Option<crate::ssh::Request>,
     pub(crate) ssh_busy: Option<ActiveView>,
+    pub(crate) pending_ssh_login: Option<crate::ssh::Connection>,
+    pub ssh_setup: Option<super::ssh_setup::SshSetup>,
     /// Typed `$EDITOR` work consumed by the event loop after the current cycle.
     /// Both configuration-file and prompt-draft edits share the existing
     /// leave-raw-mode / child / restore handoff.
@@ -1588,6 +1590,8 @@ impl AppView {
             pending_effects: Vec::new(),
             pending_ssh: None,
             ssh_busy: None,
+            pending_ssh_login: None,
+            ssh_setup: None,
             pending_editor: None,
             pending_pager_path: None,
             pending_pager_ansi: false,
@@ -2684,6 +2688,9 @@ impl AppView {
         arrived_at: Instant,
         paste_provenance: PasteProvenance,
     ) -> InputOutcome {
+        if self.ssh_setup.is_some() && !matches!(ev, Event::Resize(..)) {
+            return super::dispatch::ssh::setup_input(self, ev);
+        }
         // Keep the draft editable but do not submit it to the outgoing backend.
         if self.ssh_busy == Some(self.active_view)
             && matches!(ev, Event::Key(key) if key.code == KeyCode::Enter)
@@ -5184,7 +5191,11 @@ impl AppView {
             }
             let mut overlay_picker =
                 |buf: &mut ratatui::buffer::Buffer, links: &mut Vec<_>, cursor| {
-                    if let Some(picker) = &mut self.assistant_picker {
+                    if let Some(setup) = &mut self.ssh_setup {
+                        links.clear();
+                        setup.draw(buf, view_area);
+                        None
+                    } else if let Some(picker) = &mut self.assistant_picker {
                         links.clear();
                         picker.draw(buf, view_area);
                         None
@@ -5926,7 +5937,8 @@ impl AppView {
     /// True when any modal that should swallow scroll input is open.
     fn is_scroll_blocking_modal_open(&self) -> bool {
         let cloud_modal_open = false;
-        self.assistant_picker.is_some()
+        self.ssh_setup.is_some()
+            || self.assistant_picker.is_some()
             || matches!(self.active_view, ActiveView::Agent(id) if self.agents.get(&id).is_some_and(|a| a.extensions_modal.is_some() || a.active_modal.is_some()))
             || self.import_claude_modal.is_some()
             || self.new_worktree_dialog.is_some()
@@ -7019,6 +7031,8 @@ pub(crate) mod tests {
             pending_effects: Vec::new(),
             pending_ssh: None,
             ssh_busy: None,
+            pending_ssh_login: None,
+            ssh_setup: None,
             pending_editor: None,
             pending_pager_path: None,
             pending_pager_ansi: false,

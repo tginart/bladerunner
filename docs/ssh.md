@@ -17,11 +17,16 @@ The examples below use the alias `dev`.
 3. Run `/ssh dev ~/project` to start a new chat. The directory must already
    exist. Quote paths with spaces or omit the path to use the login directory.
 
-Connections automatically run the [release installer](../install.sh) if
-Bladerunner is missing. You can also run `/ssh install dev` separately.
-The host needs a POSIX shell and access to the release downloads for installation.
-Both machines need the SSH v2 backend protocol. If the check finds an older
-incompatible version, [update it](updates.md) on the host first.
+If Bladerunner is missing or lacks SSH v2 support, click **Install & retry**
+or **Update & retry**. Enter accepts the action. Esc cancels before setup.
+Bladerunner verifies the backend and repeats the original command, including
+the folder or session ID. You can also run `/ssh install dev` separately.
+
+On a matching OS and CPU, Bladerunner copies the local executable over SSH.
+On a different platform, the host uses the [release installer](../install.sh)
+and needs access to a compatible release. Both paths use a separate executable
+under `~/.bladerunner/ssh/bladerunner-ssh-v2/`. The host's regular CLI stays
+in place and takes precedence once it supports SSH v2.
 
 ## Continue a conversation
 

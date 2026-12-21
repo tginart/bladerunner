@@ -9,10 +9,11 @@ use uuid::Uuid;
 use xai_acp_lib::{AcpAgentTx, AcpClientMessage};
 
 use crate::app::actions::{Action, Effect};
-use crate::app::app_view::{ActiveView, AppView};
+use crate::app::app_view::{ActiveView, AppView, InputOutcome};
+use crate::app::ssh_setup::{Choice, SshSetup};
 use crate::scrollback::block::RenderBlock;
 use crate::slash::commands::ssh::USAGE;
-use crate::ssh::{Operation, Outcome, Request};
+use crate::ssh::{Operation, Request};
 
 pub(super) fn dispatch_ssh(app: &mut AppView, args: &str) -> Vec<Effect> {
     match route(app, args) {
@@ -36,7 +37,10 @@ fn route(app: &mut AppView, args: &str) -> Result<Option<Action>> {
         return Ok(None);
     }
     ensure!(
-        app.pending_ssh.is_none() && app.ssh_busy.is_none(),
+        app.pending_ssh.is_none()
+            && app.ssh_busy.is_none()
+            && app.ssh_setup.is_none()
+            && app.pending_ssh_login.is_none(),
         "SSH connection already pending"
     );
     if let Some(agent) = app.active_agent()
@@ -54,6 +58,7 @@ fn route(app: &mut AppView, args: &str) -> Result<Option<Action>> {
             }
             ["local"] | ["back"] | ["portal", "local"] => {
                 app.pending_ssh = Some(Request {
+                    approved: None,
                     host,
                     local_dir,
                     operation: Operation::Return(source_session(app)?),
@@ -62,6 +67,7 @@ fn route(app: &mut AppView, args: &str) -> Result<Option<Action>> {
             }
             ["new"] => {
                 app.pending_ssh = Some(Request {
+                    approved: None,
                     host,
                     local_dir,
                     operation: Operation::New,
@@ -104,6 +110,7 @@ fn route(app: &mut AppView, args: &str) -> Result<Option<Action>> {
         .active_agent()
         .map_or_else(|| app.cwd.clone(), |a| a.session.cwd.clone());
     app.pending_ssh = Some(Request {
+        approved: None,
         operation,
         host: (*host).into(),
         remote_dir: dir.map(|dir| (*dir).into()),
@@ -138,12 +145,38 @@ fn source_session(app: &AppView) -> Result<Uuid> {
         .context("Expected a session UUID")
 }
 
-pub(in crate::app) fn finish_login(app: &mut AppView, result: Result<Outcome>) {
+pub(in crate::app) fn finish_login(app: &mut AppView, result: Result<String>) {
     match result {
-        Ok(Outcome::Message(message)) => report(app, &message),
+        Ok(message) => report(app, &message),
         Err(e) => report(app, &format!("SSH failed. {e:#}")),
-        _ => unreachable!("only login uses a terminal"),
     }
+}
+
+/// Purpose: Bind consent to the original tab and source conversation.
+/// Input: An event for the setup dialog. Output: At most one retry of the original command.
+pub(in crate::app) fn setup_input(
+    app: &mut AppView,
+    event: &crossterm::event::Event,
+) -> InputOutcome {
+    let Some(choice) = app.ssh_setup.as_ref().and_then(|panel| panel.input(event)) else {
+        return InputOutcome::Unchanged;
+    };
+    let mut panel = app.ssh_setup.take().unwrap();
+    if matches!(choice, Choice::Dismiss) || panel.request.approved.is_some() {
+        return InputOutcome::Changed;
+    }
+    let same_source = match panel.request.operation {
+        Operation::Portal(id) | Operation::Return(id) => source_session(app).ok() == Some(id),
+        _ => true,
+    };
+    if app.active_view != panel.origin || !same_source {
+        report(app, "The original session changed. Try /ssh again.");
+        return InputOutcome::Changed;
+    }
+    panel.request.approved = Some(panel.setup.source);
+    app.pending_ssh = Some(panel.request.clone());
+    app.ssh_setup = Some(panel);
+    InputOutcome::Changed
 }
 
 fn report(app: &mut AppView, message: &str) {
@@ -172,6 +205,7 @@ pub(in crate::app) struct Link {
 }
 
 pub(in crate::app) enum Event {
+    Progress(u8),
     Ready(Request, Result<Response>),
     Incoming(AgentId, Uuid, Option<AcpClientMessage>),
 }
@@ -179,24 +213,25 @@ pub(in crate::app) enum Event {
 /// Purpose: Prepare the destination while the local event loop continues to draw.
 /// Input: A queued request. Output: A completion event. Login alone needs the terminal.
 pub(in crate::app) fn start(app: &mut AppView, events: &UnboundedSender<Event>) -> bool {
-    if app
-        .pending_ssh
-        .as_ref()
-        .is_none_or(|r| r.operation == Operation::Login)
-    {
+    let Some(request) = app.pending_ssh.take() else {
         return false;
-    }
-    let request = app.pending_ssh.take().unwrap();
+    };
     app.ssh_busy = Some(app.active_view);
     let local = app.acp_tx.clone();
     let events = events.clone();
-    if matches!(request.operation, Operation::Return(_)) {
-        app.show_toast("Returning to this computer…");
-    } else {
-        app.show_toast(&format!("Connecting to {}…", request.host));
+    if request.approved.is_none() {
+        if matches!(request.operation, Operation::Return(_)) {
+            app.show_toast("Returning to this computer…");
+        } else {
+            app.show_toast(&format!("Checking SSH on {}…", request.host));
+        }
     }
     tokio::spawn(async move {
-        let result = backend::open(request.clone(), local).await;
+        let progress = events.clone();
+        let result = backend::open(request.clone(), local, move |percent| {
+            let _ = progress.send(Event::Progress(percent));
+        })
+        .await;
         let _ = events.send(Event::Ready(request, result));
     });
     true
@@ -210,20 +245,33 @@ pub(in crate::app) fn receive(
     events: &UnboundedSender<Event>,
 ) -> Vec<Effect> {
     match event {
+        Event::Progress(percent) => {
+            if let Some(panel) = &mut app.ssh_setup {
+                panel.percent = percent;
+            }
+            vec![]
+        }
         Event::Ready(request, result) => {
             let origin = app.ssh_busy.take();
-            let result = result.and_then(|response| match response {
-                Response::Message(message) => {
+            app.ssh_setup = None;
+            let result = result.and_then(|response| {
+                if let Response::Message(message) = response {
                     report(app, &message);
-                    Ok(vec![])
+                    return Ok(vec![]);
                 }
-                Response::Attached(session) => {
-                    ensure!(
-                        origin == Some(app.active_view),
-                        "The active tab changed. Try /ssh again."
-                    );
-                    install(app, request, *session, events)
+                ensure!(
+                    origin == Some(app.active_view),
+                    "The active tab changed. Try /ssh again."
+                );
+                match response {
+                    Response::NeedsSetup(setup) => {
+                        app.ssh_setup = Some(SshSetup::new(app.active_view, request, setup));
+                    }
+                    Response::Login(connection) => app.pending_ssh_login = Some(connection),
+                    Response::Attached(session) => return install(app, request, *session, events),
+                    Response::Message(_) => unreachable!(),
                 }
+                Ok(vec![])
             });
             result.unwrap_or_else(|e| {
                 report(app, &format!("SSH failed. {e:#}"));
