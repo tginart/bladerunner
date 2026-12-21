@@ -296,7 +296,9 @@ impl ReviewChatState {
             self.message = Some("Ask a review question first.".into());
             return;
         };
-        self.draft = Some(PromptWidget::new());
+        let mut draft = PromptWidget::new();
+        draft.local_files_enabled = self.prompt.local_files_enabled;
+        self.draft = Some(draft);
         self.draft_context = Some(ReviewDraftContext {
             anchor: exchange.anchor.clone(),
             question: exchange.question.clone(),

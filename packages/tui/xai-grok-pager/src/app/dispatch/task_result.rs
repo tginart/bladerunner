@@ -1659,9 +1659,10 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
                 .as_ref()
                 .is_none_or(|chat| chat.borrow().parent_session_id != sid)
             {
-                agent.review_chat = Some(std::rc::Rc::new(std::cell::RefCell::new(
-                    crate::views::review_chat::ReviewChatState::new(sid, &agent.session.cwd),
-                )));
+                let mut chat =
+                    crate::views::review_chat::ReviewChatState::new(sid, &agent.session.cwd);
+                chat.prompt.local_files_enabled = agent.prompt.local_files_enabled;
+                agent.review_chat = Some(std::rc::Rc::new(std::cell::RefCell::new(chat)));
             }
             if let Some(chat) = &agent.review_chat {
                 chat.borrow_mut().refresh_anchors(&hunks);

@@ -33,11 +33,26 @@ impl AgentView {
     Output: The prompt discards old paths and ignores late shell responses.
     */
     pub(crate) fn set_session_cwd(&mut self, cwd: &std::path::Path) {
-        if self.session.cwd != cwd {
-            self.session.cwd = cwd.to_owned();
-            self.prompt.file_search.retarget(cwd);
-            self.prompt.suggestions.invalidate_draft();
+        self.set_session_location(cwd, self.ssh_host.clone());
+    }
+
+    /// Purpose: Invalidate local paths even if both computers use the same directory name.
+    /// Input: The session directory and the optional SSH host.
+    /// Output: Only a local prompt can search or preview local files.
+    pub(crate) fn set_session_location(&mut self, cwd: &std::path::Path, host: Option<String>) {
+        if self.session.cwd == cwd && self.ssh_host == host {
+            return;
         }
+        if self.ssh_host != host
+            && (self.prompt.pending_viewer_request.take().is_some() || self.line_viewer.is_some())
+        {
+            self.cancel_line_viewer();
+        }
+        self.session.cwd = cwd.to_owned();
+        self.prompt.file_search.retarget(cwd);
+        self.prompt.suggestions.invalidate_draft();
+        self.prompt.local_files_enabled = host.is_none();
+        self.ssh_host = host;
     }
 
     /// Purpose: Keep the transcript when the leader starts a new actor.

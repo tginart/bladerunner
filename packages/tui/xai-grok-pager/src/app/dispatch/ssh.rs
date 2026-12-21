@@ -134,6 +134,14 @@ fn source_session(app: &AppView) -> Result<Uuid> {
         agent.active_subagent.is_none(),
         "Return to the parent chat first"
     );
+    // A review runs on a separate child even when its parent is idle.
+    ensure!(
+        agent
+            .review_chat
+            .as_ref()
+            .is_none_or(|chat| !chat.borrow().busy),
+        "Wait for the review answer or stop the question before you portal"
+    );
     ensure!(
         agent.prompt_input_mode != crate::app::agent_view::PromptInputMode::Remember
             && !matches!(
@@ -362,7 +370,8 @@ fn install(
     agent.session.prompt_history_loading = false;
     agent.session.available_tools = None;
     agent.session.deferred_model_switch = None;
-    agent.set_session_cwd(&session.cwd);
+    let host = session.stream.as_ref().map(|_| request.host.clone());
+    agent.set_session_location(&session.cwd, host);
     agent.attach_to_new_actor(session.tx);
     effects.extend(agent.bind_session_id(session.id.clone()));
     agent.session.models = match session.models {
@@ -383,7 +392,6 @@ fn install(
         }
         agent.session.available_commands = session.commands;
         let generation = Uuid::new_v4();
-        agent.ssh_host = Some(request.host.clone());
         agent.ssh_link = Some(Link {
             local_dir: request.local_dir,
             source: match request.operation {
@@ -412,7 +420,6 @@ fn install(
         registry.use_local_ssh_menu();
         agent.session.available_commands = app.bootstrap_acp_commands.clone();
         agent.ssh_link = None;
-        agent.ssh_host = None;
         effects.push(Effect::RegisterActiveSession {
             session_id: session.id.clone(),
             cwd: session.cwd.display().to_string(),
