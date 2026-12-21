@@ -45,14 +45,16 @@ Each transfer creates an independent session with a new ID. It copies the
 visible conversation and model context, which can include sensitive prompts
 and tool output. It leaves your checkout, unsaved edits, credentials, permissions
 and running processes on their original machines. Sync project files separately.
-Wait for the current turn and queued prompts to finish before transferring.
+Wait for the current turn, queued prompts and Changes review questions to finish.
+To stop a review question, press Ctrl+C in the review chat before you portal.
 The transfer limit is 64 MiB. A portal starts outside Plan mode. Run `/plan`
 on the destination to enter it again.
 
 For a fresh chat, use `/ssh new local` from either machine or `/ssh new dev`
 from the local machine. Use `/new` to start another chat on the connected host.
 
-Files, Desktop, `/pr`, `/fork`, `/n-shot`, the Hub browser, `/agents`, `/personas`,
+File suggestions with `@`, file previews, Files, Desktop, `/pr`, `/fork`,
+`/n-shot`, the Hub browser, `/agents`, `/personas`,
 and Remember notes (`#` or `/remember`) need a local session. Run `/ssh local`
 first. In an SSH session, use `!ls` to inspect remote files and `/hub list` or
 `/hub post` to work with hubs on the remote host.

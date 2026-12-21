@@ -327,6 +327,92 @@ fn resume_ssh(app: &mut AppView, id: Uuid, replay: Vec<xai_acp_lib::AcpClientMes
 }
 
 #[tokio::test]
+async fn ssh_never_searches_or_previews_local_files() {
+    let mut app = test_app_with_agent();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("local.txt"), "local only").unwrap();
+    app.cwd = dir.path().to_owned();
+    let _peer = resume_ssh(&mut app, Uuid::new_v4(), vec![]);
+    let agent_id = app.active_agent().unwrap().session.id;
+    let agent = app.agents.get_mut(&agent_id).unwrap();
+    agent.prompt.append_text("@local");
+    assert_eq!(agent.prompt.text(), "@local");
+    assert!(agent.prompt.file_search.context().is_none());
+    assert!(!agent.prompt.file_search.daemon_is_built());
+    agent.open_line_viewer(std::path::Path::new("local.txt"), None);
+    assert!(agent.line_viewer.is_none());
+}
+
+#[test]
+fn ssh_switch_at_the_same_path_discards_old_matches_and_restores_local_search() {
+    use crate::views::prompt_widget::KIND_FILE_REF;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = test_app_with_agent();
+    let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    agent.set_session_cwd(dir.path());
+    agent.prompt.append_text("@local");
+    assert!(agent.prompt.file_search.daemon_is_built());
+    agent.set_session_location(dir.path(), Some("mini".into()));
+    assert!(agent.prompt.file_search.context().is_none());
+    assert!(!agent.prompt.file_search.daemon_is_built());
+    agent.prompt.set_text("");
+    agent
+        .prompt
+        .textarea
+        .insert_element("@local.txt", KIND_FILE_REF, None);
+    assert!(!agent.prompt.file_ref_near_cursor());
+    for key in [
+        KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE),
+    ] {
+        let _ = agent.prompt.handle_key(&key);
+        assert!(agent.prompt.pending_viewer_request.is_none());
+    }
+    agent.set_session_location(dir.path(), None);
+    agent.prompt.set_text("");
+    agent.prompt.append_text("@local");
+    assert!(agent.prompt.file_search.context().is_some());
+    assert!(agent.prompt.file_search.daemon_is_built());
+}
+
+#[tokio::test]
+async fn ssh_return_waits_for_a_review_question_even_after_the_modal_closes() {
+    let mut app = test_app_with_agent();
+    let id = Uuid::new_v4();
+    let _peer = resume_ssh(&mut app, id, vec![]);
+    let agent_id = app.active_agent().unwrap().session.id;
+    dispatch_task_result(
+        TaskResult::ChangesLoaded {
+            agent_id,
+            session_id: id.to_string().into(),
+            files: vec![],
+            hunks: vec![],
+            post_action: false,
+        },
+        &mut app,
+    );
+    let agent = app.agents.get_mut(&agent_id).unwrap();
+    agent.active_modal = None;
+    let chat = agent.review_chat.clone().unwrap();
+    {
+        let mut chat = chat.borrow_mut();
+        chat.prompt.append_text("@file");
+        chat.current_child_id = Some("review-child".into());
+        chat.busy = true;
+    }
+    assert!(dispatch(Action::Ssh("local".into()), &mut app).is_empty());
+    assert!(app.pending_ssh.is_none());
+    assert!(app.active_agent().unwrap().ssh_link.is_some());
+    assert!(chat.borrow().busy);
+    assert!(!chat.borrow().prompt.file_search.daemon_is_built());
+    chat.borrow_mut().busy = false;
+    let _ = dispatch(Action::Ssh("local".into()), &mut app);
+    assert_eq!(app.pending_ssh.unwrap().operation, Operation::Return(id));
+}
+
+#[tokio::test]
 async fn ssh_prevents_local_agent_model_edits() {
     use crate::views::agents_modal::AgentsTab;
     let mut app = test_app_with_agent();
