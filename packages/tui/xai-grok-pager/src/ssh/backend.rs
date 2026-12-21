@@ -41,6 +41,28 @@ pub(crate) struct Stream {
     pub replay: Vec<AcpClientMessage>,
 }
 
+impl Stream {
+    /// Purpose: Keep interactive replies live if a request arrives with the load response.
+    /// Input: One message from the SSH agent. Output: Ordered replay for the new tab.
+    pub(crate) fn buffer_replay(&mut self, mut message: AcpClientMessage) -> Result<()> {
+        // Notifications can block the load. Only the user can answer an interactive request.
+        match &mut message {
+            AcpClientMessage::SessionNotification(args) => {
+                let old = std::mem::replace(&mut args.response_tx, oneshot::channel().0);
+                let _ = old.send(Ok(()));
+            }
+            AcpClientMessage::ExtNotification(args) => {
+                let old = std::mem::replace(&mut args.response_tx, oneshot::channel().0);
+                let _ = old.send(Ok(()));
+            }
+            AcpClientMessage::RequestPermission(_) | AcpClientMessage::ExtMethod(_) => {}
+            _ => anyhow::bail!("Unexpected file or terminal request during SSH setup"),
+        }
+        self.replay.push(message);
+        Ok(())
+    }
+}
+
 /// Purpose: Keep blocking SSH probes and file copies off the rendering thread.
 /// Input: An SSH action and the local agent. Output: A ready session or a status message.
 pub(crate) async fn open(
@@ -75,30 +97,22 @@ pub(crate) async fn open(
         Ok::<_, anyhow::Error>((id, models, meta, commands))
     };
     let (id, models, meta, commands) = tokio::time::timeout(Duration::from_secs(60), async {
-        let Some(stream) = &mut stream else { return attach.await };
+        let Some(stream) = &mut stream else {
+            return attach.await;
+        };
         tokio::pin!(attach);
         loop {
             tokio::select! {
                 result = &mut attach => return result,
                 message = stream.rx.recv() => {
-                    let mut message = message.context("SSH agent disconnected during setup")?;
-                    // Acknowledge replay now. Apply it to the tab only after load succeeds.
-                    match &mut message {
-                        AcpClientMessage::SessionNotification(args) => {
-                            let old = std::mem::replace(&mut args.response_tx, oneshot::channel().0);
-                            let _ = old.send(Ok(()));
-                        }
-                        AcpClientMessage::ExtNotification(args) => {
-                            let old = std::mem::replace(&mut args.response_tx, oneshot::channel().0);
-                            let _ = old.send(Ok(()));
-                        }
-                        _ => anyhow::bail!("Unexpected interactive request during SSH setup"),
-                    }
-                    stream.replay.push(message);
+                    let message = message.context("SSH agent disconnected during setup")?;
+                    stream.buffer_replay(message)?;
                 }
             }
         }
-    }).await.context("SSH session setup timed out")??;
+    })
+    .await
+    .context("SSH session setup timed out")??;
     Ok(Response::Attached(Box::new(Attached {
         id,
         cwd,

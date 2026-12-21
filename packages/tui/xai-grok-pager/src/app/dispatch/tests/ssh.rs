@@ -262,3 +262,135 @@ fn ssh_home_offers_install_and_escape_cancels() {
     assert_eq!(retry.operation, Operation::New);
     assert_eq!(retry.approved, Some(crate::ssh::Source::Local));
 }
+
+/// Purpose: Exercise the setup buffer and the real tab installation without an SSH process.
+/// Input: A saved session and messages that arrive before its load completes.
+/// Output: The remote tab in the same directory as the local tab.
+fn resume_ssh(app: &mut AppView, id: Uuid, replay: Vec<xai_acp_lib::AcpClientMessage>) {
+    use crate::app::dispatch::ssh::{Event, receive};
+    use crate::ssh::backend::{Attached, Response, Stream};
+    use tokio::sync::mpsc::unbounded_channel;
+    use tokio_util::sync::CancellationToken;
+
+    let (events, _rx) = unbounded_channel();
+    let (tx, _remote_rx) = unbounded_channel();
+    let (_in_tx, rx) = unbounded_channel();
+    let mut stream = Stream {
+        guard: CancellationToken::new().drop_guard(),
+        rx,
+        replay: Vec::new(),
+    };
+    let _ = dispatch(Action::Ssh(format!("resume dev {id}")), app);
+    let request = app.pending_ssh.take().unwrap();
+    app.ssh_busy = Some(app.active_view);
+    for message in replay {
+        stream.buffer_replay(message).unwrap();
+    }
+    let ready = Response::Attached(Box::new(Attached {
+        id: acp::SessionId::new(id.to_string()),
+        tx,
+        cwd: app.cwd.clone(),
+        models: None,
+        meta: None,
+        commands: vec![],
+        stream: Some(stream),
+    }));
+    let _ = receive(app, Event::Ready(request, Ok(ready)), &events);
+    assert!(app.active_agent().unwrap().ssh_link.is_some());
+}
+
+#[tokio::test]
+async fn ssh_resume_keeps_permission_and_question_replies_live() {
+    use tokio::sync::oneshot::{channel, error::TryRecvError};
+    use xai_acp_lib::{AcpArgs, AcpClientMessage};
+    let mut app = test_app_with_agent();
+    let id = Uuid::new_v4();
+    let (response_tx, mut permission_rx) = channel();
+    let permission = AcpClientMessage::RequestPermission(AcpArgs {
+        request: acp::RequestPermissionRequest::new(
+            acp::SessionId::new(id.to_string()),
+            acp::ToolCallUpdate::new(acp::ToolCallId::new("call-1"), Default::default()),
+            vec![],
+        ),
+        response_tx,
+    });
+    let (response_tx, mut question_rx) = channel();
+    let params = serde_json::json!({
+        "sessionId": id.to_string(),
+        "toolCallId": "call-2",
+        "questions": [],
+        "mode": "default"
+    });
+    let question = AcpClientMessage::ExtMethod(AcpArgs {
+        request: acp::ExtRequest::new(
+            "x.ai/ask_user_question",
+            serde_json::value::to_raw_value(&params).unwrap().into(),
+        ),
+        response_tx,
+    });
+    resume_ssh(&mut app, id, vec![permission, question]);
+    let agent = app.active_agent().unwrap();
+    assert_eq!(agent.permission_queue.len(), 1);
+    assert!(agent.question_view.is_some());
+    assert!(matches!(permission_rx.try_recv(), Err(TryRecvError::Empty)));
+    assert!(matches!(question_rx.try_recv(), Err(TryRecvError::Empty)));
+}
+
+#[tokio::test]
+async fn ssh_rejects_local_files_and_forks_even_if_the_remote_path_exists() {
+    let mut app = test_app_with_agent();
+    resume_ssh(&mut app, Uuid::new_v4(), vec![]);
+    let original = app.active_view;
+    assert!(app.active_agent().unwrap().session.cwd.is_dir());
+    assert!(dispatch(Action::OpenFileBrowser, &mut app).is_empty());
+    assert!(app.active_agent().unwrap().file_browser.is_none());
+    assert!(dispatch(Action::ToggleDesktop, &mut app).is_empty());
+    assert!(app.active_agent().unwrap().desktop.is_none());
+    for worktree in [Some(false), Some(true), None] {
+        assert!(dispatch(Action::Fork(fork_args(worktree, None)), &mut app).is_empty());
+        assert!(app.active_agent().unwrap().question_view.is_none());
+        assert_eq!(app.active_view, original);
+        assert_eq!(app.agents.len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn ssh_catalog_updates_do_not_cross_backend_boundaries() {
+    use xai_acp_lib::{AcpArgs, AcpClientMessage};
+    let update = |name: &str| {
+        let id = acp::ModelId::new(name.to_owned());
+        let state = acp::SessionModelState::new(id.clone(), vec![acp::ModelInfo::new(id, name)]);
+        AcpClientMessage::ExtNotification(AcpArgs {
+            request: acp::ExtNotification::new(
+                "x.ai/models/update",
+                serde_json::value::to_raw_value(&state).unwrap().into(),
+            ),
+            response_tx: tokio::sync::oneshot::channel().0,
+        })
+    };
+    let mut app = test_app_with_agent();
+    crate::app::acp_handler::handle(update("local-before"), &mut app);
+    resume_ssh(&mut app, Uuid::new_v4(), vec![update("remote")]);
+    let has_only = |models: &ModelState, name: &str| {
+        assert_eq!(models.available.len(), 1);
+        assert!(
+            models
+                .available
+                .contains_key(&acp::ModelId::new(name.to_owned()))
+        );
+    };
+    has_only(&app.models, "local-before");
+    has_only(&app.agents[&AgentId(0)].session.models, "local-before");
+    crate::app::acp_handler::handle(update("local-after"), &mut app);
+    has_only(&app.active_agent().unwrap().session.models, "remote");
+    has_only(&app.agents[&AgentId(0)].session.models, "local-after");
+    has_only(&app.models, "local-after");
+    app.active_view = ActiveView::Agent(AgentId(0));
+    resume_ssh(&mut app, Uuid::new_v4(), vec![update("another-remote")]);
+    has_only(
+        &app.active_agent().unwrap().session.models,
+        "another-remote",
+    );
+    has_only(&app.agents[&AgentId(1)].session.models, "remote");
+    has_only(&app.models, "local-after");
+}

@@ -100,6 +100,7 @@ use mcp::{
     handle_mcp_init_progress, handle_mcp_server_status, handle_mcp_servers_updated,
     handle_mcp_tools_changed, push_server_status_enabled,
 };
+pub(super) use settings::handle_ssh_models_update;
 use settings::{
     handle_announcements_update, handle_models_update, handle_sessions_changed,
     handle_settings_update,

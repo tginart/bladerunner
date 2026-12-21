@@ -51,6 +51,10 @@ The transfer limit is 64 MiB.
 For a fresh chat, use `/ssh new local` from either machine or `/ssh new dev`
 from the local machine. Use `/new` to start another chat on the connected host.
 
+Files, Desktop, `/fork`, and `/n-shot` need a local session. Run `/ssh local`
+first. To inspect remote files without leaving the remote session, use shell
+commands such as `!ls`.
+
 ## Leave a server running
 
 1. In the remote chat, ask Bladerunner to start the server in the background,

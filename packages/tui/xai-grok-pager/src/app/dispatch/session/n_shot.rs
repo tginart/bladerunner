@@ -36,6 +36,10 @@ pub(in crate::app::dispatch) fn dispatch_n_shot(
     let Some(parent) = app.agents.get(&parent_id) else {
         return vec![];
     };
+    if parent.ssh_link.is_some() {
+        app.show_toast("Use /ssh local before you start /n-shot");
+        return vec![];
+    }
     if parent.session.session_id.is_none() {
         app.show_toast("Cannot start /n-shot: session is still being created");
         return vec![];

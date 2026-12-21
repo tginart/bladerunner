@@ -1,16 +1,68 @@
 use super::*;
+use crate::acp::model_state::ModelState;
 use serde::Deserialize;
 
 /// Handle `x.ai/models/update` — model list changed (etag-triggered refresh).
 pub(super) fn handle_models_update(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(new_models) = parse_catalog(notif, &app.models) else {
+        return false;
+    };
+    app.models.update_catalog(new_models.available.clone());
+    let stale = app
+        .models
+        .current
+        .as_ref()
+        .is_none_or(|id| !app.models.available.contains_key(id));
+    if stale && let Some(id) = new_models.current {
+        app.models.set_current(id, None);
+    }
+
+    for agent in app.agents.values_mut().filter(|a| a.ssh_link.is_none()) {
+        if let Some(ref current) = agent.session.models.current
+            && !new_models.available.contains_key(current)
+        {
+            tracing::debug!(
+                current_model = %current.0,
+                available_count = new_models.available.len(),
+                "models update dropped this session's model from the catalog; keeping it displayed"
+            );
+        }
+        agent
+            .session
+            .models
+            .update_catalog(new_models.available.clone());
+    }
+    true
+}
+
+/// Purpose: Apply a machine-wide broadcast only to the tab that owns the SSH connection.
+/// Input: A remote catalog and its tab. Output: Updated model choices for this tab and its children.
+pub(in crate::app) fn handle_ssh_models_update(
+    notif: &acp::ExtNotification,
+    agent: &mut AgentView,
+) {
+    let Some(models) = parse_catalog(notif, &agent.session.models) else {
+        return;
+    };
+    for child in agent.subagent_views.values_mut() {
+        child
+            .session
+            .models
+            .update_catalog(models.available.clone());
+    }
+    agent.session.models.update_catalog(models.available);
+}
+
+/// Purpose: Keep provider models from the same backend across a catalog refresh.
+/// Input: A native model broadcast and the previous catalog. Output: The merged catalog.
+fn parse_catalog(notif: &acp::ExtNotification, previous: &ModelState) -> Option<ModelState> {
     if let Ok(model_state) = serde_json::from_str::<acp::SessionModelState>(notif.params.get()) {
-        use crate::acp::model_state::ModelState;
         let mut new_models = ModelState::from(Some(model_state));
-        new_models.reload_config_on_model_command = app.models.reload_config_on_model_command;
+        new_models.reload_config_on_model_command = previous.reload_config_on_model_command;
         // Model refreshes replace the native catalog. Preserve provider models
         // added by the ACP router (e.g. Codex subscription models) so `/model`
         // does not lose them mid-run.
-        for (id, info) in &app.models.available {
+        for (id, info) in &previous.available {
             if info
                 .meta
                 .as_ref()
@@ -26,35 +78,10 @@ pub(super) fn handle_models_update(notif: &acp::ExtNotification, app: &mut AppVi
             "models updated via x.ai/models/update"
         );
 
-        app.models.update_catalog(new_models.available.clone());
-        let stale = app
-            .models
-            .current
-            .as_ref()
-            .is_none_or(|id| !app.models.available.contains_key(id));
-        if stale && let Some(id) = new_models.current {
-            app.models.set_current(id, None);
-        }
-
-        for agent in app.agents.values_mut() {
-            if let Some(ref current) = agent.session.models.current
-                && !new_models.available.contains_key(current)
-            {
-                tracing::debug!(
-                    current_model = %current.0,
-                    available_count = new_models.available.len(),
-                    "models update dropped this session's model from the catalog; keeping it displayed"
-                );
-            }
-            agent
-                .session
-                .models
-                .update_catalog(new_models.available.clone());
-        }
-        true
+        Some(new_models)
     } else {
         tracing::warn!("Failed to parse x.ai/models/update");
-        false
+        None
     }
 }
 

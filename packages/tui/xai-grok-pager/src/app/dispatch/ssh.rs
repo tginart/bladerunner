@@ -344,9 +344,11 @@ fn install(
     agent.set_session_cwd(&session.cwd);
     agent.attach_to_new_actor(session.tx);
     effects.extend(agent.bind_session_id(session.id.clone()));
-    if let Some(models) = session.models {
-        agent.session.models = Some(models).into();
-    }
+    agent.session.models = match session.models {
+        Some(models) => Some(models).into(),
+        None if session.stream.is_some() => Default::default(),
+        None => app.models.clone(),
+    };
     agent.scheduler_background_loops =
         crate::app::effects::parse_session_scheduler_background_loops(session.meta.as_ref());
     let mut replay = Vec::new();
@@ -430,7 +432,7 @@ fn install(
 /// Purpose: Do not accept global settings, local file or terminal operations from a remote.
 /// Input: The owning tab and a message. Output: Session-scoped UI updates only.
 fn handle_message(app: &mut AppView, id: AgentId, msg: AcpClientMessage) {
-    let Some(agent) = app.agents.get(&id) else {
+    let Some(agent) = app.agents.get_mut(&id) else {
         return;
     };
     let owns = |sid: &str| {
@@ -451,11 +453,18 @@ fn handle_message(app: &mut AppView, id: AgentId, msg: AcpClientMessage) {
                     .is_some_and(owns)
             })
     };
-    match &msg {
-        AcpClientMessage::SessionNotification(n) if owns(n.request.session_id.0.as_ref()) => {}
-        AcpClientMessage::RequestPermission(n) if owns(n.request.session_id.0.as_ref()) => {}
-        AcpClientMessage::ExtNotification(n) if scoped(n.request.params.get()) => {}
-        AcpClientMessage::ExtMethod(n) if scoped(n.request.params.get()) => {}
+    match msg {
+        AcpClientMessage::ExtNotification(n)
+            if n.request.method.as_ref() == "x.ai/models/update" =>
+        {
+            crate::app::acp_handler::handle_ssh_models_update(&n.request, agent);
+            let _ = n.response_tx.send(Ok(()));
+            return;
+        }
+        AcpClientMessage::SessionNotification(ref n) if owns(n.request.session_id.0.as_ref()) => {}
+        AcpClientMessage::RequestPermission(ref n) if owns(n.request.session_id.0.as_ref()) => {}
+        AcpClientMessage::ExtNotification(ref n) if scoped(n.request.params.get()) => {}
+        AcpClientMessage::ExtMethod(ref n) if scoped(n.request.params.get()) => {}
         _ => {
             match msg {
                 AcpClientMessage::ExtNotification(n) => {

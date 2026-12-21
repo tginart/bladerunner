@@ -1489,6 +1489,14 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
                 after: crate::app::actions::AfterSessionDelete::Stay,
             }]
         }
+        Action::Fork(_) | Action::ForkAnswered { .. }
+            if app
+                .active_agent()
+                .is_some_and(|agent| agent.ssh_link.is_some()) =>
+        {
+            app.show_toast("Use /ssh local before you fork this session");
+            vec![]
+        }
         Action::Fork(args) => dispatch_fork(app, args),
         Action::ForkAnswered {
             worktree,

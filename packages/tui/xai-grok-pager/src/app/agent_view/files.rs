@@ -15,6 +15,10 @@ use crate::views::file_browser::{BrowserAction, FileBrowserState};
 impl AgentView {
     /// Open the session's desktop, or return to its conversation.
     pub(crate) fn toggle_desktop(&mut self) {
+        if self.ssh_host.is_some() {
+            self.show_toast("Desktop is unavailable in SSH sessions");
+            return;
+        }
         if self.is_minimal_mode() {
             self.show_toast("Use /fullscreen to open Desktop");
             return;
@@ -83,6 +87,10 @@ impl AgentView {
     Output: A focused browser, or a notice when it cannot open.
     */
     pub(crate) fn open_file_browser(&mut self) {
+        if self.ssh_host.is_some() {
+            self.show_toast("Use /ssh local to browse files on this computer");
+            return;
+        }
         if self.is_minimal_mode() {
             self.show_toast("Use /fullscreen to browse files");
             return;
