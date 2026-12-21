@@ -263,18 +263,24 @@ fn ssh_home_offers_install_and_escape_cancels() {
     assert_eq!(retry.approved, Some(crate::ssh::Source::Local));
 }
 
+struct SshPeer {
+    requests: xai_acp_lib::AcpAgentRx,
+    notifications: xai_acp_lib::AcpClientTx,
+    events: tokio::sync::mpsc::UnboundedReceiver<crate::app::dispatch::ssh::Event>,
+}
+
 /// Purpose: Exercise the setup buffer and the real tab installation without an SSH process.
 /// Input: A saved session and messages that arrive before its load completes.
-/// Output: The remote tab in the same directory as the local tab.
-fn resume_ssh(app: &mut AppView, id: Uuid, replay: Vec<xai_acp_lib::AcpClientMessage>) {
+/// Output: The remote tab and the channels for its peer.
+fn resume_ssh(app: &mut AppView, id: Uuid, replay: Vec<xai_acp_lib::AcpClientMessage>) -> SshPeer {
     use crate::app::dispatch::ssh::{Event, receive};
     use crate::ssh::backend::{Attached, Response, Stream};
     use tokio::sync::mpsc::unbounded_channel;
     use tokio_util::sync::CancellationToken;
 
-    let (events, _rx) = unbounded_channel();
-    let (tx, _remote_rx) = unbounded_channel();
-    let (_in_tx, rx) = unbounded_channel();
+    let (events, event_rx) = unbounded_channel();
+    let (tx, requests) = unbounded_channel();
+    let (notifications, rx) = unbounded_channel();
     let mut stream = Stream {
         guard: CancellationToken::new().drop_guard(),
         rx,
@@ -297,6 +303,124 @@ fn resume_ssh(app: &mut AppView, id: Uuid, replay: Vec<xai_acp_lib::AcpClientMes
     }));
     let _ = receive(app, Event::Ready(request, Ok(ready)), &events);
     assert!(app.active_agent().unwrap().ssh_link.is_some());
+    SshPeer {
+        requests,
+        notifications,
+        events: event_rx,
+    }
+}
+
+#[tokio::test]
+async fn ssh_auto_shutdown_reaches_each_affected_client_once() {
+    use xai_acp_lib::{AcpAgentMessage, AcpArgs, AcpClientMessage};
+    let mut app = test_app_with_agent();
+    let (tx, mut local) = tokio::sync::mpsc::unbounded_channel();
+    app.acp_tx = tx;
+    let mut first = resume_ssh(&mut app, Uuid::new_v4(), vec![]);
+    app.active_view = ActiveView::Agent(AgentId(0));
+    let mut second = resume_ssh(&mut app, Uuid::new_v4(), vec![]);
+    app.auto_mode_gate = true;
+    app.current_ui.permission_mode = Some("auto".into());
+    for agent in app.agents.values_mut() {
+        agent.session.auto_mode = true;
+    }
+    let update = AcpClientMessage::ExtNotification(AcpArgs {
+        request: acp::ExtNotification::new(
+            "x.ai/settings/update",
+            serde_json::value::to_raw_value(
+                &serde_json::json!({"auto_permission_mode_enabled": false}),
+            )
+            .unwrap()
+            .into(),
+        ),
+        response_tx: tokio::sync::oneshot::channel().0,
+    });
+    crate::app::acp_handler::handle(update, &mut app);
+    assert_eq!(app.current_ui.permission_mode.as_deref(), Some("ask"));
+    assert!(app.agents.values().all(|a| !a.session.is_auto()));
+    for rx in [&mut local, &mut first.requests, &mut second.requests] {
+        let AcpAgentMessage::ExtNotification(args) = rx.try_recv().unwrap() else {
+            panic!("expected a permission update");
+        };
+        assert_eq!(args.request.method.as_ref(), "x.ai/yolo_mode_changed");
+        let params: serde_json::Value = serde_json::from_str(args.request.params.get()).unwrap();
+        assert_eq!(
+            params,
+            serde_json::json!({"auto_mode": false, "permission_mode": "ask"})
+        );
+        assert!(rx.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn ssh_current_delete_follows_cancellation_but_picker_delete_stays_local() {
+    use crate::app::dispatch::ssh::sender;
+    let mut app = test_app_with_agent();
+    let id = Uuid::new_v4();
+    resume_ssh(&mut app, id, vec![]);
+    let remote = app.active_agent().unwrap().session.acp_tx.clone();
+    let effects = dispatch(
+        Action::DeleteCurrentSessionAnswered { confirmed: true },
+        &mut app,
+    );
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::CancelTurn { .. }, Effect::DeleteSession { .. }]
+    ));
+    app.active_view = ActiveView::Agent(AgentId(0));
+    for effect in effects {
+        assert!(sender(&app, &effect).same_channel(&remote));
+    }
+    let local = Effect::DeleteSession {
+        source: "local".into(),
+        session_id: id.to_string(),
+        cwd: app.cwd.display().to_string(),
+        after: crate::app::actions::AfterSessionDelete::Stay,
+    };
+    assert!(sender(&app, &local).same_channel(&app.acp_tx));
+}
+
+#[tokio::test]
+async fn ssh_review_stream_only_accepts_the_owning_connection() {
+    use crate::app::dispatch::ssh::receive;
+    use crate::views::review_chat::ReviewChatState;
+    use std::{cell::RefCell, rc::Rc};
+    use xai_acp_lib::{AcpArgs, AcpClientMessage};
+    use xai_grok_shell::extensions::review_chat::ReviewAnchor;
+    let mut app = test_app_with_agent();
+    let mut other = resume_ssh(&mut app, Uuid::new_v4(), vec![]);
+    app.active_view = ActiveView::Agent(AgentId(0));
+    let id = Uuid::new_v4();
+    let mut owner = resume_ssh(&mut app, id, vec![]);
+    let mut chat = ReviewChatState::new(id.to_string(), &app.cwd);
+    chat.prompt.set_text("Explain this change");
+    let request = chat
+        .begin_question(ReviewAnchor {
+            path: "sample.py".into(),
+            hunk_id: "h1".into(),
+            patch: "+new".into(),
+            comparison: "baseline".into(),
+        })
+        .unwrap();
+    let shared = Rc::new(RefCell::new(chat));
+    let agent_id = app.active_agent().unwrap().session.id;
+    app.agents.get_mut(&agent_id).unwrap().review_chat = Some(shared.clone());
+    let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+    for (peer, text) in [(&mut other, "wrong tab"), (&mut owner, "partial answer")] {
+        let update = acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(
+            acp::ContentBlock::Text(acp::TextContent::new(text)),
+        ));
+        peer.notifications
+            .send(AcpClientMessage::SessionNotification(AcpArgs {
+                request: acp::SessionNotification::new(request.child_id.clone(), update),
+                response_tx: tokio::sync::oneshot::channel().0,
+            }))
+            .unwrap();
+        let event = peer.events.recv().await.unwrap();
+        let _ = receive(&mut app, event, &events);
+    }
+    assert!(shared.borrow().busy);
+    assert_eq!(shared.borrow().exchanges[0].answer, "partial answer");
 }
 
 #[tokio::test]

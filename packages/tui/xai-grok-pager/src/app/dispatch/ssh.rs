@@ -442,6 +442,7 @@ fn handle_message(app: &mut AppView, id: AgentId, msg: AcpClientMessage) {
             .as_ref()
             .is_some_and(|s| s.0.as_ref() == sid)
             || agent.subagent_views.contains_key(sid)
+            || agent.review_chat_for_child(sid).is_some()
     };
     let scoped = |params: &str| {
         serde_json::from_str::<serde_json::Value>(params)
@@ -601,6 +602,10 @@ pub(in crate::app) fn sender<'a>(app: &'a AppView, effect: &Effect) -> &'a AcpAg
             ..
         } => session_id.as_str(),
         AskReviewChat { request, .. } => request.session_id.as_str(),
+        // Picker and roster deletes belong to the local service, even with an open SSH tab.
+        DeleteSession {
+            source, session_id, ..
+        } if source == "current" => session_id.as_str(),
         _ => return &app.acp_tx,
     };
     for agent in app.agents.values() {

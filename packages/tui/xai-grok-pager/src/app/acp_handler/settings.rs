@@ -120,16 +120,8 @@ pub(super) fn handle_settings_update(notif: &acp::ExtNotification, app: &mut App
         // the display would let the agent keep classifier-approving while the UI
         // shows "Ask" — the emergency-off must actually disable enforcement.
         if !app.auto_mode_gate {
-            // Sessions to notify: agents that HAD Auto on (capture before the
-            // downgrade clears the flag) and have a live session id.
-            let leaving_auto: Vec<acp::SessionId> = app
-                .agents
-                .values()
-                .filter(|a| a.session.is_auto())
-                .filter_map(|a| a.session.session_id.clone())
-                .collect();
+            notify_sessions_leave_auto(app);
             super::super::dispatch::downgrade_displayed_auto_if_gated(app);
-            notify_sessions_leave_auto(app, &leaving_auto);
         }
         // Reveal/hide `/auto` on every slash surface in lockstep with the gate
         // (covers both a mid-session kill-switch and re-enablement).
@@ -408,17 +400,28 @@ pub(super) fn apply_soft_default_permission_mode(
     });
 }
 
-/// Tell live sessions to leave Auto on the mid-session kill-switch: fire the
-/// `x.ai/yolo_mode_changed` notification the agent maps to
-/// `SetAutoMode { enabled: false }`, fire-and-forget over the shared ACP channel.
-/// The notification is CLIENT-scoped (the agent applies it to every session of
-/// the sending client), so one send covers all affected sessions. `yolo_mode` is
-/// deliberately OMITTED — the agent skips the yolo branch when the key is absent,
-/// so a sibling tab's always-approve is preserved; only auto is cleared.
-pub(super) fn notify_sessions_leave_auto(app: &AppView, session_ids: &[acp::SessionId]) {
-    if session_ids.is_empty() {
-        return;
+/// Purpose: Disable Auto on each affected ACP client before the UI clears its flags.
+/// Input: The tabs with their prior permission modes.
+/// Output: One notification per SSH connection and at most one for the local client.
+fn notify_sessions_leave_auto(app: &AppView) {
+    let mut notify_local = false;
+    for agent in app.agents.values() {
+        if !agent.session.is_auto() || agent.session.session_id.is_none() {
+            continue;
+        }
+        if agent.ssh_link.is_some() {
+            send_leave_auto(&agent.session.acp_tx);
+        } else {
+            notify_local = true;
+        }
     }
+    if notify_local {
+        send_leave_auto(&app.acp_tx);
+    }
+}
+
+/// Omit `yolo_mode` to preserve always-approve on other tabs of the same client.
+fn send_leave_auto(tx: &xai_acp_lib::AcpAgentTx) {
     let params = serde_json::json!({
         "auto_mode": false,
         "permission_mode": "ask",
@@ -434,7 +437,9 @@ pub(super) fn notify_sessions_leave_auto(app: &AppView, session_ids: &[acp::Sess
         request: notification,
         response_tx,
     };
-    let _ = app.acp_tx.send(args.into());
+    if tx.send(args.into()).is_err() {
+        tracing::warn!("ACP client disconnected before Auto could be disabled");
+    }
 }
 
 /// Handle `x.ai/sessions/changed` — the leader broadcasts roster
