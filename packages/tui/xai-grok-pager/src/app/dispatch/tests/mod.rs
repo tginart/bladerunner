@@ -15,6 +15,7 @@ mod rewind;
 mod router;
 mod session;
 mod settings;
+mod ssh;
 mod status;
 mod task_result;
 mod transcript;
@@ -271,6 +272,8 @@ fn test_app() -> AppView {
         welcome_doc_viewer: None,
         screen_mode: crate::app::ScreenMode::Inline,
         pending_effects: Vec::new(),
+        ssh_client: None,
+        pending_ssh: None,
         pending_editor: None,
         pending_pager_path: None,
         pending_pager_ansi: false,

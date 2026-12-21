@@ -934,6 +934,8 @@ pub struct AgentView {
     /// Unlike `chat_kind`, stays `false` for a `/chat` one-shot session in
     /// a Build process, whose picker still lists local sessions.
     pub app_chat_mode: bool,
+    /// The SSH alias belongs to this terminal. Never save it in the conversation.
+    pub(crate) ssh_host: Option<String>,
     /// Durable workspace mode for the in-session status indicator (`--chat`).
     #[cfg(feature = "local-workspace")]
     pub workspace_mode: crate::views::welcome::WelcomeWorkspaceMode,

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -452,6 +451,26 @@ pub async fn background_terminal(session_id: &str, terminal_id: &str) {
     entry.exit_notify.notify_waiters();
 }
 
+/// Purpose: Keep the session actor alive for commands that the user sent to the background.
+/// Input: The session ID. Output: True until the last background command exits.
+pub(crate) async fn has_background_terminal(session_id: &str) -> bool {
+    // The registry also serves other sessions. Release it before each terminal lock.
+    let entries: Vec<_> = registry()
+        .lock()
+        .await
+        .iter()
+        .filter(|((owner, _), _)| owner == session_id)
+        .map(|(_, entry)| entry.clone())
+        .collect();
+    for entry in entries {
+        let state = entry.output_state.lock().await;
+        if state.backgrounded && state.exit_status.is_none() {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) async fn list_piped_terminals() -> Vec<TerminalInfo> {
     let entries: Vec<(TerminalKey, Arc<TerminalEntry>)> = {
         let reg = registry().lock().await;
@@ -488,6 +507,7 @@ pub(crate) async fn list_piped_terminals() -> Vec<TerminalInfo> {
     result
 }
 
+#[derive(Clone)]
 pub struct StreamingLocalTerminalRunner {
     pub notifier: Arc<dyn SessionNotificationSender>,
     pub session_id: acp::SessionId,
@@ -501,6 +521,9 @@ impl AsyncTerminalRunner for StreamingLocalTerminalRunner {
 }
 
 impl StreamingLocalTerminalRunner {
+    /// Purpose: Run a terminal command and retain its pipes after Ctrl+B.
+    /// Input: The command and its optional sandbox.
+    /// Output: The final result or a partial result while the session owns the command.
     pub(super) async fn run_with_sandbox(
         &self,
         request: TerminalRunRequest,
@@ -549,57 +572,37 @@ impl StreamingLocalTerminalRunner {
 
         register_entry(&session_id_str, &tool_call_id_str, entry).await;
 
-        let result = self
-            .run_streaming_loop(
-                &request,
-                child_handle.clone(),
-                output_state.clone(),
-                exit_notify.clone(),
-                request.output_file.clone(),
-            )
-            .await;
-
-        // Only deregister if process completed (not backgrounded)
-        // If backgrounded, keep the entry so streaming continues
-        let was_backgrounded = {
-            let state = output_state.lock().await;
-            state.backgrounded
-        };
-
-        if !was_backgrounded {
-            if let Some(child) = &sandbox_child {
-                child.finish();
-            }
-            deregister_entry(&session_id_str, &tool_call_id_str).await;
-        } else {
-            // Spawn a task to wait for completion and clean up
-            let session_id = session_id_str.clone();
-            let tool_call_id = tool_call_id_str.clone();
-            let notifier = self.notifier.clone();
-            let session = self.session_id.clone();
-            let command = request.command.clone();
-            let cwd = request.cwd.to_string();
-
-            tokio::task::spawn_local(async move {
-                wait_background_completion(
+        // Ctrl+B returns partial output to the caller. The same future must keep
+        // both pipes open, or a server can receive SIGPIPE on its next log line.
+        let (background_tx, background_rx) = tokio::sync::oneshot::channel();
+        let runner = self.clone();
+        let mut run = Box::pin(async move {
+            let result = runner
+                .run_streaming_loop(
+                    &request,
                     child_handle,
                     output_state,
                     exit_notify,
-                    notifier,
-                    session,
-                    acp::ToolCallId::from(tool_call_id.clone()),
-                    command,
-                    cwd,
+                    background_tx,
                 )
                 .await;
-                if let Some(child) = &sandbox_child {
-                    child.finish();
-                }
-                deregister_entry(&session_id, &tool_call_id).await;
-            });
+            if let Some(child) = sandbox_child {
+                child.finish();
+            }
+            deregister_entry(&session_id_str, &tool_call_id_str).await;
+            result
+        });
+        tokio::select! {
+            result = &mut run => result,
+            Ok(partial) = background_rx => {
+                tokio::task::spawn_local(async move {
+                    if let Err(error) = run.await {
+                        tracing::warn!(%error, "Background terminal failed");
+                    }
+                });
+                Ok(partial)
+            }
         }
-
-        result
     }
 }
 
@@ -610,14 +613,16 @@ impl StreamingLocalTerminalRunner {
         child_handle: ChildHandle,
         output_state: Arc<Mutex<OutputState>>,
         exit_notify: Arc<tokio::sync::Notify>,
-        output_file: Option<PathBuf>,
+        background_tx: tokio::sync::oneshot::Sender<TerminalRunResult>,
     ) -> Result<TerminalRunResult, TerminalError> {
+        let mut foreground = Some(background_tx);
         let (mut stdout, mut stderr) = take_child_io(&child_handle).await?;
 
         let mut output_buf = Vec::new();
         let mut stdout_tmp = [0u8; READ_BUFFER_SIZE];
         let mut stderr_tmp = [0u8; READ_BUFFER_SIZE];
         let mut last_sent_len = 0usize;
+        let mut output_changed = false;
         let mut truncated = false;
         let mut ticker = tokio::time::interval(notification_interval());
         // Compute an absolute deadline so the timeout fires as a competing
@@ -628,7 +633,7 @@ impl StreamingLocalTerminalRunner {
         tokio::pin!(sleep);
 
         // Open file handle once at start (more efficient than open/close per write)
-        let mut file_handle: Option<tokio::fs::File> = match &output_file {
+        let mut file_handle: Option<tokio::fs::File> = match &request.output_file {
             Some(path) => {
                 // Ensure parent directory exists
                 if let Some(parent) = path.parent() {
@@ -664,22 +669,22 @@ impl StreamingLocalTerminalRunner {
         .await;
 
         loop {
-            // Check if backgrounded - return early with partial output
+            if foreground.is_some()
+                && output_state.lock().await.backgrounded
+                && let Some(sender) = foreground.take()
             {
-                let state = output_state.lock().await;
-                if state.backgrounded {
-                    // Flush file before returning
-                    if let Some(ref mut file) = file_handle {
-                        let _ = file.flush().await;
-                    }
-                    return Ok(TerminalRunResult {
-                        combined_output: String::from_utf8_lossy(&output_buf).into_owned(),
-                        exit_code: None,
-                        truncated,
-                        signal: Some("backgrounded".to_string()),
-                        timed_out: false,
-                    });
+                if let Some(file) = &mut file_handle
+                    && let Err(error) = file.flush().await
+                {
+                    tracing::warn!(%error, "Could not flush terminal output");
                 }
+                let _ = sender.send(TerminalRunResult {
+                    combined_output: String::from_utf8_lossy(&output_buf).into_owned(),
+                    exit_code: None,
+                    truncated,
+                    signal: Some("backgrounded".to_string()),
+                    timed_out: false,
+                });
             }
 
             if stdout.is_none()
@@ -724,6 +729,7 @@ impl StreamingLocalTerminalRunner {
                         Ok(n) => {
                             let bytes = &stdout_tmp[..n];
                             output_buf.extend_from_slice(bytes);
+                            output_changed = true;
 
                             // Write IMMEDIATELY to file (before any truncation can happen)
                             // This ensures file always has complete output even if buffer is truncated
@@ -739,6 +745,7 @@ impl StreamingLocalTerminalRunner {
                         Ok(n) => {
                             let bytes = &stderr_tmp[..n];
                             output_buf.extend_from_slice(bytes);
+                            output_changed = true;
 
                             // Write IMMEDIATELY to file
                             if let Some(ref mut file) = file_handle && let Err(e) = file.write_all(bytes).await {
@@ -748,6 +755,10 @@ impl StreamingLocalTerminalRunner {
                     }
                 }
                 _ = ticker.tick() => {
+                    if !output_changed {
+                        continue;
+                    }
+                    output_changed = false;
                     // Truncation only affects in-memory buffer, NOT the file
                     // File already has all bytes written immediately on read
                     if truncate_buffer(&mut output_buf, request.output_byte_limit) {
@@ -761,7 +772,7 @@ impl StreamingLocalTerminalRunner {
                         state.truncated = truncated;
                     }
 
-                    if output_buf.len() > last_sent_len {
+                    if foreground.is_some() && output_buf.len() > last_sent_len {
                         // NOTE: This `send_update` is safe because `session_notification`
                         // is fire-and-forget (see gateway.rs).  If it ever becomes blocking
                         // again, the deadline branch above won't save us once the ticker
@@ -781,7 +792,7 @@ impl StreamingLocalTerminalRunner {
                         last_sent_len = output_buf.len();
                     }
                 }
-                _ = &mut sleep => {
+                _ = &mut sleep, if foreground.is_some() => {
                     // Flush file before returning
                     if let Some(ref mut file) = file_handle {
                         let _ = file.flush().await;
@@ -856,7 +867,10 @@ impl StreamingLocalTerminalRunner {
         let exit_status = extract_exit_status(process_status);
         finalize_output_state(output_state, exit_notify, output, truncated, &exit_status).await;
 
-        let tool_status = if exit_status.exit_code == Some(0) && exit_status.signal.is_none() {
+        // A user can stop a background server with a signal after a successful launch.
+        let tool_status = if output_state.lock().await.backgrounded
+            || (exit_status.exit_code == Some(0) && exit_status.signal.is_none())
+        {
             acp::ToolCallStatus::Completed
         } else {
             acp::ToolCallStatus::Failed
@@ -1142,84 +1156,6 @@ async fn finalize_output_state(
     exit_notify.notify_waiters();
 }
 
-/// Waits for a backgrounded process to complete and sends the final notification.
-/// Called when a process is backgrounded - the main run() returns but this keeps running
-/// to wait for completion and clean up.
-async fn wait_background_completion(
-    child_handle: ChildHandle,
-    output_state: Arc<Mutex<OutputState>>,
-    exit_notify: Arc<tokio::sync::Notify>,
-    notifier: Arc<dyn SessionNotificationSender>,
-    session_id: acp::SessionId,
-    tool_call_id: acp::ToolCallId,
-    command: String,
-    cwd: String,
-) {
-    use xai_grok_tools::types::output::{BashOutput, ToolOutput};
-
-    // Wait for the process to exit
-    loop {
-        if let Some(process_status) = try_get_exit_status(&child_handle).await {
-            let exit_status = extract_exit_status(process_status);
-
-            // Get final output from state
-            let (output_buf, truncated) = {
-                let state = output_state.lock().await;
-                (state.output.clone(), state.truncated)
-            };
-
-            finalize_output_state(
-                &output_state,
-                &exit_notify,
-                &output_buf,
-                truncated,
-                &exit_status,
-            )
-            .await;
-
-            // For backgrounded commands, always mark as Completed regardless of exit code.
-            // The user explicitly chose to background this command and continue, so we
-            // shouldn't show it as "failed" even if the process exits with non-zero.
-            let final_status = acp::ToolCallStatus::Completed;
-
-            let bash_output = BashOutput {
-                output_for_prompt: BashOutput::make_output_for_prompt(&String::from_utf8_lossy(
-                    &output_buf,
-                )),
-                output: output_buf,
-                exit_code: exit_status.exit_code.unwrap_or(-1),
-                command,
-                truncated,
-                signal: exit_status.signal,
-                timed_out: false,
-                description: None,
-                current_dir: cwd,
-                output_file: String::new(),
-                total_bytes: 0,
-                output_delta: None,
-                was_bare_echo: false,
-            };
-
-            let _ = notifier
-                .session_notification(acp::SessionNotification::new(
-                    session_id,
-                    acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
-                        tool_call_id,
-                        acp::ToolCallUpdateFields::new()
-                            .status(Some(final_status))
-                            .raw_output(serde_json::to_value(ToolOutput::Bash(bash_output)).ok()),
-                    )),
-                ))
-                .await;
-
-            return;
-        }
-
-        // Sleep briefly before checking again
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 async fn run_output_collector(
     child_handle: ChildHandle,
     output_state: Arc<Mutex<OutputState>>,
@@ -1355,6 +1291,55 @@ mod tests {
         let statuses = extract_statuses(&notifier.notifications.lock().await);
         assert!(statuses.contains(&acp::ToolCallStatus::InProgress));
         assert!(statuses.contains(&acp::ToolCallStatus::Completed));
+    }
+
+    /// Purpose: Check that a server can write logs after the foreground caller returns.
+    /// Input: A child that waits for a file before it writes to both pipes.
+    /// Output: A live session until exit and a complete log on disk.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_terminal_keeps_session_and_output_pipes_alive() {
+        let local = tokio::task::LocalSet::new();
+        let test = local.run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let session = "background-pipes";
+            let tool = "server";
+            let runner = StreamingLocalTerminalRunner {
+                notifier: Arc::new(TestNotifier {
+                    notifications: Mutex::new(vec![]),
+                }),
+                session_id: acp::SessionId::new(session),
+            };
+            let log = dir.path().join("server.log");
+            let mut request = make_request(
+                tool,
+                "while [ ! -f ready ]; do sleep 0.05; done; echo stdout; echo stderr >&2",
+            );
+            request.cwd = AbsPathBuf::new(dir.path().to_owned()).unwrap();
+            request.output_file = Some(log.clone());
+            let run = tokio::task::spawn_local(async move { runner.run(request).await });
+            while get_entry(session, tool).await.is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            background_terminal(session, tool).await;
+            let partial = run.await.unwrap().unwrap();
+            assert_eq!(partial.signal.as_deref(), Some("backgrounded"));
+            assert!(has_background_terminal(session).await);
+            assert!(!has_background_terminal("another-session").await);
+            std::fs::write(dir.path().join("ready"), "").unwrap();
+            while get_entry(session, tool).await.is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!has_background_terminal(session).await);
+            let output = std::fs::read_to_string(log).unwrap();
+            assert!(
+                output.contains("stdout") && output.contains("stderr"),
+                "{output}"
+            );
+        });
+        tokio::time::timeout(Duration::from_secs(10), test)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

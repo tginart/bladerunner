@@ -7,6 +7,11 @@ use std::path::PathBuf;
 /// Top-level commands for the pager binary.
 #[derive(Debug, Clone, Subcommand)]
 pub enum Command {
+    #[command(hide = true)]
+    SshPortal {
+        #[command(subcommand)]
+        command: crate::ssh::Helper,
+    },
     /// Browse files or control an open session desktop.
     #[cfg(unix)]
     Desktop(crate::views::desktop::DesktopArgs),
@@ -601,6 +606,9 @@ Commands:
 "
 )]
 pub struct PagerArgs {
+    /// Correlate a remote TUI with its local SSH client.
+    #[arg(long, hide = true, requires = "leader")]
+    pub ssh_client: Option<crate::ssh::Client>,
     /// Report pending approvals to the desktop window that launched this pager.
     #[arg(long, hide = true)]
     pub desktop_parent_window: Option<uuid::Uuid>,

@@ -72,6 +72,7 @@ pub enum Action {
     /// Exit the current session and return to the welcome screen.
     ExitSession,
     Assistant(&'static str, String),
+    Ssh(String),
     /// Exit session without double-press confirmation (e.g., from command palette).
     ExitSessionConfirmed,
     /// `/delete`: confirm, then delete history; return to welcome, or dashboard when attached.

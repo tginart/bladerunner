@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use xai_chat_state::StrictAppendAck;
 use xai_grok_workspace::session::file_state::RewindPoint;
 mod copy;
+pub mod portal;
 #[derive(Clone)]
 enum SessionDirMode {
     FromRoot(PathBuf),

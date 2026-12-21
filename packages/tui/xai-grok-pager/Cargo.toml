@@ -63,6 +63,7 @@ derive_more = { workspace = true, features = ["deref", "deref_mut"] }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 shlex = { workspace = true }
+tempfile = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 clap_complete = { workspace = true }
 rand = { workspace = true }
@@ -185,7 +186,6 @@ xai-grok-shell = { workspace = true, features = ["test-support"] }
 pretty_assertions = { workspace = true }
 insta = { workspace = true }
 criterion = { workspace = true }
-tempfile = { workspace = true }
 serial_test = { workspace = true }
 xai-grok-agent = { workspace = true }
 xai-grok-pager-pty-harness = { path = "../xai-grok-pager-pty-harness" }

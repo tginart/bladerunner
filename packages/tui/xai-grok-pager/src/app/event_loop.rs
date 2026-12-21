@@ -603,6 +603,7 @@ fn suspend_retry_ready(retry_after: Option<Instant>, now: Instant) -> bool {
 struct SuspendWaitReports {
     editor_reported: bool,
     pager_reported: bool,
+    ssh_reported: bool,
 }
 
 impl SuspendWaitReports {
@@ -723,20 +724,52 @@ fn run_pending_suspends(
     presenter: &mut Presenter,
     suspend_retry_after: &mut Option<Instant>,
     suspend_wait_reports: &mut SuspendWaitReports,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<Action>> {
     let editor_pending = app.pending_editor.is_some();
     let pager_pending = app.pending_pager_path.is_some();
     suspend_wait_reports.reset_missing(editor_pending, pager_pending);
     if !suspend_retry_ready(*suspend_retry_after, Instant::now()) {
-        return Ok(());
+        return Ok(None);
     }
     // The gate is consumed before any blocking park/drain attempt. A timeout
     // must arm a fresh deadline before this function returns.
-    if !editor_pending && !pager_pending {
+    if !tty_suspend_armed(app) {
         *suspend_retry_after = None;
-        return Ok(());
+        return Ok(None);
     }
     *suspend_retry_after = None;
+
+    if let Some(request) = app.pending_ssh.take() {
+        let mut result = None;
+        let moved_cursor = match suspend_for_child(
+            app.screen_mode,
+            terminal,
+            input_paused,
+            reader_parked,
+            input_rx,
+            || result = Some(request.run()),
+        ) {
+            Ok(cursor) => cursor,
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                app.pending_ssh = Some(request);
+                if defer_suspend_retry(
+                    suspend_retry_after,
+                    &mut suspend_wait_reports.ssh_reported,
+                    Instant::now(),
+                ) {
+                    report_suspend_wait(app, "Waiting for the terminal before SSH…");
+                    presenter.request_presentation(app, terminal, false);
+                }
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        suspend_wait_reports.ssh_reported = false;
+        restore_after_child(terminal, app.screen_mode, moved_cursor);
+        let action = dispatch::ssh::finish(app, result.expect("SSH child ran"));
+        presenter.request_presentation(app, terminal, true);
+        return Ok(action);
+    }
 
     // $EDITOR suspend: leave alt screen, disable raw mode, spawn
     // editor, wait for exit, then restore. Preparation materializes prompt
@@ -776,7 +809,7 @@ fn run_pending_suspends(
                             report_suspend_wait(app, EDITOR_SUSPEND_WAIT);
                             presenter.request_presentation(app, terminal, false);
                         }
-                        return Ok(());
+                        return Ok(None);
                     }
                     Err(error) => return Err(error.into()),
                 };
@@ -867,7 +900,7 @@ fn run_pending_suspends(
                     report_suspend_wait(app, TRANSCRIPT_SUSPEND_WAIT);
                     presenter.request_presentation(app, terminal, false);
                 }
-                return Ok(());
+                return Ok(None);
             }
             Err(error) => return Err(error.into()),
         };
@@ -879,7 +912,7 @@ fn run_pending_suspends(
         presenter.request_presentation(app, terminal, true);
         suspend_wait_reports.pager_reported = false;
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Minimal mode opens an empty session after the welcome branch (now, or
@@ -1151,6 +1184,7 @@ pub(crate) async fn run(
         connection.models,
         connection.available_commands,
     );
+    app.ssh_client = args.ssh_client.clone();
     app.desktop_parent = args
         .desktop_parent_window
         .map(crate::views::desktop::ChildLink::new);
@@ -2407,7 +2441,7 @@ pub(crate) async fn run(
             break;
         }
 
-        if let Err(e) = run_pending_suspends(
+        match run_pending_suspends(
             &mut app,
             terminal,
             &input_paused,
@@ -2417,8 +2451,18 @@ pub(crate) async fn run(
             &mut suspend_retry_after,
             &mut suspend_wait_reports,
         ) {
-            app.finish_startup(xai_grok_telemetry::startup::StartupOutcome::Error);
-            return Err(e);
+            Ok(Some(action)) => {
+                let effects = dispatch::dispatch(action, &mut app);
+                if process_effects(effects, &mut tasks, &mut app, &progress_tx) {
+                    break;
+                }
+                presenter.request(true);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                app.finish_startup(xai_grok_telemetry::startup::StartupOutcome::Error);
+                return Err(e);
+            }
         }
 
         // Lazy voice pipeline: only after `/voice` or Ctrl+Space while gates
@@ -2653,7 +2697,7 @@ pub(crate) async fn run(
         };
 
         // Wake a deferred suspend retry without requiring unrelated input.
-        let suspend_retry_at = if app.pending_editor.is_some() || app.pending_pager_path.is_some() {
+        let suspend_retry_at = if tty_suspend_armed(&app) {
             suspend_retry_after
         } else {
             None
@@ -3900,7 +3944,7 @@ struct RoutedInputEvent {
 }
 
 fn tty_suspend_armed(app: &AppView) -> bool {
-    app.pending_editor.is_some() || app.pending_pager_path.is_some()
+    app.pending_editor.is_some() || app.pending_pager_path.is_some() || app.pending_ssh.is_some()
 }
 
 fn normalize_input_event(timed: TimedInputEvent) -> RoutedInputEvent {

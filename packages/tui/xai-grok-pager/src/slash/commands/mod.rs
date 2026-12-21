@@ -74,6 +74,7 @@ pub mod settings_cmd;
 pub mod share;
 pub mod shots;
 pub mod sovereign;
+pub mod ssh;
 pub mod subtask;
 pub mod tasks;
 pub mod theme;
@@ -115,6 +116,7 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(help::HelpCommand),
         Arc::new(docs::DocsCommand),
         Arc::new(home::HomeCommand),
+        Arc::new(ssh::SshCommand),
         Arc::new(home::AssistantCommand(
             "promote",
             "Make this session a named assistant",

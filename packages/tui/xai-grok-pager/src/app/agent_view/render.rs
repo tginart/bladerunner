@@ -1889,6 +1889,15 @@ impl AgentView {
             path_offset += shot_width;
             parts.push(Span::styled(shot_text, shot_style));
         }
+        if let Some(host) = &self.ssh_host {
+            let label = format!("SSH {host} · ");
+            path_offset += label.width() as u16;
+            parts.push(Span::styled(
+                label,
+                Style::default().fg(theme.accent_user).bg(theme.bg_base),
+            ));
+        }
+        let title_offset = path_offset;
         let mut title_width = 0;
         if let Some(title) = crate::views::session_title::status_chip_title(self) {
             let title_style = Style::default()
@@ -1989,9 +1998,9 @@ impl AgentView {
             height: 1,
         });
         let title_rect = Rect::new(
-            layout.status_bar.x + visible_shot_width,
+            layout.status_bar.x + title_offset.min(cwd_width),
             layout.status_bar.y,
-            title_width.min(cwd_width - visible_shot_width),
+            title_width.min(cwd_width.saturating_sub(title_offset)),
             1,
         );
         let visible_hub_width = hub_width.min(cwd_width.saturating_sub(hub_offset));
@@ -5737,6 +5746,15 @@ mod status_title_chip_tests {
         assert_eq!(agent.prompt.text(), "Keep this draft");
         assert!(hover.update(None, super::Instant::now()));
         assert!(!render_text(&mut agent, &mut hover).contains(hint));
+    }
+
+    #[test]
+    fn ssh_host_precedes_the_session_title() {
+        let mut agent = make_agent();
+        agent.ssh_host = Some("me@box".into());
+        agent.generated_session_title = Some("Build".into());
+        let text = render_text(&mut agent, &mut super::TooltipHover::default());
+        assert!(text.contains("SSH me@box · Build"), "{text}");
     }
 
     /// The status line shows the generated title once the session has one.

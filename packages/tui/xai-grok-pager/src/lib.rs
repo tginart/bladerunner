@@ -65,6 +65,7 @@ pub mod sessions_cmd;
 pub mod settings;
 pub mod share_cmd;
 pub mod slash;
+pub mod ssh;
 pub mod startup;
 pub mod tips;
 pub mod tutorial_docs;
