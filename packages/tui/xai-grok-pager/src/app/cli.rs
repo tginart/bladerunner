@@ -606,9 +606,6 @@ Commands:
 "
 )]
 pub struct PagerArgs {
-    /// Correlate a remote TUI with its local SSH client.
-    #[arg(long, hide = true, requires = "leader")]
-    pub ssh_client: Option<crate::ssh::Client>,
     /// Report pending approvals to the desktop window that launched this pager.
     #[arg(long, hide = true)]
     pub desktop_parent_window: Option<uuid::Uuid>,

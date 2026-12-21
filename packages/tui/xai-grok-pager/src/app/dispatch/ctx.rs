@@ -255,14 +255,6 @@ pub(crate) fn switch_to_agent(app: &mut AppView, target: AgentId, cause: SwitchC
     // different agent's stale Auto/Always-Approve onto this one. Per-session
     // yolo/auto are the source of truth; the global is a write-only mirror.
     if let Some(agent) = app.agents.get_mut(&target) {
-        agent.ssh_host = app.ssh_client.as_ref().map(|client| client.host.clone());
-        if agent.ssh_host.is_some() {
-            agent
-                .prompt
-                .slash_controller
-                .registry_mut()
-                .use_remote_ssh_menu();
-        }
         let (is_yolo, is_auto) = (agent.session.is_yolo(), agent.session.is_auto());
         let reanchor = if is_yolo {
             Some("always-approve")

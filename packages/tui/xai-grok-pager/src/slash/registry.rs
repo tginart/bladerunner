@@ -203,6 +203,13 @@ impl CommandRegistry {
         reg
     }
 
+    pub(crate) fn use_local_ssh_menu(&mut self) {
+        if self.is_builtin("ssh") {
+            self.commands[self.key_to_index["ssh"]] =
+                Arc::new(super::commands::ssh::SshCommand::default());
+        }
+    }
+
     /// A remote terminal can only detach or return to the originating computer.
     pub(crate) fn use_remote_ssh_menu(&mut self) {
         if self.is_builtin("ssh") {

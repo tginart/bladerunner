@@ -743,10 +743,6 @@ pub async fn run(
     if let Some(profile) = disabled_by_confinement {
         warn_leader_disabled_by_sandbox(profile);
     }
-    anyhow::ensure!(
-        args.ssh_client.is_none() || use_leader,
-        "SSH sessions need the background leader. Check the remote sandbox profile."
-    );
     if session_startup::chat_mode_conflicts_with_leader(args.chat(), use_leader) {
         anyhow::bail!("{}", session_startup::CHAT_MODE_LEADER_CONFLICT);
     }
@@ -996,12 +992,7 @@ pub async fn run(
     )
     .await;
     let (connect_result, embedded_fallback, timer, connect_target) = match connect_result {
-        Err(f)
-            if use_leader
-                && !attached_assistant
-                && args.ssh_client.is_none()
-                && !cancel.is_cancelled() =>
-        {
+        Err(f) if use_leader && !attached_assistant && !cancel.is_cancelled() => {
             tracing::warn!(error = %f.error, "leader connect failed; falling back to embedded agent");
             timer.emit_telemetry(primary_target, f.outcome, f.timeout_secs, false);
             let flags = fallback_flags.expect("set on the use_leader path");

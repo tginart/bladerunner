@@ -264,6 +264,9 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             });
             vec![]
         }
+        Action::NewSession if app.active_agent().is_some_and(|a| a.ssh_link.is_some()) => {
+            super::ssh::dispatch_ssh(app, "new")
+        }
         Action::NewSession => dispatch_new_session(app),
         #[cfg(feature = "local-workspace")]
         Action::ConfirmWelcomeLocalWorkspaceAck => {

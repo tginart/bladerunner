@@ -10,7 +10,8 @@ The examples below use the alias `dev`.
 
 ## First connection
 
-1. Run `/ssh check dev` to check the remote installation without changing it.
+1. Verify that `ssh -o BatchMode=yes dev hostname` works in your terminal.
+   Then run `/ssh check dev` inside Bladerunner to check the remote installation.
 2. Run `/ssh login dev` if you need to sign in on the host. Follow the device
    code instructions in your browser. Your local sign-in stays local.
 3. Run `/ssh dev ~/project` to start a new chat. The directory must already
@@ -19,14 +20,21 @@ The examples below use the alias `dev`.
 Connections automatically run the [release installer](../install.sh) if
 Bladerunner is missing. You can also run `/ssh install dev` separately.
 The host needs a POSIX shell and access to the release downloads for installation.
-Both machines need a build with SSH support. If the check finds an older
+Both machines need the SSH v2 backend protocol. If the check finds an older
 incompatible version, [update it](updates.md) on the host first.
 
 ## Continue a conversation
 
-From a saved local chat, run `/ssh portal dev ~/project`. Once the remote chat
-opens, you can continue the conversation there. Run `/ssh local` from the
-remote chat to return to the local folder where you connected.
+From a saved local chat, run `/ssh portal dev ~/project`. The terminal UI,
+current tab, and scrollback stay on your computer. When the status line shows
+`SSH dev`, the headless agent on `dev` handles prompts and commands. Run
+`!hostname` to check which machine runs them. Use `/ssh local` to move the
+conversation back to the original local folder in the same tab.
+
+The old backend stays attached until the destination accepts the conversation.
+If setup fails, you can keep working in the original session. Portal uses an
+SSH data stream without a remote terminal. Only `/ssh login` opens an
+interactive terminal for device sign-in.
 
 Each transfer creates an independent session with a new ID. It copies the
 visible conversation and model context, which can include sensitive prompts

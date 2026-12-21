@@ -829,8 +829,8 @@ pub struct AppView {
     pub welcome_tip_typing_dismissed: bool,
     /// Effects queued by notification handlers (drained by the event loop).
     pub pending_effects: Vec<crate::app::actions::Effect>,
-    pub(crate) ssh_client: Option<crate::ssh::Client>,
     pub(crate) pending_ssh: Option<crate::ssh::Request>,
+    pub(crate) ssh_busy: Option<ActiveView>,
     /// Typed `$EDITOR` work consumed by the event loop after the current cycle.
     /// Both configuration-file and prompt-draft edits share the existing
     /// leave-raw-mode / child / restore handoff.
@@ -1586,8 +1586,8 @@ impl AppView {
             welcome_prompt_focused: true,
             welcome_tip_typing_dismissed: false,
             pending_effects: Vec::new(),
-            ssh_client: None,
             pending_ssh: None,
+            ssh_busy: None,
             pending_editor: None,
             pending_pager_path: None,
             pending_pager_ansi: false,
@@ -2684,6 +2684,13 @@ impl AppView {
         arrived_at: Instant,
         paste_provenance: PasteProvenance,
     ) -> InputOutcome {
+        // Keep the draft editable but do not submit it to the outgoing backend.
+        if self.ssh_busy == Some(self.active_view)
+            && matches!(ev, Event::Key(key) if key.code == KeyCode::Enter)
+        {
+            self.show_toast("Waiting for SSH…");
+            return InputOutcome::Changed;
+        }
         let pointer = match ev {
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => {
                 Some((mouse.column, mouse.row).into())
@@ -7010,8 +7017,8 @@ pub(crate) mod tests {
             welcome_doc_viewer: None,
             screen_mode: ScreenMode::Inline,
             pending_effects: Vec::new(),
-            ssh_client: None,
             pending_ssh: None,
+            ssh_busy: None,
             pending_editor: None,
             pending_pager_path: None,
             pending_pager_ansi: false,

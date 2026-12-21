@@ -1,0 +1,217 @@
+//! Purpose: Connect one local tab to a headless agent through OpenSSH.
+//! Input: A destination or a request to bring the conversation back.
+//! Output: An initialized ACP session. The pager keeps ownership of the terminal.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use agent_client_protocol as acp;
+use anyhow::{Context, Result, ensure};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::{CancellationToken, DropGuard};
+use uuid::Uuid;
+use xai_acp_lib::{AcpAgentTx, AcpClientMessage, AcpClientRx, acp_send};
+
+use super::{Operation, Outcome, Request};
+use crate::acp::{ConnectFlags, leader_bridge};
+
+pub(crate) enum Response {
+    Message(String),
+    Attached(Box<Attached>),
+}
+
+/// Purpose: Publish the session only after the destination accepts it.
+/// Input: A successful new or load response. Output: State for a single tab.
+pub(crate) struct Attached {
+    pub id: acp::SessionId,
+    pub cwd: PathBuf,
+    pub tx: AcpAgentTx,
+    pub models: Option<acp::SessionModelState>,
+    pub meta: Option<acp::Meta>,
+    pub commands: Vec<acp::AvailableCommand>,
+    pub stream: Option<Stream>,
+}
+
+pub(crate) struct Stream {
+    pub guard: DropGuard,
+    pub rx: AcpClientRx,
+    pub replay: Vec<AcpClientMessage>,
+}
+
+/// Purpose: Keep blocking SSH probes and file copies off the rendering thread.
+/// Input: An SSH action and the local agent. Output: A ready session or a status message.
+pub(crate) async fn open(request: Request, local: AcpAgentTx) -> Result<Response> {
+    let transfer = matches!(
+        request.operation,
+        Operation::Portal(_) | Operation::Return(_)
+    );
+    let host = request.host.clone();
+    let prepared = tokio::task::spawn_blocking(move || request.run()).await??;
+    let (tx, mut stream, cwd, id) = match prepared {
+        Outcome::Message(message) => return Ok(Response::Message(message)),
+        Outcome::Load(id, cwd) => (local, None, cwd, Some(id)),
+        Outcome::Connect(command, cwd, id, connection) => {
+            let (tx, stream) = connect(command, connection)?;
+            (tx, Some(stream), cwd, id)
+        }
+    };
+    let remote = stream.is_some();
+    let attach = async {
+        let commands = if remote {
+            authenticate(&tx, &host).await?
+        } else {
+            Vec::new()
+        };
+        let (id, models, meta) = attach(&tx, cwd.clone(), id, transfer).await?;
+        Ok::<_, anyhow::Error>((id, models, meta, commands))
+    };
+    let (id, models, meta, commands) = tokio::time::timeout(Duration::from_secs(60), async {
+        let Some(stream) = &mut stream else { return attach.await };
+        tokio::pin!(attach);
+        loop {
+            tokio::select! {
+                result = &mut attach => return result,
+                message = stream.rx.recv() => {
+                    let mut message = message.context("SSH agent disconnected during setup")?;
+                    // Acknowledge replay now. Apply it to the tab only after load succeeds.
+                    match &mut message {
+                        AcpClientMessage::SessionNotification(args) => {
+                            let old = std::mem::replace(&mut args.response_tx, oneshot::channel().0);
+                            let _ = old.send(Ok(()));
+                        }
+                        AcpClientMessage::ExtNotification(args) => {
+                            let old = std::mem::replace(&mut args.response_tx, oneshot::channel().0);
+                            let _ = old.send(Ok(()));
+                        }
+                        _ => anyhow::bail!("Unexpected interactive request during SSH setup"),
+                    }
+                    stream.replay.push(message);
+                }
+            }
+        }
+    }).await.context("SSH session setup timed out")??;
+    Ok(Response::Attached(Box::new(Attached {
+        id,
+        cwd,
+        tx,
+        models,
+        meta,
+        commands,
+        stream,
+    })))
+}
+
+/// Purpose: Use the remote agent's own credentials, tools and settings.
+/// Input: An ACP sender. Output: The remote command catalog.
+async fn authenticate(tx: &AcpAgentTx, host: &str) -> Result<Vec<acp::AvailableCommand>> {
+    let (_, _, methods, default_method, commands, _, _) =
+        crate::acp::initialize(tx, &ConnectFlags::default()).await?;
+    let (required, label, method, mode) = crate::acp::startup_auth_metadata(&methods);
+    let (needs_login, ..) = crate::acp::bounded_eager_auth(
+        tx,
+        &methods,
+        default_method.as_ref(),
+        required,
+        label,
+        method,
+        mode,
+    )
+    .await;
+    ensure!(!needs_login, "Sign in with /ssh login {host} first");
+    Ok(commands)
+}
+
+type SessionInfo = (
+    acp::SessionId,
+    Option<acp::SessionModelState>,
+    Option<acp::Meta>,
+);
+
+/// Purpose: Keep the visible transcript on a portal, and replay it on explicit resume.
+/// Input: A destination directory and optional saved ID. Output: The ACP session metadata.
+async fn attach(
+    tx: &AcpAgentTx,
+    cwd: PathBuf,
+    id: Option<Uuid>,
+    transfer: bool,
+) -> Result<SessionInfo> {
+    let meta = serde_json::json!({
+        "noReplay": transfer, "x.ai/restore_code": false,
+        "yoloMode": false, "autoMode": false,
+    })
+    .as_object()
+    .cloned();
+    if let Some(id) = id {
+        let id = acp::SessionId::new(id.to_string());
+        let req = acp::LoadSessionRequest::new(id.clone(), cwd).meta(meta);
+        let resp = acp_send(req, tx).await?;
+        return Ok((id, resp.models, resp.meta));
+    }
+    let resp = acp_send(acp::NewSessionRequest::new(cwd).meta(meta), tx).await?;
+    Ok((resp.session_id, resp.models, resp.meta))
+}
+
+/// Purpose: Transport ACP JSON lines over two pipes without a PTY.
+/// Input: A prepared OpenSSH command and the private connection socket.
+/// Output: A typed sender and a stream that owns the SSH child.
+fn connect(
+    command: std::process::Command,
+    socket: super::transport::Connection,
+) -> Result<(AcpAgentTx, Stream)> {
+    let mut child = tokio::process::Command::from(command)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .context("Cannot start SSH agent")?;
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    let (in_tx, in_rx) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let guard = cancel.clone().drop_guard();
+    let bridge = leader_bridge::bridge_channels(
+        out_tx,
+        in_rx,
+        cancel.clone(),
+        None,
+        xai_grok_shell::leader::ReconnectPolicy::bounded(),
+    )?;
+    tokio::spawn(async move {
+        let _socket = socket;
+        let read = async {
+            while let Some(line) = output.next_line().await? {
+                if in_tx.send(line).is_err() {
+                    break;
+                }
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        let write = async {
+            while let Some(line) = out_rx.recv().await {
+                input.write_all(line.as_bytes()).await?;
+                input.write_all(b"\n").await?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        let result = tokio::select! {
+            () = cancel.cancelled() => Ok(()),
+            result = read => result,
+            result = write => result,
+        };
+        if let Err(error) = result {
+            tracing::warn!(%error, "SSH stream closed");
+        }
+        cancel.cancel();
+        let _ = child.kill().await;
+    });
+    Ok((
+        bridge.channel.tx,
+        Stream {
+            guard,
+            rx: bridge.channel.rx,
+            replay: Vec::new(),
+        },
+    ))
+}

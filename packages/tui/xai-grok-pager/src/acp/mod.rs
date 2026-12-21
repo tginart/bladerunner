@@ -517,7 +517,7 @@ pub fn parse_default_auth_method_id(meta: Option<&acp::Meta>) -> Option<acp::Aut
 }
 
 /// Send InitializeRequest and parse the response.
-async fn initialize(
+pub(crate) async fn initialize(
     tx: &AcpAgentTx,
     flags: &ConnectFlags,
 ) -> Result<(
@@ -777,7 +777,7 @@ async fn eager_auth_or_login_fallback(
 /// [`eager_auth_or_login_fallback`] bounded by `STARTUP_AUTH_REFRESH_TIMEOUT`,
 /// so a hung agent cannot gate the first draw. On timeout the inputs pass
 /// through unchanged and the agent finishes authentication in the background.
-async fn bounded_eager_auth(
+pub(crate) async fn bounded_eager_auth(
     tx: &AcpAgentTx,
     auth_methods: &[acp::AuthMethod],
     default_auth_method_id: Option<&acp::AuthMethodId>,
