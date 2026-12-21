@@ -37,6 +37,16 @@ use xai_grok_shell::sampling::types::ReasoningEffort;
 
 pub use model_state::ModelState;
 
+pub(crate) fn permission_mode_request(id: &acp::SessionId, mode: &str) -> acp::ExtRequest {
+    let params = serde_json::json!({ "sessionId": id.0, "permissionMode": mode });
+    acp::ExtRequest::new(
+        "x.ai/session/permission_mode",
+        serde_json::value::to_raw_value(&params)
+            .expect("serialize permission mode")
+            .into(),
+    )
+}
+
 /// Construct a `METHOD_NOT_FOUND` error for `WaitForTerminalExit`.
 ///
 /// Both the interactive pager and headless mode reject this ACP method

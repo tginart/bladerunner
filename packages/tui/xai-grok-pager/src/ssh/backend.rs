@@ -14,7 +14,7 @@ use uuid::Uuid;
 use xai_acp_lib::{AcpAgentTx, AcpClientMessage, AcpClientRx, acp_send};
 
 use super::{Operation, Outcome, Request};
-use crate::acp::{ConnectFlags, leader_bridge};
+use crate::acp::{ConnectFlags, leader_bridge, permission_mode_request};
 
 pub(crate) enum Response {
     Message(String),
@@ -70,10 +70,7 @@ pub(crate) async fn open(
     local: AcpAgentTx,
     progress: impl Fn(u8) + Send + 'static,
 ) -> Result<Response> {
-    let transfer = matches!(
-        request.operation,
-        Operation::Portal(_) | Operation::Return(_)
-    );
+    let operation = request.operation;
     let host = request.host.clone();
     let prepared = tokio::task::spawn_blocking(move || request.run(progress)).await??;
     let (tx, mut stream, cwd, id) = match prepared {
@@ -93,7 +90,7 @@ pub(crate) async fn open(
         } else {
             Vec::new()
         };
-        let (id, models, meta) = attach(&tx, cwd.clone(), id, transfer).await?;
+        let (id, models, meta) = attach(&tx, cwd.clone(), id, operation).await?;
         Ok::<_, anyhow::Error>((id, models, meta, commands))
     };
     let (id, models, meta, commands) = tokio::time::timeout(Duration::from_secs(60), async {
@@ -151,13 +148,15 @@ type SessionInfo = (
 );
 
 /// Purpose: Keep the visible transcript on a portal, and replay it on explicit resume.
-/// Input: A destination directory and optional saved ID. Output: The ACP session metadata.
+/// Input: A destination directory, optional saved ID and SSH operation.
+/// Output: The session metadata after the resident actor confirms Ask on resume.
 async fn attach(
     tx: &AcpAgentTx,
     cwd: PathBuf,
     id: Option<Uuid>,
-    transfer: bool,
+    operation: Operation,
 ) -> Result<SessionInfo> {
+    let transfer = matches!(operation, Operation::Portal(_) | Operation::Return(_));
     let meta = serde_json::json!({
         "noReplay": transfer, "x.ai/restore_code": false,
         "yoloMode": false, "autoMode": false,
@@ -168,6 +167,17 @@ async fn attach(
         let id = acp::SessionId::new(id.to_string());
         let req = acp::LoadSessionRequest::new(id.clone(), cwd).meta(meta);
         let resp = acp_send(req, tx).await?;
+        if matches!(operation, Operation::Resume(_)) {
+            // A resident actor can retain Auto or always-approve despite the load metadata.
+            let ack = acp_send(permission_mode_request(&id, "ask"), tx)
+                .await
+                .context("Could not set the remote session to Ask")?;
+            let ack: serde_json::Value = serde_json::from_str(ack.0.get())?;
+            ensure!(
+                ack["error"].is_null() && ack["result"]["permissionMode"] == "ask",
+                "The remote session did not confirm Ask mode"
+            );
+        }
         return Ok((id, resp.models, resp.meta));
     }
     let resp = acp_send(acp::NewSessionRequest::new(cwd).meta(meta), tx).await?;
@@ -236,4 +246,54 @@ fn connect(
             replay: Vec::new(),
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xai_acp_lib::AcpAgentMessage;
+    use xai_grok_shell::session::ExtMethodResult;
+
+    #[tokio::test]
+    async fn resume_requires_an_ask_acknowledgement_from_the_loaded_actor() {
+        let success = |mode: &str| {
+            ExtMethodResult::success(serde_json::json!({ "permissionMode": mode }))
+                .to_ext_response()
+                .unwrap()
+        };
+        for (reply, accepted) in [
+            (Ok(success("ask")), true),
+            (Ok(success("auto")), false),
+            (Err(acp::Error::invalid_request()), false),
+        ] {
+            let id = Uuid::new_v4();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let task = tokio::spawn(async move {
+                attach(&tx, "/remote".into(), Some(id), Operation::Resume(id)).await
+            });
+            let Some(AcpAgentMessage::LoadSession(load)) = rx.recv().await else {
+                panic!("expected a session load");
+            };
+            assert_eq!(load.request.session_id.to_string(), id.to_string());
+            load.response_tx
+                .send(Ok(acp::LoadSessionResponse::new()))
+                .unwrap();
+            let Some(AcpAgentMessage::ExtMethod(change)) = rx.recv().await else {
+                panic!("expected a permission request before attach");
+            };
+            assert_eq!(
+                change.request.method.as_ref(),
+                "x.ai/session/permission_mode"
+            );
+            let params: serde_json::Value =
+                serde_json::from_str(change.request.params.get()).unwrap();
+            assert_eq!(
+                params,
+                serde_json::json!({ "sessionId": id.to_string(), "permissionMode": "ask" })
+            );
+            assert!(!task.is_finished());
+            change.response_tx.send(reply).unwrap();
+            assert_eq!(task.await.unwrap().is_ok(), accepted);
+        }
+    }
 }

@@ -106,6 +106,13 @@ fn route(app: &mut AppView, args: &str) -> Result<Option<Action>> {
         "Use /ssh new local to start a local session."
     );
     crate::ssh::validate_host(host)?;
+    // Resume resets the actor to Ask. Reject a duplicate before it can change a live tab.
+    if let Operation::Resume(id) = operation {
+        ensure!(
+            super::ctx::find_agent_id_by_session_id(&app.agents, &id.to_string()).is_none(),
+            "This session is already open"
+        );
+    }
     let local_dir = app
         .active_agent()
         .map_or_else(|| app.cwd.clone(), |a| a.session.cwd.clone());

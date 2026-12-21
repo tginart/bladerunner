@@ -51,9 +51,9 @@ The transfer limit is 64 MiB.
 For a fresh chat, use `/ssh new local` from either machine or `/ssh new dev`
 from the local machine. Use `/new` to start another chat on the connected host.
 
-Files, Desktop, `/fork`, and `/n-shot` need a local session. Run `/ssh local`
-first. To inspect remote files without leaving the remote session, use shell
-commands such as `!ls`.
+Files, Desktop, `/pr`, `/fork`, and `/n-shot` need a local session. Run
+`/ssh local` first. To inspect remote files without leaving the remote session,
+use shell commands such as `!ls`.
 
 ## Leave a server running
 
@@ -62,6 +62,9 @@ commands such as `!ls`.
 2. Run `/ssh detach`. Your local tab displays the command to reconnect.
 3. Run `/ssh resume dev ID` to reopen the session in its saved remote folder.
    Use `/ssh list dev` to find recent session IDs after a disconnect.
+
+On resume, Bladerunner waits for the remote session to confirm Ask mode.
+This resets Auto or always-approve for that session.
 
 Remote sessions use the same background leader as assistants. It keeps active
 work alive across SSH disconnects. Approvals wait for you to reconnect.

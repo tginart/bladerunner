@@ -311,6 +311,38 @@ fn resume_ssh(app: &mut AppView, id: Uuid, replay: Vec<xai_acp_lib::AcpClientMes
 }
 
 #[tokio::test]
+async fn ssh_duplicate_resume_cannot_reset_an_open_sessions_permissions() {
+    let mut app = test_app_with_agent();
+    let id = Uuid::new_v4();
+    resume_ssh(&mut app, id, vec![]);
+    app.active_view = ActiveView::Agent(AgentId(0));
+    let _ = dispatch(Action::Ssh(format!("resume dev {id}")), &mut app);
+    assert!(app.pending_ssh.is_none());
+}
+
+#[tokio::test]
+async fn ssh_pull_request_viewer_never_fetches_from_a_matching_local_path() {
+    use crate::views::pull_request::summary::Control;
+    let mut app = test_app_with_agent();
+    resume_ssh(&mut app, Uuid::new_v4(), vec![]);
+    assert!(app.active_agent().unwrap().session.cwd.is_dir());
+    for action in [
+        Action::OpenPullRequest(String::new()),
+        Action::OpenPullRequest("123".into()),
+        Action::PullRequestControl(Control::Open),
+        Action::PullRequestControl(Control::Refresh),
+    ] {
+        assert!(dispatch(action, &mut app).is_empty());
+        assert!(app.active_agent().unwrap().pull_request.is_none());
+    }
+    app.active_view = ActiveView::Agent(AgentId(0));
+    assert!(matches!(
+        dispatch(Action::OpenPullRequest("123".into()), &mut app).as_slice(),
+        [Effect::FetchPullRequest { target, .. }] if target == "123"
+    ));
+}
+
+#[tokio::test]
 async fn ssh_auto_shutdown_reaches_each_affected_client_once() {
     use xai_acp_lib::{AcpAgentMessage, AcpArgs, AcpClientMessage};
     let mut app = test_app_with_agent();

@@ -5,6 +5,7 @@ use tokio::task::JoinSet;
 use xai_acp_lib::{AcpAgentTx, acp_send};
 use super::actions::{PermissionModePersist, SubagentKillOutcome, TaskResult};
 use super::agent::AgentId;
+use crate::acp::permission_mode_request;
 use crate::unified_log as ulog;
 use xai_grok_shell::sampling::error::{
     RATE_LIMITED_ERROR_CODE, error_detail_from_data, http_status_from_error,
@@ -1549,16 +1550,6 @@ pub(crate) async fn persist_permission_mode_and_notify(
         }
     }
     route_permission_mode_result(disk_outcome, persist, canonical)
-}
-
-fn permission_mode_request(id: &acp::SessionId, mode: &str) -> acp::ExtRequest {
-    let params = serde_json::json!({ "sessionId": id.0, "permissionMode": mode });
-    acp::ExtRequest::new(
-        "x.ai/session/permission_mode",
-        serde_json::value::to_raw_value(&params)
-            .expect("serialize permission mode")
-            .into(),
-    )
 }
 
 /// WithRollback requires a successful write before the actor can change.
