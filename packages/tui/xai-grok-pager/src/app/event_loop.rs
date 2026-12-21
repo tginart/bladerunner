@@ -297,6 +297,9 @@ fn plan_reconnect_load(
     agent: &super::agent_view::AgentView,
     fallback_cwd: &std::path::Path,
 ) -> Option<ReconnectLoadPlan> {
+    if agent.ssh_link.is_some() {
+        return None;
+    }
     let session_id = agent.session.session_id.clone()?;
     let cwd = if agent.session.cwd.as_os_str().is_empty() {
         fallback_cwd.to_path_buf()
@@ -739,7 +742,7 @@ fn run_pending_suspends(
     }
     *suspend_retry_after = None;
 
-    if let Some(request) = app.pending_ssh.take() {
+    if let Some(connection) = app.pending_ssh_login.take() {
         let mut result = None;
         let moved_cursor = match suspend_for_child(
             app.screen_mode,
@@ -747,11 +750,11 @@ fn run_pending_suspends(
             input_paused,
             reader_parked,
             input_rx,
-            || result = Some(request.run()),
+            || result = Some(connection.login()),
         ) {
             Ok(cursor) => cursor,
             Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
-                app.pending_ssh = Some(request);
+                app.pending_ssh_login = Some(connection);
                 if defer_suspend_retry(
                     suspend_retry_after,
                     &mut suspend_wait_reports.ssh_reported,
@@ -766,9 +769,9 @@ fn run_pending_suspends(
         };
         suspend_wait_reports.ssh_reported = false;
         restore_after_child(terminal, app.screen_mode, moved_cursor);
-        let action = dispatch::ssh::finish(app, result.expect("SSH child ran"));
+        dispatch::ssh::finish_login(app, result.expect("SSH login ran"));
         presenter.request_presentation(app, terminal, true);
-        return Ok(action);
+        return Ok(None);
     }
 
     // $EDITOR suspend: leave alt screen, disable raw mode, spawn
@@ -1079,7 +1082,7 @@ fn attach_assistant_sessions(
             .as_ref()
             .filter(|a| Some(a.id.as_str()) == session_id)
             .cloned();
-        if !migrated && changed.is_none() {
+        if agent.ssh_link.is_some() || (!migrated && changed.is_none()) {
             continue;
         }
         agent.attach_to_new_actor(app.acp_tx.clone());
@@ -1184,7 +1187,6 @@ pub(crate) async fn run(
         connection.models,
         connection.available_commands,
     );
-    app.ssh_client = args.ssh_client.clone();
     app.desktop_parent = args
         .desktop_parent_window
         .map(crate::views::desktop::ChildLink::new);
@@ -2355,7 +2357,11 @@ pub(crate) async fn run(
     let quit_notify = std::sync::Arc::new(tokio::sync::Notify::new());
     crate::app::signal_handler::set_quit_notify(quit_notify.clone());
 
+    let (ssh_tx, mut ssh_rx) = tokio::sync::mpsc::unbounded_channel();
     loop {
+        if dispatch::ssh::start(&mut app, &ssh_tx) {
+            presenter.request(false);
+        }
         if let Some(handoff) = app.assistant_home.pending.take() {
             let prepared = prepare_assistant(&app, &handoff, &assistant_flags).await;
             match prepared {
@@ -2923,6 +2929,15 @@ pub(crate) async fn run(
                 }
             }
 
+            Some(event) = ssh_rx.recv(), if input_rx.is_empty() => {
+                let mut effects = dispatch::ssh::receive(&mut app, event, &ssh_tx);
+                effects.append(&mut app.pending_effects);
+                if process_effects(effects, &mut tasks, &mut app, &progress_tx) {
+                    break;
+                }
+                presenter.request(false);
+                schedule_tick(&mut animation_tick_at, &app, tick_interval);
+            }
             Some(join_result) = tasks.join_next() => {
                 match join_result {
                     Ok(result) => {
@@ -3944,7 +3959,9 @@ struct RoutedInputEvent {
 }
 
 fn tty_suspend_armed(app: &AppView) -> bool {
-    app.pending_editor.is_some() || app.pending_pager_path.is_some() || app.pending_ssh.is_some()
+    app.pending_editor.is_some()
+        || app.pending_pager_path.is_some()
+        || app.pending_ssh_login.is_some()
 }
 
 fn normalize_input_event(timed: TimedInputEvent) -> RoutedInputEvent {
@@ -4254,7 +4271,7 @@ async fn drain_and_process(
             }
             InputOutcome::Unchanged => {}
         }
-        suspend_armed_after_event.set(tty_suspend_armed(app));
+        suspend_armed_after_event.set(tty_suspend_armed(app) || app.pending_ssh.is_some());
         false
     };
 
@@ -4831,7 +4848,8 @@ fn process_effects(
 ) -> bool {
     let flags = session_flags_for_effects(app, &effs);
     for eff in effs {
-        let (quit, meta) = effects::execute(eff, tasks, &app.acp_tx, &app.cwd, &flags, progress_tx);
+        let tx = dispatch::ssh::sender(app, &eff);
+        let (quit, meta) = effects::execute(eff, tasks, tx, &app.cwd, &flags, progress_tx);
         // Install auth abort handle if the current auth state still matches.
         if let Some((seq, abort_handle)) = meta.auth_abort_handle
             && let super::app_view::AuthState::Authenticating {
@@ -5171,6 +5189,25 @@ mod tests {
             Some(true),
             "later loads must use app.restore_code, not sticky false"
         );
+    }
+
+    #[test]
+    fn ssh_portals_and_probes_keep_the_terminal() {
+        let mut app = crate::app::app_view::tests::test_app();
+        app.pending_ssh = Some(crate::ssh::Request {
+            host: "test".into(),
+            approved: None,
+            operation: crate::ssh::Operation::Portal(uuid::Uuid::new_v4()),
+            remote_dir: None,
+            local_dir: app.cwd.clone(),
+        });
+        assert!(!tty_suspend_armed(&app));
+        app.pending_ssh.as_mut().unwrap().operation = crate::ssh::Operation::Check;
+        assert!(!tty_suspend_armed(&app));
+        app.pending_ssh.as_mut().unwrap().operation = crate::ssh::Operation::Login;
+        assert!(!tty_suspend_armed(&app));
+        app.pending_ssh_login = Some(crate::ssh::Connection::new("test").unwrap());
+        assert!(tty_suspend_armed(&app));
     }
 
     #[test]

@@ -37,6 +37,16 @@ use xai_grok_shell::sampling::types::ReasoningEffort;
 
 pub use model_state::ModelState;
 
+pub(crate) fn permission_mode_request(id: &acp::SessionId, mode: &str) -> acp::ExtRequest {
+    let params = serde_json::json!({ "sessionId": id.0, "permissionMode": mode });
+    acp::ExtRequest::new(
+        "x.ai/session/permission_mode",
+        serde_json::value::to_raw_value(&params)
+            .expect("serialize permission mode")
+            .into(),
+    )
+}
+
 /// Construct a `METHOD_NOT_FOUND` error for `WaitForTerminalExit`.
 ///
 /// Both the interactive pager and headless mode reject this ACP method
@@ -517,7 +527,7 @@ pub fn parse_default_auth_method_id(meta: Option<&acp::Meta>) -> Option<acp::Aut
 }
 
 /// Send InitializeRequest and parse the response.
-async fn initialize(
+pub(crate) async fn initialize(
     tx: &AcpAgentTx,
     flags: &ConnectFlags,
 ) -> Result<(
@@ -777,7 +787,7 @@ async fn eager_auth_or_login_fallback(
 /// [`eager_auth_or_login_fallback`] bounded by `STARTUP_AUTH_REFRESH_TIMEOUT`,
 /// so a hung agent cannot gate the first draw. On timeout the inputs pass
 /// through unchanged and the agent finishes authentication in the background.
-async fn bounded_eager_auth(
+pub(crate) async fn bounded_eager_auth(
     tx: &AcpAgentTx,
     auth_methods: &[acp::AuthMethod],
     default_auth_method_id: Option<&acp::AuthMethodId>,

@@ -8,10 +8,7 @@ use crate::views::pull_request::{
 };
 
 pub(super) fn open(app: &mut AppView, target: String) -> Vec<Effect> {
-    let Some(agent) = app
-        .visible_agent_id()
-        .and_then(|id| app.agents.get_mut(&id))
-    else {
+    let Some(agent) = local_agent(app) else {
         return vec![];
     };
     let effects = if target.is_empty() && agent.pull_request.is_some() {
@@ -38,10 +35,7 @@ pub(super) fn control(app: &mut AppView, control: Control) -> Vec<Effect> {
     if control == Control::Open {
         return open(app, String::new());
     }
-    let Some(agent) = app
-        .visible_agent_id()
-        .and_then(|id| app.agents.get_mut(&id))
-    else {
+    let Some(agent) = local_agent(app) else {
         return vec![];
     };
     let Some(viewer) = &mut agent.pull_request else {
@@ -61,6 +55,16 @@ pub(super) fn control(app: &mut AppView, control: Control) -> Vec<Effect> {
         Control::Open => unreachable!("open handled above"),
     }
     vec![]
+}
+
+/// The local GitHub CLI cannot identify a repository from an SSH path.
+fn local_agent(app: &mut AppView) -> Option<&mut AgentView> {
+    let id = app.visible_agent_id()?;
+    if app.agents.get(&id)?.ssh_link.is_some() {
+        app.show_toast("Use /ssh local before you open a pull request");
+        return None;
+    }
+    app.agents.get_mut(&id)
 }
 
 fn fetch(agent: &mut AgentView, target: String) -> Effect {

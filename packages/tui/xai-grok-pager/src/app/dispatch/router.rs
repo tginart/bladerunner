@@ -264,6 +264,9 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             });
             vec![]
         }
+        Action::NewSession if app.active_agent().is_some_and(|a| a.ssh_link.is_some()) => {
+            super::ssh::dispatch_ssh(app, "new")
+        }
         Action::NewSession => dispatch_new_session(app),
         #[cfg(feature = "local-workspace")]
         Action::ConfirmWelcomeLocalWorkspaceAck => {
@@ -1228,9 +1231,13 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::EnterRememberMode
         | Action::SendRememberNote(_)
         | Action::SaveRememberNoteFromModal
-            if app.no_memory =>
+            if app.no_memory || app.active_agent().is_some_and(|a| a.ssh_link.is_some()) =>
         {
-            app.show_toast("Memory is disabled by --no-memory for this run.");
+            app.show_toast(if app.no_memory {
+                "Memory is disabled by --no-memory for this run."
+            } else {
+                "Remember saves notes locally. Use /ssh local first."
+            });
             vec![]
         }
         Action::EnterRememberMode => dispatch_enter_remember_mode(app),
@@ -1485,6 +1492,14 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
                 cwd,
                 after: crate::app::actions::AfterSessionDelete::Stay,
             }]
+        }
+        Action::Fork(_) | Action::ForkAnswered { .. }
+            if app
+                .active_agent()
+                .is_some_and(|agent| agent.ssh_link.is_some()) =>
+        {
+            app.show_toast("Use /ssh local before you fork this session");
+            vec![]
         }
         Action::Fork(args) => dispatch_fork(app, args),
         Action::ForkAnswered {

@@ -936,6 +936,7 @@ pub struct AgentView {
     pub app_chat_mode: bool,
     /// The SSH alias belongs to this terminal. Never save it in the conversation.
     pub(crate) ssh_host: Option<String>,
+    pub(in crate::app) ssh_link: Option<crate::app::dispatch::ssh::Link>,
     /// Durable workspace mode for the in-session status indicator (`--chat`).
     #[cfg(feature = "local-workspace")]
     pub workspace_mode: crate::views::welcome::WelcomeWorkspaceMode,

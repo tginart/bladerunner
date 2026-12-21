@@ -829,8 +829,10 @@ pub struct AppView {
     pub welcome_tip_typing_dismissed: bool,
     /// Effects queued by notification handlers (drained by the event loop).
     pub pending_effects: Vec<crate::app::actions::Effect>,
-    pub(crate) ssh_client: Option<crate::ssh::Client>,
     pub(crate) pending_ssh: Option<crate::ssh::Request>,
+    pub(crate) ssh_busy: Option<ActiveView>,
+    pub(crate) pending_ssh_login: Option<crate::ssh::Connection>,
+    pub ssh_setup: Option<super::ssh_setup::SshSetup>,
     /// Typed `$EDITOR` work consumed by the event loop after the current cycle.
     /// Both configuration-file and prompt-draft edits share the existing
     /// leave-raw-mode / child / restore handoff.
@@ -1586,8 +1588,10 @@ impl AppView {
             welcome_prompt_focused: true,
             welcome_tip_typing_dismissed: false,
             pending_effects: Vec::new(),
-            ssh_client: None,
             pending_ssh: None,
+            ssh_busy: None,
+            pending_ssh_login: None,
+            ssh_setup: None,
             pending_editor: None,
             pending_pager_path: None,
             pending_pager_ansi: false,
@@ -2684,6 +2688,16 @@ impl AppView {
         arrived_at: Instant,
         paste_provenance: PasteProvenance,
     ) -> InputOutcome {
+        if self.ssh_setup.is_some() && !matches!(ev, Event::Resize(..)) {
+            return super::dispatch::ssh::setup_input(self, ev);
+        }
+        // Keep the draft editable but do not submit it to the outgoing backend.
+        if self.ssh_busy == Some(self.active_view)
+            && matches!(ev, Event::Key(key) if key.code == KeyCode::Enter)
+        {
+            self.show_toast("Waiting for SSH…");
+            return InputOutcome::Changed;
+        }
         let pointer = match ev {
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => {
                 Some((mouse.column, mouse.row).into())
@@ -2891,6 +2905,7 @@ impl AppView {
                     palantir_setup_active: self.palantir_setup.is_some(),
                     auth_code_input: &mut self.auth_code_input,
                     prompt: &mut self.welcome_prompt,
+                    models: &self.models,
                     prompt_focused: &mut self.welcome_prompt_focused,
                     new_worktree_dialog: &mut self.new_worktree_dialog,
                     menu_index: &mut self.welcome_menu_index,
@@ -3627,6 +3642,7 @@ struct WelcomeInputCtx<'a> {
     palantir_setup_active: bool,
     auth_code_input: &'a mut LineEditor,
     prompt: &'a mut PromptWidget,
+    models: &'a ModelState,
     prompt_focused: &'a mut bool,
     new_worktree_dialog: &'a mut Option<NewWorktreeDialogState>,
     menu_index: &'a mut Option<usize>,
@@ -3715,6 +3731,43 @@ struct WelcomeInputCtx<'a> {
     #[cfg(feature = "local-workspace")]
     session_picker_open: bool,
 }
+
+impl WelcomeInputCtx<'_> {
+    fn refresh_ssh_menu(&mut self) {
+        if self.prompt.text().starts_with("/ssh ")
+            && self.prompt.cursor() == self.prompt.text().len()
+        {
+            self.prompt.refresh_slash(self.models);
+        } else {
+            self.prompt.slash_close();
+        }
+    }
+
+    /// Purpose: Complete SSH destinations before Home sends text to the chief.
+    /// Input: One key from the focused prompt. Output: True if the menu consumed the key.
+    fn handle_ssh_menu(&mut self, key: KeyCode) -> bool {
+        if self.prompt.text() == "/ssh" && matches!(key, KeyCode::Enter | KeyCode::Tab) {
+            self.prompt.append_text(" ");
+            self.refresh_ssh_menu();
+            return true;
+        }
+        if !self.prompt.slash_open() {
+            return false;
+        }
+        match key {
+            KeyCode::Up => self.prompt.slash_move_selection(-1),
+            KeyCode::Down => self.prompt.slash_move_selection(1),
+            KeyCode::Esc => self.prompt.slash_close(),
+            KeyCode::Tab | KeyCode::Enter => {
+                self.prompt.accept_slash_completion(self.models);
+                return key == KeyCode::Tab || self.prompt.text().ends_with(' ');
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
 /// Welcome view input -- auth-state-aware routing.
 fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutcome {
     if let Some(modal) = ctx.import_claude_modal.as_mut() {
@@ -4200,6 +4253,13 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
             );
         }
         if matches!(ctx.auth_state, AuthState::Done)
+            && key.modifiers.is_empty()
+            && *ctx.prompt_focused
+            && ctx.handle_ssh_menu(key.code)
+        {
+            return InputOutcome::Changed;
+        }
+        if matches!(ctx.auth_state, AuthState::Done)
             && key!(Enter).matches(key)
             && key.modifiers.is_empty()
             && (*ctx.prompt_focused || ctx.menu_index.is_none())
@@ -4291,6 +4351,7 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
         if *ctx.prompt_focused {
             match ctx.prompt.handle_key(key) {
                 crate::views::prompt_widget::PromptEvent::Edited => {
+                    ctx.refresh_ssh_menu();
                     return InputOutcome::Changed;
                 }
                 crate::views::prompt_widget::PromptEvent::Ignored => {
@@ -4430,6 +4491,7 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
                     *ctx.prompt_focused = true;
                     *ctx.menu_index = None;
                     ctx.prompt.handle_paste(text);
+                    ctx.refresh_ssh_menu();
                     return InputOutcome::Changed;
                 }
                 return InputOutcome::ActionThenForward(Action::NewSession);
@@ -5129,7 +5191,11 @@ impl AppView {
             }
             let mut overlay_picker =
                 |buf: &mut ratatui::buffer::Buffer, links: &mut Vec<_>, cursor| {
-                    if let Some(picker) = &mut self.assistant_picker {
+                    if let Some(setup) = &mut self.ssh_setup {
+                        links.clear();
+                        setup.draw(buf, view_area);
+                        None
+                    } else if let Some(picker) = &mut self.assistant_picker {
                         links.clear();
                         picker.draw(buf, view_area);
                         None
@@ -5266,6 +5332,34 @@ impl AppView {
                         self.welcome_menu_rects = result.menu_rects;
                         self.welcome_show_changelog_action = result.changelog_action_present;
                         self.welcome_prompt_rect = result.prompt_rect;
+                        if self.welcome_prompt_focused
+                            && self.welcome_prompt.slash_open()
+                            && let Some(prompt) = result.prompt_rect
+                        {
+                            use super::agent_view::{dropdown_items_width, render_dropdown_chrome};
+                            use crate::views::slash_dropdown::{
+                                desired_item_rows, render_dropdown,
+                            };
+                            let snap = self.welcome_prompt.slash_snapshot();
+                            let layout = &self.appearance.scrollback.layout;
+                            let width = dropdown_items_width(prompt, layout, compact);
+                            let rows = desired_item_rows(&snap.matches, width);
+                            let theme = crate::theme::Theme::current();
+                            if let Some(chrome) = render_dropdown_chrome(
+                                f.buffer_mut(),
+                                snap.matches.len(),
+                                rows,
+                                None,
+                                prompt,
+                                view_area,
+                                layout,
+                                compact,
+                                false,
+                                &theme,
+                            ) {
+                                render_dropdown(f.buffer_mut(), chrome.items, &snap, None, &theme);
+                            }
+                        }
                         self.welcome_import_banner_rect = result.import_banner_rect;
                         self.welcome_auth_url_rect = result.auth_url_rect;
                         self.welcome_auth_fallback_rect = result.auth_fallback_rect;
@@ -5843,7 +5937,8 @@ impl AppView {
     /// True when any modal that should swallow scroll input is open.
     fn is_scroll_blocking_modal_open(&self) -> bool {
         let cloud_modal_open = false;
-        self.assistant_picker.is_some()
+        self.ssh_setup.is_some()
+            || self.assistant_picker.is_some()
             || matches!(self.active_view, ActiveView::Agent(id) if self.agents.get(&id).is_some_and(|a| a.extensions_modal.is_some() || a.active_modal.is_some()))
             || self.import_claude_modal.is_some()
             || self.new_worktree_dialog.is_some()
@@ -6934,8 +7029,10 @@ pub(crate) mod tests {
             welcome_doc_viewer: None,
             screen_mode: ScreenMode::Inline,
             pending_effects: Vec::new(),
-            ssh_client: None,
             pending_ssh: None,
+            ssh_busy: None,
+            pending_ssh_login: None,
+            ssh_setup: None,
             pending_editor: None,
             pending_pager_path: None,
             pending_pager_ansi: false,
@@ -10184,6 +10281,35 @@ pub(crate) mod tests {
             app.handle_input(&key_event(KeyCode::Enter, KeyModifiers::NONE)),
             InputOutcome::Action(Action::Assistant("team", _))
         ));
+        assert!(app.welcome_prompt.text().is_empty());
+    }
+
+    #[test]
+    fn welcome_ssh_menu_completes_before_chief_dispatch() {
+        let mut app = welcome_with_chief();
+        let press =
+            |app: &mut AppView, code| app.handle_input(&key_event(code, KeyModifiers::NONE));
+        let _ = app.handle_input(&Event::Paste("/ssh".into()));
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            InputOutcome::Changed
+        ));
+        assert_eq!(app.welcome_prompt.text(), "/ssh ");
+        assert!(app.welcome_prompt.slash_open());
+        let _ = press(&mut app, KeyCode::Esc);
+        assert!(!app.welcome_prompt.slash_open());
+        let _ = app.handle_input(&Event::Paste("new ".into()));
+        assert!(
+            app.welcome_prompt
+                .slash_snapshot()
+                .matches
+                .iter()
+                .any(|row| row.insert_text == "new local")
+        );
+        let _ = app.handle_input(&Event::Paste("user@box ~/app".into()));
+        assert!(!app.welcome_prompt.slash_open());
+        assert!(matches!(press(&mut app, KeyCode::Enter),
+            InputOutcome::Action(Action::Ssh(args)) if args == "new user@box ~/app"));
         assert!(app.welcome_prompt.text().is_empty());
     }
 

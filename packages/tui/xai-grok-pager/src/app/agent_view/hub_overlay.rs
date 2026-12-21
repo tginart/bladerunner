@@ -20,6 +20,10 @@ impl AgentView {
     /// the private hub of main and its subagents. On failure, say why in the
     /// scrollback instead.
     pub(crate) fn open_hub_browser(&mut self, hub: Option<&str>, channel: Option<&str>) {
+        if self.ssh_host.is_some() {
+            self.show_toast("Use /ssh local to open the Hub browser");
+            return;
+        }
         match self.load_hub_browser(hub, channel) {
             Ok(mut browser) => {
                 browser.composer.set_history(self.hub_post_history.clone());

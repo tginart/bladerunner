@@ -11,21 +11,12 @@ use uuid::Uuid;
 use xai_grok_shell::session::storage::jsonl::portal;
 
 use super::PROTOCOL;
+use super::setup::{Probe, Setup, Source};
 
-const INSTALLER: &[u8] = include_bytes!("../../../../../install.sh");
 const SETUP: &str = r#"set -eu
 PATH="$PATH:$HOME/.bladerunner/bin:/opt/homebrew/bin:/usr/local/bin"
 export PATH
 "#;
-const PROBE: &str = r#"if command -v bladerunner >/dev/null; then
-    if ! bladerunner ssh-portal probe 2>/dev/null; then
-        printf 'unsupported '
-        exec bladerunner --version
-    fi
-else
-    echo missing
-fi"#;
-
 const LAUNCH: &str = r#"dir=$1
 shift
 case "$dir" in
@@ -34,9 +25,9 @@ case "$dir" in
     -*) dir=./$dir ;;
 esac
 CDPATH='' cd "$dir"
-exec bladerunner "$@""#;
+exec "$cli" "$@""#;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub(crate) enum Operation {
     Check,
     Install,
@@ -45,30 +36,51 @@ pub(crate) enum Operation {
     New,
     Portal(Uuid),
     Resume(Uuid),
+    Return(Uuid),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Request {
     pub host: String,
     pub operation: Operation,
     pub remote_dir: Option<String>,
     pub local_dir: PathBuf,
+    pub approved: Option<Source>,
 }
 
 pub(crate) enum Outcome {
     Message(String),
-    New,
+    NeedsSetup(Setup),
+    Login(Connection),
     Load(Uuid, PathBuf),
+    Connect(Command, PathBuf, Option<Uuid>, Connection),
 }
 
 impl Request {
     /// Purpose: Check compatibility before any conversation leaves this computer.
     /// Input: The host, operation and both folders. Output: An action for the local UI.
-    pub(crate) fn run(&self) -> Result<Outcome> {
+    pub(crate) fn run(&self, progress: impl Fn(u8)) -> Result<Outcome> {
         let host = &self.host;
-        let ssh = Connection::new(host)?;
-        writeln!(xai_tty_utils::dup_tui_stderr()?, "Connecting to {host}…")?;
-        let version = ssh.prepare(&self.operation)?;
+        let mut ssh = Connection::new(host)?;
+        // OpenSSH negotiates compression at the first probe on this control socket.
+        ssh.compress = self.approved == Some(Source::Local);
+        let version = match ssh.probe()? {
+            Probe::Ready(version) => version,
+            Probe::NeedsSetup(setup) => {
+                let Some(source) = self.approved else {
+                    return Ok(Outcome::NeedsSetup(setup));
+                };
+                ensure!(
+                    source == setup.source,
+                    "Remote platform changed. Retry /ssh"
+                );
+                ssh.install(source, progress)?;
+                let Probe::Ready(version) = ssh.probe()? else {
+                    anyhow::bail!("SSH backend verification failed on {host}");
+                };
+                version
+            }
+        };
         match self.operation {
             Operation::Check | Operation::Install => {
                 return Ok(Outcome::Message(format!("{host} · {version}")));
@@ -86,92 +98,73 @@ impl Request {
                     "{host} · /ssh resume {host} ID\n{rows}"
                 )));
             }
-            Operation::Login => {
-                ssh.interactive(&["login", "--openai", "--device-code"], None)?;
-                return Ok(Outcome::Message(format!("Signed in on {host}")));
-            }
+            Operation::Login => return Ok(Outcome::Login(ssh)),
             _ => {}
         }
         let dir = self.remote_dir.as_deref();
+        let mut directory = vec!["directory"];
+        let resume_id;
         let id = match self.operation {
+            Operation::Return(source) => {
+                let bytes = ssh.helper(&["export", &source.to_string()], None, None)?;
+                return Ok(Outcome::Load(
+                    portal::import(&bytes, &self.local_dir)?,
+                    self.local_dir.clone(),
+                ));
+            }
             Operation::Portal(source) => {
                 let bytes = portal::export(source)?;
                 let reply = ssh.helper(&["import"], dir, Some(&bytes))?;
-                std::str::from_utf8(&reply)?
-                    .trim()
-                    .parse()
-                    .context("Invalid remote session ID")?
+                Some(
+                    std::str::from_utf8(&reply)?
+                        .trim()
+                        .parse()
+                        .context("Invalid remote session ID")?,
+                )
             }
-            Operation::Resume(id) => id,
-            Operation::New => Uuid::new_v4(),
+            Operation::Resume(id) => {
+                resume_id = id.to_string();
+                directory.push(&resume_id);
+                Some(id)
+            }
+            Operation::New => None,
             _ => unreachable!(),
         };
-        let token = Uuid::new_v4().to_string();
-        let mode = if self.operation == Operation::New {
-            "--session-id"
-        } else {
-            "--resume"
-        };
-        let reconnect = format!("/ssh resume {host} {id}");
-        writeln!(
-            xai_tty_utils::dup_tui_stderr()?,
-            "Remote session · {reconnect}"
-        )?;
-        ssh.interactive(
+        let cwd: PathBuf = serde_json::from_slice(&ssh.helper(&directory, dir, None)?)?;
+        ensure!(
+            cwd.is_absolute(),
+            "Expected an absolute remote working directory"
+        );
+        let command = ssh.command(
+            "-T",
+            LAUNCH,
             &[
+                cwd.to_str().context("Invalid remote folder")?,
+                "agent",
                 "--leader",
-                &format!("--ssh-client={token}@{host}"),
-                mode,
-                &id.to_string(),
+                "stdio",
             ],
-            dir,
-        )
-        .with_context(|| format!("Disconnected. Reconnect with {reconnect}"))?;
-        let reply = ssh
-            .helper(&["collect", &token], None, None)
-            .with_context(|| format!("Could not check the return request. Try {reconnect}"))?;
-        self.handle_return(&reply, id)
-    }
-
-    /// Purpose: Use the last active remote tab for the reconnect hint.
-    /// Input: The return message and the initial ID for a normal quit.
-    /// Output: The next local action or a reconnect command.
-    fn handle_return(&self, reply: &[u8], initial: Uuid) -> Result<Outcome> {
-        let host = &self.host;
-        if reply.is_empty() || reply.starts_with(b"detach ") {
-            let id = match reply.strip_prefix(b"detach ") {
-                Some(bytes) => std::str::from_utf8(bytes)?.parse()?,
-                None => initial,
-            };
-            return Ok(Outcome::Message(format!(
-                "Detached. Reconnect with /ssh resume {host} {id}"
-            )));
-        }
-        match reply {
-            b"new" => Ok(Outcome::New),
-            _ => {
-                let id = portal::import(reply, &self.local_dir).with_context(|| {
-                    format!("Could not import the conversation. Try /ssh resume {host} {initial}")
-                })?;
-                Ok(Outcome::Load(id, self.local_dir.clone()))
-            }
-        }
+        )?;
+        Ok(Outcome::Connect(command, cwd, id, ssh))
     }
 }
 
-/// Purpose: Reuse one authenticated SSH connection for the probe, transfer and TUI.
-/// Input: A host alias. Output: Commands with a private, short-lived control socket.
-struct Connection<'a> {
-    host: &'a str,
+/// Keep the SSH control socket private for the lifetime of the stream.
+pub(crate) struct Connection {
+    pub(super) host: String,
+    pub(super) private_backend: bool,
+    compress: bool,
     #[cfg(unix)]
     socket_dir: tempfile::TempDir,
 }
 
-impl<'a> Connection<'a> {
-    fn new(host: &'a str) -> Result<Self> {
+impl Connection {
+    pub(crate) fn new(host: &str) -> Result<Self> {
         super::validate_host(host)?;
         Ok(Self {
-            host,
+            host: host.into(),
+            private_backend: false,
+            compress: false,
             #[cfg(unix)]
             socket_dir: {
                 use std::os::unix::fs::PermissionsExt;
@@ -183,58 +176,20 @@ impl<'a> Connection<'a> {
         })
     }
 
-    /// Purpose: Use the bundled release installer only when the binary is absent.
-    /// Input: The requested operation. Output: A compatible remote version or a setup hint.
-    fn prepare(&self, operation: &Operation) -> Result<String> {
-        let mut reply = self
-            .exchange(PROBE, &[], None)
-            .context("Check SSH access and update Bladerunner on the host if needed")?;
-        if reply == b"missing\n" {
-            if *operation == Operation::Check {
-                return Ok(format!("Not installed. Run /ssh install {}", self.host));
-            }
-            writeln!(
-                xai_tty_utils::dup_tui_stderr()?,
-                "Installing Bladerunner on {}…",
-                self.host
-            )?;
-            self.exchange("exec sh -s >&2", &[], Some(INSTALLER))
-                .context("Remote Bladerunner installation failed")?;
-            reply = self.exchange(PROBE, &[], None)?;
-        }
-        let response = std::str::from_utf8(&reply)?.trim();
-        if let Some(version) = response.strip_prefix("unsupported ") {
-            let message = format!(
-                "{version} is installed but lacks /ssh support. Update Bladerunner on {}.",
-                self.host
-            );
-            if *operation == Operation::Check {
-                return Ok(message);
-            }
-            anyhow::bail!(message);
-        }
-        let version = response
-            .strip_prefix(PROTOCOL)
-            .and_then(|value| value.strip_prefix(' '))
-            .context("Incompatible remote Bladerunner. Update it and retry")?;
-        Ok(format!("Bladerunner {}", version.trim()))
-    }
-
     fn helper(&self, args: &[&str], dir: Option<&str>, data: Option<&[u8]>) -> Result<Vec<u8>> {
         let mut argv = vec![dir.unwrap_or("."), "ssh-portal"];
         argv.extend(args);
         self.exchange(LAUNCH, &argv, data)
     }
 
-    fn interactive(&self, args: &[&str], dir: Option<&str>) -> Result<()> {
-        let mut argv = vec![dir.unwrap_or(".")];
-        argv.extend(args);
+    pub(crate) fn login(&self) -> Result<String> {
+        let argv = [".", "login", "--openai", "--device-code"];
         let status = self
             .command("-t", LAUNCH, &argv)?
             .stdout(xai_tty_utils::dup_tui_stderr()?)
             .status()?;
         ensure!(status.success(), "Remote Bladerunner exited with {status}");
-        Ok(())
+        Ok(format!("Signed in on {}", self.host))
     }
 
     /// Purpose: Keep terminal escapes and prompts out of the data channel.
@@ -244,7 +199,12 @@ impl<'a> Connection<'a> {
         clippy::disallowed_methods,
         reason = "The caller waits for the SSH child on all paths"
     )]
-    fn exchange(&self, script: &str, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+    pub(super) fn exchange(
+        &self,
+        script: &str,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>> {
         let mut child = self
             .command("-T", script, args)?
             .stdin(if input.is_some() {
@@ -290,8 +250,15 @@ impl<'a> Connection<'a> {
 
     /// Purpose: Pass directories as literal positional arguments through the remote login shell.
     /// Input: A PTY switch, a fixed POSIX script and arguments. Output: One OpenSSH command.
-    fn command(&self, tty: &str, script: &str, args: &[&str]) -> Result<Command> {
-        let script = format!("{SETUP}{script}");
+    pub(super) fn command(&self, tty: &str, script: &str, args: &[&str]) -> Result<Command> {
+        let cli = if self.private_backend {
+            "$backend"
+        } else {
+            "bladerunner"
+        };
+        let script = format!(
+            "{SETUP}protocol={PROTOCOL}\nbackend=\"$HOME/.bladerunner/ssh/$protocol/bladerunner\"\ncli=\"{cli}\"\n{script}"
+        );
         let mut argv = vec!["sh", "-c", &script, "bladerunner"];
         argv.extend(args);
         let remote = shlex::try_join(argv).context("Invalid SSH argument")?;
@@ -300,8 +267,24 @@ impl<'a> Connection<'a> {
         cmd.arg("-S")
             .arg(self.socket_dir.path().join("socket"))
             .args(["-o", "ControlMaster=auto", "-o", "ControlPersist=10"]);
-        cmd.args([tty, "-o", "ConnectTimeout=15", "--", self.host, &remote])
-            .stderr(xai_tty_utils::dup_tui_stderr()?);
+        if self.compress {
+            cmd.arg("-C");
+        }
+        if tty == "-T" {
+            // Background SSH must never read the TUI keyboard or print over the prompt.
+            cmd.args([
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ServerAliveInterval=10",
+                "-o",
+                "ServerAliveCountMax=3",
+            ])
+            .stderr(Stdio::null());
+        } else {
+            cmd.stderr(xai_tty_utils::dup_tui_stderr()?);
+        }
+        cmd.args([tty, "-o", "ConnectTimeout=15", "--", &self.host, &remote]);
         Ok(cmd)
     }
 }
@@ -313,22 +296,12 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn detach_reconnects_to_the_active_remote_tab() -> Result<()> {
-        let request = Request {
-            host: "dev".into(),
-            operation: Operation::New,
-            remote_dir: None,
-            local_dir: PathBuf::new(),
-        };
-        let initial = Uuid::new_v4();
-        let active = Uuid::new_v4();
-        let message = format!("detach {active}");
-        for (reply, expected) in [("", initial), (message.as_str(), active)] {
-            let result = request.handle_return(reply.as_bytes(), initial)?;
-            assert!(matches!(result, Outcome::Message(text)
-                if text.ends_with(&format!("/ssh resume dev {expected}"))));
-        }
-        assert!(request.handle_return(b"detach invalid", initial).is_err());
+    fn ssh_backend_never_requests_a_terminal() -> Result<()> {
+        let ssh = Connection::new("dev")?;
+        let cmd = ssh.command("-T", LAUNCH, &[".", "agent", "--leader", "stdio"])?;
+        let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+        assert!(args.contains(&"-T") && args.contains(&"BatchMode=yes"));
+        assert!(args.last().unwrap().ends_with("agent --leader stdio"));
         Ok(())
     }
 

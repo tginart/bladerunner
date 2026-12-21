@@ -2242,14 +2242,6 @@ async fn async_main(args: PagerArgs) -> Result<()> {
     if let Some(Command::SshPortal { command }) = &args.command {
         return command.run().await;
     }
-    if args.ssh_client.is_some()
-        && let Some(id) = &args.resume_session
-    {
-        let cwd = xai_grok_shell::session::persistence::resolve_local_session_any_cwd(id)
-            .context("Session not found on this SSH host")?;
-        std::env::set_current_dir(&cwd)?;
-        args.cwd = Some(cwd.into());
-    }
     if let Some(ref mode) = args.compaction_mode {
         unsafe { std::env::set_var("GROK_COMPACTION_MODE", mode) };
     }

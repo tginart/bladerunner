@@ -202,6 +202,10 @@ pub(in crate::app::dispatch) fn spawn_fork(
     focus: ForkFocus,
 ) -> Option<(AgentId, Effect)> {
     let parent = app.agents.get(&parent_id)?;
+    // A queued shot can outlive the local binding of its parent tab.
+    if parent.ssh_link.is_some() {
+        return None;
+    }
     let Some(parent_session_id) = parent.session.session_id.clone() else {
         app.show_toast("Cannot fork: session not yet created");
         return None;

@@ -214,6 +214,7 @@ impl AgentView {
             conversation_entry: false,
             app_chat_mode: false,
             ssh_host: None,
+            ssh_link: None,
             #[cfg(feature = "local-workspace")]
             workspace_mode: crate::views::welcome::WelcomeWorkspaceMode::Sandbox,
             #[cfg(feature = "local-workspace")]

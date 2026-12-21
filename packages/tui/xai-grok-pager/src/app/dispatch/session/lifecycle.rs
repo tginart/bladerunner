@@ -447,7 +447,7 @@ Purpose: Use the same folder for the new agent and its ACP request.
 Input: The app, optional model, target folder and worktree state.
 Output: The new agent ID and the session request.
 */
-fn create_session_at(
+pub(in crate::app::dispatch) fn create_session_at(
     app: &mut AppView,
     model_id: Option<acp::ModelId>,
     effective_cwd: PathBuf,

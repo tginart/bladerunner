@@ -16619,6 +16619,7 @@ dependencies = [
  "enum_delegate",
  "flate2",
  "git2",
+ "glob",
  "globset",
  "htmd",
  "ignore",
