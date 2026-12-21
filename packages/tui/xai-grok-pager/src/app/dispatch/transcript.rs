@@ -530,10 +530,14 @@ pub(super) fn dispatch_open_config_agents_modal(
         toast_session_only_slash(app, config_agents_slash_name(initial_tab));
         return vec![];
     };
-    let bundle = app.bundle_state.clone();
     let Some(agent) = app.agents.get_mut(&id) else {
         return vec![];
     };
+    if agent.ssh_link.is_some() {
+        agent.show_toast("Use /ssh local to edit agents and personas on this computer");
+        return vec![];
+    }
+    let bundle = app.bundle_state.clone();
 
     // Mutual exclusivity with extensions_modal
     agent.extensions_modal = None;

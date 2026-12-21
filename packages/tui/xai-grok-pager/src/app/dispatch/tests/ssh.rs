@@ -120,10 +120,14 @@ async fn ssh_portal_changes_the_sender_without_replacing_the_view() {
     let root = tempfile::tempdir().unwrap();
     let hub = Hub::create(root.path(), "team").unwrap();
     agent.hub_browser = Some(HubBrowserState::open(hub, "me", None).unwrap());
+    agent.plan_mode_active = true;
+    agent.plan_mode_pending = Some(true);
     agent
         .scrollback
         .push_block(crate::scrollback::block::RenderBlock::system("history"));
     let before = agent.scrollback.len();
+    let _ = dispatch(Action::OpenConfigAgentsModal(None), &mut app);
+    assert!(app.active_agent().unwrap().agents_modal.is_some());
     let (events, _rx) = unbounded_channel();
     let (remote, _remote_rx) = unbounded_channel();
     let (_in_tx, rx) = unbounded_channel();
@@ -160,12 +164,18 @@ async fn ssh_portal_changes_the_sender_without_replacing_the_view() {
         let agent = app.active_agent().unwrap();
         assert_eq!(agent.ssh_host.as_deref(), host);
         assert!(!agent.has_hub_browser());
+        assert!(agent.agents_modal.is_none());
+        assert!(!agent.plan_mode_active);
+        assert_eq!(agent.plan_mode_pending, None);
         assert_eq!(agent.scrollback.len(), before);
         assert!(agent.session.acp_tx.same_channel(&tx));
         assert_eq!(agent.session.cwd, std::path::Path::new(cwd));
         let queue = Effect::QueueClear { session_id: id };
         assert!(sender(&app, &queue).same_channel(&tx));
         assert!(sender(&app, &Effect::FetchRoster).same_channel(&app.acp_tx));
+        let plan = dispatch(Action::EnterPlanMode { description: None }, &mut app);
+        assert!(matches!(plan.as_slice(), [Effect::SetSessionMode { .. }]));
+        assert!(sender(&app, &plan[0]).same_channel(&tx));
     }
     assert!(token.is_cancelled());
 }
@@ -313,6 +323,19 @@ fn resume_ssh(app: &mut AppView, id: Uuid, replay: Vec<xai_acp_lib::AcpClientMes
         requests,
         notifications,
         events: event_rx,
+    }
+}
+
+#[tokio::test]
+async fn ssh_prevents_local_agent_model_edits() {
+    use crate::views::agents_modal::AgentsTab;
+    let mut app = test_app_with_agent();
+    resume_ssh(&mut app, Uuid::new_v4(), vec![]);
+    for tab in [None, Some(AgentsTab::Agents), Some(AgentsTab::Personas)] {
+        assert!(dispatch(Action::OpenConfigAgentsModal(tab), &mut app).is_empty());
+        let agent = app.active_agent().unwrap();
+        assert!(agent.agents_modal.is_none());
+        assert!(agent.toast.as_ref().unwrap().0.contains("/ssh local"));
     }
 }
 
