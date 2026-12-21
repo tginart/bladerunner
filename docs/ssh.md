@@ -17,7 +17,7 @@ The examples below use the alias `dev`.
 3. Run `/ssh dev ~/project` to start a new chat. The directory must already
    exist. Quote paths with spaces or omit the path to use the login directory.
 
-If Bladerunner is missing or lacks SSH v2 support, click **Install & retry**
+If Bladerunner is missing or lacks SSH v3 support, click **Install & retry**
 or **Update & retry**. Enter accepts the action. Esc cancels before setup.
 Bladerunner verifies the backend and repeats the original command, including
 the folder or session ID. You can also run `/ssh install dev` separately.
@@ -25,8 +25,8 @@ the folder or session ID. You can also run `/ssh install dev` separately.
 On a matching OS and CPU, Bladerunner copies the local executable over SSH.
 On a different platform, the host uses the [release installer](../install.sh)
 and needs access to a compatible release. Both paths use a separate executable
-under `~/.bladerunner/ssh/bladerunner-ssh-v2/`. The host's regular CLI stays
-in place and takes precedence once it supports SSH v2.
+under `~/.bladerunner/ssh/bladerunner-ssh-v3/`. The host's regular CLI stays
+in place and takes precedence once it supports SSH v3.
 
 ## Continue a conversation
 
@@ -36,10 +36,15 @@ current tab, and scrollback stay on your computer. When the status line shows
 `!hostname` to check which machine runs them. Use `/ssh local` to move the
 conversation back to the original local folder in the same tab.
 
-The old backend stays attached until the destination accepts the conversation.
-If setup fails, you can keep working in the original session. Portal uses an
-SSH data stream without a remote terminal. Only `/ssh login` opens an
-interactive terminal for device sign-in.
+Bladerunner prepares a private snapshot and copies it in the background over
+a separate SSH channel. The popup shows the transfer size and progress.
+Press Esc to hide the popup and keep the copy going. Stay in the same tab
+until the destination opens the session. If the copy fails, you can keep
+working in the original session. Only `/ssh login` opens a remote terminal.
+
+Long conversations can exceed 64 MiB. Both computers need temporary disk
+space for the snapshot, and the destination needs space for the new session.
+Each individual message or transcript record can use up to 256 MiB.
 
 Each transfer creates an independent session with a new ID. It copies the
 visible conversation and model context, which can include sensitive prompts
@@ -47,7 +52,7 @@ and tool output. It leaves your checkout, unsaved edits, credentials, permission
 and running processes on their original machines. Sync project files separately.
 Wait for the current turn, queued prompts and Changes review questions to finish.
 To stop a review question, press Ctrl+C in the review chat before you portal.
-The transfer limit is 64 MiB. A portal starts outside Plan mode. Run `/plan`
+A portal starts outside Plan mode. Run `/plan`
 on the destination to enter it again.
 
 For a fresh chat, use `/ssh new local` from either machine or `/ssh new dev`

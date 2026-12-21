@@ -203,7 +203,6 @@ fn ssh_failed_setup_preserves_the_original_session() {
 fn show_setup(app: &mut AppView, command: &str, installed: Option<&str>) -> Vec<String> {
     use crate::app::dispatch::ssh::{Event, receive};
     use crate::ssh::{Setup, Source, backend::Response};
-    use ratatui::{buffer::Buffer, layout::Rect};
 
     let _ = dispatch(Action::Ssh(command.into()), app);
     let request = app.pending_ssh.take().unwrap();
@@ -220,6 +219,12 @@ fn show_setup(app: &mut AppView, command: &str, installed: Option<&str>) -> Vec<
         &events,
     );
     assert!(app.pending_ssh.is_none());
+    draw_ssh_panel(app)
+}
+
+fn draw_ssh_panel(app: &mut AppView) -> Vec<String> {
+    use ratatui::{buffer::Buffer, layout::Rect};
+
     let area = Rect::new(0, 0, 80, 24);
     let mut buf = Buffer::empty(area);
     app.ssh_setup.as_mut().unwrap().draw(&mut buf, area);
@@ -227,6 +232,72 @@ fn show_setup(app: &mut AppView, command: &str, installed: Option<&str>) -> Vec<
         .chunks(80)
         .map(|row| row.iter().map(|cell| cell.symbol()).collect())
         .collect()
+}
+
+#[test]
+fn ssh_release_download_animates_without_input() {
+    use crate::app::ssh_setup::Stage;
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    let mut app = test_app();
+    show_setup(&mut app, "new mini", None);
+    let panel = app.ssh_setup.as_mut().unwrap();
+    assert!(!panel.tick());
+    let Stage::Confirm(setup) = &mut panel.stage else {
+        panic!("expected setup consent");
+    };
+    setup.source = crate::ssh::Source::Release;
+    let enter = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let _ = app.handle_input(&enter);
+    let first = draw_ssh_panel(&mut app);
+    assert!(
+        first
+            .iter()
+            .any(|row| row.contains("Downloading the release…"))
+    );
+    assert_eq!(app.tick_demand(), crate::app::app_view::TickDemand::Fast);
+    for _ in 0..crate::views::turn_status::SPINNER_DIVISOR {
+        app.tick();
+    }
+    assert_ne!(draw_ssh_panel(&mut app), first);
+}
+
+#[tokio::test]
+async fn ssh_portal_progress_can_hide_without_dropping_the_copy_or_the_source() {
+    use crate::app::dispatch::ssh::{Event, receive, start};
+    use crate::ssh::Progress;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = test_app_with_agent();
+    let source = Uuid::new_v4().to_string();
+    app.agents.get_mut(&AgentId(0)).unwrap().session.session_id = Some(source.clone().into());
+    let _ = dispatch(Action::Ssh("portal mini".into()), &mut app);
+    let request = app.pending_ssh.clone().unwrap();
+    let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+    // Inject events before the task can run on this single-threaded runtime.
+    assert!(start(&mut app, &events));
+    let progress = Event::Progress(Progress::Copying {
+        copied: 36 * 1024 * 1024,
+        total: 72 * 1024 * 1024,
+    });
+    let _ = receive(&mut app, progress, &events);
+    let rows = draw_ssh_panel(&mut app);
+    assert!(rows.iter().any(|row| row.contains("Session to mini")));
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("50%") && row.contains("36.0 / 72.0 MiB"))
+    );
+    assert!(rows.iter().any(|row| row.contains("Hide Esc")));
+    let esc = crossterm::event::Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    let _ = app.handle_input(&esc);
+    assert!(app.ssh_setup.is_none() && app.ssh_busy.is_some());
+    let _ = receive(&mut app, Event::Progress(Progress::Opening), &events);
+    assert!(app.ssh_setup.is_none());
+    let _ = receive(
+        &mut app,
+        Event::Ready(request, Err(anyhow::anyhow!("interrupted"))),
+        &events,
+    );
+    assert!(app.ssh_busy.is_none());
+    assert_eq!(app.active_session_id(), Some(source.as_str()));
 }
 
 #[test]

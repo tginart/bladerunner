@@ -68,7 +68,7 @@ impl Stream {
 pub(crate) async fn open(
     request: Request,
     local: AcpAgentTx,
-    progress: impl Fn(u8) + Send + 'static,
+    progress: impl Fn(super::Progress) + Send + Sync + 'static,
 ) -> Result<Response> {
     let operation = request.operation;
     let host = request.host.clone();
