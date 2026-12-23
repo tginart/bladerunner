@@ -760,6 +760,42 @@ fn assistant_home_message_reaches_the_chief() {
     });
 }
 
+/// Purpose: Verify that a login job can take over after a detached service exits.
+/// Input: A saved Chief and the exclusive lock of the first service.
+/// Output: No duplicate attachment. The same job restores the Chief after lock release.
+#[test]
+#[ignore = "Uses a local leader socket and isolated BLADERUNNER_HOME. Run alone."]
+#[serial_test::serial(BLADERUNNER_HOME)]
+fn assistant_login_takes_over_after_detached_exit() {
+    use xai_grok_shell::assistant;
+    run_cluster_scenario(async {
+        let mut cluster = PagerLeaderCluster::start().await;
+        let mut first = cluster.client("initial", false).await;
+        cluster.server.set_response(T1);
+        let sid = first.new_session().await;
+        first.run_turn("Initial turn", T1).await;
+        let cwd = first.agent_for_session(&sid).session.cwd.clone();
+        first.sever();
+
+        for _ in 0..2 {
+            let profile = assistant::promote(&sid, "Ada", &cwd, false, false).unwrap();
+            let owner = std::fs::File::create(assistant::root().join("service.lock")).unwrap();
+            owner.lock().unwrap();
+            let service = tokio::spawn(assistant::service::run());
+            bounded("second detached start", assistant::service::run_detached())
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            assert!(!service.is_finished());
+            assert_eq!(profile.status(), "Connecting");
+            drop(owner);
+            wait_for_status(&profile, "Online").await;
+            assistant::demote(&sid, "").unwrap();
+            bounded("last demotion", service).await.unwrap().unwrap();
+        }
+    });
+}
+
 /// Purpose: Verify that the service detects loss of its actor on a live socket.
 /// Input: An explicit session close, then a delegated prompt.
 /// Output: A new subscription that can complete and acknowledge the prompt.

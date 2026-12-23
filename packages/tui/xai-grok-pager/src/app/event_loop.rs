@@ -1124,7 +1124,13 @@ async fn attach_assistant(
             } else {
                 "an assistant"
             };
-            activated.map(|()| format!("{} is now {role}.", a.name))
+            activated.map(|startup| {
+                let mut notice = format!("{} is now {role}.", a.name);
+                if let Some(message) = startup {
+                    notice.push_str(&format!(" {message}"));
+                }
+                notice
+            })
         }
         Some(a) => Ok(format!("{} is now a regular chat.", a.name)),
         None => Ok(String::new()),
@@ -1991,6 +1997,12 @@ pub(crate) async fn run(
     let mut connection_cancel = connection.cancel;
     let mut leader_status_rx = connection.leader_status_rx;
     let mut tasks: JoinSet<TaskResult> = JoinSet::new();
+    if !app.assistant_incompatible {
+        // Existing Chiefs need the login job on the first launch after an upgrade.
+        tasks.spawn_blocking(|| {
+            TaskResult::AssistantStartup(xai_grok_shell::assistant::startup::ensure_for_chief())
+        });
+    }
     let mut session_load_barrier = SessionLoadBarrier::new();
     let mut acp_peek: Option<AcpClientMessage> = None;
     let (progress_tx, mut progress_rx) =

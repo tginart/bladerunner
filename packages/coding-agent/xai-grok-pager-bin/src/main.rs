@@ -2186,6 +2186,7 @@ async fn assistant_command(
     match words.as_slice() {
         [] | ["list"] => println!("{}", assistant::summary()?),
         ["service"] => service::run().await?,
+        ["service", "detached"] => service::run_detached().await?,
         ["start"] | ["retry"] => service::start()?,
         ["chief", name] => assistant::designate(name)?,
         ["demote", name, rest @ ..] => assistant::demote(
@@ -2196,7 +2197,7 @@ async fn assistant_command(
             assistant::change_directory(name, std::path::Path::new(path))?;
             service::start()?;
         }
-        ["startup", mode] => assistant::startup::configure(mode)?,
+        ["startup", mode] => println!("{}", assistant::startup::configure(mode)?),
         ["promote", name, id] => {
             let a = assistant::promote(
                 id,
@@ -2205,7 +2206,7 @@ async fn assistant_command(
                 args.yolo,
                 args.permission_mode_flag.as_deref() == Some("auto"),
             )?;
-            service::activate(&a).await?;
+            let startup = service::activate(&a).await?;
             println!(
                 "{} · {} · {}",
                 a.name,
@@ -2216,6 +2217,9 @@ async fn assistant_command(
                 },
                 a.status()
             );
+            if let Some(notice) = startup {
+                println!("{notice}");
+            }
         }
         [name] | [name, "from-home", _] => {
             let a = assistant::named(name)?;

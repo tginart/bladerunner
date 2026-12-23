@@ -253,6 +253,12 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
         app.finish_startup(xai_grok_telemetry::startup::StartupOutcome::Ok);
     }
     match result {
+        TaskResult::AssistantStartup(notice) => {
+            if let Some(message) = notice {
+                app.show_toast(&message);
+            }
+            vec![]
+        }
         TaskResult::AssistantAttached { agent_id, result } => {
             app.assistant_home.invalidate();
             let Some(agent) = app.agents.get_mut(&agent_id) else {

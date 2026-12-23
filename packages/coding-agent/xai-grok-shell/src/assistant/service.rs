@@ -80,7 +80,7 @@ pub fn start() -> Result<()> {
         .create(true)
         .open(root().join("service.log"))?;
     let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.args(["assistant", "service"])
+    cmd.args(["assistant", "service", "detached"])
         .current_dir(root())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -98,16 +98,35 @@ pub fn start() -> Result<()> {
     Ok(())
 }
 
-/// Purpose: Reconcile desired sessions with live connections.
-/// Input: Active profiles. Output: One task per profile under one process lock.
-/// Note: Separate connections isolate driver choice, errors and permissions.
-pub async fn run() -> Result<()> {
+/// Purpose: Let a concurrent start lose the race without a second subscriber.
+/// Input: The service lock. Output: A single owner or a clean exit.
+pub async fn run_detached() -> Result<()> {
     let lock = lock_file(&root(), "service.lock")?;
     match lock.try_lock() {
         Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
         Err(e) => return Err(e.into()),
         Ok(()) => {}
     }
+    serve(lock).await
+}
+
+/// Purpose: Let the login job take over when the detached owner exits.
+/// Input: The same lock that protects detached starts.
+/// Output: One owner. A successful early exit would disarm crash recovery.
+pub async fn run() -> Result<()> {
+    let lock = lock_file(&root(), "service.lock")?;
+    let lock = tokio::task::spawn_blocking(move || {
+        lock.lock()?;
+        Ok::<_, std::io::Error>(lock)
+    })
+    .await??;
+    serve(lock).await
+}
+
+/// Purpose: Reconcile desired sessions with live connections.
+/// Input: The exclusive service lock. Output: One task per active profile.
+/// Note: Separate connections isolate driver choice, errors and permissions.
+async fn serve(_lock: fs::File) -> Result<()> {
     let mut running: HashMap<String, (Assistant, tokio::task::JoinHandle<()>)> = HashMap::new();
     loop {
         let all = list()?;
@@ -612,8 +631,8 @@ fn next_check(
 }
 
 /// Purpose: Verify the leader handoff before the user leaves.
-/// Input: A new activation. Output: A confirmed subscription or rollback.
-pub async fn activate(a: &Assistant) -> Result<()> {
+/// Input: A new activation. Output: An optional startup notice or rollback.
+pub async fn activate(a: &Assistant) -> Result<Option<String>> {
     let result = async {
         start()?;
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -638,7 +657,8 @@ pub async fn activate(a: &Assistant) -> Result<()> {
     if result.is_err() && super::profile(&a.id)?.as_ref() == Some(a) {
         super::demote(&a.id, "")?;
     }
-    result
+    result?;
+    Ok(tokio::task::spawn_blocking(super::startup::ensure_for_chief).await?)
 }
 
 #[cfg(test)]
