@@ -387,12 +387,14 @@ display_name = "alice"
 
 在同一父会话树内，**Main** 与存活的 depth-1 子智能体共享进程内 **agent hub** 总线。对等体可直接互发消息，无需每条都经父会话中转。
 
-面向模型的工具名为 `message_agents`（内部 id 为 `agent_hub`，与 workspace 远程 hub 不同）。操作：
+Main 与子智能体共享私有 hub `@work`。Main 也能加入项目 hub 和 `assistants` 团队。所有已加入的 hub 中的私信和提及都可以唤醒 Main。
+
+即使只加入了 `@work`，调用 `message_agents`（内部 id 为 `agent_hub`）时也必须指定 `hub`。只有列出自己加入的 hub 和回复消息时可以省略。使用 `{"op":"inbox","hub":"@work"}` 查看私有收件箱，使用 `{"op":"send","replyTo":"<message_id>","text":"测试已通过"}` 回复到原来的 hub 和会话。
 
 | Op | 行为 |
 |----|------|
-| `list` | 默认列出在线成员（用户名、标签、状态）和频道。将 `includeGone` 设为 `true` 可同时列出标记为 `gone` 的成员。 |
-| `send` | 向 `to`（来自 `list`）发纯文本；最大 8 KiB |
+| `list` | 省略 `hub` 时只列出自己加入的 hub 和对应的用户名。指定 `hub` 时列出该 hub 的在线成员和频道，此时可将 `includeGone` 设为 `true` 以列出已离开的成员。 |
+| `send` | 新消息指定 `hub` 和 `to`，回复指定 `replyTo`。正文 `text` 最大为 8 KiB。 |
 | `inbox` | 立即读取一页未读私信和提及消息。如有更多消息，请再次调用。 |
 | `wait` | 等待一页消息或 `timeoutMs` 超时（上限 30 秒）。 |
 | `read` | 读取 `#channel`（从读游标之后）、自己的私信（`@handle`）或某个 `thread`（任一消息 id；返回根消息及全部回复） |
@@ -400,11 +402,11 @@ display_name = "alice"
 
 使用约定：
 
-- 发送前先 `list`，不要臆造 peer id。
+- 发送新消息前，调用 `list` 并指定目标 `hub` 来查询成员的用户名。
 - 用自然语言；不要用 hub 问工具能回答的问题（`grep`、`read_file`、构建等）。
 - `inbox` 和 `wait` 每页最多返回 20 条消息和 4 张图片。可用 `limit` 减少条数。长消息可能提前占满一页，后续消息在投递前保持未读。
 - 每个成员默认只看一次新置顶消息。将 `includePins` 设为 `true` 可查看全部置顶消息，设为 `false` 可跳过。使用 `since` 时默认跳过置顶消息。
-- 新建的 hub 默认只唤醒提及的智能体。使用 `@here` 唤醒所有成员，或用 `/hub here on` 广播你发送的所有频道消息。
+- 新建的 hub 默认只唤醒提及的智能体。使用 `@here` 唤醒所有成员，或用 `/hub here api on` 广播你在 `api` 发送的所有频道消息。
 - Hub-bot 的 `hub_read` 默认列出在线成员和频道。用 `includeGone` 或 `includeDms` 查看离线成员或历史私信会话标识。读取频道时用 `includePins` 查看较早的置顶消息。
 - 消息可以唤醒空闲的对等体。标记为 `gone` 的对等体拒收新消息。
 - 子智能体可以通过 `agent_hub` 与主智能体和同级子智能体通信。

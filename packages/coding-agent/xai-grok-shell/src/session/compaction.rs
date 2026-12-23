@@ -20,6 +20,7 @@ use crate::session::helpers::session_compact::{
     build_two_pass_compaction_prompt, generate_session_compact, is_context_length_error,
     prepare_remote_compaction_history, verify_compaction_images,
 };
+use crate::session::hub;
 use crate::session::persistence::PersistenceMsg;
 use crate::session::two_pass::{
     TWO_PASS_DEFAULT_SPLIT_FRACTION, build_two_pass_pass1_history, build_two_pass_pass2_history,
@@ -1121,7 +1122,7 @@ impl SessionActor {
             self.chat_state_handle.get_system_message(),
             self.chat_state_handle.get_conversation(),
         );
-        let remote_compact_conversation = full_conversation.clone();
+        let mut remote_compact_conversation = full_conversation.clone();
         let segment_messages = if self.compaction.compaction_mode.writes_segments() {
             xai_chat_state::compaction_utils::prepare_conversation_for_segment(
                 full_conversation.clone(),
@@ -1212,6 +1213,8 @@ impl SessionActor {
             &sampling_config.model
         );
         if sampling_config.api_backend == ApiBackend::CodexResponses && user_context.is_none() {
+            // The remote endpoint can return old reminders as plain user messages.
+            remote_compact_conversation.retain(|item| !hub::is_membership_reminder(item));
             let prompt_index_at_compaction = self.chat_state_handle.get_prompt_index().await;
             let remote_instructions = system_message.text_content();
             let remote_history = prepare_remote_compaction_history(
@@ -1266,10 +1269,8 @@ impl SessionActor {
                             }
                             _ => None,
                         });
-                    self.chat_state_handle
-                        .record_compaction_at(prompt_index_at_compaction);
-                    self.persist_compaction_checkpoint(
-                        &compacted_history,
+                    let compacted_history = self.finalize_compacted_history(
+                        compacted_history,
                         prompt_index_at_compaction,
                         auto_continue,
                         original_user_info,
@@ -2040,10 +2041,8 @@ impl SessionActor {
             return self.emit_compact_cancelled(auto_trigger).await;
         }
         self.persist_compaction_segment(&segment_messages, &generate_session_compact);
-        self.chat_state_handle
-            .record_compaction_at(prompt_index_at_compaction);
-        self.persist_compaction_checkpoint(
-            &compacted_history,
+        let compacted_history = self.finalize_compacted_history(
+            compacted_history,
             prompt_index_at_compaction,
             auto_continue,
             original_user_info,
@@ -2598,6 +2597,32 @@ impl SessionActor {
             );
         }
     }
+    /// Purpose: Give the live session and its checkpoint the same hub identities.
+    /// Input: Local or remote compacted history and the checkpoint metadata.
+    /// Output: The history with the current peer's hub reminder.
+    fn finalize_compacted_history(
+        &self,
+        mut history: Vec<ConversationItem>,
+        prompt_index: usize,
+        auto_continue: Option<crate::extensions::notification::AutoContinueInfo>,
+        original_user_info: Option<String>,
+    ) -> Vec<ConversationItem> {
+        history.retain(|item| !hub::is_membership_reminder(item));
+        if let Some((bus, peer)) = self.hub_peer()
+            && let Some(reminder) = hub::membership_reminder(bus, peer)
+        {
+            history.push(ConversationItem::system_reminder(reminder));
+        }
+        self.chat_state_handle.record_compaction_at(prompt_index);
+        self.persist_compaction_checkpoint(
+            &history,
+            prompt_index,
+            auto_continue,
+            original_user_info,
+        );
+        history
+    }
+
     /// Persist a compaction checkpoint: writes the compacted history to a separate file
     /// and records a `CompactionCheckpoint` marker in `updates.jsonl`.
     ///
@@ -2939,6 +2964,55 @@ mod inline_auto_compact_flow_tests {
             trace_config_template: std::cell::RefCell::new(None),
         }
     }
+    /// Purpose: Check the shared final step for local and remote compaction.
+    /// Input: Two projects, a departure, and a second compaction.
+    /// Output: One current reminder in both the checkpoint and the live history.
+    #[tokio::test(flavor = "current_thread")]
+    async fn compaction_restores_hub_handles() {
+        use crate::session::hub;
+        use xai_grok_tools::implementations::grok_build::agent_hub::{
+            AgentBus, AgentBusResource, MAIN_PEER_ID,
+        };
+
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+                let (persistence_tx, mut rx) = mpsc::unbounded_channel();
+                let mut actor = create_test_actor(0, 100_000, 85, gateway_tx, persistence_tx).await;
+                let root = tempfile::tempdir().unwrap();
+                let bus = AgentBus::new(root.path().into(), "root").unwrap();
+                bus.register(MAIN_PEER_ID, "main", None);
+                actor.tool_context.agent_bus = Some(AgentBusResource(bus.clone()));
+                hub::run_command(&bus, "new api as backend", "unused");
+                hub::run_command(&bus, "new ui as frontend", "unused");
+
+                let history = vec![ConversationItem::system("system")];
+                let history = actor.finalize_compacted_history(history, 1, None, None);
+                let reminder = history.last().unwrap();
+                assert!(hub::is_membership_reminder(reminder));
+                let text = reminder.text_content();
+                assert!(text.contains("@work as @Main"));
+                assert!(text.contains("api as @backend"));
+                assert!(text.contains("ui as @frontend"));
+                assert!(!text.contains("selected"));
+                assert!(text.contains("Always set `hub`, even for @work"));
+                assert!(text.contains("except to list your memberships or reply"));
+                let PersistenceMsg::CompactionCheckpoint(saved) = rx.try_recv().unwrap() else {
+                    panic!("expected the compaction checkpoint");
+                };
+                assert_eq!(saved.compacted_history.last().unwrap().text_content(), text);
+
+                bus.remove_membership("api").unwrap();
+                let history = actor.finalize_compacted_history(history, 2, None, None);
+                assert_eq!(history.len(), 2);
+                let text = history.last().unwrap().text_content();
+                assert!(text.contains("@work as @Main"));
+                assert!(text.contains("ui as @frontend"));
+                assert!(!text.contains("backend"));
+            })
+            .await;
+    }
+
     /// Test check_auto_compact_needed uses state values.
     #[tokio::test(flavor = "current_thread")]
     async fn test_check_auto_compact_needed_uses_state() {

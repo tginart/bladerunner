@@ -204,8 +204,8 @@ impl Assistant {
             text.push_str(&format!("\n\n## {file}\n{content}"));
         }
         if self.active {
-            text.push_str("\nUse message_agents with hub=assistants for other assistants and hub=@work for your own workers. Use list to verify current roles. Only the current Chief of Staff may assign work, within the user's requests or standing instructions. Send updates explicitly. Keep private memory and transcripts private.");
-            text.push_str("\nCheck the assistants hub roster for the current Chief. While you are Chief of Staff, maintain BRIEFING.md in your profile when material updates arrive. Put the most important decision or change first. Use up to three short lines of plain text. Home displays this file directly. Use op=assign with a single assistant handle and task text to delegate.");
+            text.push_str("\nUse message_agents with hub=assistants for the team and hub=@work for your own workers. Omit hub only for op=list to see your memberships or op=send with replyTo and text to reply. Use op=list with hub=assistants to verify current roles. Only the current Chief of Staff may assign work, within the user's requests or standing instructions. Send updates explicitly. Keep private memory and transcripts private.");
+            text.push_str("\nCheck the assistants hub roster for the current Chief. While you are Chief of Staff, maintain BRIEFING.md in your profile when material updates arrive. Put the most important decision or change first. Use up to three short lines of plain text. Home displays this file directly. Use op=assign with hub=assistants, a single assistant handle and task text to delegate.");
         }
         Ok(text)
     }

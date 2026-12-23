@@ -2,7 +2,7 @@
 //!
 //! The hub data and the `agent_hub` tool live in
 //! `xai_grok_tools::implementations::grok_build::agent_hub`. This module
-//! decides which hub a session is in and runs the person-facing `/hub` command.
+//! restores session memberships and runs the person-facing `/hub` command.
 
 use std::path::{Path, PathBuf};
 
@@ -16,11 +16,12 @@ use xai_grok_tools::implementations::grok_build::agent_hub::{
 
 use crate::util::grok_home::grok_home;
 
-const USAGE: &str = "Usage: /hub [list | new <name> [as @handle] | join <name> [as @handle] | use <name|@work> | root <handle> | leave [name] | open [name] [#channel] | channel <#name> [purpose] | post <#channel|@handle> <text> [--image <path>]... | pin <#channel> <message_id> | unpin <#channel> <message_id> | pins <#channel> | here [on|off] | archive <name>]";
+pub const HUB_USAGE: &str = "/hub [list | new <name> [as @handle] | join <name> [as @handle] | root <hub> <handle> | leave <name> | open [hub] [#channel] | channel <hub> <#name> [purpose] | post <hub> <#channel|@handle> <text> [--image <path>]... | pin <hub> <#channel> <message_id> | unpin <hub> <#channel> <message_id> | pins <hub> <#channel> | here <hub> [on|off] | archive <name>]";
 /// Content-chunk meta key that marks a `/hub` reply. Its value is the card title.
 pub const HUB_CARD_META_KEY: &str = "hubCard";
 /// Messages that `/hub open` shows.
 const FEED_MESSAGES: usize = 30;
+const MEMBERSHIP_HEADER: &str = "<system_header>\nYour message_agents hubs and handles\n";
 
 pub fn hubs_root() -> PathBuf {
     grok_home().join(store::HUBS_DIR)
@@ -48,8 +49,7 @@ impl Drop for PresenceGuard {
 
 /// Purpose: Connect a root session to its hub.
 /// Input: The root session id.
-/// Output: A bus in the named hub where the session is a member, or in the
-///     hidden session hub when it is in no named hub.
+/// Output: The private bus and all named connections for this session.
 /// Note: A session becomes a member through `/hub join`, `/hub new`, or a fork
 ///     of a member session. This rejoins it on resume.
 pub fn connect(session_id: &str) -> Result<AgentBus> {
@@ -61,21 +61,13 @@ fn connect_in(root: PathBuf, session_id: &str) -> Result<AgentBus> {
         tracing::warn!(error = %e, "could not prune idle session hubs");
     }
     let bus = AgentBus::new(root.clone(), session_id)?;
-    let saved = bus.hub_meta()?.selected_hub;
-    let memberships = store::memberships(&root, session_id)?;
-    for (hub, handle) in &memberships {
-        bus.add_membership(hub, Some(handle), handle)?;
-    }
-    let selected = store::selected_membership(&memberships, saved.as_deref());
-    if let Some((name, _)) = selected {
-        bus.select(name)?;
-    } else if saved.is_some() {
-        bus.select("@work")?;
+    for (name, handle) in store::memberships(&root, session_id)? {
+        bus.add_membership(&name, Some(&handle), &handle)?;
     }
     Ok(bus)
 }
 
-/// Purpose: Give a forked session its parent's project memberships and selection.
+/// Purpose: Give a forked session its parent's project memberships.
 /// Input: The parent and child session ids.
 /// Output: The first project and the child's handle, or `None` for no projects.
 /// Note: The child's handle is `<parent handle>-fork`, made unique. n-shot
@@ -87,7 +79,7 @@ pub fn inherit_membership(
     inherit_membership_in(&hubs_root(), parent_session_id, child_session_id)
 }
 
-/// Purpose: Preserve the parent's destination if the fork copies only some projects.
+/// Purpose: Copy project memberships without the parent's assistant role.
 /// Input: The hubs directory and both session ids.
 /// Output: The first inherited project and handle, if any.
 fn inherit_membership_in(
@@ -96,19 +88,6 @@ fn inherit_membership_in(
     child_session_id: &str,
 ) -> Result<Option<(String, String)>> {
     let memberships = store::memberships(root, parent_session_id)?;
-    if memberships.is_empty() {
-        return Ok(None);
-    }
-    // A fork can still open after a partial copy. Save its route before any
-    // project membership can become the default.
-    let saved = store::Hub::open_session_hub(root, parent_session_id)?
-        .meta()?
-        .selected_hub;
-    let selected = store::selected_membership(&memberships, saved.as_deref())
-        .map_or("@work", |(name, _)| name.as_str());
-    store::Hub::open_session_hub(root, child_session_id)?.update_meta(|meta| {
-        meta.selected_hub = Some(selected.to_owned());
-    })?;
     let mut first = None;
     for (hub_name, parent_handle) in memberships {
         let hub = store::Hub::open(root, &hub_name)?;
@@ -148,44 +127,50 @@ pub struct HubReply {
 ///     command changed Main's hub or handle.
 pub fn run_command(bus: &AgentBus, args: &str, default_handle: &str) -> HubReply {
     let args = args.trim();
-    let before = membership(&bus.selected());
+    let before = bus.memberships();
     let markdown = match dispatch(bus, args, default_handle) {
         Ok(text) => text,
         Err(e) => format!("/hub: {e}"),
     };
-    let bus = &bus.selected();
-    let command = args.split_whitespace().next().unwrap_or("");
-    let title = if matches!(command, "list" | "ls") {
-        "hubs".to_string()
-    } else if bus.is_session_hub() {
-        "hub".to_string()
+    let after = bus.memberships();
+    let joined = after.iter().find(|name| !before.contains(name));
+    let left = before.iter().find(|name| !after.contains(name));
+    let agent_notice = if let Some(name) = joined {
+        bus.connection(MAIN_PEER_ID, name)
+            .ok()
+            .and_then(|bus| join_notice(&bus))
     } else {
-        bus.hub_name()
+        left.map(|name| format_leave_notice(name))
+    };
+    let title = match args.split_whitespace().next() {
+        None | Some("list" | "ls") => "hubs".into(),
+        _ => joined.or(left).cloned().unwrap_or_else(|| "hub".into()),
     };
     HubReply {
         title,
         markdown,
-        agent_notice: membership_notice(bus, &before),
+        agent_notice,
     }
 }
 
-/// Main's hub name and handle, or no handle when Main is not registered.
-fn membership(bus: &AgentBus) -> (String, Option<String>) {
-    let handle = bus.view(MAIN_PEER_ID).ok().map(|view| view.handle);
-    (bus.hub_name(), handle)
+/// Purpose: Restore the peer's hub identities after compaction.
+/// Input: The session bus and the local peer ID.
+/// Output: A reminder for the model, or None for an unregistered peer.
+pub(crate) fn membership_reminder(bus: &AgentBus, peer: &str) -> Option<String> {
+    let summary = bus.membership_summary(peer)?;
+    Some(format!(
+        "{MEMBERSHIP_HEADER}{summary}\n\
+         Always set `hub`, even for @work, except to list your memberships or reply to a message.\n\
+         Use `list` without a hub for your handles, or with a hub for its members and channels.\n\
+         For replies, use `send` with `replyTo` and `text`.\n\
+         </system_header>"
+    ))
 }
 
-/// Purpose: Build the notice that tells Main about a change of hub membership.
-/// Input: The bus, and Main's hub name and handle before the command.
-/// Output: A join notice, a leave notice, or `None` when nothing changed.
-fn membership_notice(bus: &AgentBus, before: &(String, Option<String>)) -> Option<String> {
-    if membership(bus) == *before {
-        return None;
-    }
-    if bus.is_session_hub() {
-        return Some(format_leave_notice(&before.0));
-    }
-    join_notice(bus)
+pub(crate) fn is_membership_reminder(item: &ConversationItem) -> bool {
+    matches!(item, ConversationItem::User(user)
+        if user.synthetic_reason == Some(SyntheticReason::SystemReminder)
+            && item.text_content().starts_with(MEMBERSHIP_HEADER))
 }
 
 /// Purpose: Correct a hub notice in a loaded conversation that is no longer true.
@@ -198,25 +183,6 @@ pub fn stale_notice_correction(
     bus: &AgentBus,
     conversation: &[ConversationItem],
 ) -> Option<String> {
-    let bus = &bus.selected();
-    let stated = last_membership_notice(conversation)?;
-    let current = if bus.is_session_hub() {
-        None
-    } else {
-        Some((bus.hub_name(), bus.view(MAIN_PEER_ID).ok()?.handle))
-    };
-    if stated == current {
-        return None;
-    }
-    match (current, stated) {
-        (Some(_), _) => join_notice(bus),
-        (None, Some((left, _))) => Some(format_leave_notice(&left)),
-        (None, None) => None,
-    }
-}
-
-/// The hub and handle that the last join or leave notice states.
-fn last_membership_notice(conversation: &[ConversationItem]) -> Option<Option<(String, String)>> {
     for item in conversation.iter().rev() {
         let ConversationItem::User(user) = item else {
             continue;
@@ -224,14 +190,26 @@ fn last_membership_notice(conversation: &[ConversationItem]) -> Option<Option<(S
         if user.synthetic_reason != Some(SyntheticReason::SystemReminder) {
             continue;
         }
-        if let Some(stated) = parse_membership_notice(&item.text_content()) {
-            return Some(stated);
+        let text = item.text_content();
+        if text.starts_with(MEMBERSHIP_HEADER) {
+            return membership_reminder(bus, MAIN_PEER_ID).filter(|current| *current != text);
+        }
+        match parse_membership_notice(&text) {
+            Some(Some((name, handle))) => {
+                let Ok(project) = bus.connection(MAIN_PEER_ID, &name) else {
+                    return Some(format_leave_notice(&name));
+                };
+                let view = project.view(MAIN_PEER_ID).ok()?;
+                return (view.handle != handle).then(|| format_join_notice(&view));
+            }
+            Some(None) => return None,
+            None => continue,
         }
     }
     None
 }
 
-/// The join notice for Main's current hub, or `None` when Main has no view.
+/// The join notice for the new membership.
 fn join_notice(bus: &AgentBus) -> Option<String> {
     match bus.view(MAIN_PEER_ID) {
         Ok(view) => Some(format_join_notice(&view)),
@@ -247,6 +225,7 @@ fn join_notice(bus: &AgentBus) -> Option<String> {
 pub struct HubStatus {
     /// Such as `hub api · @backend · 3 unread · 1 @you`.
     pub label: String,
+    pub unread: usize,
     /// The hub name, the key for mention notices.
     pub hub: String,
     /// Unread messages that mention the person or DM the person, oldest first.
@@ -264,22 +243,46 @@ pub struct HubMention {
     pub ts_unix_ms: u64,
 }
 
-/// Purpose: Build the status-bar state of a session's hub.
-/// Input: The session id.
-/// Output: `hub <name> · @<handle>` for a named hub, or `hub · private` for
-///     the session hub, plus ` · N unread` when there are unread messages and
-///     ` · N @you` when some of them mention or DM the person. `None` when the
-///     session is in no named hub and its session hub holds no message.
-/// Note: The label of the session hub lets the person open the hub where
-///     main and its subagents talk.
-pub fn hub_status(session_id: &str) -> Option<HubStatus> {
-    status_in(&hubs_root(), session_id)
+/// Purpose: Report unread counts and personal mentions for all memberships.
+/// Input: The session ID.
+/// Output: One entry per named hub and one for a nonempty private hub.
+pub fn hub_statuses(session_id: &str) -> Vec<HubStatus> {
+    statuses_in(&hubs_root(), session_id)
 }
 
-fn status_in(root: &Path, session_id: &str) -> Option<HubStatus> {
-    let Some((name, handle)) = store::find_membership(root, session_id) else {
-        return session_hub_status(root, session_id);
+fn statuses_in(root: &Path, session_id: &str) -> Vec<HubStatus> {
+    let mut statuses = Vec::new();
+    if let Some(private) = session_hub_status(root, session_id) {
+        statuses.push(private);
+    }
+    let memberships = match store::memberships(root, session_id) {
+        Ok(names) => names,
+        Err(error) => {
+            tracing::warn!(%error, "Could not list hub memberships");
+            return statuses;
+        }
     };
+    for (name, handle) in memberships {
+        if let Some(status) = named_hub_status(root, name, handle) {
+            statuses.push(status);
+        }
+    }
+    statuses
+}
+
+pub fn status_label(statuses: &[HubStatus]) -> Option<String> {
+    match statuses {
+        [] => None,
+        [only] => Some(only.label.clone()),
+        many => Some(with_counts(
+            format!("{} hubs", many.len()),
+            many.iter().map(|s| s.unread).sum(),
+            many.iter().map(|s| s.mentions.len()).sum(),
+        )),
+    }
+}
+
+fn named_hub_status(root: &Path, name: String, handle: String) -> Option<HubStatus> {
     let hub = store::Hub::open(root, &name).ok()?;
     let unread = unread_count(&hub, &handle).ok()?;
     let mentions = person_mentions(&hub, &store::person_handle()).unwrap_or_default();
@@ -289,6 +292,7 @@ fn status_in(root: &Path, session_id: &str) -> Option<HubStatus> {
         mentions.len(),
     );
     Some(HubStatus {
+        unread,
         label,
         hub: name,
         mentions,
@@ -305,6 +309,7 @@ fn session_hub_status(root: &Path, session_id: &str) -> Option<HubStatus> {
     let unread = unread_count(&hub, &person).ok()?;
     let mentions = person_mentions(&hub, &store::person_handle()).unwrap_or_default();
     Some(HubStatus {
+        unread,
         label: with_counts("hub \u{b7} private".to_string(), unread, mentions.len()),
         hub: hub.name().to_string(),
         mentions,
@@ -436,19 +441,23 @@ pub fn default_handle(name: &str) -> String {
     }
 }
 
-fn dispatch(bus: &AgentBus, args: &str, default_handle: &str) -> Result<String> {
+/// Purpose: Route each command to its explicit hub without a persistent destination.
+/// Input: The private bus, command arguments and the suggested handle.
+/// Output: The command result for the person.
+fn dispatch(routes: &AgentBus, args: &str, default_handle: &str) -> Result<String> {
     let (command, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
     let rest = rest.trim();
-    let routes = bus;
-    let bus = &routes.selected();
-    match command {
-        "use" => {
-            routes.select(rest)?;
-            Ok(format!("Selected {rest}."))
+    let (bus, rest) = match command {
+        "post" | "channel" | "root" | "here" | "pin" | "unpin" | "pins" => {
+            command_hub(routes, command, rest)?
         }
+        _ => (routes.clone(), rest),
+    };
+    let bus = &bus;
+    match command {
         "root" => {
             let handle = store::normalize_handle(rest)
-                .ok_or_else(|| anyhow::anyhow!("Use /hub root @handle"))?;
+                .ok_or_else(|| anyhow::anyhow!("Use /hub root <hub> @handle"))?;
             let id = routes.session_id();
             bus.hub().update_meta(|meta| -> Result<()> {
                 if meta.assistants {
@@ -473,17 +482,7 @@ fn dispatch(bus: &AgentBus, args: &str, default_handle: &str) -> Result<String> 
             })??;
             Ok(format!("@{handle} is the root of {}.", bus.hub_name()))
         }
-        "" => {
-            let mut current = status(bus)?;
-            let names = routes.memberships();
-            if !names.is_empty() {
-                current.push_str(&format!(
-                    "\n\nMemberships · @work, {}. Switch with /hub use NAME.",
-                    names.join(", ")
-                ));
-            }
-            Ok(current)
-        }
+        "" => status(routes),
         "list" | "ls" => list(&bus.hubs_root(), rest == "--archived"),
         "new" | "create" | "join" => {
             // `join` never makes a hub, so a typo cannot. `new` joins a hub that
@@ -508,35 +507,29 @@ fn dispatch(bus: &AgentBus, args: &str, default_handle: &str) -> Result<String> 
                 }
             };
             let outcome = routes.add_membership(&name, handle.as_deref(), default_handle)?;
-            routes.select(&name)?;
             let verb = match (create, command) {
                 (true, _) => "Created and joined",
                 (false, "join") => "Joined",
                 (false, _) => "Hub already exists. Joined",
             };
             Ok(format!(
-                "{verb} hub {} as @{}. Workers stay in the private work hub. Use /hub use NAME to switch hubs.\n\n{}",
+                "{verb} hub {} as @{}. Workers stay in @work.\n\n{}",
                 outcome.hub,
                 outcome.handle,
                 open_link(&outcome.hub, "Open the hub")
             ))
         }
         "leave" => {
-            let left = if rest.is_empty() {
-                bus.hub_name()
-            } else {
-                rest.to_owned()
-            };
-            routes.remove_membership(&left)?;
-            if bus.hub_name() == left {
-                routes.select(routes.memberships().first().map_or("@work", String::as_str))?;
+            if rest.is_empty() {
+                bail!("Use /hub leave <name>");
             }
-            Ok(format!("Left hub {left}. Its history stays on disk."))
+            routes.remove_membership(rest)?;
+            Ok(format!("Left hub {rest}. Its history stays on disk."))
         }
         "channel" => {
             let (channel, purpose) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
             if channel.is_empty() {
-                bail!("{USAGE}");
+                bail!("Usage: {HUB_USAGE}");
             }
             let name = bus.create_channel(channel, purpose)?;
             Ok(format!("Created **#{name}**."))
@@ -546,7 +539,7 @@ fn dispatch(bus: &AgentBus, args: &str, default_handle: &str) -> Result<String> 
             let (target, text) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
             let (text, images) = split_image_flags(text)?;
             if target.is_empty() || text.trim().is_empty() {
-                bail!("{USAGE}");
+                bail!("Usage: {HUB_USAGE}");
             }
             let person = ensure_person(&bus.hub(), &store::person_handle())?;
             match bus
@@ -562,7 +555,7 @@ fn dispatch(bus: &AgentBus, args: &str, default_handle: &str) -> Result<String> 
         "here" => set_person_alerts(bus, rest),
         "archive" => {
             if rest.is_empty() {
-                bail!("{USAGE}");
+                bail!("Usage: {HUB_USAGE}");
             }
             let hub = store::Hub::open(&bus.hubs_root(), rest)?;
             let id = routes.session_id();
@@ -580,8 +573,27 @@ fn dispatch(bus: &AgentBus, args: &str, default_handle: &str) -> Result<String> 
                 "Archived hub **{rest}**. It is now read-only and hidden from `/hub list`."
             ))
         }
-        _ => bail!("{USAGE}"),
+        _ => bail!("Usage: {HUB_USAGE}"),
     }
+}
+
+/// Purpose: Resolve a person's command before any write.
+/// Input: The session bus, command name, and its arguments.
+/// Output: A hub connection and the remaining arguments.
+/// Note: Private-only sessions can keep the short form of a command.
+fn command_hub<'a>(routes: &AgentBus, command: &str, args: &'a str) -> Result<(AgentBus, &'a str)> {
+    let (name, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+    let memberships = routes.memberships();
+    if name == "@work" || memberships.iter().any(|n| n == name) {
+        return Ok((routes.connection(MAIN_PEER_ID, name)?, rest.trim()));
+    }
+    let private_shorthand = name.starts_with('#')
+        || (command == "post" && name.starts_with('@'))
+        || (command == "here" && matches!(name, "" | "on" | "off"));
+    if memberships.is_empty() && private_shorthand {
+        return Ok((routes.clone(), args));
+    }
+    bail!("Use /hub {command} <hub> ... with a joined hub name or @work. See /hub for memberships.")
 }
 
 /// Purpose: Pin or unpin one channel message as the person.
@@ -590,7 +602,7 @@ fn dispatch(bus: &AgentBus, args: &str, default_handle: &str) -> Result<String> 
 fn change_pin(bus: &AgentBus, command: &str, args: &str) -> Result<String> {
     let words: Vec<&str> = args.split_whitespace().collect();
     let [raw_channel, message_id] = words.as_slice() else {
-        bail!("{USAGE}");
+        bail!("Usage: {HUB_USAGE}");
     };
     let hub = bus.hub();
     let channel = format!("#{}", raw_channel.trim_start_matches('#'));
@@ -615,7 +627,7 @@ fn change_pin(bus: &AgentBus, command: &str, args: &str) -> Result<String> {
 fn pins(bus: &AgentBus, args: &str) -> Result<String> {
     let channel = args.trim();
     if channel.is_empty() {
-        bail!("{USAGE}");
+        bail!("Usage: {HUB_USAGE}");
     }
     if channel.starts_with('@') {
         bail!("pins are supported on #channels only, not DMs");
@@ -624,7 +636,7 @@ fn pins(bus: &AgentBus, args: &str) -> Result<String> {
     let pinned = bus.hub().channel_pins(&channel)?;
     if pinned.is_empty() {
         return Ok(format!(
-            "No pinned messages in **{channel}**. Use `/hub pin {channel} <message_id>`."
+            "No pinned messages in **{channel}**. Use `/hub pin <hub> {channel} <message_id>`."
         ));
     }
     let mut out = format!("Pinned in **{channel}**:\n");
@@ -650,22 +662,34 @@ fn set_person_alerts(bus: &AgentBus, arg: &str) -> Result<String> {
             hub.update_meta(|meta| meta.person_posts_alert_all = is_on)?;
             is_on
         }
-        _ => bail!("{USAGE}"),
+        _ => bail!("Usage: {HUB_USAGE}"),
     };
     Ok(if is_on {
-        "Person posts in a channel wake every member, as `@here` does. Use `/hub here off` to wake only the `@handle`s they name.".to_string()
+        "Person posts in a channel wake every member, as `@here` does. Use `/hub here <hub> off` to wake only the `@handle`s they name.".to_string()
     } else {
-        "Person posts in a channel wake only the `@handle`s they name, or everyone with `@here`. Use `/hub here on` to wake every member.".to_string()
+        "Person posts in a channel wake only the `@handle`s they name, or everyone with `@here`. Use `/hub here <hub> on` to wake every member.".to_string()
     })
 }
 
+/// Purpose: Show all memberships without a default project.
+/// Input: The private bus. Output: A project list or private hub help.
 fn status(bus: &AgentBus) -> Result<String> {
-    if bus.is_session_hub() {
+    let names = bus.memberships();
+    if names.is_empty() {
         let hubs = list(&bus.hubs_root(), false)?;
         return Ok(format!(
-            "Not in a named hub. Main and its subagents share a private hub: `/hub open` shows it, and `/hub channel` and `/hub post` work in it.\n\n{hubs}\n\nUse `/hub join <name>` or `/hub new <name>`."
+            "Main and its subagents share @work. `/hub open` shows it.\n\n{hubs}\n\nUse `/hub join <name>` or `/hub new <name>`."
         ));
     }
+    let mut sections = vec!["**@work** · Private team · `/hub open @work`".to_string()];
+    for name in names {
+        let project = bus.connection(MAIN_PEER_ID, &name)?;
+        sections.push(format!("**{name}** · {}", project_status(&project)?));
+    }
+    Ok(sections.join("\n\n"))
+}
+
+fn project_status(bus: &AgentBus) -> Result<String> {
     let meta = bus.hub_meta()?;
     let root = meta
         .members
@@ -754,8 +778,13 @@ fn feed(bus: &AgentBus, args: &str) -> Result<String> {
         }
     }
     let hub = match name {
+        Some("@work") => bus.hub(),
         Some(name) => store::Hub::open(&bus.hubs_root(), name)?,
-        None => bus.hub(),
+        None => match bus.memberships().as_slice() {
+            [] => bus.hub(),
+            [only] => bus.connection(MAIN_PEER_ID, only)?.hub(),
+            _ => return status(bus),
+        },
     };
     let meta = hub.meta()?;
     let messages = store::recent_messages(&hub, channel, FEED_MESSAGES)?;
@@ -850,7 +879,7 @@ fn parse_name_and_handle(rest: &str) -> Result<(String, Option<String>)> {
     match words.as_slice() {
         [name] => Ok((name.to_string(), None)),
         [name, "as", handle] => Ok((name.to_string(), Some(handle.to_string()))),
-        _ => bail!("{USAGE}"),
+        _ => bail!("Usage: {HUB_USAGE}"),
     }
 }
 
@@ -876,7 +905,10 @@ mod tests {
         let other = bus_in(root.path(), "s2");
         let reply = run_command(&other, "new api", "front");
         let notice = reply.agent_notice.expect("join notice");
-        assert!(notice.contains("into hub api. You are @front."), "{notice}");
+        assert!(
+            notice.contains("joined hub api. You are @front."),
+            "{notice}"
+        );
         assert!(notice.contains("Other members: none"), "{notice}");
 
         let bus = bus_in(root.path(), "s1");
@@ -887,17 +919,20 @@ mod tests {
         assert!(notice.contains("Other members: @front (agent)"), "{notice}");
         assert!(notice.contains("Channels: #general"), "{notice}");
 
-        assert_eq!(run_command(&bus, "channel #tasks", "x").agent_notice, None);
+        assert_eq!(
+            run_command(&bus, "channel api #tasks", "x").agent_notice,
+            None
+        );
         assert_eq!(
             run_command(&bus, "join api as backend", "x").agent_notice,
             None
         );
         assert_eq!(run_command(&bus, "join nope", "x").agent_notice, None);
 
-        let notice = run_command(&bus, "leave", "x")
+        let notice = run_command(&bus, "leave api", "x")
             .agent_notice
             .expect("leave notice");
-        assert!(notice.contains("out of hub api."), "{notice}");
+        assert!(notice.contains("left hub api."), "{notice}");
     }
 
     #[test]
@@ -916,16 +951,51 @@ mod tests {
         child.register(MAIN_PEER_ID, "main", None);
         let fix = stale_notice_correction(&child, &conversation).expect("fork notice");
         assert!(
-            fix.contains("into hub api. You are @backend-fork."),
+            fix.contains("joined hub api. You are @backend-fork."),
             "{fix}"
         );
         assert!(fix.contains("@backend (agent)"), "{fix}");
 
         let shot = bus_in(root.path(), "shot");
         let fix = stale_notice_correction(&shot, &conversation).expect("leave notice");
-        assert!(fix.contains("out of hub api."), "{fix}");
+        assert!(fix.contains("left hub api."), "{fix}");
         let left = vec![ConversationItem::system_reminder(fix)];
         assert_eq!(stale_notice_correction(&shot, &left), None);
+    }
+
+    /// Purpose: Check which handles a peer sees after compaction or a fork.
+    /// Input: Two sessions with the same preferred handle and one private worker.
+    /// Output: Main sees its assigned handles. The worker sees only its own.
+    #[test]
+    fn membership_reminders_follow_the_peer() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let other = bus_in(root.path(), "other");
+        dispatch(&other, "new api", "dev")?;
+        let bus = bus_in(root.path(), "parent");
+        dispatch(&bus, "join api", "dev")?;
+        let team = store::Hub::assistants(root.path(), "parent")?;
+        team.update_meta(|meta| reserve_member(meta, "ada", "main", "parent"))?;
+        bus.add_membership("assistants", None, "ada")?;
+        bus.register("worker", "tester", None);
+        let main = membership_reminder(&bus, MAIN_PEER_ID).unwrap();
+        assert!(main.contains("api as @dev-2"));
+        assert!(main.contains("assistants as @ada"));
+        assert_eq!(
+            bus.membership_summary("worker").unwrap(),
+            "- @work as @worker"
+        );
+        assert!(membership_reminder(&bus, "unknown").is_none());
+
+        let history = vec![ConversationItem::system_reminder(main)];
+        assert_eq!(stale_notice_correction(&bus, &history), None);
+        inherit_membership_in(root.path(), "parent", "child")?;
+        let child = connect_in(root.path().into(), "child")?;
+        child.register(MAIN_PEER_ID, "main", None);
+        let fix = stale_notice_correction(&child, &history).unwrap();
+        assert!(fix.contains("api as @dev-2-fork"));
+        assert!(fix.contains("@work as @Main"));
+        assert!(!fix.contains("assistants"));
+        Ok(())
     }
 
     #[test]
@@ -941,7 +1011,7 @@ mod tests {
             out.contains("Created and joined hub api as @backend"),
             "{out}"
         );
-        let out = dispatch(&bus, "channel #tasks hand-offs", "x").unwrap();
+        let out = dispatch(&bus, "channel api #tasks hand-offs", "x").unwrap();
         assert_eq!(out, "Created **#tasks**.");
         let out = dispatch(&bus, "", "x").unwrap();
         assert!(out.contains("You are **@backend**"), "{out}");
@@ -965,7 +1035,7 @@ mod tests {
                 .to_string()
                 .contains("Usage")
         );
-        let out = dispatch(&bus, "leave", "x").unwrap();
+        let out = dispatch(&bus, "leave api", "x").unwrap();
         assert!(out.contains("Left hub api"), "{out}");
         let out = dispatch(&bus, "", "x").unwrap();
         assert!(out.contains("`/hub open` shows it"), "{out}");
@@ -976,6 +1046,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let bus = bus_in(root.path(), "s1");
         assert!(bus.is_session_hub());
+        assert!(dispatch(&bus, "channel ghost #plan", "x").is_err());
         let out = dispatch(&bus, "channel #plan who does what", "x").unwrap();
         assert_eq!(out, "Created **#plan**.");
         let out = dispatch(&bus, "post #plan @Main split the work", "x").unwrap();
@@ -1008,9 +1079,19 @@ mod tests {
                 assert!(first.join().unwrap().contains("hub team as @worker"));
                 assert!(second.join().unwrap().contains("hub team as @worker"));
             });
-            assert_eq!(first.selected().hub_name(), "team");
-            assert_eq!(second.selected().hub_name(), "team");
-            let meta = first.selected().hub_meta().unwrap();
+            assert_eq!(
+                first.connection(MAIN_PEER_ID, "team").unwrap().hub_name(),
+                "team"
+            );
+            assert_eq!(
+                second.connection(MAIN_PEER_ID, "team").unwrap().hub_name(),
+                "team"
+            );
+            let meta = first
+                .connection(MAIN_PEER_ID, "team")
+                .unwrap()
+                .hub_meta()
+                .unwrap();
             assert_eq!(meta.members.len(), 2);
             for session_id in ["first", "second"] {
                 assert!(meta.members.iter().any(|member| {
@@ -1068,16 +1149,29 @@ mod tests {
 
         let child = connect_in(root.path().to_path_buf(), "child").unwrap();
         child.register(MAIN_PEER_ID, "main", None);
-        assert_eq!(child.selected().hub_name(), "api");
         assert_eq!(
-            child.selected().view(MAIN_PEER_ID).unwrap().handle,
+            child.connection(MAIN_PEER_ID, "api").unwrap().hub_name(),
+            "api"
+        );
+        assert_eq!(
+            child
+                .connection(MAIN_PEER_ID, "api")
+                .unwrap()
+                .view(MAIN_PEER_ID)
+                .unwrap()
+                .handle,
             "backend-fork"
         );
 
         let resumed = connect_in(root.path().to_path_buf(), "parent").unwrap();
         resumed.register(MAIN_PEER_ID, "main", None);
         assert_eq!(
-            resumed.selected().view(MAIN_PEER_ID).unwrap().handle,
+            resumed
+                .connection(MAIN_PEER_ID, "api")
+                .unwrap()
+                .view(MAIN_PEER_ID)
+                .unwrap()
+                .handle,
             "backend"
         );
 
@@ -1086,42 +1180,48 @@ mod tests {
     }
 
     #[test]
-    fn fork_keeps_the_first_project_as_the_legacy_default() -> Result<()> {
+    fn resume_and_fork_ignore_a_legacy_destination() -> Result<()> {
         let root = tempfile::tempdir()?;
         let parent = bus_in(root.path(), "parent");
         dispatch(&parent, "new alpha", "ada")?;
         dispatch(&parent, "new beta", "ada")?;
-        parent.hub().update_meta(|meta| meta.selected_hub = None)?;
-
+        let path = parent.hub().dir().join("hub.json");
+        let mut old = serde_json::to_value(parent.hub_meta()?)?;
+        old["selected_hub"] = "beta".into();
+        std::fs::write(path, serde_json::to_vec(&old)?)?;
         inherit_membership_in(root.path(), "parent", "child")?;
-        let child = connect_in(root.path().into(), "child")?;
-        assert_eq!(child.selected().hub_name(), "alpha");
+        for id in ["parent", "child"] {
+            let bus = connect_in(root.path().into(), id)?;
+            assert_eq!(bus.memberships(), ["alpha", "beta"]);
+            assert!(dispatch(&bus, "post #general hello", "ada").is_err());
+            assert!(dispatch(&bus, "use beta", "ada").is_err());
+            assert!(
+                serde_json::to_value(bus.hub_meta()?)?
+                    .get("selected_hub")
+                    .is_none()
+            );
+        }
         Ok(())
     }
 
     /// Purpose: Verify that the person and agent both post to the private hub.
-    /// Input: A fork whose parent chose private work after it joined a project.
+    /// Input: A fork that inherited a shared project.
     /// Output: Only the child's private hub has the note.
     #[test]
     fn fork_keeps_private_posts_out_of_shared_projects() -> Result<()> {
         let root = tempfile::tempdir()?;
         let parent = bus_in(root.path(), "parent");
         dispatch(&parent, "new project", "ada")?;
-        let project = parent.selected().hub();
-        dispatch(&parent, "use @work", "ada")?;
+        let project = parent.connection(MAIN_PEER_ID, "project")?.hub();
 
         inherit_membership_in(root.path(), "parent", "child")?;
         let child = connect_in(root.path().into(), "child")?;
         child.register(MAIN_PEER_ID, "main", None);
         assert_eq!(child.memberships(), ["project"]);
-        dispatch(&child, "post #general private note", "ada")?;
+        dispatch(&child, "post @work #general private note", "ada")?;
         assert!(!project.has_messages());
         assert_eq!(child.hub().messages("#general", 0)?[0].text, "private note");
-        assert!(
-            child
-                .route(MAIN_PEER_ID, None, Some("#general"), None)?
-                .is_session_hub()
-        );
+        assert!(child.connection(MAIN_PEER_ID, "@work")?.is_session_hub());
         Ok(())
     }
 
@@ -1134,11 +1234,9 @@ mod tests {
         inherit_membership_in(root.path(), "parent", "child")?;
         dispatch(&parent, "archive second", "ada")?;
 
-        assert!(store::find_membership(root.path(), "child").is_none());
         let child = connect_in(root.path().into(), "child")?;
         assert_eq!(child.memberships(), ["project"]);
-        assert!(child.selected().is_session_hub());
-        assert_eq!(child.hub_meta()?.selected_hub.as_deref(), Some("@work"));
+        assert!(child.is_session_hub());
         Ok(())
     }
 
@@ -1150,12 +1248,11 @@ mod tests {
         let team = store::Hub::assistants(root.path(), "parent")?;
         team.update_meta(|meta| reserve_member(meta, "ada", "main", "parent"))?;
         parent.add_membership("assistants", None, "ada")?;
-        parent.select("assistants")?;
 
         inherit_membership_in(root.path(), "parent", "child")?;
         let child = connect_in(root.path().into(), "child")?;
         assert_eq!(child.memberships(), ["project"]);
-        assert!(child.selected().is_session_hub());
+        assert!(child.is_session_hub());
         Ok(())
     }
 
@@ -1164,7 +1261,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let bus = bus_in(root.path(), "root");
         dispatch(&bus, "new team", "worker").unwrap();
-        let hub = bus.selected().hub();
+        let hub = bus.connection(MAIN_PEER_ID, "team").unwrap().hub();
         let joined_ms = hub.meta().unwrap().member("worker").unwrap().joined_ms;
         let presence = track_presence(bus.clone());
         drop(presence);
@@ -1173,16 +1270,25 @@ mod tests {
         dispatch(&other, "join team", "other").unwrap();
         assert!(
             other
-                .selected()
+                .connection(MAIN_PEER_ID, "team")
+                .unwrap()
                 .send(MAIN_PEER_ID, "@worker", "no actor", None, &[])
                 .into_result()
                 .is_err()
         );
         let resumed = connect_in(root.path().to_path_buf(), "root").unwrap();
         resumed.register(MAIN_PEER_ID, "main", None);
-        assert_eq!(resumed.selected().hub_name(), "team");
         assert_eq!(
-            resumed.selected().view(MAIN_PEER_ID).unwrap().handle,
+            resumed.connection(MAIN_PEER_ID, "team").unwrap().hub_name(),
+            "team"
+        );
+        assert_eq!(
+            resumed
+                .connection(MAIN_PEER_ID, "team")
+                .unwrap()
+                .view(MAIN_PEER_ID)
+                .unwrap()
+                .handle,
             "worker"
         );
         let meta = hub.meta().unwrap();
@@ -1195,7 +1301,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let bus = bus_in(root.path(), "root");
         dispatch(&bus, "new team", "worker").unwrap();
-        let hub = bus.selected().hub();
+        let hub = bus.connection(MAIN_PEER_ID, "team").unwrap().hub();
         let presence = track_presence(bus);
         let actor = tokio::spawn(async move {
             let _presence = presence;
@@ -1204,7 +1310,7 @@ mod tests {
         actor.abort();
         assert!(actor.await.unwrap_err().is_cancelled());
         assert!(!hub.meta().unwrap().member("worker").unwrap().is_live());
-        assert!(store::find_membership(root.path(), "root").is_some());
+        assert_eq!(store::memberships(root.path(), "root").unwrap().len(), 1);
     }
 
     #[test]
@@ -1222,11 +1328,18 @@ mod tests {
             let child = connect_in(root.path().to_path_buf(), id).unwrap();
             child.register(MAIN_PEER_ID, "main", None);
             parent
-                .selected()
                 .send(MAIN_PEER_ID, &handle, id, None, &[])
                 .into_result()
                 .unwrap();
-            assert_eq!(child.selected().inbox(MAIN_PEER_ID).unwrap()[0].text, id);
+            assert_eq!(
+                child
+                    .connection(MAIN_PEER_ID, "team")
+                    .unwrap()
+                    .inbox(MAIN_PEER_ID)
+                    .unwrap()[0]
+                    .text,
+                id
+            );
         }
     }
 
@@ -1242,7 +1355,7 @@ mod tests {
         );
         let png = root.path().join("ui.png");
         std::fs::write(&png, b"png").unwrap();
-        let post = format!("post #general look at this --image {}", png.display());
+        let post = format!("post team #general look at this --image {}", png.display());
         dispatch(&bus, &post, "x").unwrap();
         let feed = dispatch(&bus, "open #general", "x").unwrap();
         assert!(feed.contains("in #general"), "{feed}");
@@ -1254,22 +1367,22 @@ mod tests {
         assert!(dispatch(&bus, "open nope", "x").is_err());
         let list = list(root.path(), false).unwrap();
         assert!(list.contains("[team](</hub open team>)"), "{list}");
-        assert!(dispatch(&bus, "post #general hi --image", "x").is_err());
+        assert!(dispatch(&bus, "post team #general hi --image", "x").is_err());
     }
 
     #[test]
     fn status_label_counts_unread() {
         let root = tempfile::tempdir().unwrap();
-        assert_eq!(status_in(root.path(), "s1"), None);
+        assert_eq!(status_label(&statuses_in(root.path(), "s1")), None);
         let bus = bus_in(root.path(), "s1");
         dispatch(&bus, "new api", "backend").unwrap();
         assert_eq!(
-            status_in(root.path(), "s1").map(|s| s.label).as_deref(),
+            status_label(&statuses_in(root.path(), "s1")).as_deref(),
             Some("hub api \u{b7} @backend")
         );
-        dispatch(&bus, "post #general hello", "x").unwrap();
+        dispatch(&bus, "post api #general hello", "x").unwrap();
         assert_eq!(
-            status_in(root.path(), "s1").map(|s| s.label).as_deref(),
+            status_label(&statuses_in(root.path(), "s1")).as_deref(),
             Some("hub api \u{b7} @backend \u{b7} 1 unread")
         );
     }
@@ -1278,21 +1391,20 @@ mod tests {
     fn status_label_shows_the_session_hub_once_it_has_messages() {
         let root = tempfile::tempdir().unwrap();
         let bus = bus_in(root.path(), "s1");
-        assert_eq!(status_in(root.path(), "s1"), None);
+        assert_eq!(status_label(&statuses_in(root.path(), "s1")), None);
         dispatch(&bus, "post #general hi", "x").unwrap();
         assert_eq!(
-            status_in(root.path(), "s1").map(|s| s.label).as_deref(),
+            status_label(&statuses_in(root.path(), "s1")).as_deref(),
             Some("hub \u{b7} private")
         );
-        bus.selected()
-            .send(MAIN_PEER_ID, "#general", "status", None, &[])
+        bus.send(MAIN_PEER_ID, "#general", "status", None, &[])
             .into_result()
             .unwrap();
         assert_eq!(
-            status_in(root.path(), "s1").map(|s| s.label).as_deref(),
+            status_label(&statuses_in(root.path(), "s1")).as_deref(),
             Some("hub \u{b7} private \u{b7} 1 unread")
         );
-        assert_eq!(status_in(root.path(), "s2"), None);
+        assert_eq!(status_label(&statuses_in(root.path(), "s2")), None);
     }
 
     #[test]
@@ -1300,7 +1412,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let bus = bus_in(root.path(), "s1");
         dispatch(&bus, "new api", "backend").unwrap();
-        let hub = bus.selected().hub();
+        let api = bus.connection(MAIN_PEER_ID, "api").unwrap();
+        let hub = api.hub();
         xai_grok_tools::implementations::grok_build::agent_hub::post_as_person(
             &hub,
             "me",
@@ -1310,16 +1423,13 @@ mod tests {
         )
         .unwrap();
         assert!(person_mentions(&hub, "me").unwrap().is_empty());
-        bus.selected()
-            .send(MAIN_PEER_ID, "#general", "@me please review", None, &[])
+        api.send(MAIN_PEER_ID, "#general", "@me please review", None, &[])
             .into_result()
             .unwrap();
-        bus.selected()
-            .send(MAIN_PEER_ID, "#general", "no ask here", None, &[])
+        api.send(MAIN_PEER_ID, "#general", "no ask here", None, &[])
             .into_result()
             .unwrap();
-        bus.selected()
-            .send(MAIN_PEER_ID, "@me", "a direct note", None, &[])
+        api.send(MAIN_PEER_ID, "@me", "a direct note", None, &[])
             .into_result()
             .unwrap();
         let mentions = person_mentions(&hub, "me").unwrap();
@@ -1376,19 +1486,24 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let bus = bus_in(root.path(), "s1");
         dispatch(&bus, "new team", "lead").unwrap();
-        assert!(dispatch(&bus, "here", "x").unwrap().contains("wake only"));
+        let team = bus.connection(MAIN_PEER_ID, "team").unwrap();
         assert!(
-            dispatch(&bus, "here off", "x")
+            dispatch(&bus, "here team", "x")
                 .unwrap()
                 .contains("wake only")
         );
-        assert!(!bus.selected().hub().meta().unwrap().person_posts_alert_all);
-        dispatch(&bus, "post #general no mention", "x").unwrap();
-        assert!(bus.selected().inbox(MAIN_PEER_ID).unwrap().is_empty());
-        dispatch(&bus, "here on", "x").unwrap();
-        dispatch(&bus, "post #general now everyone", "x").unwrap();
-        assert_eq!(bus.selected().inbox(MAIN_PEER_ID).unwrap().len(), 1);
-        assert!(dispatch(&bus, "here maybe", "x").is_err());
+        assert!(
+            dispatch(&bus, "here team off", "x")
+                .unwrap()
+                .contains("wake only")
+        );
+        assert!(!team.hub_meta().unwrap().person_posts_alert_all);
+        dispatch(&bus, "post team #general no mention", "x").unwrap();
+        assert!(team.inbox(MAIN_PEER_ID).unwrap().is_empty());
+        dispatch(&bus, "here team on", "x").unwrap();
+        dispatch(&bus, "post team #general now everyone", "x").unwrap();
+        assert_eq!(team.inbox(MAIN_PEER_ID).unwrap().len(), 1);
+        assert!(dispatch(&bus, "here team maybe", "x").is_err());
     }
 
     #[test]
@@ -1396,8 +1511,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let bus = bus_in(root.path(), "s1");
         dispatch(&bus, "new team", "lead").unwrap();
-        dispatch(&bus, "channel #api contracts", "x").unwrap();
-        let hub = bus.selected().hub();
+        let team = bus.connection(MAIN_PEER_ID, "team").unwrap();
+        dispatch(&bus, "channel team #api contracts", "x").unwrap();
+        let hub = team.hub();
         let person = store::person_handle();
         let api = xai_grok_tools::implementations::grok_build::agent_hub::post_as_person(
             &hub,
@@ -1415,18 +1531,18 @@ mod tests {
             &[],
         )
         .unwrap();
-        bus.selected().inbox(MAIN_PEER_ID).unwrap();
+        team.inbox(MAIN_PEER_ID).unwrap();
 
         assert!(
-            dispatch(&bus, "pins #api", "x")
+            dispatch(&bus, "pins team #api", "x")
                 .unwrap()
                 .contains("No pinned messages")
         );
-        let out = dispatch(&bus, &format!("pin #api {api}"), "x").unwrap();
+        let out = dispatch(&bus, &format!("pin team #api {api}"), "x").unwrap();
         assert_eq!(out, format!("Pinned `{api}` in **#api**."));
-        let out = dispatch(&bus, &format!("pin api {api}"), "x").unwrap();
+        let out = dispatch(&bus, &format!("pin team api {api}"), "x").unwrap();
         assert!(out.contains("already pinned"), "{out}");
-        let out = dispatch(&bus, "pins #api", "x").unwrap();
+        let out = dispatch(&bus, "pins team #api", "x").unwrap();
         assert!(out.contains(&format!("`{api}`")), "{out}");
         assert!(out.contains("use REST"), "{out}");
         let out = dispatch(&bus, "", "x").unwrap();
@@ -1437,38 +1553,38 @@ mod tests {
         let feed = dispatch(&bus, "open #api", "x").unwrap();
         assert!(feed.contains(&format!("`{api}` · 📌")), "{feed}");
         assert!(
-            bus.selected().inbox(MAIN_PEER_ID).unwrap().is_empty(),
+            team.inbox(MAIN_PEER_ID).unwrap().is_empty(),
             "a pin wakes nobody"
         );
 
         for (args, expected) in [
-            (format!("pin #api {general}"), "not a message in #api"),
-            ("pin #api nope".to_string(), "not a message"),
-            (format!("pin @lead {api}"), "#channels only"),
-            ("pins @lead".to_string(), "#channels only"),
-            (format!("pin #nope {api}"), "unknown channel"),
-            ("pin #api".to_string(), "Usage"),
+            (format!("pin team #api {general}"), "not a message in #api"),
+            ("pin team #api nope".to_string(), "not a message"),
+            (format!("pin team @lead {api}"), "#channels only"),
+            ("pins team @lead".to_string(), "#channels only"),
+            (format!("pin team #nope {api}"), "unknown channel"),
+            ("pin team #api".to_string(), "Usage"),
         ] {
             let error = dispatch(&bus, &args, "x").unwrap_err().to_string();
             assert!(error.contains(expected), "{args}: {error}");
         }
 
-        let out = dispatch(&bus, &format!("unpin #api {general}"), "x").unwrap();
+        let out = dispatch(&bus, &format!("unpin team #api {general}"), "x").unwrap();
         assert!(out.contains("not pinned"), "{out}");
-        let out = dispatch(&bus, &format!("unpin #api {api}"), "x").unwrap();
+        let out = dispatch(&bus, &format!("unpin team #api {api}"), "x").unwrap();
         assert_eq!(out, format!("Unpinned `{api}` in **#api**."));
 
-        dispatch(&bus, &format!("pin #api {api}"), "x").unwrap();
+        dispatch(&bus, &format!("pin team #api {api}"), "x").unwrap();
         hub.update_meta(|meta| meta.archived = true).unwrap();
         for args in [
-            format!("pin #general {general}"),
-            format!("unpin #api {api}"),
+            format!("pin team #general {general}"),
+            format!("unpin team #api {api}"),
         ] {
             let error = dispatch(&bus, &args, "x").unwrap_err().to_string();
             assert!(error.contains("archived"), "{args}: {error}");
         }
         assert!(
-            dispatch(&bus, "pins #api", "x")
+            dispatch(&bus, "pins team #api", "x")
                 .unwrap()
                 .contains("use REST")
         );
@@ -1481,13 +1597,17 @@ mod tests {
         dispatch(&parent, "new alpha", "ada").unwrap();
         inherit_membership_in(root.path(), "parent", "first").unwrap();
         let first = connect_in(root.path().into(), "first").unwrap();
-        dispatch(&parent, "root @ada-fork", "ada").unwrap();
+        dispatch(&parent, "root alpha @ada-fork", "ada").unwrap();
         first.disconnect().unwrap();
         let (_, second) = inherit_membership_in(root.path(), "parent", "second")
             .unwrap()
             .unwrap();
         assert_eq!(second, "ada-fork-2");
-        let meta = parent.selected().hub_meta().unwrap();
+        let meta = parent
+            .connection(MAIN_PEER_ID, "alpha")
+            .unwrap()
+            .hub_meta()
+            .unwrap();
         assert_eq!(meta.root_session_id.as_deref(), Some("first"));
         assert_eq!(
             meta.member("ada-fork").unwrap().session_id.as_deref(),
@@ -1496,20 +1616,30 @@ mod tests {
     }
 
     #[test]
-    fn leaving_another_project_keeps_private_work_selected() {
-        let root = tempfile::tempdir().unwrap();
+    fn posts_and_notices_track_independent_memberships() -> Result<()> {
+        let root = tempfile::tempdir()?;
         let bus = bus_in(root.path(), "owner");
-        for command in ["new alpha", "new beta", "use @work", "leave beta"] {
-            dispatch(&bus, command, "ada").unwrap();
-        }
-        assert!(bus.selected().is_session_hub());
-        assert_eq!(
-            bus.hub_meta().unwrap().selected_hub.as_deref(),
-            Some("@work")
-        );
-        bus.disconnect().unwrap();
-        let resumed = connect_in(root.path().into(), "owner").unwrap();
-        assert!(resumed.selected().is_session_hub());
+        dispatch(&bus, "new alpha", "ada")?;
+        dispatch(&bus, "new beta", "ben")?;
+        dispatch(&bus, "post alpha #general one", "ada")?;
+        dispatch(&bus, "open beta", "ada")?;
+        dispatch(&bus, "post alpha #general two", "ada")?;
+        dispatch(&bus, "post beta #general three", "ada")?;
+        assert!(dispatch(&bus, "post #general ambiguous", "ada").is_err());
+        assert!(dispatch(&bus, "post ghost #general hi", "ada").is_err());
+        assert!(dispatch(&bus, "leave", "ada").is_err());
+        let statuses = statuses_in(root.path(), "owner");
+        assert_eq!(status_label(&statuses).unwrap(), "2 hubs · 3 unread");
+        assert_eq!(statuses[0].unread, 2);
+        assert_eq!(statuses[1].unread, 1);
+        let notice = run_command(&bus, "leave alpha", "ada")
+            .agent_notice
+            .unwrap();
+        assert!(notice.contains("left hub alpha."));
+        bus.disconnect()?;
+        let resumed = connect_in(root.path().into(), "owner")?;
+        assert_eq!(resumed.memberships(), ["beta"]);
+        Ok(())
     }
 
     #[test]
@@ -1518,7 +1648,7 @@ mod tests {
         let session = bus_in(root.path(), "root");
         session.register("first", "tester", None);
         dispatch(&session, "new project-one", "ada").unwrap();
-        let first = session.selected();
+        let first = session.connection(MAIN_PEER_ID, "project-one").unwrap();
         let message = first
             .send(MAIN_PEER_ID, "#general", "one", None, &[])
             .into_result()
@@ -1531,23 +1661,20 @@ mod tests {
             let meta = hub.meta().unwrap();
             assert_eq!(meta.root_session_id.as_deref(), Some("root"));
             assert_eq!(meta.members.len(), 1);
-            assert!(session.route("first", Some(name), None, None).is_err());
+            assert!(session.connection("first", name).is_err());
         }
-        let reply = session
-            .route(MAIN_PEER_ID, None, Some("#general"), Some(&message))
-            .unwrap();
+        let (reply, to) = session.reply_destination(MAIN_PEER_ID, &message).unwrap();
         assert_eq!(reply.hub_name(), "project-one");
-        assert_eq!(session.selected().hub_name(), "project-two");
+        assert_eq!(to, "#general");
         session.turn_started(MAIN_PEER_ID, Some("private prompt"));
         assert!(first.hub().presence("ada").unwrap().task.is_none());
         session.disconnect().unwrap();
         let resumed = connect_in(root.path().into(), "root").unwrap();
         assert_eq!(resumed.memberships(), ["project-one", "project-two"]);
-        assert_eq!(resumed.selected().hub_name(), "project-two");
         inherit_membership_in(root.path(), "root", "fork").unwrap();
         assert_eq!(store::memberships(root.path(), "fork").unwrap().len(), 2);
         let fork = connect_in(root.path().into(), "fork").unwrap();
-        assert_eq!(fork.selected().hub_name(), "project-two");
+        assert_eq!(fork.memberships(), ["project-one", "project-two"]);
         dispatch(&resumed, "leave project-one", "ada").unwrap();
         assert_eq!(
             first.hub_meta().unwrap().root_session_id.as_deref(),
@@ -1561,9 +1688,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let bus = bus_in(root.path(), "s1");
         dispatch(&bus, "new team", "lead").unwrap();
-        let out = dispatch(&bus, "post #general @lead please review", "x").unwrap();
+        let out = dispatch(&bus, "post team #general @lead please review", "x").unwrap();
         assert!(out.contains("(person)"), "{out}");
-        let inbox = bus.selected().inbox(MAIN_PEER_ID).unwrap();
+        let inbox = bus
+            .connection(MAIN_PEER_ID, "team")
+            .unwrap()
+            .inbox(MAIN_PEER_ID)
+            .unwrap();
         assert_eq!(inbox.len(), 1);
         assert_eq!(inbox[0].text, "@lead please review");
     }

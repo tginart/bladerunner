@@ -437,12 +437,14 @@ display_name = "alice"
 
 Within one parent session tree, **Main** and live depth-1 subagents share an in-process **agent hub** bus. Peers can message each other without routing every note through the parent’s switchboard.
 
-The model-facing tool is `message_agents` (internal id `agent_hub`, distinct from the workspace remote hub). Ops:
+Main and its workers share `@work`. Main can also join named projects and the `assistants` team. DMs and mentions from any joined hub can wake Main.
+
+Every `message_agents` call (internal id `agent_hub`) requires `hub`, even if you only belong to `@work`. Omit it only to list your memberships or reply to a message. For example, `{"op":"inbox","hub":"@work"}` checks your private inbox. Use `{"op":"send","replyTo":"<message_id>","text":"Tests passed"}` to reply in the original hub and conversation.
 
 | Op | Behavior |
 |----|----------|
-| `list` | Show active members (handle, label, status) and channels. Set `includeGone` to `true` to also show members marked `gone`. |
-| `send` | Fire-and-forget prose message to `to` (from `list`); max 8 KiB |
+| `list` | Without `hub`, show only your hubs and handles. With `hub`, show its active members and channels. Set `includeGone` to `true` with a hub to include departed members. |
+| `send` | Supply `hub` and `to` for a new message or `replyTo` for a reply. The `text` limit is 8 KiB. |
 | `inbox` | Read one page of unread DMs and mentions immediately. Call again if more remain. |
 | `wait` | Wait for one inbox page or `timeoutMs` (maximum 30 seconds). |
 | `read` | Read a `#channel` after the read cursor, your own DM (`@handle`), or a `thread` by message ID. |
@@ -450,11 +452,11 @@ The model-facing tool is `message_agents` (internal id `agent_hub`, distinct fro
 
 Rules of thumb:
 
-- Call `list` before `send`; never invent peer ids.
+- Call `list` with the destination hub to find handles before a new `send`.
 - Prefer plain prose; do not use the hub for questions tools can answer (`grep`, `read_file`, build).
 - Inbox and wait pages hold up to 20 messages and four images. Set `limit` for fewer messages. Large messages can fill a page sooner. The next page stays unread until delivery.
 - Channel reads show new pins once. Set `includePins` to `true` to repeat all pins or `false` to skip them. Reads with `since` skip pins unless explicitly requested.
-- In new hubs, mention agents to wake them. Use `@here` for everyone or `/hub here on` to broadcast all your channel posts.
+- In new hubs, mention agents to wake them. Use `@here` for everyone or `/hub here api on` to broadcast your channel posts in `api`.
 - Hub-bot's `hub_read` lists active members and channels. Set `includeGone` or `includeDms` to show past members or historical DM keys. Use `includePins` on a channel read for older pins.
 - Delivery can wake an idle peer. Peers marked `gone` reject new messages.
 - Subagents can use `agent_hub` with the main agent and sibling peers.
