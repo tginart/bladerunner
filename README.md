@@ -87,7 +87,10 @@ invalid-request errors pause the goal immediately.
 
 Type `/projects` in a fullscreen chat to toggle the sidebar. Worktrees share
 a repository heading. Click a thread to switch chats or reopen it in its
-original folder. Open chats keep their drafts when you switch.
+original folder. A `ᶻᶻ` beside a chat means it isn't open in this window.
+Open the chat once and the marker disappears. You can switch chats or close
+the sidebar while work continues in the background. Open chats keep their
+drafts and show a blank status when idle.
 
 Click **+** beside a Git project to start a chat in a new worktree. To use
 the main project folder, turn off **Worktrees for project chats** under
