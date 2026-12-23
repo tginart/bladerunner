@@ -2360,6 +2360,7 @@ pub(crate) async fn run(
     let (ssh_tx, mut ssh_rx) = tokio::sync::mpsc::unbounded_channel();
     loop {
         if dispatch::ssh::start(&mut app, &ssh_tx) {
+            schedule_tick(&mut animation_tick_at, &app, tick_interval);
             presenter.request(false);
         }
         if let Some(handoff) = app.assistant_home.pending.take() {

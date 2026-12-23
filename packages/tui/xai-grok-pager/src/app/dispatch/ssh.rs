@@ -10,10 +10,10 @@ use xai_acp_lib::{AcpAgentTx, AcpClientMessage};
 
 use crate::app::actions::{Action, Effect};
 use crate::app::app_view::{ActiveView, AppView, InputOutcome};
-use crate::app::ssh_setup::{Choice, SshSetup};
+use crate::app::ssh_setup::{Choice, SshSetup, Stage};
 use crate::scrollback::block::RenderBlock;
 use crate::slash::commands::ssh::USAGE;
-use crate::ssh::{Operation, Request};
+use crate::ssh::{Operation, Progress, Request, Source};
 
 pub(super) fn dispatch_ssh(app: &mut AppView, args: &str) -> Vec<Effect> {
     match route(app, args) {
@@ -185,7 +185,7 @@ pub(in crate::app) fn setup_input(
         return InputOutcome::Unchanged;
     };
     let mut panel = app.ssh_setup.take().unwrap();
-    if matches!(choice, Choice::Dismiss) || panel.request.approved.is_some() {
+    if matches!(choice, Choice::Dismiss) {
         return InputOutcome::Changed;
     }
     let same_source = match panel.request.operation {
@@ -196,7 +196,14 @@ pub(in crate::app) fn setup_input(
         report(app, "The original session changed. Try /ssh again.");
         return InputOutcome::Changed;
     }
-    panel.request.approved = Some(panel.setup.source);
+    let Stage::Confirm(setup) = &panel.stage else {
+        return InputOutcome::Changed;
+    };
+    panel.request.approved = Some(setup.source);
+    panel.stage = Stage::Busy(match setup.source {
+        Source::Local => Progress::Installing(0),
+        Source::Release => Progress::Downloading,
+    });
     app.pending_ssh = Some(panel.request.clone());
     app.ssh_setup = Some(panel);
     InputOutcome::Changed
@@ -228,7 +235,7 @@ pub(in crate::app) struct Link {
 }
 
 pub(in crate::app) enum Event {
-    Progress(u8),
+    Progress(Progress),
     Ready(Request, Result<Response>),
     Incoming(AgentId, Uuid, Option<AcpClientMessage>),
 }
@@ -243,16 +250,23 @@ pub(in crate::app) fn start(app: &mut AppView, events: &UnboundedSender<Event>) 
     let local = app.acp_tx.clone();
     let events = events.clone();
     if request.approved.is_none() {
-        if matches!(request.operation, Operation::Return(_)) {
-            app.show_toast("Returning to this computer…");
+        if matches!(
+            request.operation,
+            Operation::Portal(_) | Operation::Return(_)
+        ) {
+            app.ssh_setup = Some(SshSetup::new(
+                app.active_view,
+                request.clone(),
+                Stage::Busy(Progress::Checking),
+            ));
         } else {
             app.show_toast(&format!("Checking SSH on {}…", request.host));
         }
     }
     tokio::spawn(async move {
         let progress = events.clone();
-        let result = backend::open(request.clone(), local, move |percent| {
-            let _ = progress.send(Event::Progress(percent));
+        let result = backend::open(request.clone(), local, move |stage| {
+            let _ = progress.send(Event::Progress(stage));
         })
         .await;
         let _ = events.send(Event::Ready(request, result));
@@ -268,9 +282,9 @@ pub(in crate::app) fn receive(
     events: &UnboundedSender<Event>,
 ) -> Vec<Effect> {
     match event {
-        Event::Progress(percent) => {
+        Event::Progress(progress) => {
             if let Some(panel) = &mut app.ssh_setup {
-                panel.percent = percent;
+                panel.stage = Stage::Busy(progress);
             }
             vec![]
         }
@@ -288,7 +302,11 @@ pub(in crate::app) fn receive(
                 );
                 match response {
                     Response::NeedsSetup(setup) => {
-                        app.ssh_setup = Some(SshSetup::new(app.active_view, request, setup));
+                        app.ssh_setup = Some(SshSetup::new(
+                            app.active_view,
+                            request,
+                            Stage::Confirm(setup),
+                        ));
                     }
                     Response::Login(connection) => app.pending_ssh_login = Some(connection),
                     Response::Attached(session) => return install(app, request, *session, events),

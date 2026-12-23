@@ -4,7 +4,7 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 
 use anyhow::{Context, Result, ensure};
 use uuid::Uuid;
@@ -13,6 +13,8 @@ use xai_grok_shell::session::storage::jsonl::portal;
 use super::PROTOCOL;
 use super::setup::{Probe, Setup, Source};
 
+// Session data uses a separate stream. Only control replies use this buffer.
+const MAX_REPLY_BYTES: usize = 1024 * 1024;
 const SETUP: &str = r#"set -eu
 PATH="$PATH:$HOME/.bladerunner/bin:/opt/homebrew/bin:/usr/local/bin"
 export PATH
@@ -39,6 +41,16 @@ pub(crate) enum Operation {
     Return(Uuid),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Progress {
+    Checking,
+    Downloading,
+    Installing(u8),
+    Preparing,
+    Copying { copied: u64, total: u64 },
+    Opening,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Request {
     pub host: String,
@@ -59,11 +71,12 @@ pub(crate) enum Outcome {
 impl Request {
     /// Purpose: Check compatibility before any conversation leaves this computer.
     /// Input: The host, operation and both folders. Output: An action for the local UI.
-    pub(crate) fn run(&self, progress: impl Fn(u8)) -> Result<Outcome> {
+    pub(crate) fn run(&self, progress: impl Fn(Progress) + Sync) -> Result<Outcome> {
         let host = &self.host;
         let mut ssh = Connection::new(host)?;
         // OpenSSH negotiates compression at the first probe on this control socket.
-        ssh.compress = self.approved == Some(Source::Local);
+        ssh.compress = self.approved == Some(Source::Local)
+            || matches!(self.operation, Operation::Portal(_) | Operation::Return(_));
         let version = match ssh.probe()? {
             Probe::Ready(version) => version,
             Probe::NeedsSetup(setup) => {
@@ -74,7 +87,7 @@ impl Request {
                     source == setup.source,
                     "Remote platform changed. Retry /ssh"
                 );
-                ssh.install(source, progress)?;
+                ssh.install(source, |p| progress(Progress::Installing(p)))?;
                 let Probe::Ready(version) = ssh.probe()? else {
                     anyhow::bail!("SSH backend verification failed on {host}");
                 };
@@ -86,7 +99,7 @@ impl Request {
                 return Ok(Outcome::Message(format!("{host} · {version}")));
             }
             Operation::List => {
-                let rows = ssh.helper(&["list"], None, None)?;
+                let rows = ssh.exchange(LAUNCH, &[".", "ssh-portal", "list"], None)?;
                 let rows = String::from_utf8(rows)?;
                 let rows = rows.trim();
                 let rows = if rows.is_empty() {
@@ -102,19 +115,34 @@ impl Request {
             _ => {}
         }
         let dir = self.remote_dir.as_deref();
-        let mut directory = vec!["directory"];
+        let mut directory = vec![dir.unwrap_or("."), "ssh-portal", "directory"];
+        let copy = |copied, total| progress(Progress::Copying { copied, total });
         let resume_id;
         let id = match self.operation {
             Operation::Return(source) => {
-                let bytes = ssh.helper(&["export", &source.to_string()], None, None)?;
+                progress(Progress::Preparing);
+                let file = ssh.stream(
+                    LAUNCH,
+                    &[".", "ssh-portal", "export", &source.to_string()],
+                    |_| Ok(()),
+                    |stdout| portal::receive(stdout, copy),
+                )?;
+                progress(Progress::Opening);
                 return Ok(Outcome::Load(
-                    portal::import(&bytes, &self.local_dir)?,
+                    portal::import(file, &self.local_dir)?,
                     self.local_dir.clone(),
                 ));
             }
             Operation::Portal(source) => {
-                let bytes = portal::export(source)?;
-                let reply = ssh.helper(&["import"], dir, Some(&bytes))?;
+                progress(Progress::Preparing);
+                let file = portal::export(source)?;
+                let reply = ssh.stream(
+                    LAUNCH,
+                    &[dir.unwrap_or("."), "ssh-portal", "import"],
+                    move |stdin| portal::send(file, stdin, copy),
+                    read_reply,
+                )?;
+                progress(Progress::Opening);
                 Some(
                     std::str::from_utf8(&reply)?
                         .trim()
@@ -130,7 +158,7 @@ impl Request {
             Operation::New => None,
             _ => unreachable!(),
         };
-        let cwd: PathBuf = serde_json::from_slice(&ssh.helper(&directory, dir, None)?)?;
+        let cwd: PathBuf = serde_json::from_slice(&ssh.exchange(LAUNCH, &directory, None)?)?;
         ensure!(
             cwd.is_absolute(),
             "Expected an absolute remote working directory"
@@ -176,12 +204,6 @@ impl Connection {
         })
     }
 
-    fn helper(&self, args: &[&str], dir: Option<&str>, data: Option<&[u8]>) -> Result<Vec<u8>> {
-        let mut argv = vec![dir.unwrap_or("."), "ssh-portal"];
-        argv.extend(args);
-        self.exchange(LAUNCH, &argv, data)
-    }
-
     pub(crate) fn login(&self) -> Result<String> {
         let argv = [".", "login", "--openai", "--device-code"];
         let status = self
@@ -192,54 +214,61 @@ impl Connection {
         Ok(format!("Signed in on {}", self.host))
     }
 
-    /// Purpose: Keep terminal escapes and prompts out of the data channel.
-    /// Input: A fixed script and optional snapshot or installer bytes.
-    /// Output: Bounded stdout only after SSH confirms success.
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "The caller waits for the SSH child on all paths"
-    )]
     pub(super) fn exchange(
         &self,
         script: &str,
         args: &[&str],
         input: Option<&[u8]>,
     ) -> Result<Vec<u8>> {
+        self.stream(
+            script,
+            args,
+            |mut stdin| {
+                if let Some(bytes) = input {
+                    stdin.write_all(bytes)?;
+                }
+                Ok(())
+            },
+            read_reply,
+        )
+    }
+
+    /// Purpose: Transfer session data on a separate SSH channel without a terminal.
+    /// Input: A fixed script, its arguments and the two pipe handlers.
+    /// Output: The response after both pipes and SSH finish successfully.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "The caller waits for the SSH child on all paths"
+    )]
+    fn stream<T>(
+        &self,
+        script: &str,
+        args: &[&str],
+        send: impl FnOnce(ChildStdin) -> Result<()> + Send,
+        receive: impl FnOnce(ChildStdout) -> Result<T>,
+    ) -> Result<T> {
         let mut child = self
             .command("-T", script, args)?
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .context("Cannot start ssh")?;
-        let mut reply = Vec::new();
         // A login banner must not fill stdout while we send a large conversation.
-        let mut stdout = child
-            .stdout
-            .take()
-            .unwrap()
-            .take(portal::MAX_BYTES as u64 + 1);
-        let transfer = std::thread::scope(|scope| -> Result<()> {
-            let writer = input.map(|bytes| {
-                let mut stdin = child.stdin.take().unwrap();
-                scope.spawn(move || stdin.write_all(bytes))
-            });
-            let read = stdout.read_to_end(&mut reply);
-            if read.is_err() || reply.len() > portal::MAX_BYTES {
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let transfer = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || send(stdin));
+            let read = receive(stdout);
+            if read.is_err() {
                 let _ = child.kill();
             }
-            read?;
-            ensure!(reply.len() <= portal::MAX_BYTES, "SSH reply exceeds 64 MiB");
-            if let Some(writer) = writer {
-                writer.join().expect("SSH writer panicked")?;
-            }
-            Ok(())
+            let sent = writer.join().expect("SSH writer panicked");
+            let reply = read?;
+            sent?;
+            Ok::<_, anyhow::Error>(reply)
         });
         let status = child.wait()?;
-        transfer?;
+        let reply = transfer?;
         ensure!(
             status.success(),
             "SSH to {} failed with {status}",
@@ -287,6 +316,18 @@ impl Connection {
         cmd.args([tty, "-o", "ConnectTimeout=15", "--", &self.host, &remote]);
         Ok(cmd)
     }
+}
+
+fn read_reply(stdout: ChildStdout) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    stdout
+        .take(MAX_REPLY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= MAX_REPLY_BYTES,
+        "SSH control reply is too large"
+    );
+    Ok(bytes)
 }
 
 #[cfg(all(test, unix))]

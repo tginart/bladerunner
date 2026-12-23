@@ -6130,6 +6130,7 @@ impl AppView {
     /// or when new tracing entries arrive via the channel.
     pub fn tick(&mut self) -> bool {
         let mut needs_redraw = self.tick_status_line();
+        needs_redraw |= self.ssh_setup.as_mut().is_some_and(|panel| panel.tick());
         if let Some(link) = &mut self.desktop_parent {
             let requests = self
                 .agents
@@ -6513,6 +6514,9 @@ impl AppView {
     /// the ~12fps welcome logo shimmer and the macOS Cmd link-hover poll —
     /// so an app that *looks* idle doesn't spin a 30fps loop for them.
     pub fn tick_demand(&self) -> TickDemand {
+        if self.ssh_setup.as_ref().is_some_and(|panel| panel.busy()) {
+            return TickDemand::Fast;
+        }
         if self.pending_action.is_some() {
             return TickDemand::Fast;
         }

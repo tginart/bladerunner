@@ -7,7 +7,7 @@ pub(crate) mod hosts;
 mod setup;
 mod transport;
 
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
@@ -16,9 +16,9 @@ use xai_grok_shell::session::persistence;
 use xai_grok_shell::session::storage::jsonl::portal;
 
 pub(crate) use setup::{Setup, Source};
-pub(crate) use transport::{Connection, Operation, Outcome, Request};
+pub(crate) use transport::{Connection, Operation, Outcome, Progress, Request};
 
-const PROTOCOL: &str = "bladerunner-ssh-v2";
+const PROTOCOL: &str = "bladerunner-ssh-v3";
 
 pub(crate) fn validate_host(host: &str) -> Result<()> {
     ensure!(
@@ -46,12 +46,14 @@ pub enum Helper {
 
 impl Helper {
     /// Purpose: Handle an SSH request without a model or an interactive sign-in.
-    /// Input: The local session store and optional JSON on stdin.
+    /// Input: The local session store and an optional framed conversation on stdin.
     /// Output: A protocol version, session ID, saved conversation or recent session list.
     pub async fn run(&self) -> Result<()> {
         match self {
             Self::Probe => println!("{PROTOCOL} {}", xai_grok_version::VERSION),
-            Self::Export { id } => io::stdout().lock().write_all(&portal::export(*id)?)?,
+            Self::Export { id } => {
+                portal::send(portal::export(*id)?, io::stdout().lock(), |_, _| {})?
+            }
             Self::Directory { id } => {
                 ensure!(
                     xai_grok_sandbox::requested_confinement_profile().is_none(),
@@ -66,11 +68,8 @@ impl Helper {
                 serde_json::to_writer(io::stdout().lock(), &cwd)?;
             }
             Self::Import => {
-                let mut bytes = Vec::new();
-                io::stdin()
-                    .take(portal::MAX_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)?;
-                let id = portal::import(&bytes, &std::env::current_dir()?)?;
+                let file = portal::receive(io::stdin().lock(), |_, _| {})?;
+                let id = portal::import(file, &std::env::current_dir()?)?;
                 println!("{id}");
             }
             Self::List => {

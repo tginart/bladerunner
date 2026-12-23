@@ -83,7 +83,7 @@ impl Connection {
                 "Invalid SSH version"
             );
             self.private_backend = response.starts_with("private ");
-            return Ok(Probe::Ready(format!("Bladerunner {version} · SSH v2")));
+            return Ok(Probe::Ready(format!("Bladerunner {version} · SSH v3")));
         }
         let installed = installed_version(response)?;
         let platform = self.exchange("uname -sm", &[], None)?;
@@ -115,7 +115,7 @@ impl Connection {
             Source::Release => {
                 self.exchange(INSTALL, &["release"], Some(INSTALLER))
                     .context(
-                        "Could not install a release with SSH v2 support for the remote platform",
+                        "Could not install a release with SSH v3 support for the remote platform",
                     )?;
             }
         }
@@ -241,7 +241,7 @@ mod tests {
         let cli = bin.join("bladerunner");
         let old =
             b"#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho 'bladerunner 1.2.0 (08de7f8)'\n";
-        let new = b"#!/bin/sh\necho 'bladerunner-ssh-v2 1.2.0'\n";
+        let new = b"#!/bin/sh\necho 'bladerunner-ssh-v3 1.2.0'\n";
         fs::write(&cli, old)?;
         fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
         let probe = || -> Result<String> {
@@ -258,13 +258,13 @@ mod tests {
             "{:?}",
             String::from_utf8_lossy(&result.stderr)
         );
-        assert_eq!(probe()?, "private bladerunner-ssh-v2 1.2.0");
+        assert_eq!(probe()?, "private bladerunner-ssh-v3 1.2.0");
         assert_eq!(fs::read(&cli)?, old);
         assert!(!install(old, old.len())?.status.success());
         assert!(!install(new, new.len() + 1)?.status.success());
-        assert_eq!(probe()?, "private bladerunner-ssh-v2 1.2.0");
+        assert_eq!(probe()?, "private bladerunner-ssh-v3 1.2.0");
         fs::write(&cli, new)?;
-        assert_eq!(probe()?, "bladerunner-ssh-v2 1.2.0");
+        assert_eq!(probe()?, "bladerunner-ssh-v3 1.2.0");
         Ok(())
     }
 }
