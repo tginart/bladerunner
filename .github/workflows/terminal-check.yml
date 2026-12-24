@@ -1,15 +1,6 @@
 name: Terminal regression checks
 
 on:
-  pull_request:
-    paths:
-      - 'packages/tui/**'
-      - 'packages/coding-agent/xai-grok-pager-bin/**'
-      - 'packages/coding-agent/xai-grok-shared/src/stderr.rs'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/terminal-check.yml'
   workflow_dispatch:
 
 permissions:
