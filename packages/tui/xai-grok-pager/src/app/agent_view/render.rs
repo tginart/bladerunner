@@ -882,6 +882,17 @@ impl AgentView {
         if let Some(tip) = self.status_tooltip(buf, area, title, theme, hover) {
             return tip.render(buf, area, theme);
         }
+        for (entry, rect) in &self.tasks.kill_button_rects {
+            use crate::views::tasks_pane::TaskEntryId;
+            if let Some(tip) = hover.on_hover(*rect, || match entry {
+                TaskEntryId::BgTask(_) => "Stop task",
+                TaskEntryId::Agent(_) => "Stop subagent",
+                TaskEntryId::Scheduled(_) => "Cancel scheduled task",
+                TaskEntryId::Workflow(_) => "Stop workflow",
+            }) {
+                return tip.render(buf, area, theme);
+            }
+        }
         if let Some(rail) = &self.timeline_rail
             && let Some(crate::views::timeline::TimelineHit::Tick(idx)) = self.timeline_hover
             && let Some((turn, preview)) = &self.timeline_hover_preview
@@ -2358,7 +2369,7 @@ impl AgentView {
                 &self.subagent_sessions,
                 &self.session.scheduled_tasks,
             );
-            let close_rect = agent::render_todo_chrome(
+            let close_rect = agent::render_todo_chrome_with_close_label(
                 buf,
                 layout.tasks,
                 layout_cfg,
@@ -2366,9 +2377,14 @@ impl AgentView {
                 false,
                 self.hit_bg_close.hovered,
                 &theme,
+                Some("[close]"),
             )
             .and_then(|sel| sel.close_button_rect());
             self.hit_bg_close.set(close_rect);
+        } else {
+            self.hit_bg_close.clear();
+            self.tasks.kill_button_rects.clear();
+            self.tasks.view_button_rects.clear();
         }
         if catalog_height > 0 {
             let cat_focused = self.active_pane == ActivePane::Catalog && !overlay_focused;
@@ -5707,6 +5723,22 @@ mod status_title_chip_tests {
         assert!(text.contains("2. Run tests"));
         assert!(!text.contains("Already running") && !text.contains("Second line"));
         assert!(!agent.queue.overlay.visible);
+    }
+
+    #[test]
+    fn tasks_distinguish_close_from_stop() {
+        let mut agent = make_agent();
+        let mut hover = super::TooltipHover::default();
+        super::super::test_fixtures::add_running_bg_task(&mut agent);
+        agent.tasks.overlay.visible = true;
+        agent.set_active_pane(super::AgentPane::Tasks, true);
+
+        let text = render_text(&mut agent, &mut hover);
+        assert!(text.contains("[close]"));
+        assert_eq!(agent.hit_bg_close.rect.unwrap().width, 7);
+        assert!(!text.contains("Stop task"));
+        let stop = agent.tasks.kill_button_rects[0].1;
+        assert!(hover_badge(&mut agent, &mut hover, stop).contains("Stop task"));
     }
 
     #[test]

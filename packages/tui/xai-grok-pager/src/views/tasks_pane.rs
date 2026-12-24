@@ -1372,6 +1372,8 @@ impl TasksPane {
         subagents: &HashMap<String, SubagentInfo>,
         scheduled: &HashMap<String, ScheduledTaskInfo>,
     ) {
+        self.kill_button_rects.clear();
+        self.view_button_rects.clear();
         let inner = Self::content_area(area, layout_cfg);
         if self.entries.is_empty() {
             if inner.height > 0 && inner.width > 0 {
@@ -1489,8 +1491,6 @@ impl TasksPane {
     ) {
         let theme = Theme::current();
         let scroll_offset = self.list_state.scroll_offset();
-        self.kill_button_rects.clear();
-        self.view_button_rects.clear();
 
         // Collect entry data first to avoid borrowing self.entries during mutation.
         let visible: Vec<(u16, OverlayEntryData)> = self
