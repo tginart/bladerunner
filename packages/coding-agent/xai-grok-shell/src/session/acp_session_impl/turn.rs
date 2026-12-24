@@ -719,7 +719,7 @@ impl SessionActor {
         }
         let query = crate::session::placeholder_images::strip_paths_from_image_placeholders(query);
         let query = if send_now && !verbatim {
-            format!("{}\n{query}", xai_interjection_core::INTERJECTION_NOTE)
+            super::interjection::format_send_now_query(prompt_id, &original_prompt_text, query)
         } else {
             query
         };

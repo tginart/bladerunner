@@ -4,6 +4,9 @@
 
 use super::*;
 use xai_grok_tools::implementations::grok_build::agent_hub::parse_delivery;
+use xai_interjection_core::format::format_interjection_with_note;
+
+const HUB_INTERJECTION_NOTE: &str = "A hub notification arrived while you were working.";
 
 // Buffer, entry type, and formatting live in the shared
 // xai-interjection-core crate so the server-side agent loop can adopt the
@@ -27,6 +30,16 @@ pub(crate) const INTERJECT_FALLBACK_PROMPT_PREFIX: &str = "interject-fallback-";
 
 pub(crate) fn is_interject_fallback(prompt_id: &str) -> bool {
     prompt_id.starts_with(INTERJECT_FALLBACK_PROMPT_PREFIX)
+}
+
+/// Purpose: Keep the user note off hub deliveries that start their own turn.
+/// Input: The prompt ID, raw text and query with its template tags.
+/// Output: The query alone for a hub wake, or the query with the user note.
+pub(super) fn format_send_now_query(prompt_id: &str, text: &str, query: String) -> String {
+    if is_interject_fallback(prompt_id) && parse_delivery(text).is_some() {
+        return query;
+    }
+    format!("{}\n{query}", xai_interjection_core::INTERJECTION_NOTE)
 }
 
 impl SessionActor {
@@ -158,8 +171,7 @@ impl SessionActor {
                 Err(e) => {
                     tracing::warn!(?e, "interjection image processing failed; dropping images");
                     wrapped.push_str(
-                        "\n\n[Note: the user attached image(s) to this message, but they could \
-                         not be processed in this session and were dropped.]",
+                        "\n\n[This session could not process the attached images and dropped them.]",
                     );
                 }
             }
@@ -338,9 +350,15 @@ impl SessionActor {
                     )
                 } else {
                     let skills = self.interjection_skill_information(&sanitized).await;
-                    // Preserve the raw hub delivery so a resume shows its card.
-                    let hub_wake = parse_delivery(&sanitized).map(|_| sanitized.clone());
-                    (format_interjection(sanitized), hub_wake, skills)
+                    if parse_delivery(&sanitized).is_some() {
+                        // One delivery can contain several authors. Each message names its sender.
+                        let wrapped =
+                            format_interjection_with_note(sanitized.clone(), HUB_INTERJECTION_NOTE);
+                        // Preserve the raw delivery so a resume shows its hub card.
+                        (wrapped, Some(sanitized), skills)
+                    } else {
+                        (format_interjection(sanitized), None, skills)
+                    }
                 };
             let images = self
                 .prepare_interjection_images(&mut wrapped, attachments)

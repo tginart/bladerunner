@@ -2,6 +2,13 @@
 use super::support::*;
 use super::*;
 
+const HUB_DM: &str = "<system_header>\nA reply is optional.\n</system_header>\n\
+                      [message_agents · hub team] 1 message(s).\n\
+                      --- DM · from @backend · id=m1 ---\nthe build is green";
+const HUB_MENTION: &str = "<system_header>\nA reply is optional.\n</system_header>\n\
+                           [message_agents · hub ui] 1 message(s).\n\
+                           --- #general · from @design · id=m2 ---\n@reviewer check the layout";
+
 /// Draining a mid-turn interjection pushes a standalone synthetic user
 /// message tagged [`SyntheticReason::Interjection`] — even when the
 /// conversation tail is a `ToolResult`. The tool result content must be
@@ -146,16 +153,14 @@ async fn drain_multiple_interjections_pushes_one_user_message_each_in_order() {
         .await;
 }
 
-/// A hub wake that lands mid-turn persists its wake text, not the user
-/// interjection envelope. A resume parses the chunk back into a hub card;
-/// with the envelope it would show a user prompt.
+/// Purpose: Verify the model prompt and the saved hub card for mid-turn messages.
+/// Input: A DM, a channel mention and a direct user message.
+/// Output: Only the direct user message has the user note. Both hub cards survive.
 #[tokio::test]
 async fn drain_persists_hub_wake_without_user_envelope() {
     use xai_grok_tools::implementations::grok_build::agent_hub::parse_delivery;
 
-    const WAKE: &str = "<system_header>\nA reply is optional.\n</system_header>\n\
-                        [message_agents · hub team] 1 message(s).\n\
-                        --- DM · from @backend · id=m1 ---\nthe build is green";
+    const USER: &str = "please also add tests";
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
@@ -164,7 +169,7 @@ async fn drain_persists_hub_wake_without_user_envelope() {
             let (persistence_tx, mut persistence_rx) =
                 tokio::sync::mpsc::unbounded_channel::<PersistenceMsg>();
             let actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
-            for text in [WAKE, "please also add tests"] {
+            for text in [HUB_DM, HUB_MENTION, USER] {
                 actor.pending_interjections.push(PendingInterjection {
                     text: text.to_string(),
                     attachments: vec![],
@@ -181,30 +186,56 @@ async fn drain_persists_hub_wake_without_user_envelope() {
                     persisted.push(text.text);
                 }
             }
-            assert_eq!(persisted.len(), 2, "{persisted:?}");
-            assert_eq!(persisted[0], WAKE);
-            assert!(parse_delivery(&persisted[0]).is_some());
+            assert_eq!(persisted.len(), 3, "{persisted:?}");
+            assert_eq!(&persisted[..2], [HUB_DM, HUB_MENTION]);
             assert!(
-                persisted[1].contains("<user_query>\nplease also add tests\n</user_query>"),
-                "a user interjection keeps its envelope, got: {}",
-                persisted[1]
+                persisted[..2]
+                    .iter()
+                    .all(|text| parse_delivery(text).is_some())
             );
+            assert_eq!(persisted[2], format_interjection(USER.into()));
 
-            // The model still gets the same envelope as before.
             let conversation = actor.chat_state_handle.get_conversation().await;
             let model_texts: Vec<String> = conversation
                 .iter()
-                .filter(|item| matches!(item, ConversationItem::User(_)))
+                .filter(|item| {
+                    matches!(item, ConversationItem::User(user)
+                    if user.synthetic_reason == Some(SyntheticReason::Interjection))
+                })
                 .map(|item| item.text_content())
                 .collect();
-            assert!(
-                model_texts
-                    .iter()
-                    .any(|text| text.contains("<user_query>\n<system_header>")),
-                "{model_texts:?}"
-            );
+            assert_eq!(model_texts.len(), 3);
+            for (text, wake) in model_texts[..2].iter().zip([HUB_DM, HUB_MENTION]) {
+                assert!(text.starts_with("A hub notification arrived while you were working.\n"));
+                assert!(!text.contains(xai_interjection_core::INTERJECTION_NOTE));
+                assert!(text.contains(&format!("<user_query>\n{wake}\n</user_query>")));
+                assert!(
+                    text.ends_with(
+                        "Make sure to complete any unfinished tasks from previous turns."
+                    )
+                );
+            }
+            assert_eq!(model_texts[2], format_interjection(USER.into()));
         })
         .await;
+}
+
+/// A hub wake that starts a new turn needs no mid-turn user note.
+#[test]
+fn queued_hub_wake_keeps_its_sender() {
+    let fallback = "interject-fallback-test";
+    for wake in [HUB_DM, HUB_MENTION] {
+        let query = xai_interjection_core::user_query(wake);
+        assert_eq!(format_send_now_query(fallback, wake, query.clone()), query);
+    }
+    let user = "please also add tests";
+    let query = xai_interjection_core::user_query(user);
+    for id in [fallback, "direct-user-prompt"] {
+        assert_eq!(
+            format_send_now_query(id, user, query.clone()),
+            format!("{}\n{query}", xai_interjection_core::INTERJECTION_NOTE)
+        );
+    }
 }
 
 /// Draining with an empty buffer reports false and leaves the conversation
