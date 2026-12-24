@@ -305,7 +305,6 @@ fn is_safe_command_words_str(cmd: &str) -> bool {
         || matches_command_prefix(cmd, "kubectl logs")
         || matches_command_prefix(cmd, "kubectl describe")
         || matches_command_prefix(cmd, "ps")
-        || matches_command_prefix(cmd, "bin/explorer ls")
         || matches_command_prefix(cmd, "head")
         || matches_command_prefix(cmd, "tail")
         || matches_command_prefix(cmd, "wc")
@@ -343,8 +342,6 @@ const ALWAYS_SAFE_COMMANDS: &[&str] = &[
     "kubectl get",
     "kubectl logs",
     "kubectl describe",
-    // Internal tooling
-    "bin/explorer ls",
 ];
 
 /// Check whether parsed command words match the always-safe list.
@@ -7522,9 +7519,9 @@ mod tests {
             "kubectl get pods --client-certificate=/tmp/c.crt"
         ));
 
-        // bin/explorer ls
-        assert!(is_safe_command("bin/explorer ls"));
-        assert!(is_safe_command("bin/explorer ls /some/path"));
+        // A repository can supply its own executable at this relative path.
+        assert!(!is_safe_command("bin/explorer ls"));
+        assert!(!is_safe_command("bin/explorer ls /some/path"));
 
         // Commands with cd prefix should work
         assert!(is_safe_command("cd /some/path && ls"));
@@ -7895,18 +7892,17 @@ mod tests {
             "pod-name".to_string()
         ]));
 
-        // bin/explorer ls
-        assert!(is_always_safe_primary_command(&[
+        // These should NOT be safe
+        assert!(!is_always_safe_primary_command(&[
             "bin/explorer".to_string(),
             "ls".to_string()
         ]));
-        assert!(is_always_safe_primary_command(&[
+        assert!(!is_always_safe_primary_command(&[
             "bin/explorer".to_string(),
             "ls".to_string(),
             "/some/path".to_string()
         ]));
 
-        // These should NOT be safe
         assert!(!is_always_safe_primary_command(&[
             "cargo".to_string(),
             "build".to_string()

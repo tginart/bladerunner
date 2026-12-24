@@ -12826,8 +12826,8 @@
     },
     {
       "path": "packages/tools/xai-grok-workspace/src/permission/manager/mod.rs",
-      "bytes": 501308,
-      "sha256": "7fc02c0a09ea4b8696f0fc9c9c229c5e35534dc298d0f34f24f37c33a50e388f",
+      "bytes": 501230,
+      "sha256": "5ff988ee8749239fe54946c7a7a3b83b1598b63ed02b315a487c9a7b18f974bb",
       "mode": "0644"
     },
     {
