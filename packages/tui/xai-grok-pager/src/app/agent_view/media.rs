@@ -54,6 +54,10 @@ impl AgentView {
 
         let path = &placement.info.path;
 
+        if let Some(player) = self.mpv.as_mut().filter(|p| p.path == *path) {
+            return player.place(placement);
+        }
+
         // During inline video playback, transmit the current frame.
         let is_video_playing = self.inline_video.as_ref().is_some_and(|v| v.path == *path);
         if is_video_playing {
@@ -88,6 +92,9 @@ impl AgentView {
             // Load bytes from disk (or use cached bytes if available).
             if !self.inline_media_cache.contains_key(path) {
                 let bytes = if placement.info.is_video {
+                    if !crate::inline_media_ffmpeg::ffmpeg_available() {
+                        return None;
+                    }
                     let (frame_bytes, _, _) = crate::prompt_images::extract_poster_frame(path)?;
                     crate::terminal::image::prepare_overlay_image_bytes(&frame_bytes)?
                 } else {
@@ -266,7 +273,7 @@ impl AgentView {
     }
 
     /// Get or allocate a Kitty image ID for the given media path.
-    fn get_or_alloc_media_id(&mut self, path: &std::path::Path) -> u32 {
+    pub(super) fn get_or_alloc_media_id(&mut self, path: &std::path::Path) -> u32 {
         if let Some(&id) = self.inline_media_ids.get(path) {
             return id;
         }
@@ -314,6 +321,8 @@ impl AgentView {
         if !self.inline_media_active
             && self.inline_media_ids.is_empty()
             && self.inline_video.is_none()
+            && self.mpv.is_none()
+            && self.video_load_rx.is_none()
         {
             return None;
         }
@@ -335,6 +344,8 @@ impl AgentView {
     /// deferred request (never a synchronous purge mid-frame), and image-only
     /// paths (`None` here) must not purge at all.
     pub(super) fn stop_inline_playback(&mut self) -> bool {
+        self.stop_mpv();
+        self.video_load_rx = None;
         let had_video = self.inline_video.take().is_some();
         if had_video {
             crate::memory_release::request_release_after_draw_with("inline-video-stop");
@@ -397,10 +408,28 @@ impl AgentView {
         }
     }
 
-    /// Start or restart inline video playback. If already playing for this
-    /// path, restarts from the beginning. Frames are extracted via ffmpeg in
-    /// a background thread so the UI never blocks.
+    /// Purpose: Prefer mpv for a visible local Kitty video. Keep the silent fallback.
+    /// Input: The poster path. Output: One player or one pending frame request.
     pub(crate) fn start_inline_video_playback(&mut self, path: &std::path::Path) {
+        if let Some(player) = self.mpv.as_ref().filter(|p| p.path == path) {
+            player.toggle_pause();
+            return;
+        }
+        self.stop_mpv();
+        self.video_load_rx = None;
+        if let Some(&id) = self.inline_media_ids.get(path)
+            && let Some(player) = super::mpv::Player::start(path, id)
+        {
+            self.stop_inline_playback();
+            self.mpv = Some(player);
+            return;
+        }
+        self.load_video_frames(path);
+    }
+
+    /// Purpose: Decode the silent preview outside the event loop.
+    /// Input: The local file path. Output: A request for frames or a replay.
+    pub(super) fn load_video_frames(&mut self, path: &std::path::Path) {
         // If already loaded for this path, just restart.
         if let Some(ref mut video) = self.inline_video
             && video.path == path
@@ -452,11 +481,15 @@ impl AgentView {
             .find(|(rect, _)| rect.contains(pos))
             .map(|(_, path)| path.clone());
         if let Some(path) = open_target {
-            self.open_media_natively(&path);
+            if crate::prompt_images::is_video_path(&path) {
+                self.open_video(&path);
+            } else {
+                self.open_media_natively(&path);
+            }
             return Some(InputOutcome::Changed);
         }
 
-        // [Play] button or video poster → start/restart inline playback.
+        // The same target toggles pause during mpv playback.
         let play_target = self
             .inline_media_hits
             .play_buttons
@@ -465,7 +498,11 @@ impl AgentView {
             .find(|(rect, _)| rect.contains(pos))
             .map(|(_, path)| path.clone());
         if let Some(path) = play_target {
-            self.start_inline_video_playback(&path);
+            if self.mpv.as_ref().is_some_and(|p| p.path == path) {
+                self.start_inline_video_playback(&path);
+            } else {
+                self.open_video(&path);
+            }
             return Some(InputOutcome::Changed);
         }
 
@@ -486,15 +523,19 @@ impl AgentView {
             return Some(InputOutcome::Changed);
         }
 
-        // Click on filepath line → copy path to clipboard.
-        if let Some((_, path)) = self
+        // A video path follows its poster. Image paths retain click-to-copy.
+        if let Some(path) = self
             .inline_media_hits
             .filepath_areas
             .iter()
             .find(|(rect, _)| rect.contains(pos))
+            .map(|(_, path)| path.clone())
         {
-            let path_str = path.display().to_string();
-            self.copy_to_clipboard(&path_str);
+            if crate::prompt_images::is_video_path(&path) {
+                self.open_video(&path);
+            } else {
+                self.copy_to_clipboard(&path.display().to_string());
+            }
             return Some(InputOutcome::Changed);
         }
 

@@ -45,7 +45,11 @@ impl SlashCommand for ExportCommand {
     }
 
     fn suggest_args(&self, ctx: &AppCtx, args_query: &str) -> Option<Vec<ArgItem>> {
-        let items = list_path_completions(ctx.cwd, args_query);
+        if args_query.trim_start().is_empty() {
+            return None;
+        }
+        let mut items = list_path_completions(ctx.cwd, args_query, |_| true);
+        items.truncate(100);
         if items.is_empty() { None } else { Some(items) }
     }
 
@@ -65,7 +69,7 @@ impl SlashCommand for ExportCommand {
     }
 }
 
-/// List filesystem entries for path completion in the `/export` args dropdown.
+/// List directories and matching files for a local slash command.
 ///
 /// Parses the typed query to extract a directory prefix, lists its contents,
 /// and returns `ArgItem`s. Directories get a trailing `/` in `insert_text` so
@@ -80,18 +84,19 @@ impl SlashCommand for ExportCommand {
 /// the 1000-entry pre-sort cap guards against pathological directories.
 /// Moving to the `@`-style background daemon would require adding tick-based
 /// polling to the slash command system (which is currently event-driven only).
-fn list_path_completions(cwd: &Path, query: &str) -> Vec<ArgItem> {
+pub(super) fn list_path_completions(
+    cwd: &Path,
+    query: &str,
+    include_file: impl Fn(&Path) -> bool,
+) -> Vec<ArgItem> {
     let trimmed = query.trim_start();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
 
     let input_path = PathBuf::from(shellexpand::tilde(trimmed).as_ref());
 
     // Determine which directory to list and what prefix the user has typed.
     // If the input ends with `/`, list that directory's contents.
     // Otherwise, list the parent and let nucleo filter by the partial filename.
-    let (dir_to_list, typed_prefix) = if trimmed.ends_with('/') {
+    let (dir_to_list, typed_prefix) = if trimmed.ends_with('/') || trimmed.is_empty() {
         (input_path.clone(), trimmed.to_string())
     } else {
         let parent = input_path
@@ -129,11 +134,14 @@ fn list_path_completions(cwd: &Path, query: &str) -> Vec<ArgItem> {
 
         // Follow symlinks so symlinked directories get trailing `/`.
         let is_dir = entry.path().is_dir();
+        if !is_dir && !include_file(&entry.path()) {
+            continue;
+        }
         let suffix = if is_dir { "/" } else { "" };
 
         items.push(ArgItem {
             display: format!("{name_str}{suffix}"),
-            match_text: format!("{typed_prefix}{name_str}"),
+            match_text: format!("{typed_prefix}{name_str}{suffix}"),
             insert_text: format!("{typed_prefix}{name_str}{suffix}"),
             description: if is_dir {
                 "directory".to_string()
@@ -151,14 +159,12 @@ fn list_path_completions(cwd: &Path, query: &str) -> Vec<ArgItem> {
         }
     }
 
-    // Sort: directories first, then alphabetical. Truncate after sort.
+    // Sort directories first, then alphabetical.
     items.sort_by(|a, b| {
         let a_dir = a.display.ends_with('/');
         let b_dir = b.display.ends_with('/');
         b_dir.cmp(&a_dir).then_with(|| a.display.cmp(&b.display))
     });
-    items.truncate(100);
-
     items
 }
 

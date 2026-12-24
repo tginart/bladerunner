@@ -5005,8 +5005,27 @@ impl AppView {
     /// synchronized output, cursor blink preservation). See that module's
     /// docs for the full rationale.
     pub fn draw(&mut self, terminal: &mut PagerTerminal) {
+        self.stop_mpv_except(self.visible_agent_id());
         self.draw_inner(terminal);
         crate::memory_release::run_deferred_release();
+    }
+
+    /// Purpose: Stop audio and frame updates before the terminal changes owners.
+    /// Input: The visible agent, or None for a terminal handoff.
+    /// Output: Only the visible conversation can still play video.
+    pub(super) fn stop_mpv_except(&mut self, visible: Option<AgentId>) {
+        for (id, agent) in &mut self.agents {
+            if Some(*id) != visible || agent.active_subagent.is_some() {
+                agent.stop_mpv();
+                agent.video_request = None;
+            }
+            for (sid, child) in &mut agent.subagent_views {
+                if Some(*id) != visible || agent.active_subagent.as_ref() != Some(sid) {
+                    child.stop_mpv();
+                    child.video_request = None;
+                }
+            }
+        }
     }
     fn draw_inner(&mut self, terminal: &mut PagerTerminal) {
         super::mode_switch::restore_suspended_surfaces(self);
@@ -6223,12 +6242,19 @@ impl AppView {
         for agent in self.agents.values_mut() {
             let foreground = visible_agent == Some(agent.session.id);
             needs_redraw |= agent.edit_hl_tick();
+            needs_redraw |= agent.tick_mpv();
+            needs_redraw |= agent.tick_video_request();
             needs_redraw |= agent.poll_file_browser();
             needs_redraw |= agent.poll_copilot(foreground && agent.active_subagent.is_none());
             for (id, child) in &mut agent.subagent_views {
                 needs_redraw |=
                     child.poll_copilot(foreground && agent.active_subagent.as_ref() == Some(id));
                 needs_redraw |= child.edit_hl_tick();
+                needs_redraw |= child.tick_mpv();
+                needs_redraw |= child.tick_video_request();
+                if let Some(viewer) = &mut child.video_viewer {
+                    needs_redraw |= viewer.tick();
+                }
                 needs_redraw |= child.poll_file_browser();
             }
         }
@@ -6616,6 +6642,7 @@ impl AppView {
                     || agent.gboom.is_some()
                     || agent.inline_video.as_ref().is_some_and(|v| !v.finished)
                     || agent.video_load_rx.is_some()
+                    || agent.video_request.is_some()
                     || agent.mermaid_needs_tick()
                     || !agent.permission_queue.is_empty()
                     || matches!(
@@ -6645,6 +6672,8 @@ impl AppView {
                             || child.block_viewer.is_some()
                             || child.image_viewer.as_ref().is_some_and(|v| v.loading)
                             || child.image_load_rx.is_some()
+                            || child.video_request.is_some()
+                            || child.video_viewer.as_ref().is_some_and(|v| v.playing)
                             || child.mermaid_needs_tick()
                     });
                 if fast {
@@ -6659,7 +6688,13 @@ impl AppView {
                 {
                     return TickDemand::Slow;
                 }
-                if self.visible_copilot() {
+                if self.visible_copilot()
+                    || agent.mpv.is_some()
+                    || agent
+                        .subagent_views
+                        .values()
+                        .any(|child| child.mpv.is_some())
+                {
                     TickDemand::Slow
                 } else {
                     TickDemand::None

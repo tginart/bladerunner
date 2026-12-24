@@ -244,9 +244,12 @@ impl AgentView {
                         self.prompt.slash_close();
                         slash_accepted_send = true;
                     } else {
-                        let chains = snap
-                            .selection()
-                            .is_some_and(|row| row.insert_text.ends_with(' '));
+                        let chains = snap.selection().is_some_and(|row| {
+                            row.insert_text.ends_with(' ')
+                                || (snap.query.eq_ignore_ascii_case("play")
+                                    && !snap.cursor_in_command
+                                    && row.insert_text.ends_with('/'))
+                        });
                         self.prompt.slash_commit_preview();
                         self.prompt.accept_slash_completion(&self.session.models);
                         if chains {
@@ -1118,6 +1121,26 @@ mod slash_menu_enter_tests {
         for _ in 0..idx {
             agent.prompt.slash_move_selection(1);
         }
+    }
+
+    #[test]
+    fn play_enter_descends_into_a_folder_then_plays_the_selected_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("My videos");
+        std::fs::create_dir(&folder).unwrap();
+        let clip = folder.join("Lake Tahoe.mp4");
+        std::fs::write(&clip, b"x").unwrap();
+        let mut agent = agent_with_slash(&format!("/play {}/My", dir.path().display()));
+        let outcome = agent.handle_prompt_key_for_test(&enter());
+        assert!(matches!(outcome, InputOutcome::Changed));
+        assert_eq!(agent.prompt.text(), format!("/play {}/", folder.display()));
+        assert!(agent.prompt.slash_open());
+        let outcome = agent.handle_prompt_key_for_test(&enter());
+        assert!(
+            matches!(outcome, InputOutcome::Action(Action::SendPrompt(ref path))
+            if *path == format!("/play {}", clip.display())),
+            "{outcome:?}"
+        );
     }
 
     #[test]

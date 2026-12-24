@@ -399,16 +399,7 @@ impl BlockContent for OtherToolCallBlock {
                 alt_text: img.alt_text.clone(),
             });
         }
-        if let Some(vid) = self.video_refs.first() {
-            return Some(crate::prompt_images::InlineMediaInfo {
-                path: vid.path.clone(),
-                width: 1280,
-                height: 720,
-                is_video: true,
-                alt_text: vid.alt_text.clone(),
-            });
-        }
-        None
+        self.video_refs.first().map(|video| video.inline_media())
     }
 
     fn inline_open_button(&self) -> Option<(std::path::PathBuf, bool)> {

@@ -201,11 +201,8 @@ pub struct ScrollbackState {
 
     warm_above: DeferredWarmAbove,
 
-    /// Last observed [`ffmpeg_available`](crate::inline_media_ffmpeg::ffmpeg_available).
-    /// A false→true flip (user installs ffmpeg mid-session) must rebuild the
-    /// layout so reserved heights match the now-full-size posters — otherwise a
-    /// poster paints over the text below its (still banner-sized) reservation.
-    ffmpeg_available_snapshot: bool,
+    /// Expand the placeholder once a video backend becomes available.
+    inline_video_available_snapshot: bool,
 
     /// Set of group-start EntryIds whose group has been manually expanded
     /// by the user (pressing l/Enter on the group header). When a group's
@@ -279,7 +276,7 @@ impl ScrollbackState {
             batch_depth: 0,
             gaps_may_be_dirty: false,
             warm_above: DeferredWarmAbove::Idle,
-            ffmpeg_available_snapshot: false,
+            inline_video_available_snapshot: false,
             expanded_groups: HashSet::new(),
             generation: 0,
             content_generation: 0,
@@ -1682,9 +1679,11 @@ impl ScrollbackState {
     /// pane.render_with_scratch(area, buf, &state, &mut scratch);
     /// ```
     pub fn prepare_layout(&mut self, width: u16, height: u16) -> bool {
-        // Mid-session ffmpeg install: invalidate cached banner-sized reservations.
-        if !self.ffmpeg_available_snapshot && crate::inline_media_ffmpeg::ffmpeg_available() {
-            self.ffmpeg_available_snapshot = true;
+        // Expand cached banner rows after a mid-session mpv or FFmpeg install.
+        if !self.inline_video_available_snapshot
+            && crate::inline_media_ffmpeg::inline_video_available()
+        {
+            self.inline_video_available_snapshot = true;
             self.gaps_may_be_dirty = true;
             self.invalidate_layout_cache();
         }

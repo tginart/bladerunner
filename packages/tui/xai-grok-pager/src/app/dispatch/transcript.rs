@@ -291,6 +291,14 @@ pub(super) fn dispatch_open_block_viewer(app: &mut AppView) {
             return;
         };
 
+        // A video can open in a Mac application even on a text-only terminal.
+        if !entry.block.has_normal_fullscreen_viewer()
+            && let Some(video) = entry.block.video_references().first()
+        {
+            let path = video.path.clone();
+            agent.open_video(&path);
+            return;
+        }
         // Block has images/media but terminal can't render pixels — toast and bail.
         let has_media =
             !entry.block.image_references().is_empty() || entry.block.inline_media().is_some();
@@ -300,12 +308,6 @@ pub(super) fn dispatch_open_block_viewer(app: &mut AppView) {
         }
 
         if !entry.block.has_normal_fullscreen_viewer() {
-            // Video: Enter starts inline playback (no modal).
-            if let Some(first_ref) = entry.block.video_references().first() {
-                let path = first_ref.path.clone();
-                agent.start_inline_video_playback(&path);
-                return;
-            }
             // Image: Enter opens the file in the OS-native viewer.
             if let Some(first_ref) = entry.block.image_references().first() {
                 let path = first_ref.path.clone();
@@ -373,10 +375,10 @@ pub(super) fn dispatch_open_block_viewer(app: &mut AppView) {
             return;
         }
 
-        // Video: Enter starts inline playback.
+        // Use the same route as a click on the video.
         if let Some(first_ref) = entry.block.video_references().first() {
             let path = first_ref.path.clone();
-            agent.start_inline_video_playback(&path);
+            agent.open_video(&path);
             return;
         }
         // Image: Enter opens the file in the OS-native viewer.

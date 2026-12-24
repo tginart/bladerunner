@@ -564,6 +564,7 @@ pub const PAGER_COMMAND_KEYS: &[&str] = &[
     "personas",
     "plan",
     "plan-view",
+    "play",
     "plugins",
     "pr",
     "pr-view",

@@ -472,6 +472,9 @@ impl AgentView {
         registry: &ActionRegistry,
         prompt_paging: bool,
     ) -> InputOutcome {
+        if self.video_popup_active() {
+            return self.video_popup_input(ev);
+        }
         if self.scrollback_drag_latched() {
             match ev {
                 Event::Mouse(MouseEvent {

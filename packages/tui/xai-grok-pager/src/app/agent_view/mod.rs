@@ -150,12 +150,14 @@ pub(crate) use key_owner::{BlockingCard, EscStep, KeyOwner};
 mod links;
 mod media;
 mod modals;
+mod mpv;
 mod notices;
 mod panes;
 mod paste;
 mod plan;
 mod prompt;
 mod prompt_stash;
+mod video;
 pub(crate) use prompt_stash::StashCause;
 mod queue;
 mod render;
@@ -1250,6 +1252,9 @@ pub struct AgentView {
     pub(crate) next_inline_media_id: u32,
     /// Active inline video playback (user-initiated via click/Enter).
     pub(crate) inline_video: Option<InlineVideoState>,
+    /// Local Kitty playback. Only one video backend can own the inline slot.
+    pub(crate) mpv: Option<mpv::Player>,
+    pub(crate) video_request: Option<video::VideoRequest>,
     /// Receiver for background video frame extraction.
     pub(crate) video_load_rx: Option<std::sync::mpsc::Receiver<Option<InlineVideoState>>>,
     /// Off-thread Mermaid render runtime (worker channels + the on-click renders

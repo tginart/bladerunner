@@ -579,3 +579,28 @@ fn restore_from_pin_accepts_input_and_skips_visible_windows() {
     desktop.activate(Hit::Pin(pin)).unwrap();
     assert!(desktop.dock_animation.is_none());
 }
+
+#[test]
+fn video_from_desktop_plays_here_and_files_uses_the_default_app() {
+    use crossterm::event::{KeyCode, KeyEvent};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("clip.mp4");
+    let entry = directory::Entry {
+        path: path.clone(),
+        directory: false,
+        executable: false,
+    };
+    let mut desktop = Desktop::open("video", temp.path(), temp.path().join("profile")).unwrap();
+    desktop.directory.entries = vec![entry.clone()];
+    desktop.chat_focus = false;
+    let enter = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(matches!(desktop.input(&enter), Response::PlayVideo(file) if file == path));
+    desktop
+        .launch(Pin {
+            name: "Files".into(),
+            app: App::Files,
+        })
+        .unwrap();
+    desktop.directory_for(desktop.focused).unwrap().entries = vec![entry];
+    assert!(matches!(desktop.input(&enter), Response::OpenVideo(file) if file == path));
+}

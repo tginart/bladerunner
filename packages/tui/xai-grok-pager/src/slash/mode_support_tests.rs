@@ -149,6 +149,12 @@ fn mode_specific_builtin_refusals_are_pinned() {
             ),
             ("minimal", "You're already in minimal mode.".to_string()),
             (
+                "play",
+                "/play isn't available in minimal mode (video playback needs the fullscreen TUI). \
+                 Run /fullscreen to switch this session."
+                    .to_string()
+            ),
+            (
                 "pr-view",
                 "/pr-view isn't available in minimal mode (the pull request viewer needs fullscreen). \
                  Run /fullscreen to switch this session.".to_string()

@@ -296,11 +296,15 @@ pub fn with_queued_stderr(write: impl FnOnce(&mut Vec<u8>)) {
     let _ = emit_terminal_bytes(bytes);
 }
 
+/// Clone the event loop's ordered writer for a background producer.
+pub fn current_escape_writer() -> Option<EscapeWriter> {
+    ESCAPE_QUEUE.with(|slot| slot.borrow().clone())
+}
+
 /// Purpose: This function sends complete terminal bytes through the active queue.
 /// Input: Trusted command bytes. Output: Queue acceptance or a direct I/O error.
 pub fn emit_terminal_bytes(bytes: Vec<u8>) -> std::io::Result<()> {
-    let writer = ESCAPE_QUEUE.with(|slot| slot.borrow().clone());
-    if let Some(writer) = writer {
+    if let Some(writer) = current_escape_writer() {
         writer.emit(bytes)
     } else {
         xai_grok_shared::stderr::with_locked_stderr(|out| {

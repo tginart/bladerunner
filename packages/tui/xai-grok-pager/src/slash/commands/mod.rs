@@ -53,6 +53,7 @@ pub mod new;
 pub mod nexus;
 pub mod personas;
 pub mod plan;
+pub mod play;
 pub mod plugin;
 pub mod pr;
 pub mod privacy;
@@ -145,6 +146,7 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(find::FindCommand),
         Arc::new(desktop::DesktopCommand),
         Arc::new(files::FilesCommand),
+        Arc::new(play::PlayCommand),
         Arc::new(projects::ProjectsCommand),
         Arc::new(pr::PullRequestCommand),
         Arc::new(history::HistoryCommand),

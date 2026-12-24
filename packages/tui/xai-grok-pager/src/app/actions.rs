@@ -1142,6 +1142,8 @@ pub enum Action {
     OpenShots,
     /// Open the local file tree and read-only preview for the active session.
     OpenFileBrowser,
+    /// Play a local file inside the terminal, independent of chat history.
+    PlayVideo(std::path::PathBuf),
     ToggleProjects,
     RefreshProjects,
     NewProjectChat(std::path::PathBuf),

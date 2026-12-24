@@ -883,3 +883,20 @@ async fn review_buttons_and_hover_clicks_target_one_creation_or_deletion() {
         }
     }
 }
+
+#[test]
+fn video_click_and_enter_open_the_default_player() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("Example clip.MOV");
+    std::fs::write(&video, b"x").unwrap();
+    let mut browser = FileBrowserState::new(dir.path()).unwrap();
+    wait_for_reads(&mut browser);
+    let area = Rect::new(0, 0, 120, 30);
+    browser.render(&mut Buffer::empty(area), area);
+    let tree = browser.hits.tree;
+    let action = browser.handle_mouse(MouseEventKind::Down(MouseButton::Left), tree.x, tree.y + 1);
+    assert!(matches!(action, BrowserAction::OpenDefault(path) if path == video));
+    let action = browser.handle_key(&key(KeyCode::Enter));
+    assert!(matches!(action, BrowserAction::OpenDefault(path) if path == video));
+    assert!(!browser.preview_pending);
+}
