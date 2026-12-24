@@ -307,6 +307,7 @@ async fn desktop_minimized_agents_route_separate_approvals() {
         std::fs::read_to_string(repo.path().join("first.txt")).unwrap(),
         "before\n"
     );
+    check_permission_typeahead(&mut h);
     // Approve this edit once in its own permission view.
     h.inject_keys(b"3").unwrap();
     h.wait_until("only the first edit is applied", wait, |_| {

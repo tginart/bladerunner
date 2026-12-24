@@ -19414,8 +19414,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/tests/pty_e2e/common.rs",
-      "bytes": 55713,
-      "sha256": "e1418e4cc0d6efd15880fd64c463fc4206decb0892a9126fcc995bae58713742",
+      "bytes": 56386,
+      "sha256": "186468b23747ca7b050b53420c0c5fae0ff5bf451c6db49e44455d57937fd993",
       "mode": "0644"
     },
     {
@@ -19438,8 +19438,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/tests/pty_e2e/desktop.rs",
-      "bytes": 26762,
-      "sha256": "d0456c1a18f75df7458e790ec99330f7c0bee19f72d4b36f0ecce4b2e8192812",
+      "bytes": 26802,
+      "sha256": "6b2c23639bc9c22f661300e22ccf0e58dc52aa3f500c83d2c2df3233d693cace",
       "mode": "0644"
     },
     {
@@ -19804,8 +19804,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/tests/pty_e2e/minimal/minimal_flush_left_no_hpad.rs",
-      "bytes": 5450,
-      "sha256": "021cea43ae7fa094519aa7454e77a3a88bc11e0fab1a4a24fb8c4a3ec78167ea",
+      "bytes": 5656,
+      "sha256": "f20a7ce6155b0655d588aaa17e143ade7ee209f2bf049615ef89a43884fe7334",
       "mode": "0644"
     },
     {
@@ -19996,8 +19996,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/tests/pty_e2e/permission_prompt_hook_chimes_only_on_real_wait.rs",
-      "bytes": 7163,
-      "sha256": "24afa66e2c20d0200ce50da4b856aaf68b0b08c7c89b6514df512dec0d0062d7",
+      "bytes": 7277,
+      "sha256": "81a9b75cb80e677fce0b840aa4dbd45e3a34500b0503dbda22ffc440db8c7860",
       "mode": "0644"
     },
     {
