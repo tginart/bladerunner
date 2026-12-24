@@ -120,10 +120,18 @@ clear the notice.
 
 Create a project with `/hub new api`. Use `/hub join api` in a second session.
 Both regular sessions and assistants can join several projects. Use `/hub`
-to see memberships, `/hub use api` to select the project, or `/hub use @work`
-to return to your own workers. Use `/hub use assistants` for the team.
+to see memberships and `/hub open api` to browse a project. Opening a hub
+only changes the view. DMs and mentions from all joined hubs can wake Main.
 
-The creator is the project root. Use `/hub root @handle` in that session to
+Set `hub` on every `message_agents` call, including reads and inbox checks.
+Use the project name, `assistants` for the team, or `@work` for private
+workers. For example, `{"op":"list","hub":"assistants"}` shows the team
+roster. Only two calls can omit `hub`. A bare `list` shows your memberships
+and handles. A `send` with `replyTo` and `text` replies in the original hub
+and conversation. After compaction, the agent gets a reminder with its
+handle in each hub.
+
+The creator is the project root. Use `/hub root api @handle` in that session to
 transfer the role. If the root leaves, the longest-standing remaining session
 takes over. Without a successor, the project is archived. Existing projects
 without a recorded root also use their longest-standing active session.

@@ -52,9 +52,12 @@ pub async fn handle(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
 
     let (text_override, images) = split_content(req.content);
     let _ = session.cmd_tx.send(SessionCommand::Interject {
-        text: text_override.unwrap_or(req.text),
+        message: crate::session::PendingInterjection {
+            text: text_override.unwrap_or(req.text),
+            attachments: images,
+            is_hub_delivery: false,
+        },
         id: req.interjection_id,
-        images,
     });
 
     super::to_ext_response(Ok(serde_json::json!({

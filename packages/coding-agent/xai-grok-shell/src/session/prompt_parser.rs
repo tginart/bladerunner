@@ -16,8 +16,7 @@ pub struct ParsedPrompt {
     /// Grok mode may include editor open/focus metadata; the compat mode does not.
     /// Empty string when there is no context.
     pub context: String,
-    /// The user's query, already wrapped in `<user_query>` tags
-    /// (or raw when verbatim).
+    /// A `<user_query>` or `<hub_message>` block, or raw text in verbatim mode.
     pub query: String,
     /// Skill information block: `<skill_information>` envelope with expanded
     /// skill content. Empty string when no skills were invoked.

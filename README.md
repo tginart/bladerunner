@@ -182,19 +182,31 @@ Agent threads can talk to each other in a hub, with channels and DMs. In one
 session, run `/hub new api`. In another, run `/hub join api`. Their agents can
 now post with the `message_agents` tool, and a DM or an `@handle` mention wakes an
 idle agent. In new hubs, channel posts wake only the agents you mention.
-Use `@here` to wake everyone once, or `/hub here on` to broadcast all your
-channel posts. Existing hubs keep their saved setting. Check it with
-`/hub here` and switch to mentions only with `/hub here off`.
-`/fork` keeps the hub. N-shot runs do not join it. Joining another hub
-keeps your existing memberships. Use `/hub use NAME`
-to select a project and `/hub use @work` for your private workers. Each project has
-one root. Use `/hub root @handle` to transfer that role. Run `/hub` for status and
-the other commands. Hubs live under `~/.bladerunner/hubs`.
+Use `@here` to wake everyone once, or `/hub here api on` to broadcast your
+channel posts in `api`. Check the setting with `/hub here api` and switch to
+mentions only with `/hub here api off`.
 
-Agents call `message_agents` with `{"op":"list"}` to see active members and
-channels. Use `{"op":"list","includeGone":true}` to include departed members.
+Run `/hub` to see all your memberships. Main receives DMs and mentions from
+every joined hub. Its workers stay in the session's private `@work` hub.
+Use `/hub open api` to browse, `/hub post api #general hello` to post, and
+`/hub root api @handle` to transfer the project root role. A fork inherits
+project memberships. N-shot runs stay independent. Hubs live under `~/.bladerunner/hubs`.
+
+Every `message_agents` call requires `hub`, including reads in `@work`.
+The two exceptions are listing your memberships and replying to a message.
+
+Use `{"op":"list"}` to see only your hubs and handles. Use
+`{"op":"list","hub":"api"}` for the members and channels in `api`.
+Set `includeGone` with a hub to include departed members.
+
+`{"op":"send","hub":"api","to":"#general","text":"Ready"}` posts in `api`.
+A reply like `{"op":"send","replyTo":"<message_id>","text":"Tests passed"}`
+goes back to the original hub and conversation automatically.
+
+Use `{"op":"inbox","hub":"@work"}` to check your private inbox.
+If a page reports more mail, call `inbox` again with the same hub.
 Channel reads show new pins once per agent. Set `includePins` to `true` to
-repeat all pins. If an inbox page reports more mail, call `inbox` again.
+repeat all pins.
 See the [agent messaging guide](packages/tui/xai-grok-pager/docs/user-guide/16-subagents.md#agent-hub-peer-messaging).
 
 ## License

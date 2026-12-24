@@ -1,4 +1,4 @@
-//! Status-bar label for the agent hub a session is in.
+//! Status-bar label and mention notices for all hubs of a session.
 //!
 //! The label reads hub files on disk, so it is refreshed off the render
 //! thread and cached per session, like [`crate::git_info`]. A refresh that
@@ -105,9 +105,12 @@ fn spawn_refresh(session_id: String) {
         return;
     };
     handle.spawn_blocking(move || {
-        let status = xai_grok_shell::session::hub::hub_status(&session_id);
-        let has_new_mentions = status.as_ref().is_some_and(queue_new_mentions);
-        let label = status.map(|status| status.label);
+        let statuses = xai_grok_shell::session::hub::hub_statuses(&session_id);
+        let mut has_new_mentions = false;
+        for status in &statuses {
+            has_new_mentions |= queue_new_mentions(status);
+        }
+        let label = xai_grok_shell::session::hub::status_label(&statuses);
         let Ok(mut cache) = HUB_LABEL_CACHE.lock() else {
             return;
         };
@@ -185,6 +188,7 @@ mod tests {
     fn status(mentions: Vec<HubMention>) -> HubStatus {
         HubStatus {
             label: String::new(),
+            unread: mentions.len(),
             hub: "api".to_string(),
             mentions,
         }

@@ -127,9 +127,6 @@ pub struct Assignment {
 pub struct HubMeta {
     #[serde(default)]
     pub root_session_id: Option<String>,
-    /// Only the private work hub stores its owner's last selection.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selected_hub: Option<String>,
     #[serde(default)]
     pub assistants: bool,
     /// Only the assistants hub accepts explicit tasks from its root.
@@ -927,7 +924,6 @@ impl Hub {
         }
         let now = now_ms();
         let meta = HubMeta {
-            selected_hub: None,
             root_session_id: root.map(str::to_owned),
             assistants,
             assignments: BTreeMap::new(),
@@ -1235,6 +1231,15 @@ pub fn session_hub_name(root_session_id: &str) -> String {
     format!("{SESSION_HUB_PREFIX}{root_session_id}")
 }
 
+/// Use the public @work address for a session's private directory name.
+pub fn display_hub_name(name: &str) -> &str {
+    if name.starts_with(SESSION_HUB_PREFIX) {
+        "@work"
+    } else {
+        name
+    }
+}
+
 /// Visible hubs on disk, sorted by name. Session hubs are never listed.
 pub fn list_hubs(hubs_root: &Path, include_archived: bool) -> Result<Vec<HubMeta>> {
     let mut out = Vec::new();
@@ -1286,9 +1291,9 @@ pub fn prune_idle_session_hubs(hubs_root: &Path, keep_session_id: &str) -> Resul
     Ok(removed)
 }
 
-/// Purpose: Find the visible hub where a session is an active member.
+/// Purpose: Find all visible hubs where a session is an active member.
 /// Input: The hubs root and a session id.
-/// Output: The hub name and the member handle, or `None`.
+/// Output: The names and handles in hub name order.
 /// Note: The shell uses this on resume and on fork. Archived hubs are skipped.
 pub fn memberships(root: &Path, session_id: &str) -> Result<Vec<(String, String)>> {
     let mut result = Vec::new();
@@ -1302,32 +1307,6 @@ pub fn memberships(root: &Path, session_id: &str) -> Result<Vec<(String, String)
         }
     }
     Ok(result)
-}
-
-/// Purpose: Keep the browser and the live session on the same hub.
-/// Input: Active memberships and the selection from the private hub.
-/// Output: The selected membership, or `None` for private or unavailable hubs.
-/// Note: Only sessions without a saved selection default to the first hub.
-pub fn selected_membership<'a>(
-    members: &'a [(String, String)],
-    saved: Option<&str>,
-) -> Option<&'a (String, String)> {
-    match saved {
-        Some(name) => members.iter().find(|(hub, _)| hub == name),
-        None => members.first(),
-    }
-}
-
-pub fn find_membership(hubs_root: &Path, session_id: &str) -> Option<(String, String)> {
-    let members = memberships(hubs_root, session_id).ok()?;
-    if members.is_empty() {
-        return None;
-    }
-    let selected = Hub::open_existing_session_hub(hubs_root, session_id)
-        .ok()
-        .and_then(|h| h.meta().ok())
-        .and_then(|m| m.selected_hub);
-    selected_membership(&members, selected.as_deref()).cloned()
 }
 
 /// The closest visible hub name to a name that does not exist.
@@ -1457,16 +1436,12 @@ fn hub_names(hubs_root: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// A saved selection still controls the destination of the next post on resume.
 fn is_idle_session_hub(hub: &Hub) -> bool {
     let Ok(meta) = hub.meta() else {
         return false;
     };
     let is_old = now_ms().saturating_sub(meta.created_ms) > IDLE_SESSION_HUB_MS;
-    is_old
-        && meta.selected_hub.is_none()
-        && !meta.members.iter().any(Member::is_live)
-        && !hub.has_messages()
+    is_old && !meta.members.iter().any(Member::is_live) && !hub.has_messages()
 }
 
 fn known_offset(
@@ -2303,10 +2278,10 @@ mod tests {
         hub.update_meta(|meta| meta.members.push(agent("backend")))
             .unwrap();
         assert_eq!(
-            find_membership(root.path(), "sid-backend"),
-            Some(("api-rewrite".into(), "backend".into()))
+            memberships(root.path(), "sid-backend").unwrap(),
+            [("api-rewrite".into(), "backend".into())]
         );
-        assert_eq!(find_membership(root.path(), "nobody"), None);
+        assert!(memberships(root.path(), "nobody").unwrap().is_empty());
         assert_eq!(
             suggest_hub_name(root.path(), "api-rewirte"),
             Some("api-rewrite".into())
@@ -2327,7 +2302,6 @@ mod tests {
         );
 
         let meta = HubMeta {
-            selected_hub: None,
             root_session_id: None,
             assistants: false,
             assignments: BTreeMap::new(),
@@ -2380,9 +2354,6 @@ mod tests {
             hub
         };
         age("old-empty", 0);
-        age("old-selected", 0)
-            .update_meta(|meta| meta.selected_hub = Some("@work".into()))
-            .unwrap();
         let old_with_message = age("old-message", 0);
         old_with_message
             .append(&message("#general", "Main", "note"))
@@ -2393,7 +2364,6 @@ mod tests {
         assert_eq!(prune_idle_session_hubs(root.path(), "me").unwrap(), 1);
         let left = |id: &str| root.path().join(session_hub_name(id)).exists();
         assert!(!left("old-empty"));
-        assert!(left("old-selected"));
         assert!(left("old-message"));
         assert!(left("new-empty"));
         assert!(left("me"));
@@ -2537,7 +2507,6 @@ mod tests {
         assert!(!member.is_live());
 
         let meta = HubMeta {
-            selected_hub: None,
             root_session_id: None,
             assistants: false,
             assignments: BTreeMap::new(),

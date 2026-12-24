@@ -3,20 +3,13 @@
 //! synthetic-user-message injector the permission-panel followup path reuses.
 
 use super::*;
-use xai_grok_tools::implementations::grok_build::agent_hub::parse_delivery;
+use crate::session::hub::{HUB_DELIVERY_META_KEY, format_hub_interjection};
+use crate::session::prompt_parser::ParsedPrompt;
+use xai_grok_tools::implementations::grok_build::agent_hub::wrap_delivery;
+pub(crate) use xai_interjection_core::format_interjection;
 
-// Buffer, entry type, and formatting live in the shared
-// xai-interjection-core crate so the server-side agent loop can adopt the
-// same semantics. The shell keeps arrival (ACP ext methods), persistence,
-// and pager echo.
-//
-// Re-exported for `acp_session.rs` which does `pub(crate) use interjection::*;`
-// so retained code and co-located tests keep resolving by `acp_session::` path.
-#[allow(unused_imports)]
-pub(crate) use xai_interjection_core::{InterjectionBuffer, drain_formatted, format_interjection};
-
-/// Shell instantiation of the shared entry type: images are ACP content.
-pub(crate) type PendingInterjection = xai_interjection_core::PendingInterjection<acp::ImageContent>;
+/// Retain the producer's source until the actor drains or requeues the entry.
+pub(crate) type InterjectionBuffer = xai_interjection_core::EventQueue<PendingInterjection>;
 
 /// Prompt-id prefix for interjections that missed their turn and were
 /// converted into standalone prompt turns (arrived while idle, or after the
@@ -25,11 +18,55 @@ pub(crate) type PendingInterjection = xai_interjection_core::PendingInterjection
 /// `x.ai/session/interjection` broadcast, so a live echo would duplicate it.
 pub(crate) const INTERJECT_FALLBACK_PROMPT_PREFIX: &str = "interject-fallback-";
 
+pub(super) enum MessageSource {
+    PermissionFollowup,
+    Interjection,
+    Hub,
+}
+
 pub(crate) fn is_interject_fallback(prompt_id: &str) -> bool {
     prompt_id.starts_with(INTERJECT_FALLBACK_PROMPT_PREFIX)
 }
 
 impl SessionActor {
+    /// Purpose: Format a queued hub delivery before the user prompt parser runs.
+    /// Input: The prompt ID, delivery text and optional images from the queue.
+    /// Output: A hub message or None for an ordinary prompt.
+    /// Note: Hub handles must not expand into file references or skills.
+    pub(super) fn queued_hub_prompt(
+        &self,
+        prompt_id: &str,
+        blocks: &[acp::ContentBlock],
+    ) -> Option<ParsedPrompt> {
+        let [acp::ContentBlock::Text(delivery), attachments @ ..] = blocks else {
+            return None;
+        };
+        if !is_interject_fallback(prompt_id)
+            || delivery
+                .meta
+                .as_ref()
+                .and_then(|m| m.get(HUB_DELIVERY_META_KEY))
+                .and_then(serde_json::Value::as_bool)
+                != Some(true)
+        {
+            return None;
+        }
+        let mut images = Vec::new();
+        for attachment in attachments {
+            let acp::ContentBlock::Image(image) = attachment else {
+                return None;
+            };
+            images.push(image.clone());
+        }
+        Some(ParsedPrompt {
+            query: wrap_delivery(&delivery.text),
+            context: String::new(),
+            skill_information: String::new(),
+            images,
+            is_cursor: self.is_cursor_harness(),
+        })
+    }
+
     /// Convert a stranded interjection into a queued prompt turn.
     ///
     /// An interjection is only merged into a *running* turn
@@ -40,23 +77,22 @@ impl SessionActor {
     /// sent"). Queue it as its own prompt turn instead; the caller kicks
     /// `maybe_start_running_task`.
     ///
-    /// `front` puts the converted turn ahead of already-queued prompts —
-    /// send-now semantics: the user asked for "now", queued rows asked for
-    /// "later". Front placement is re-validated under the state lock: the
-    /// caller's "no turn running" check is unlocked, so a concurrent
-    /// promotion (MCP-init release, plan-approval resume) may have pinned a
-    /// running prompt at the front in the meantime — displacing it would
-    /// desync `handle_completion`'s front pop. In that case the item lands
-    /// right behind the running front.
-    pub(super) async fn queue_interjection_fallback_prompt(
-        &self,
-        text: String,
-        images: Vec<acp::ImageContent>,
-        front: bool,
-    ) {
+    /// Place the fallback before queued prompts, but leave a running front in place.
+    pub(super) async fn queue_interjection_fallback_prompt(&self, message: PendingInterjection) {
         let prompt_id = format!("{INTERJECT_FALLBACK_PROMPT_PREFIX}{}", uuid::Uuid::now_v7());
-        let mut prompt_blocks = vec![acp::ContentBlock::Text(acp::TextContent::new(text))];
-        prompt_blocks.extend(images.into_iter().map(acp::ContentBlock::Image));
+        let mut text = acp::TextContent::new(message.text);
+        if message.is_hub_delivery {
+            text.meta
+                .get_or_insert_default()
+                .insert(HUB_DELIVERY_META_KEY.into(), true.into());
+        }
+        let mut prompt_blocks = vec![acp::ContentBlock::Text(text)];
+        prompt_blocks.extend(
+            message
+                .attachments
+                .into_iter()
+                .map(acp::ContentBlock::Image),
+        );
         // Respect an active plan mode: the interjection was aimed at a turn
         // that ran under it, so its fallback turn must not escape the gate.
         let prompt_mode = if self.plan_mode.lock().is_active() {
@@ -86,20 +122,14 @@ impl SessionActor {
             queue_meta: None,
             // Send-now semantics (see doc): a later real send-now must not
             // leapfrog this fallback in `queue_input`'s FIFO scan.
-            send_now: front,
+            send_now: true,
         };
         let mut state = self.state.lock().await;
-        if front {
-            // Never displace a running front (see doc): insert after it when
-            // the front row is the in-flight turn's own item.
-            let insert_at = usize::from(matches!(
-                (state.pending_inputs.front(), state.running_prompt_id()),
-                (Some(front_item), Some(running)) if front_item.prompt_id == running
-            ));
-            state.pending_inputs.insert(insert_at, item);
-        } else {
-            state.pending_inputs.push_back(item);
-        }
+        let insert_at = usize::from(matches!(
+            (state.pending_inputs.front(), state.running_prompt_id()),
+            (Some(front_item), Some(running)) if front_item.prompt_id == running
+        ));
+        state.pending_inputs.insert(insert_at, item);
         tracing::info!("Converted stranded interjection into a queued prompt turn");
     }
 
@@ -110,8 +140,7 @@ impl SessionActor {
         let count = stranded.len();
         // Reversed push_fronts keep entry 0 front-most.
         for entry in stranded.into_iter().rev() {
-            self.queue_interjection_fallback_prompt(entry.text, entry.attachments, true)
-                .await;
+            self.queue_interjection_fallback_prompt(entry).await;
         }
         count
     }
@@ -158,8 +187,7 @@ impl SessionActor {
                 Err(e) => {
                     tracing::warn!(?e, "interjection image processing failed; dropping images");
                     wrapped.push_str(
-                        "\n\n[Note: the user attached image(s) to this message, but they could \
-                         not be processed in this session and were dropped.]",
+                        "\n\n[This session could not process the attached images and dropped them.]",
                     );
                 }
             }
@@ -188,21 +216,24 @@ impl SessionActor {
         }
     }
 
-    /// Inject a synthetic user message: persist, optionally notify pager, push
-    /// notifies) and `drain_pending_interjections` (which skips notification
-    /// `<skill_information>` envelope (loaded + substituted SKILL.md bodies).
-    /// because the pager already has a local user prompt block).
+    /// Purpose: Save the display text and add the model message to the conversation.
+    /// Input: The text, model item, source and any images.
+    /// Output: The session log and chat state contain the message.
+    /// Note: The pager already has the interjections and hub cards.
     pub(super) async fn inject_synthetic_user_message(
         &self,
         text: &str,
         item: ConversationItem,
-        notify_pager: bool,
+        source: MessageSource,
         images: &[acp::ImageContent],
     ) {
         let model_id = self.current_model_id().await;
-        let user_chunk_meta = serde_json::json!({ "modelId": model_id })
-            .as_object()
-            .cloned();
+        let mut meta = serde_json::Map::new();
+        meta.insert("modelId".into(), serde_json::json!(model_id));
+        if matches!(source, MessageSource::Hub) {
+            meta.insert(HUB_DELIVERY_META_KEY.into(), true.into());
+        }
+        let user_chunk_meta = Some(meta);
 
         // Persist to updates.jsonl: one UserMessageChunk per content block
         // (text first, then any images — Image chunks already round-trip).
@@ -225,7 +256,7 @@ impl SessionActor {
         }
 
         // Notify pager (skipped for interjections — pager has local block).
-        if notify_pager {
+        if matches!(source, MessageSource::PermissionFollowup) {
             self.send_update(
                 acp::SessionUpdate::UserMessageChunk(
                     acp::ContentChunk::new(acp::ContentBlock::Text(acp::TextContent::new(
@@ -319,7 +350,12 @@ impl SessionActor {
         }
         drained_any = true;
 
-        for PendingInterjection { text, attachments } in entries {
+        for PendingInterjection {
+            text,
+            attachments,
+            is_hub_delivery,
+        } in entries
+        {
             // Sanitizer drops `[Image #N: <path>]` → `[Image #N]` before the
             // text reaches the model, covering legacy-client raw text AND the
             // queue-interject harvest. Wrapping and truncation stay in the
@@ -328,20 +364,27 @@ impl SessionActor {
                 crate::session::placeholder_images::strip_paths_from_image_placeholders(text);
             // Active goals bypass turn-start slash resolution. Expand the task
             // only for the model so a resume still shows the short command.
-            let (mut wrapped, display, skill_information) =
-                if let Some(task) = slash_commands::subtask_args(&sanitized) {
-                    let instruction = slash_commands::subtask_instruction(task);
-                    (
-                        format_interjection(instruction),
-                        Some(format_interjection(sanitized)),
-                        None,
-                    )
-                } else {
-                    let skills = self.interjection_skill_information(&sanitized).await;
-                    // Preserve the raw hub delivery so a resume shows its card.
-                    let hub_wake = parse_delivery(&sanitized).map(|_| sanitized.clone());
-                    (format_interjection(sanitized), hub_wake, skills)
-                };
+            let (mut wrapped, display, skill_information, source) = if is_hub_delivery {
+                let wrapped = format_hub_interjection(sanitized.clone());
+                // Preserve the raw delivery so a resume shows its hub card.
+                (wrapped, Some(sanitized), None, MessageSource::Hub)
+            } else if let Some(task) = slash_commands::subtask_args(&sanitized) {
+                let instruction = slash_commands::subtask_instruction(task);
+                (
+                    format_interjection(instruction),
+                    Some(format_interjection(sanitized)),
+                    None,
+                    MessageSource::Interjection,
+                )
+            } else {
+                let skills = self.interjection_skill_information(&sanitized).await;
+                (
+                    format_interjection(sanitized),
+                    None,
+                    skills,
+                    MessageSource::Interjection,
+                )
+            };
             let images = self
                 .prepare_interjection_images(&mut wrapped, attachments)
                 .await;
@@ -364,7 +407,7 @@ impl SessionActor {
                 item.add_image(pick_user_image_url(img));
             }
             let persisted_text = display.as_deref().unwrap_or(&wrapped);
-            self.inject_synthetic_user_message(persisted_text, item, false, &images)
+            self.inject_synthetic_user_message(persisted_text, item, source, &images)
                 .await;
             tracing::info!("Injected mid-turn interjection as standalone synthetic user message");
         }

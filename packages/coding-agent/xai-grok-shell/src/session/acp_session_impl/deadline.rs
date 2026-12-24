@@ -194,6 +194,7 @@ impl SessionActor {
                     actor.pending_interjections.push(PendingInterjection {
                         text,
                         attachments: vec![],
+                        is_hub_delivery: false,
                     });
                 }
             }

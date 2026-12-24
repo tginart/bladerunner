@@ -16,9 +16,16 @@ pub fn user_query(user_message: &str) -> String {
     )
 }
 
-/// Wrap interjection text as a synthetic user message with a mid-turn note
-/// and a reminder to finish in-flight work from earlier turns.
+/// Wrap a message from the user with the standard mid-turn note.
 pub fn format_interjection(text: String) -> String {
+    format_interjection_with(text, INTERJECTION_NOTE, user_query)
+}
+
+/// Purpose: Preserve the source of a mid-turn message in the model prompt.
+/// Input: The message text, source note and wrapper from the host.
+/// Output: The note, the bounded query and a reminder to finish prior work.
+/// Note: Bound the text first so the closing tag always survives.
+pub fn format_interjection_with(text: String, note: &str, wrap: fn(&str) -> String) -> String {
     let truncated = if text.len() > LARGE_PROMPT_THRESHOLD {
         let end = text
             .char_indices()
@@ -31,10 +38,7 @@ pub fn format_interjection(text: String) -> String {
         text
     };
 
-    format!(
-        "{INTERJECTION_NOTE}\n{}\n{UNFINISHED_TASKS_REMINDER}",
-        user_query(&truncated)
-    )
+    format!("{note}\n{}\n{UNFINISHED_TASKS_REMINDER}", wrap(&truncated))
 }
 
 #[cfg(test)]

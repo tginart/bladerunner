@@ -87,6 +87,7 @@ impl SessionActor {
                 ConversationItem::User(u)
                     if u.synthetic_reason
                         == Some(xai_grok_sampling_types::SyntheticReason::SystemReminder)
+                        && !crate::session::hub::is_membership_reminder(item)
                         && parse_membership_notice(&item.text_content()).is_none()
             )
         });

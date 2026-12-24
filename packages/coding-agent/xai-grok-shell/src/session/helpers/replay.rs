@@ -12,7 +12,9 @@ use crate::extensions::notification::{
     CompactionCheckpointFile, CompactionCheckpointInfo, SessionUpdate as XaiSessionUpdate,
 };
 use crate::sampling::ConversationItem;
+use crate::session::hub::{HUB_DELIVERY_META_KEY, format_hub_interjection};
 use crate::session::storage::{SessionUpdate, UpdatesIterator};
+use xai_grok_tools::implementations::grok_build::agent_hub::wrap_delivery;
 
 /// Result of replaying updates.jsonl up to a target prompt index.
 #[derive(Debug)]
@@ -456,6 +458,28 @@ impl ReplayState {
             self.seen_prompt_index_marker = true;
         }
 
+        // The log stores one raw text block per hub card, followed by optional images.
+        if chunk
+            .meta
+            .as_ref()
+            .and_then(|m| m.get(HUB_DELIVERY_META_KEY))
+            == Some(&serde_json::Value::Bool(true))
+        {
+            self.flush_host_turn_boundary();
+            if let agent_client_protocol::ContentBlock::Text(text) = &chunk.content {
+                let item = if let Some(index) = chunk_prompt_index {
+                    let mut item = ConversationItem::interjection(wrap_delivery(&text.text));
+                    item.set_prompt_index(index);
+                    self.prompt_counter += 1;
+                    item
+                } else {
+                    ConversationItem::interjection(format_hub_interjection(text.text.clone()))
+                };
+                self.conversation.push(item);
+            }
+            return ReplayAction::Continue;
+        }
+
         if !self.in_user_message {
             self.flush_pending_agent();
             self.in_user_message = true;
@@ -646,6 +670,45 @@ mod tests {
                 ),
             ),
         )))
+    }
+
+    /// Purpose: Check the model context after a rewind across compaction.
+    /// Input: A user paste, a mid-turn hub message, and an idle delivery with identical text.
+    /// Output: Only the two deliveries have a hub wrapper. Only the idle one starts a turn.
+    #[test]
+    fn replay_preserves_hub_delivery_source_and_prompt_index() {
+        let tmp = TempDir::new().unwrap();
+        let body = "[message_agents · hub api] 1 message(s).\n--- DM · from @dev · id=m1 ---\nok";
+        let mut updates = vec![
+            make_user_update_pi("s1", body, 0),
+            make_user_update("s1", body),
+            make_user_update_pi("s1", body, 1),
+            make_user_update_pi("s1", "next", 2),
+        ];
+        for update in &mut updates[1..=2] {
+            let SessionUpdate::Acp(notification) = update else {
+                unreachable!()
+            };
+            let acp::SessionUpdate::UserMessageChunk(chunk) = &mut notification.update else {
+                unreachable!()
+            };
+            chunk
+                .meta
+                .get_or_insert_default()
+                .insert(HUB_DELIVERY_META_KEY.into(), true.into());
+        }
+        let result = replay_updates(&updates, tmp.path(), 2);
+        assert_eq!(result.prompt_index_reached, 2);
+        assert_eq!(result.conversation.len(), 3);
+        assert_eq!(result.conversation[0].text_content(), body);
+        assert_eq!(
+            result.conversation[1].text_content(),
+            format_hub_interjection(body.into())
+        );
+        assert_eq!(result.conversation[2].text_content(), wrap_delivery(body));
+        for item in &result.conversation[1..] {
+            assert!(!xai_chat_state::compaction_utils::is_real_user_turn(item));
+        }
     }
 
     #[test]
