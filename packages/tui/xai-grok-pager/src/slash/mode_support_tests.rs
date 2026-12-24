@@ -186,7 +186,6 @@ fn mode_specific_builtin_refusals_are_pinned() {
                  Run /fullscreen to switch this session."
                     .to_string()
             ),
-            #[cfg(not(feature = "community-build"))]
             (
                 "workflows",
                 "/workflows isn't available in minimal mode \

@@ -119,7 +119,10 @@ pub fn validate_script_with_agent_budget(
 
     let outcome = run_workflow(WorkflowRunParams {
         script: script.to_string(),
-        args: args.unwrap_or_else(default_probe_args),
+        args: args.unwrap_or_else(|| match crate::WorkflowLanguage::detect(script) {
+            crate::WorkflowLanguage::JavaScript => serde_json::Value::Null,
+            crate::WorkflowLanguage::Rhai => default_probe_args(),
+        }),
         journal: Journal::new(None),
         host_tx,
         cancel: tokio_util::sync::CancellationToken::new(),

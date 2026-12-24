@@ -883,6 +883,7 @@ impl JsonlStorageAdapter {
             let script_path = crate::session::workflow::store::script_revision_path(
                 &run_dir,
                 manifest.script_revision,
+                manifest.language,
             );
             let script = match read_bounded_nofollow(
                 &script_path,

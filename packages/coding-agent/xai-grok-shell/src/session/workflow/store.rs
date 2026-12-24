@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
+use xai_workflow::WorkflowLanguage;
 
 use crate::session::persistence::PersistenceMsg;
 
@@ -20,6 +21,8 @@ pub struct WorkflowRunManifest {
     pub version: u8,
     pub state: WorkflowRunState,
     pub script_revision: u32,
+    #[serde(default)]
+    pub language: WorkflowLanguage,
     #[serde(default)]
     pub builtin: bool,
 }
@@ -140,8 +143,11 @@ impl WorkflowRunStore {
             std::fs::create_dir_all(&scripts_dir)?;
             let args_json = serde_json::to_vec_pretty(args).map_err(io::Error::other)?;
             atomic_write_new(&run_dir.join("args.json"), &args_json)?;
-            atomic_write_new(&script_revision_path(&run_dir, 0), script.as_bytes())?;
-            atomic_write_replace(&run_dir.join("script.rhai"), script.as_bytes())?;
+            let language = WorkflowLanguage::detect(script);
+            let revision = script_revision_path(&run_dir, 0, language);
+            atomic_write_new(&revision, script.as_bytes())?;
+            let copy = run_dir.join("script").with_extension(language.extension());
+            atomic_write_replace(&copy, script.as_bytes())?;
         }
 
         self.sources.lock().insert(
@@ -163,6 +169,7 @@ impl WorkflowRunStore {
             version: WORKFLOW_RUN_MANIFEST_VERSION,
             state: state.clone(),
             script_revision: source.revision,
+            language: WorkflowLanguage::detect(&source.script),
             builtin: source.builtin,
         })
     }
@@ -269,8 +276,12 @@ impl WorkflowRunStore {
 
     pub(crate) fn script_copy_path(&self, run_id: &str) -> Option<PathBuf> {
         validate_run_id(run_id).ok()?;
-        self.sources.lock().contains_key(run_id).then_some(())?;
-        Some(self.run_dir(run_id)?.join("script.rhai"))
+        let language = WorkflowLanguage::detect(&self.sources.lock().get(run_id)?.script);
+        Some(
+            self.run_dir(run_id)?
+                .join("script")
+                .with_extension(language.extension()),
+        )
     }
 
     fn run_dir(&self, run_id: &str) -> Option<PathBuf> {
@@ -294,8 +305,14 @@ pub(crate) fn validate_run_id(run_id: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn script_revision_path(run_dir: &Path, revision: u32) -> PathBuf {
-    run_dir.join("scripts").join(format!("{revision:04}.rhai"))
+pub(crate) fn script_revision_path(
+    run_dir: &Path,
+    revision: u32,
+    language: WorkflowLanguage,
+) -> PathBuf {
+    run_dir
+        .join("scripts")
+        .join(format!("{revision:04}.{}", language.extension()))
 }
 
 pub(crate) fn read_bounded_nofollow(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
@@ -428,8 +445,10 @@ mod tests {
         assert!(manifest.builtin);
         let mut legacy = serde_json::to_value(&manifest).unwrap();
         legacy.as_object_mut().unwrap().remove("builtin");
+        legacy.as_object_mut().unwrap().remove("language");
         let legacy: WorkflowRunManifest = serde_json::from_value(legacy).unwrap();
         assert!(!legacy.builtin);
+        assert_eq!(legacy.language, WorkflowLanguage::Rhai);
         let restored = RestoredWorkflowRun {
             manifest,
             script: "complete(1);".into(),
@@ -511,6 +530,7 @@ mod tests {
                 version: WORKFLOW_RUN_MANIFEST_VERSION - 1,
                 state,
                 script_revision: 0,
+                language: WorkflowLanguage::Rhai,
                 builtin: false,
             },
             script: "complete(1);".into(),
