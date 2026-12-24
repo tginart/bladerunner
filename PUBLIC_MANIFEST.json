@@ -13858,8 +13858,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager-minimal/src/overlay.rs",
-      "bytes": 60069,
-      "sha256": "13b1d7ba788222ac43c9c285079bf4f6e3c8fcff3fba08b83c693db5654d2925",
+      "bytes": 60120,
+      "sha256": "bb13f1ca613fcd887b158b3460718cba66e6b77f6df18cc9baedba22f5c84c19",
       "mode": "0644"
     },
     {
@@ -15376,8 +15376,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/acp_handler/permissions.rs",
-      "bytes": 25558,
-      "sha256": "02d1bfe8baee4900bf036ab5711e193aa80951e5affa84108425828a2c4195a7",
+      "bytes": 25662,
+      "sha256": "941187291a6c6b41fa435b92ba3a57696ebf2fddcf7f1f9d27043ab587c9c496",
       "mode": "0644"
     },
     {
@@ -15616,14 +15616,14 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/agent_view/input.rs",
-      "bytes": 110462,
-      "sha256": "715911787152aed31b24f0ee6c231a7f3b734960302a147721ae5a36512b55f6",
+      "bytes": 110517,
+      "sha256": "780372c9fc967b93af4320d1e33e7a19cc27bfab71ee9121419880052fbf1dbe",
       "mode": "0644"
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/agent_view/interactions.rs",
-      "bytes": 114621,
-      "sha256": "544ac9080e41a6787ef617e1bde99be53df48be8aa61ab9b59f67bfe0b230e9b",
+      "bytes": 118201,
+      "sha256": "bf0f9cdd01f5c895657a35bafd9a96f6c266cea668e94bf635f364a1588c6284",
       "mode": "0644"
     },
     {
@@ -15640,8 +15640,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/agent_view/key_owner_tests.rs",
-      "bytes": 44042,
-      "sha256": "22a692b656cc3c79eb53bfba034e799710ca258a6f109e535ec0395e661df5aa",
+      "bytes": 44115,
+      "sha256": "8280284a8b5dfd6af7a58be22e74d60ca0e81c027198165bcca8345f4e669f89",
       "mode": "0644"
     },
     {
@@ -15658,8 +15658,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/agent_view/mod.rs",
-      "bytes": 179813,
-      "sha256": "ba2734af14bc46b7a05d1892fc84881da54996ed173254a80c19f660550b02e2",
+      "bytes": 179902,
+      "sha256": "7d92ec39faa8753f61837331e669c97f1edc58153e566f8b61bbaa5a6bd7fe90",
       "mode": "0644"
     },
     {
@@ -15718,8 +15718,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/agent_view/render.rs",
-      "bytes": 250716,
-      "sha256": "9efd3039140cf3c3ede68eaba69607e5a79d14ee1f78adfcdb7964b31db44fe0",
+      "bytes": 250765,
+      "sha256": "634f423973475e49aec22bb62dccec607c52124d268a1de3b01359bf17b9fd34",
       "mode": "0644"
     },
     {
@@ -15736,8 +15736,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/agent_view/session.rs",
-      "bytes": 88245,
-      "sha256": "78e836ca610f490f880c1cad9b6ef940810849070df1c8a899e607d26b2ac0a6",
+      "bytes": 88299,
+      "sha256": "a44b0cd19df5cc24733c328a2bac173c6932581c82f429fac834fb97d1dad05e",
       "mode": "0644"
     },
     {
@@ -15898,8 +15898,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/dispatch/permissions.rs",
-      "bytes": 14066,
-      "sha256": "90518710161f87941ab2dba6bb3873003665797c51bc4fbddb439a6f82749d05",
+      "bytes": 14117,
+      "sha256": "0364d496e5abb50dafabc51f03654d66b1612d784de3527251f6652e5a19425d",
       "mode": "0644"
     },
     {
@@ -17074,8 +17074,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/minimal/api.rs",
-      "bytes": 35348,
-      "sha256": "9e78803347141e29f3db648edfc1e9879e17122f6875e62d0cd0f7246d41d345",
+      "bytes": 35530,
+      "sha256": "d4fc82b25e6fd8c1a041f145415146d935e757889dfb1d3b8db352802cad6935",
       "mode": "0644"
     },
     {
@@ -18436,8 +18436,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/views/dashboard/peek.rs",
-      "bytes": 97725,
-      "sha256": "cb3fa8656ae8c27a07ad848e27d53dee84d7b321793b3e32ffe88d43de81f5c7",
+      "bytes": 98492,
+      "sha256": "ca4cf95db9118a8983a308be82d9a53db9b27e5608197722fa20d914aa810bd2",
       "mode": "0644"
     },
     {
@@ -18448,8 +18448,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/views/dashboard/render.rs",
-      "bytes": 357723,
-      "sha256": "b52be409348c87d53adba97d6954d1fc257cbce2a1d0786ef202755f82ca9cea",
+      "bytes": 357788,
+      "sha256": "2d20b1d27f3b0ccda47b27648f4dbb9b2c6484a9063f61b8a29a6ebd3f8dc7c6",
       "mode": "0644"
     },
     {
@@ -18460,8 +18460,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/views/dashboard/state.rs",
-      "bytes": 479671,
-      "sha256": "91d514d4f5a7a529da55f70c791fd388327be6db8155958e058341c3a60ae168",
+      "bytes": 483014,
+      "sha256": "68af63733ecce9a5548add519989293a8b2135d89784c2087da0826396a07c34",
       "mode": "0644"
     },
     {
@@ -18790,8 +18790,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/views/permission_view.rs",
-      "bytes": 148687,
-      "sha256": "889880ff839faea93d56cacb79297375f0dc1aa0c5b3efa0e45424ea875fde0d",
+      "bytes": 151434,
+      "sha256": "e83a23800f909ff48ef9d0e7497c8532e18f5af2c99d277ce8917167c71b67d4",
       "mode": "0644"
     },
     {

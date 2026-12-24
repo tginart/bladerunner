@@ -138,6 +138,7 @@ pub struct PeekPanelState {
     /// within the options and `Enter` answers. Reset to `None` when the
     /// pending request changes; dropped if it falls out of range.
     pub selected_option: Option<usize>,
+    pub(super) permission_shortcuts: crate::views::permission_view::PermissionShortcuts,
     /// Peeked agent's current model display name, painted on the box's
     /// bottom border (mirrors the dispatch box's config badge). `None`
     /// when unknown. Set by the render-time refresh from the live agent,
@@ -174,12 +175,27 @@ impl PeekPanelState {
             // Vim: unfocused so row nav isn't stolen by the reply; non-vim: focused to type.
             focused: !crate::appearance::cache::load_vim_mode(),
             selected_option: None,
+            permission_shortcuts: Default::default(),
             // Populated by the render-time refresh from the live agent
             // (see `peek_model_and_mode`); defaults are harmless until then.
             model_name: None,
             auto_approve: false,
             auto: false,
             plan_mode: false,
+        }
+    }
+
+    pub(super) fn update_permission_visibility(&mut self, area: Rect) {
+        if self.request_id.is_none() {
+            return;
+        }
+        // Two border rows, one question row, then up to nine rendered choices.
+        let visible = area.width >= crate::views::permission_view::MIN_PERMISSION_WIDTH
+            && self.options.len() <= 9
+            && usize::from(area.height) >= self.options.len() + 3;
+        self.permission_shortcuts.set_visible(visible);
+        if !visible {
+            self.selected_option = None;
         }
     }
 
@@ -204,8 +220,9 @@ impl PeekPanelState {
         self.question = fields.question;
         // Reset the selected option when the pending request changes
         // (a new/rotated permission); otherwise keep the user's selection.
-        if self.request_id != fields.request_id {
+        if row_changed || self.request_id != fields.request_id {
             self.selected_option = None;
+            self.permission_shortcuts.set_visible(false);
         }
         self.options = fields.options;
         self.request_id = fields.request_id;

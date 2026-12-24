@@ -2888,6 +2888,7 @@ impl AgentView {
         }
         if permission_view_h > 0 {
             let perm_area = layout.prompt;
+            self.set_permission_area(perm_area);
             if let Some(perm) = self.permission_queue.front() {
                 let followup_text = self.prompt.text();
                 let render_result = crate::views::permission_view::render_permission_view(

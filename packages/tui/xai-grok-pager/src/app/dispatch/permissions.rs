@@ -341,6 +341,7 @@ pub(super) fn drain_permission_queue(agent: &mut AgentView) {
 /// - Queue now empty → restore stashed prompt/pane.
 /// - Queue still has items → clear prompt text and reset next front to Options.
 pub(crate) fn resolve_permission_queue_transition(agent: &mut AgentView) {
+    agent.permission_shortcuts.set_visible(false);
     agent.last_permission_click = None;
     // The pattern editor is front-request scoped: drop any buffer when the
     // front request is resolved (covers cancel/followup/select paths).

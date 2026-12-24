@@ -409,6 +409,7 @@ impl AgentView {
             acp_synced_generation: 0,
             hovered_permission_item: None,
             last_permission_click: None,
+            permission_shortcuts: Default::default(),
             permission_queue: VecDeque::new(),
             next_perm_req_id: 0,
             permission_stashed_prompt: None,
