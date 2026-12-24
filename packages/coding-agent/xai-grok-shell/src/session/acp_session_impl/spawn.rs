@@ -1084,9 +1084,12 @@ pub(crate) async fn spawn_session_actor(
             let wake: PeerWakeFn =
                 Arc::new(move |body: String, image_paths: Vec<std::path::PathBuf>| {
                     let _ = wake_tx.send(SessionCommand::Interject {
-                        text: body,
+                        message: PendingInterjection {
+                            text: body,
+                            attachments: crate::session::hub::load_wake_images(&image_paths),
+                            is_hub_delivery: true,
+                        },
                         id: Some(format!("agent-hub-{wake_peer}-{}", uuid::Uuid::now_v7())),
-                        images: crate::session::hub::load_wake_images(&image_paths),
                     });
                 });
             bus_res.bus().register(peer_id, label, Some(wake));

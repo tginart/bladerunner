@@ -65,7 +65,7 @@ impl SessionActor {
     #[must_use = "true means the caller must cancel the running turn"]
     pub(super) async fn queue_input(&self, request: QueueInputRequest) -> bool {
         let QueueInputRequest {
-            prompt_blocks,
+            mut prompt_blocks,
             prompt_id,
             prompt_mode,
             trace_gcs_config,
@@ -81,6 +81,14 @@ impl SessionActor {
             persist_ack,
             parsed_prompt_tx,
         } = request;
+        // Only the internal fallback queue can mark a delivery. Clients control prompt metadata.
+        for block in &mut prompt_blocks {
+            if let acp::ContentBlock::Text(text) = block
+                && let Some(meta) = &mut text.meta
+            {
+                meta.remove(crate::session::hub::HUB_DELIVERY_META_KEY);
+            }
+        }
         tracing::info!("queueing prompt: {prompt_id}");
         let queue_depth = { self.state.lock().await.pending_inputs.len() };
         xai_grok_telemetry::unified_log::info(
@@ -605,6 +613,7 @@ impl SessionActor {
         self.pending_interjections.push(PendingInterjection {
             text: text.clone(),
             attachments,
+            is_hub_delivery: false,
         });
         self.broadcast_interjection(&text, Some(&prompt_id));
         self.events

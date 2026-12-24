@@ -2099,19 +2099,19 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(result);
                             });
                         }
-                        SessionCommand::Interject { text, id, images } => {
+                        SessionCommand::Interject { message, id } => {
                             // Broadcast to every attached client so all panes
                             // viewing this session render the interjection block
                             // — not just the originating client. The originator
                             // dedups this echo by `id` against its optimistic
                             // local block; viewers render it.
-                            session.broadcast_interjection(&text, id.as_deref());
+                            session.broadcast_interjection(&message.text, id.as_deref());
                             // Telemetry at enqueue (not drain) so it is recorded
                             // even when a cancel clears the buffer before the
                             // next drain point.
                             session.events.emit(crate::session::events::Event::Interjected {
                                 source: crate::session::events::InterjectionSource::Direct,
-                                image_count: images.len() as u32,
+                                image_count: message.attachments.len() as u32,
                                 redirect_kind: crate::session::events::RedirectKind::Interjection,
                             });
                             // Buffer only into an actually-running turn — the
@@ -2127,14 +2127,11 @@ pub(super) async fn run_session(
                                 .and_then(|g| g.clone())
                                 .is_some();
                             if turn_running {
-                                session.pending_interjections.push(PendingInterjection {
-                                    text,
-                                    attachments: images,
-                                });
+                                session.pending_interjections.push(message);
                                 tracing::info!("Queued mid-turn interjection");
                             } else {
                                 session
-                                    .queue_interjection_fallback_prompt(text, images, true)
+                                    .queue_interjection_fallback_prompt(message)
                                     .await;
                                 SessionActor::maybe_start_running_task(
                                     session.clone(),

@@ -190,6 +190,14 @@ pub struct CancelOptions {
     /// Drives the cancel-rate metric.
     pub user_initiated: bool,
 }
+/// The producer sets the source before the message enters either queue.
+#[derive(Debug, Clone)]
+pub struct PendingInterjection {
+    pub text: String,
+    pub attachments: Vec<acp::ImageContent>,
+    pub is_hub_delivery: bool,
+}
+
 pub enum SessionCommand {
     /// Tell the owning agent how to inspect and arrange its local terminal desktop.
     DesktopOpened(uuid::Uuid),
@@ -782,19 +790,16 @@ pub enum SessionCommand {
         context_summary: String,
         respond_to: oneshot::Sender<Result<String, String>>,
     },
-    /// Inject a user message into the active turn without canceling it.
+    /// Inject a message into the active turn without canceling it.
     /// The text is queued in `pending_interjections` and drained at the
     /// next safe point in `process_conversation_turn`.  Fire-and-forget:
     /// no response channel needed since the command just pushes to a Mutex.
     Interject {
-        text: String,
+        message: PendingInterjection,
         /// Client-minted id echoed back on the broadcast
         /// `x.ai/session/interjection` so the originating pager can dedup its
         /// optimistic local block. `None` from older clients.
         id: Option<String>,
-        /// Pasted images riding along with the interjection. Empty from
-        /// text-only / older clients.
-        images: Vec<acp::ImageContent>,
     },
     /// Trigger a model turn so the model can print a visible goal progress
     /// summary.  The goal orchestrator injects a system reminder into context
