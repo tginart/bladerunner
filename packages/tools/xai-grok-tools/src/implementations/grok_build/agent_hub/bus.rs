@@ -1430,11 +1430,10 @@ fn collect_pending(hub: &Hub, handle: &str, limit: usize) -> Result<(InboxPage, 
                 {
                     return true;
                 }
-                // Charge a full header per message. This covers the shorter wake
-                // frame and the longer tool frame with explicit DM keys.
-                let size =
-                    frame_messages(hub, &meta, std::slice::from_ref(&message), DmPlace::WithKey)
-                        .len();
+                // Account for XML escapes and the longer tool frame with DM keys.
+                let frame =
+                    frame_messages(hub, &meta, std::slice::from_ref(&message), DmPlace::WithKey);
+                let size = wrap_delivery(&frame).len();
                 if !page.messages.is_empty()
                     && (page.messages.len() >= limit
                         || size > bytes_left
@@ -2348,10 +2347,23 @@ pub struct Delivery {
     pub messages: Vec<DeliveredMessage>,
 }
 
+/// Purpose: Keep a hub delivery distinct from a user request in the model prompt.
+/// Input: One delivery from the hub, with an optional system header.
+/// Output: A hub_message block. The body cannot introduce or close prompt tags.
+pub fn wrap_delivery(text: &str) -> String {
+    let body = strip_wake_system_header(text);
+    let header = &text[..text.len() - body.len()];
+    let escaped = body
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!("<hub_message>\n{header}{escaped}\n</hub_message>")
+}
+
 /// Purpose: Parse a wake text that [`format_messages`] made.
 /// Input: The text of a user turn.
 /// Output: The hub and its messages, or `None` when the text is not a wake.
-/// Note: The model still sees the original text. Only a UI uses this.
+/// Note: The shell and the UI both recognize the raw delivery format.
 pub fn parse_delivery(text: &str) -> Option<Delivery> {
     let text = strip_wake_system_header(text);
     let header = text.lines().next()?;

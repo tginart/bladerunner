@@ -639,7 +639,15 @@ impl SessionActor {
         let current_prompt_index = self.chat_state_handle.get_prompt_index().await;
         xai_grok_telemetry::session_ctx::begin_prompt_id();
         let origin = super::super::PromptOrigin::from_prompt_id(prompt_id);
+        let hub_prompt = self.queued_hub_prompt(prompt_id, &prompt_blocks);
+        let is_hub_delivery = hub_prompt.is_some();
         let mut chunk_meta = serde_json::Map::new();
+        if is_hub_delivery {
+            chunk_meta.insert(
+                crate::session::hub::HUB_DELIVERY_META_KEY.into(),
+                true.into(),
+            );
+        }
         chunk_meta.insert("modelId".into(), serde_json::json!(model_id));
         chunk_meta.insert(
             "promptIndex".into(),
@@ -683,43 +691,51 @@ impl SessionActor {
                 self.emit_notification_direct(notification).await;
             }
         }
+        let parsed = match hub_prompt {
+            Some(prompt) => Ok(prompt),
+            None => {
+                parse_prompt_with_skills(
+                    &prompt_blocks,
+                    self.tool_context.cwd.to_path_buf(),
+                    &self.session_info,
+                    verbatim,
+                    self.is_cursor_harness(),
+                    pending_skill_information.take().unwrap_or_default(),
+                )
+                .await
+            }
+        };
         let crate::session::prompt_parser::ParsedPrompt {
             mut context,
             query,
             skill_information: skill_info,
             images: mut raw_images,
             is_cursor,
-        } = match parse_prompt_with_skills(
-            &prompt_blocks,
-            self.tool_context.cwd.to_path_buf(),
-            &self.session_info,
-            verbatim,
-            self.is_cursor_harness(),
-            pending_skill_information.take().unwrap_or_default(),
-        )
-        .await
-        {
+        } = match parsed {
             Ok(v) => v,
             Err(err) => {
                 tracing::warn!("Invalid prompt: {}", err.message);
                 return Err(err);
             }
         };
-        let recovered = crate::session::placeholder_images::recover_orphan_placeholders(
-            &query,
-            &mut raw_images,
-            std::path::Path::new(&self.session_info.cwd),
-        );
-        if recovered > 0 {
-            tracing::info!(
-                session_id = %self.session_info.id,
-                recovered,
-                "server-side placeholder fallback: loaded orphan image(s) from disk",
+        // Hub images arrive as attachments. Text from peers cannot name local files to load.
+        if !is_hub_delivery {
+            let recovered = crate::session::placeholder_images::recover_orphan_placeholders(
+                &query,
+                &mut raw_images,
+                std::path::Path::new(&self.session_info.cwd),
             );
+            if recovered > 0 {
+                tracing::info!(
+                    session_id = %self.session_info.id,
+                    recovered,
+                    "server-side placeholder fallback: loaded orphan image(s) from disk",
+                );
+            }
         }
         let query = crate::session::placeholder_images::strip_paths_from_image_placeholders(query);
-        let query = if send_now && !verbatim {
-            super::interjection::format_send_now_query(prompt_id, &original_prompt_text, query)
+        let query = if send_now && !verbatim && !is_hub_delivery {
+            format!("{}\n{query}", xai_interjection_core::INTERJECTION_NOTE)
         } else {
             query
         };
@@ -763,7 +779,8 @@ impl SessionActor {
             is_cursor,
         );
         let pre_truncation_text = assembled.clone();
-        let (user_message, truncated_local_path) = if verbatim {
+        // The hub already pages deliveries. The large-prompt notice describes a user request.
+        let (user_message, truncated_local_path) = if verbatim || is_hub_delivery {
             (assembled, None)
         } else {
             self.maybe_truncate_large_prompt_with_skills(
@@ -898,6 +915,9 @@ impl SessionActor {
                     ConversationItem::scheduler_fired(user_message)
                 }
                 super::super::PromptOrigin::PlanResume => ConversationItem::user(user_message),
+                super::super::PromptOrigin::User if is_hub_delivery => {
+                    ConversationItem::interjection(user_message)
+                }
                 super::super::PromptOrigin::User => {
                     let mut item = ConversationItem::user(user_message);
                     if let Some(interrupt) = self

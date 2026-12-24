@@ -14,7 +14,7 @@ pub use bus::{
     MAIN_PEER_ID, MAX_MESSAGE_BYTES, PeerStatus, PeerWakeFn, SendOutcome, answer_as_bot, ask_bot,
     ensure_person, format_join_notice, format_leave_notice, format_messages, image_paths,
     mark_read, parse_delivery, parse_membership_notice, person_handle_in, pin_as_person,
-    post_as_person, reply_as_person, reserve_member, unpin_as_person,
+    post_as_person, reply_as_person, reserve_member, unpin_as_person, wrap_delivery,
 };
 pub use bus::{InputGuard, TurnGuard};
 pub use read_tool::{HUB_READ_TOOL_NAME, HubReadInput, HubReadOp, HubReadOutput, HubReadTool};
@@ -366,7 +366,7 @@ You can read only channels and your own DMs, never the DMs of other members or o
 
 This tool does not start agents; use `spawn_subagent` for that and `get_command_or_subagent_output` for final results.
 
-DMs and mentions also arrive on their own when you are idle. Channel posts without a mention do not interrupt you; use read to catch up.
+Automatic DMs and mentions arrive in <hub_message> blocks, even when you are idle. Each block identifies the hub and each sender. Use read to catch up on channel posts without a mention.
 
 Session-local virtual paths (use read_file, not message_agents). They cover only this session and the subagents it spawned:
 - agent://<id> — last completed subagent output

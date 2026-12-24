@@ -11,7 +11,7 @@ use xai_grok_sampling_types::conversation::{ConversationItem, SyntheticReason};
 use xai_grok_tools::implementations::grok_build::agent_hub::{
     AgentBus, HubView, MAIN_PEER_ID, MemberKind, ensure_person, format_join_notice,
     format_leave_notice, parse_membership_notice, person_handle_in, pin_as_person, reserve_member,
-    store, unpin_as_person,
+    store, unpin_as_person, wrap_delivery,
 };
 
 use crate::util::grok_home::grok_home;
@@ -19,12 +19,23 @@ use crate::util::grok_home::grok_home;
 pub const HUB_USAGE: &str = "/hub [list | new <name> [as @handle] | join <name> [as @handle] | root <hub> <handle> | leave <name> | open [hub] [#channel] | channel <hub> <#name> [purpose] | post <hub> <#channel|@handle> <text> [--image <path>]... | pin <hub> <#channel> <message_id> | unpin <hub> <#channel> <message_id> | pins <hub> <#channel> | here <hub> [on|off] | archive <name>]";
 /// Content-chunk meta key that marks a `/hub` reply. Its value is the card title.
 pub const HUB_CARD_META_KEY: &str = "hubCard";
+/// A raw delivery that needs its model wrapper again on replay.
+pub(crate) const HUB_DELIVERY_META_KEY: &str = "hubDelivery";
+const HUB_INTERJECTION_NOTE: &str = "A hub notification arrived while you were working.";
 /// Messages that `/hub open` shows.
 const FEED_MESSAGES: usize = 30;
 const MEMBERSHIP_HEADER: &str = "<system_header>\nYour message_agents hubs and handles\n";
 
 pub fn hubs_root() -> PathBuf {
     grok_home().join(store::HUBS_DIR)
+}
+
+pub(crate) fn format_hub_interjection(text: String) -> String {
+    xai_interjection_core::format::format_interjection_with(
+        text,
+        HUB_INTERJECTION_NOTE,
+        wrap_delivery,
+    )
 }
 
 /// Purpose: Disconnect hub presence when the root actor exits or its task is cancelled.
