@@ -604,6 +604,7 @@ pub const PAGER_COMMAND_KEYS: &[&str] = &[
     "show-plan",
     "skills",
     "sovereign",
+    "ssh",
     "subtask",
     "summarize",
     "t",
