@@ -463,6 +463,21 @@ pub(crate) fn inject_keys_paced(harness: &mut PtyHarness, keys: &[u8]) {
     }
 }
 
+/// Purpose: Test a permission card that takes focus while the user types.
+/// Input: A terminal with a visible permission card.
+/// Output: The card stays open and accepts a deliberate choice after the quiet period.
+pub(crate) fn check_permission_typeahead(harness: &mut PtyHarness) {
+    // Start after the initial guard so only the typing burst can block the shortcut.
+    harness.update(Duration::from_millis(450));
+    inject_keys_paced(harness, b"a1\r");
+    harness.update(Duration::from_millis(450));
+    assert!(
+        harness.contains_text("No, reject"),
+        "the typing burst answered the permission card:\n{}",
+        harness.screen_contents()
+    );
+}
+
 /// Purpose: Route test turns to the local server. The product defaults restrict
 /// the model list to Codex and Foundry providers.
 /// Input: None.

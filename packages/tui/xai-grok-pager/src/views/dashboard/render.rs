@@ -361,7 +361,8 @@ pub fn render_dashboard(
                 ),
                 None => (None, false),
             };
-        let render = if let Some(panel) = state.peek.as_ref() {
+        let render = if let Some(panel) = state.peek.as_mut() {
+            panel.update_permission_visibility(layout.dispatch);
             let live_tail = if !question_pending && has_scrollback {
                 peeked_row
                     .as_ref()
