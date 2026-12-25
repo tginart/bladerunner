@@ -44,6 +44,35 @@ fn scrubbing_clamps_both_edges_and_hits_the_middle() {
     assert_eq!(seek_percent(bar, 500), 100.0);
 }
 
+#[tokio::test]
+async fn active_popup_keeps_the_clock_and_close_key_until_dismissal() {
+    use crate::app::app_view::{TickDemand, tests::test_app_with_agent};
+    use crate::render::draw::{EscapeQueueGuard, TermWriter, WriterSync};
+
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let writer = TermWriter::new(tx, WriterSync::new()).unwrap();
+    let _guard = EscapeQueueGuard::install(writer.escape_writer());
+    let mut app = test_app_with_agent();
+    let id = app.visible_agent_id().unwrap();
+    let (commands, _commands_rx) = mpsc::unbounded_channel();
+    app.agents.get_mut(&id).unwrap().mpv = Some(Player {
+        path: "clip.mp4".into(),
+        id: POPUP_ID,
+        output: Default::default(),
+        commands,
+        task: tokio::spawn(std::future::pending()),
+        controls: Controls::default(),
+        last_status: Status::default(),
+        drag: None,
+        visible: true,
+    });
+    assert!(!app.agents[&id].is_bare_scrollback());
+    assert_eq!(app.tick_demand(), TickDemand::Slow);
+    app.handle_input(&Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+    assert!(app.agents[&id].is_bare_scrollback());
+    assert_eq!(app.tick_demand(), TickDemand::None);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn complete_frames_keep_their_pixels_until_the_writer_consumes_them() {
