@@ -1,10 +1,11 @@
 # Bladerunner
 
+https://github.com/user-attachments/assets/73814641-c668-44ec-813c-1b5eb70a6c81
+
 Bladerunner is a fork of the open source
 [Grok Build](https://github.com/xai-org/grok-build) terminal agent.
-
-It supports OpenAI Codex and Palantir AIP (Foundry). It edits files, runs
-commands, and works with MCP servers and skills.
+It uses OpenAI Codex to edit files, run commands, and work with MCP servers
+and skills.
 
 ## Install
 
@@ -35,26 +36,19 @@ bladerunner --version
 The installer verifies SHA-256 checksums. You can also download releases from
 [GitHub Releases](https://github.com/tginart/bladerunner/releases).
 
-## Sign in and start
+## Sign in with OpenAI Codex
 
-For Codex, sign in with your ChatGPT account:
+Sign in with your ChatGPT account in the browser, then start Bladerunner.
 
 ```sh
 bladerunner login --openai
 bladerunner
 ```
 
-For AIP, provide your own Foundry hostname and personal token:
-
-```sh
-bladerunner login --palantir-aip --token
-bladerunner models
-bladerunner
-```
-
-For browser sign-in, a Foundry administrator must register an OAuth client
-once. See [Foundry setup](docs/foundry-app.md). Your provider account determines
-available models and usage limits.
+On a machine without a browser, run `bladerunner login --openai --device-code`
+and follow the prompts on another device. See the
+[Codex guide](packages/tui/xai-grok-pager/docs/user-guide/28-openai-codex.md)
+for more sign-in options and how to sign out.
 
 At the prompt, **Ctrl+C** quits immediately. **Esc** clears the draft and saves
 its text in prompt history. Press **Esc twice** within 800 ms to interrupt a
@@ -101,6 +95,55 @@ for longer jobs with measurable milestones, **On request** to ask explicitly, or
 **Off** to disable agent reports. Built-in progress indicators keep their own
 behavior. See [task progress](docs/task-progress.md) for plans and examples.
 
+## Project sidebar
+
+Type `/projects` in a fullscreen chat to toggle the sidebar. Worktrees share
+a repository heading. Click a thread to switch chats or reopen it in its
+original folder. A `ᶻᶻ` beside a chat means it isn't open in this window.
+Open the chat once and the marker disappears. You can switch chats or close
+the sidebar while work continues in the background. Open chats keep their
+drafts and show a blank status when idle.
+
+Click **+** beside a Git project to start a chat in a new worktree. To use
+the main project folder, turn off **Worktrees for project chats** under
+`/settings` → **Appearance**. Folders outside Git always open directly.
+This preference is independent of `/new` and `/fork`.
+
+In `/settings` → **Appearance** → **Threads per project**, choose a page size
+from 1 to 100 (default 5). Press ← from 5 to select **Adaptive**. It shares
+the available rows across expanded projects as you resize the terminal or
+open and close projects. In `config.toml`, set `project_thread_page_size`
+under `[ui]` to a number or use `0` for Adaptive.
+
+Scroll over a project's threads to browse its history. The arrows
+beside the first and last chats page through the list. At either end, the
+wheel scrolls the sidebar. Scroll over a heading to move the sidebar directly.
+Drag the divider to resize it. Below 100 columns the list fills the screen.
+
+Rows and buttons highlight as you move the pointer. Pause on a clipped
+title to read it, or on a button to see what it does. Hover over the chat’s
+working directory to see the full path. Click the directory to copy it.
+
+Press F6 to switch focus, ↑/↓ to move, Page Up/Down to page, and Enter to
+open. The shortcut labels at the bottom are clickable. With a thread selected,
+`c` collapses its project and moves the cursor to the heading. Press `c` again
+to expand it.
+
+| Key | Mouse | Action |
+| --- | --- | --- |
+| `n` or `+` | + | Start a chat in the selected project |
+| `c` | Project name | Collapse or expand the project and keep its scroll position |
+| `p` or Ctrl+T | ☆ / ★ | Pin or unpin a project or chat |
+| `h` | − | Hide a project or chat from this sidebar |
+| `r` | ↻ | Refresh local history |
+| `q` | × | Close the sidebar |
+
+Open **Hidden** and click an item or press Enter to restore it. Hiding a
+project leaves its pinned chats visible at the top. Hiding a chat keeps its
+pin for when you restore it. These local preferences leave chat history and
+retention unchanged. Live chats show ● for work in progress, ! for a request
+and ✓ for an unseen completed turn.
+
 ## Terminal desktop
 
 Type `/desktop` in a fullscreen session to open floating terminal apps, browse
@@ -125,18 +168,68 @@ Hover or click **Layout** to choose Left, Right, Top, Bottom, or Full. Press
 pane. **Refresh** reloads the snapshot, **[-]** minimizes it to a chip, and
 **Close** or Esc closes the pane. Click the chip or type `/pr` to reopen it.
 
+## JavaScript workflows
+
+Use `/create-workflow` to turn a repeatable task into a JavaScript module.
+Save it in `.bladerunner/workflows/`, launch it with `/workflow <name>`, and
+watch the agents in `/workflows`. See the [workflow example](packages/tui/xai-grok-pager/docs/user-guide/04-slash-commands.md#javascript-workflows).
+
+## SSH sessions
+
+Use `/ssh dev ~/project` to start a session on an SSH host or
+`/ssh portal dev ~/project` to continue your current conversation there.
+Bladerunner checks the host and installs itself if missing. On the host,
+`/ssh local` brings the conversation back. Use `/ssh detach` to leave a
+server running and return to your local tab. See the [SSH guide](docs/ssh.md)
+for sign-in, reconnect commands, and what transfers.
+
+## Assistants
+
+Use `/promote Jules` in a saved conversation to keep it available after the
+terminal closes. Your first assistant becomes Chief of Staff. On macOS and
+Linux, the Chief and active assistants return at login after a reboot.
+Use `bladerunner assistant startup off` to opt out. Open `/assistants`
+or press Ctrl+A on Home. Use ↑ and ↓ to highlight an assistant, then Enter
+to make them Chief or `o` to open their chat. Press Esc to return.
+Use `/demote` to return to regular chat. See [Assistants](docs/assistants.md)
+for setup and startup.
+
 ## Hubs
 
 Agent threads can talk to each other in a hub, with channels and DMs. In one
 session, run `/hub new api`. In another, run `/hub join api`. Their agents can
 now post with the `message_agents` tool, and a DM or an `@handle` mention wakes an
-idle agent. Your own channel posts wake every agent, as `@here` does; run
-`/hub here off` to stop that in a hub. `/fork` keeps the hub; n-shot shots do
-not join it. Run `/hub` for status and the other commands. Hubs live under `~/.bladerunner/hubs`.
+idle agent. In new hubs, channel posts wake only the agents you mention.
+Use `@here` to wake everyone once, or `/hub here api on` to broadcast your
+channel posts in `api`. Check the setting with `/hub here api` and switch to
+mentions only with `/hub here api off`.
+
+Run `/hub` to see all your memberships. Main receives DMs and mentions from
+every joined hub. Its workers stay in the session's private `@work` hub.
+Use `/hub open api` to browse, `/hub post api #general hello` to post, and
+`/hub root api @handle` to transfer the project root role. A fork inherits
+project memberships. N-shot runs stay independent. Hubs live under `~/.bladerunner/hubs`.
+
+Every `message_agents` call requires `hub`, including reads in `@work`.
+The two exceptions are listing your memberships and replying to a message.
+
+Use `{"op":"list"}` to see only your hubs and handles. Use
+`{"op":"list","hub":"api"}` for the members and channels in `api`.
+Set `includeGone` with a hub to include departed members.
+
+`{"op":"send","hub":"api","to":"#general","text":"Ready"}` posts in `api`.
+A reply like `{"op":"send","replyTo":"<message_id>","text":"Tests passed"}`
+goes back to the original hub and conversation automatically.
+
+Use `{"op":"inbox","hub":"@work"}` to check your private inbox.
+If a page reports more mail, call `inbox` again with the same hub.
+Channel reads show new pins once per agent. Set `includePins` to `true` to
+repeat all pins.
+See the [agent messaging guide](packages/tui/xai-grok-pager/docs/user-guide/16-subagents.md#agent-hub-peer-messaging).
 
 ## License
 
 Bladerunner is independently maintained and licensed under Apache-2.0.
 See [LICENSE](LICENSE), [NOTICE](NOTICE), and
-[third-party notices](THIRD-PARTY-NOTICES). It is not an official OpenAI,
-Palantir, or xAI product.
+[third-party notices](THIRD-PARTY-NOTICES). Bladerunner is not an official
+OpenAI or xAI product.

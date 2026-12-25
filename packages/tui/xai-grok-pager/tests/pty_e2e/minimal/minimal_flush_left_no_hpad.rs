@@ -11,12 +11,18 @@ use crate::common::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
 async fn minimal_flush_left_no_hpad() {
-    let content = ContentController::start().await.expect("start content");
+    let content = start_mock_model().await;
     content.set_response(format!(
         "{MOCK_RESPONSE_SENTINEL} — flush-left alignment check."
     ));
 
-    let mut harness = spawn_minimal(&content);
+    let mut harness = spawn_minimal_in_dir(
+        &content,
+        DEFAULT_ROWS,
+        DEFAULT_COLS,
+        &["--trust"],
+        content.home(),
+    );
     wait_minimal_ready(&mut harness);
 
     // Idle: status + prompt + info bar must be flush-left (no leading spaces).
@@ -76,18 +82,20 @@ async fn minimal_flush_left_no_hpad() {
     harness.inject_keys(b"\x1b").expect("esc closes dropdown");
     harness.update(Duration::from_millis(100));
 
-    // Permission modal: a scripted `run_terminal_command` tool call (no --yolo)
-    // opens the prompt-replacing permission modal. Its rows must be flush-left
-    // too — previously the whole modal sat at the layout hpad (2 columns in).
-    // The accent `┃` paints the modal's first column, so a correct row has zero
-    // leading spaces.
+    harness.inject_keys(b"\x15").expect("clear the slash prefix");
+
+    // An edit needs approval even when the terminal policy allows a local touch.
+    // The accent must start at column zero, just like the other live rows.
+    let target = content.home().join("flush_marker.txt");
+    std::fs::write(&target, "before\n").unwrap();
     content.set_response("PERMISSION_SETTLED — turn finished after the allow.");
     let args = json!({
-        "command": "touch flush_marker.txt",
-        "description": "flush-left permission check",
+        "file_path": dunce::canonicalize(&target).unwrap(),
+        "old_string": "before",
+        "new_string": "after",
     })
     .to_string();
-    let _permission_turn = expect_tool_turn(&content, "call_flush", "run_terminal_command", args);
+    let _permission_turn = expect_tool_turn(&content, "call_flush", "search_replace", args);
     harness
         .inject_keys(b"run the flush check\r")
         .expect("submit tool prompt");
@@ -99,11 +107,13 @@ async fn minimal_flush_left_no_hpad() {
         &["No, reject"],
         "permission modal",
     );
-    // Allow once (shortcut `1`) so the turn settles, then wait for idle.
-    harness.inject_keys(b"1").expect("allow once");
+    check_permission_typeahead(&mut harness);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "before\n");
+    harness.inject_keys(b"3").expect("allow the edit once");
     harness
         .wait_for_text("PERMISSION_SETTLED", Duration::from_secs(30))
         .expect("turn settles after allow");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "after\n");
     harness
         .wait_for_text(MINIMAL_IDLE_SENTINEL, Duration::from_secs(20))
         .expect("return to idle after permission turn");

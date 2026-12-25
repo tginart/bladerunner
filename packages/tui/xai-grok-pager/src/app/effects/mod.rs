@@ -397,6 +397,7 @@ pub(crate) fn execute(
                 });
         }
         Effect::CreateWorktreeSession {
+            source_cwd: cwd,
             agent_id,
             load_session_id,
             label,
@@ -407,7 +408,6 @@ pub(crate) fn execute(
             inherit_hub,
         } => {
             let tx = acp_tx.clone();
-            let cwd = cwd.to_path_buf();
             let mut meta = session_flags.to_meta();
             finalize_chat_session_meta(
                 &mut meta,
@@ -1009,6 +1009,18 @@ pub(crate) fn execute(
                         }
                     }
                 });
+        }
+        Effect::FetchProjects(folders) => {
+            tasks.spawn(async move {
+                let result = crate::app::project_sidebar::load(folders).await;
+                TaskResult::ProjectsLoaded(result.map_err(|e| e.to_string()))
+            });
+        }
+        Effect::SaveProjectEdit(edit) => {
+            tasks.spawn_blocking(move || {
+                let result = crate::app::project_sidebar::save(edit);
+                TaskResult::ProjectEditSaved(result.map_err(|e| e.to_string()))
+            });
         }
         Effect::FetchDashboardSessions => {
             let tx = acp_tx.clone();
@@ -3914,14 +3926,13 @@ pub(crate) fn execute(
                     }
                 });
         }
-        Effect::SaveMemoryNote { agent_id, text, cwd } => {
+        Effect::SaveMemoryNote { agent_id, session_id, text, cwd } => {
             tasks
                 .spawn(async move {
                     let result = tokio::task::spawn_blocking(move || {
-                            let storage = xai_grok_shell::session::memory::MemoryStorage::new(
-                                &cwd,
-                                None,
-                            );
+                            let storage = xai_grok_shell::assistant::memory_storage(
+                                session_id.as_ref().map_or("",|s| s.0.as_ref()),&cwd,
+                            ).map_err(std::io::Error::other)?;
                             storage
                                 .append_to_memory(
                                     xai_grok_shell::session::memory::MemoryScope::Global,

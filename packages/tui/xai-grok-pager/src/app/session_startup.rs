@@ -912,9 +912,12 @@ pub async fn materialize_startup_for_cwd(
                 });
             }
             let r = resolve_existing_session(ctx, &session_id, cwd).await?;
+            let workspace = xai_grok_shell::assistant::profile(&r.id)?
+                .map(|profile| profile.cwd)
+                .or(r.original_cwd);
             Ok(MaterializedStartup::Resume {
                 session_id: r.id,
-                original_cwd: r.original_cwd,
+                original_cwd: workspace,
                 title: r.title,
                 deferred_local_miss: r.deferred_local_miss,
                 suppress_code_restore: r.suppress_code_restore,

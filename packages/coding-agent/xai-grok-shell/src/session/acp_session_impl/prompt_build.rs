@@ -819,7 +819,7 @@ impl SessionActor {
         if full_message.len() <= LARGE_PROMPT_THRESHOLD {
             return (full_message, None);
         }
-        let file_path = get_prompt_file_path(&self.session_info, prompt_index);
+        let file_path = get_prompt_file_path(self.history_info(), prompt_index);
         let full_len = full_message.len();
         let bounded = build_truncated_prompt_message(
             &context,
@@ -858,7 +858,7 @@ impl SessionActor {
         self.inject_synthetic_user_message(
             message,
             ConversationItem::user(message.to_string()),
-            true,
+            super::interjection::MessageSource::PermissionFollowup,
             &[],
         )
         .await;
@@ -875,15 +875,11 @@ impl SessionActor {
     ) -> Result<String, acp::Error> {
         let prior = self.chat_state_handle.get_conversation().await;
         let outline = crate::session::image_describe::build_conversation_outline(&prior);
-        let session_dir = crate::session::persistence::ensure_owner_only_session_dir(
-            &crate::session::info::Info {
-                id: self.session_info.id.clone(),
-                cwd: self.session_info.cwd.clone(),
-            },
-        )
-        .map_err(|e| {
-            acp::Error::internal_error().data(format!("failed to create session dir: {e}"))
-        })?;
+        let session_dir =
+            crate::session::persistence::ensure_owner_only_session_dir(self.history_info())
+                .map_err(|e| {
+                    acp::Error::internal_error().data(format!("failed to create session dir: {e}"))
+                })?;
         let persisted = crate::session::image_describe::persist_user_images(&session_dir, images)
             .map_err(|e| {
             acp::Error::internal_error()

@@ -11,6 +11,7 @@ fn uuid(suffix: u64) -> uuid::Uuid {
 
 fn task(id: &str, recurring: bool, durable: bool) -> ScheduledTask {
     ScheduledTask {
+        assistant: false,
         id: id.into(),
         interval_secs: 300,
         prompt: format!("run {id}"),

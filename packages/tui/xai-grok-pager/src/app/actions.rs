@@ -71,6 +71,8 @@ pub enum Action {
     ChooseNewSessionMode,
     /// Exit the current session and return to the welcome screen.
     ExitSession,
+    Assistant(&'static str, String),
+    Ssh(String),
     /// Exit session without double-press confirmation (e.g., from command palette).
     ExitSessionConfirmed,
     /// `/delete`: confirm, then delete history; return to welcome, or dashboard when attached.
@@ -687,6 +689,10 @@ pub enum Action {
     /// Commit the max-thoughts-width (column budget for the thoughts panel).
     /// Payload is `i64`; clamped to `u16` at the shell helper boundary.
     SetMaxThoughtsWidth(i64),
+    /// A zero page size shares the sidebar among expanded projects.
+    SetProjectThreadPageSize(i64),
+    /// Choose a new Git worktree or the project folder for chats from /projects.
+    SetProjectChatWorktrees(bool),
     /// Commit the fork-secondary model. Typed `ModelId` payload,
     /// persisted to `[ui].fork_secondary_model`. Rebroadcast via
     /// `ConfigUpdate::Ui` so running agents pick up the change.
@@ -1138,6 +1144,11 @@ pub enum Action {
     OpenShots,
     /// Open the local file tree and read-only preview for the active session.
     OpenFileBrowser,
+    ToggleProjects,
+    RefreshProjects,
+    NewProjectChat(std::path::PathBuf),
+    FocusProjectThread(AgentId),
+    EditProjectList(super::project_sidebar::Edit),
     ToggleDesktop,
     OpenPullRequest(String),
     PullRequestControl(crate::views::pull_request::summary::Control),
@@ -1174,20 +1185,19 @@ pub enum Action {
 }
 /// Persist-and-notify semantics for [`Effect::PersistPermissionMode`].
 ///
-/// Both variants write to `~/.grok/config.toml` and route ACP
-/// `x.ai/yolo_mode_changed` notifications. The ACP notification is
-/// gated on disk-write success when `WithRollback` is used.
+/// Both variants save the preference and request a change for one session.
+/// WithRollback requires a successful disk write before the actor request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionModePersist {
     /// Typed-setter path: on disk-write failure, revert in-memory state
-    /// to the prior canonical (`&'static str`). ACP notification is
+    /// to the prior canonical (`&'static str`). The request is
     /// suppressed on failure so the agent never sees the optimistic value.
     /// The soft-default latch is NOT restored — a failed persist leaves the
     /// mode user-claimed until restart, matching the cycle path.
     WithRollback(&'static str),
     /// Cycle-mode path: no clean single-field rollback. On disk failure,
     /// logs a warning and leaves in-memory state at the optimistic value.
-    /// ACP notification fires unconditionally.
+    /// The selected session receives the request even on disk failure.
     BestEffort,
 }
 /// Canonical permission-mode state for the `permission_mode` setting.
@@ -1631,6 +1641,7 @@ pub enum Effect {
     /// When `load_session_id` is `Some`, loads that session in the new worktree
     /// instead of creating a fresh one (`--resume` + `--worktree` combination).
     CreateWorktreeSession {
+        source_cwd: std::path::PathBuf,
         agent_id: AgentId,
         load_session_id: Option<String>,
         label: Option<String>,
@@ -1718,6 +1729,8 @@ pub enum Effect {
     /// FleetView roster. Issued while the dashboard is open and NOT in leader
     /// mode so the dashboard shows idle sessions instead of being empty.
     FetchDashboardSessions,
+    FetchProjects(Vec<std::path::PathBuf>),
+    SaveProjectEdit(super::project_sidebar::Edit),
     /// Load card detail for a specific session (lazy, reads chat history from disk).
     LoadCardDetail {
         source: String,
@@ -2181,6 +2194,7 @@ pub enum Effect {
     },
     /// Save a remember note to global MEMORY.md (async file write).
     SaveMemoryNote {
+        session_id: Option<acp::SessionId>,
         agent_id: AgentId,
         text: String,
         cwd: std::path::PathBuf,
@@ -2528,6 +2542,11 @@ impl TaskResult {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum TaskResult {
+    AssistantStartup(Option<String>),
+    AssistantAttached {
+        agent_id: AgentId,
+        result: Result<String, String>,
+    },
     SetContextWindowComplete {
         agent_id: AgentId,
         model_id: acp::ModelId,
@@ -2733,6 +2752,8 @@ pub enum TaskResult {
     DashboardSessionsLoaded {
         sessions: Vec<crate::app::roster::RosterEntry>,
     },
+    ProjectsLoaded(Result<super::project_sidebar::History, String>),
+    ProjectEditSaved(Result<super::project_sidebar::Preferences, String>),
     /// Card detail loaded for a session in the picker.
     CardDetailLoaded {
         source: String,

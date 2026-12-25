@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use xai_workflow::{WorkflowMeta, extract_meta};
+use xai_workflow::{WorkflowLanguage, WorkflowMeta, extract_meta};
 
 pub(crate) const MAX_WORKFLOW_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_WORKFLOW_NAME_BYTES: usize = 64;
@@ -50,7 +50,7 @@ pub(crate) enum ResolveError {
     UntrustedPath { path: String, reason: String },
     #[error("workflow source exceeds {limit} bytes: {path}")]
     SourceTooLarge { path: String, limit: u64 },
-    #[error("invalid workflow filename '{0}': expected <safe-name>.rhai")]
+    #[error("invalid workflow filename '{0}': expected <safe-name>.js or <safe-name>.rhai")]
     InvalidFilename(String),
     #[error("saved workflow filename '{filename}' must match meta.name '{name}'")]
     FilenameMismatch { filename: String, name: String },
@@ -89,6 +89,7 @@ pub(crate) fn user_workflow_dir() -> PathBuf {
 pub(crate) struct WorkflowRegistry {
     entries: Vec<RegistryEntry>,
     duplicate_names: BTreeMap<String, &'static str>,
+    skipped: Vec<String>,
 }
 
 struct RegistryEntry {
@@ -148,15 +149,28 @@ impl WorkflowRegistry {
         }
         dirs.push((user_workflow_dir(), "user"));
 
+        let mut skipped = Vec::new();
         for (dir, source_label) in dirs {
-            let mut scoped = scan_directory(&dir, source_label);
+            let mut scoped = scan_directory(&dir, source_label, &mut skipped);
+            // A lower priority scope cannot mask an existing name or resolve an ambiguity.
+            scoped.retain(|entry| {
+                let shadowed = duplicate_names.contains_key(&entry.meta.name)
+                    || entries
+                        .iter()
+                        .any(|higher| higher.meta.name == entry.meta.name);
+                if shadowed {
+                    skipped.push(format!("{source_label}/{} (shadowed)", entry.meta.name));
+                }
+                !shadowed
+            });
             reject_same_scope_duplicates(&mut scoped, source_label, &mut duplicate_names);
-            merge_scope(&mut entries, scoped);
+            entries.extend(scoped);
         }
 
         Self {
             entries,
             duplicate_names,
+            skipped,
         }
     }
 
@@ -176,6 +190,34 @@ impl WorkflowRegistry {
             .iter()
             .find(|entry| entry.meta.name == name)
             .ok_or_else(|| ResolveError::UnknownName(name.to_string()))
+    }
+
+    /// Purpose: Report available workflows and explain skipped files after a fresh scan.
+    /// Input: Metadata and diagnostics from trusted directories.
+    /// Output: Plain text for the slash command. Limit each diagnostic to one line.
+    pub(crate) fn describe(&self) -> String {
+        let mut rows = Vec::new();
+        for entry in &self.entries {
+            rows.push(format!(
+                "/{} ({}) — {}",
+                entry.meta.name, entry.source_label, entry.meta.description
+            ));
+        }
+        for (name, scope) in &self.duplicate_names {
+            rows.push(format!("Skipped {scope}/{name} — duplicate definitions"));
+        }
+        for reason in &self.skipped {
+            rows.push(format!("Skipped {reason}"));
+        }
+        rows.into_iter()
+            .map(|row| {
+                row.chars()
+                    .filter(|c| !c.is_control())
+                    .take(512)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     pub(crate) fn list(&self) -> Vec<WorkflowListing> {
@@ -235,7 +277,11 @@ fn reject_same_scope_duplicates(
     }
 }
 
-fn scan_directory(dir: &Path, source_label: &'static str) -> Vec<RegistryEntry> {
+fn scan_directory(
+    dir: &Path,
+    source_label: &'static str,
+    skipped: &mut Vec<String>,
+) -> Vec<RegistryEntry> {
     let Ok(dir_meta) = std::fs::symlink_metadata(dir) else {
         return Vec::new();
     };
@@ -249,15 +295,29 @@ fn scan_directory(dir: &Path, source_label: &'static str) -> Vec<RegistryEntry> 
     let mut paths: Vec<PathBuf> = read_dir
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("rhai"))
+        .filter(|path| {
+            matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("rhai" | "js")
+            )
+        })
         .collect();
     paths.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
 
     paths
         .into_iter()
         .filter_map(|path| {
-            let script = read_trusted_source(&path).ok()?;
-            let meta = parse_workflow(&script, Some(&path)).ok()?;
+            let resolved = read_trusted_source(&path).and_then(|script| {
+                let meta = parse_workflow(&script, Some(&path))?;
+                Ok((script, meta))
+            });
+            let (script, meta) = match resolved {
+                Ok(entry) => entry,
+                Err(error) => {
+                    skipped.push(format!("{} — {error}", path.display()));
+                    return None;
+                }
+            };
             Some(RegistryEntry {
                 meta,
                 script,
@@ -363,12 +423,16 @@ fn parse_workflow(script: &str, path: Option<&Path>) -> Result<WorkflowMeta, Res
     let meta = extract_meta(script)?;
     validate_workflow_name(&meta.name)?;
     if let Some(path) = path {
-        validate_workflow_filename(path, &meta.name)?;
+        validate_workflow_filename(path, &meta.name, WorkflowLanguage::detect(script))?;
     }
     Ok(meta)
 }
 
-fn validate_workflow_filename(path: &Path, name: &str) -> Result<(), ResolveError> {
+fn validate_workflow_filename(
+    path: &Path,
+    name: &str,
+    language: WorkflowLanguage,
+) -> Result<(), ResolveError> {
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -377,7 +441,7 @@ fn validate_workflow_filename(path: &Path, name: &str) -> Result<(), ResolveErro
         .file_name()
         .map(|filename| filename.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if path.extension().and_then(|ext| ext.to_str()) != Some("rhai")
+    if path.extension().and_then(|ext| ext.to_str()) != Some(language.extension())
         || !is_valid_workflow_name(stem)
     {
         return Err(ResolveError::InvalidFilename(filename));
@@ -496,9 +560,10 @@ pub(crate) fn save_project_workflow(
         });
     }
     let meta = parse_workflow(script, None)?;
+    let ext = WorkflowLanguage::detect(script).extension();
     if meta.name != requested_name {
         return Err(ResolveError::FilenameMismatch {
-            filename: format!("{requested_name}.rhai"),
+            filename: format!("{requested_name}.{ext}"),
             name: meta.name,
         });
     }
@@ -514,7 +579,24 @@ pub(crate) fn save_project_workflow(
         path: dir.display().to_string(),
         error: error.to_string(),
     })?;
-    let canonical_target = canonical_dir.join(format!("{requested_name}.rhai"));
+    let other_ext = if ext == "js" { "rhai" } else { "js" };
+    let other = canonical_dir.join(format!("{requested_name}.{other_ext}"));
+    match std::fs::symlink_metadata(&other) {
+        Ok(_) => {
+            return Err(ResolveError::DuplicateName {
+                name: requested_name.into(),
+                scope: "project",
+            });
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(ResolveError::Io {
+                path: other.display().to_string(),
+                error: error.to_string(),
+            });
+        }
+    }
+    let canonical_target = canonical_dir.join(format!("{requested_name}.{ext}"));
     atomic_create_new(&canonical_target, script.as_bytes()).map_err(|error| ResolveError::Io {
         path: canonical_target.display().to_string(),
         error: error.to_string(),
@@ -661,6 +743,49 @@ mod tests {
     }
 
     #[test]
+    fn javascript_discovery_obeys_folder_trust_filename_and_duplicate_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let js = "/**\n * ---\n * name: example\n * description: Survey\n * ---\n */\n\
+                  export default async function(args) { return args; }";
+        crate::agent::folder_trust::record_for_test(cwd, true);
+        let path = save_project_workflow(cwd, "example", js).unwrap();
+        assert!(path.ends_with("example.js"));
+        assert!(save_project_workflow(cwd, "example", js).is_err());
+        assert_eq!(resolve_by_name("example", Some(cwd)).unwrap().script, js);
+        assert_eq!(resolve_by_path(&path, cwd, None).unwrap().script, js);
+        assert!(matches!(
+            save_project_workflow(cwd, "example", &script("example")),
+            Err(ResolveError::DuplicateName { .. })
+        ));
+        let other = path.with_extension("rhai");
+        std::fs::write(&other, js).unwrap();
+        assert!(matches!(
+            resolve_by_path(&other, cwd, None),
+            Err(ResolveError::InvalidFilename(_))
+        ));
+        let report = WorkflowRegistry::scan(Some(cwd)).describe();
+        assert!(report.contains("/example (project)"));
+        assert!(report.contains("invalid workflow filename"));
+        std::fs::write(&other, script("example")).unwrap();
+        assert!(
+            WorkflowRegistry::scan(Some(cwd))
+                .describe()
+                .contains("duplicate definitions")
+        );
+        assert!(matches!(
+            resolve_by_name("example", Some(cwd)),
+            Err(ResolveError::DuplicateName { .. })
+        ));
+        crate::agent::folder_trust::record_for_test(cwd, false);
+        assert!(resolve_by_name("example", Some(cwd)).is_err());
+        assert!(matches!(
+            resolve_by_path(&path, cwd, None),
+            Err(ResolveError::UntrustedPath { .. })
+        ));
+    }
+
+    #[test]
     fn inline_resolution_validates_name_and_size() {
         let ok = resolve_inline(script("valid-name"));
         assert_eq!(ok.unwrap().meta.name, "valid-name");
@@ -770,6 +895,7 @@ mod tests {
             }],
         );
         let registry = WorkflowRegistry {
+            skipped: Vec::new(),
             entries,
             duplicate_names: BTreeMap::new(),
         };
@@ -802,6 +928,7 @@ mod tests {
         let mut duplicate_names = BTreeMap::new();
         reject_same_scope_duplicates(&mut entries, "project", &mut duplicate_names);
         let registry = WorkflowRegistry {
+            skipped: Vec::new(),
             entries,
             duplicate_names,
         };

@@ -226,6 +226,12 @@ fn compute_target_without_status(app: &mut AppView, term_h: u16, width: u16) -> 
     let minimal_live_rows = app.appearance.minimal_live_rows;
     let ceiling = term_h.saturating_sub(1).max(3);
     let base = minimal_live_rows.clamp(3, ceiling);
+    if let Some(setup) = &app.ssh_setup {
+        return setup.height().clamp(base, ceiling);
+    }
+    if let Some(picker) = &app.assistant_picker {
+        return picker.height().clamp(base, ceiling);
+    }
     // Ctrl+T "force-show" pin; effective visibility (auto-hide) is computed per
     // agent by `todo_panel_height`.
     let force_todos = minimal_api::minimal_show_todos(app);
@@ -656,6 +662,7 @@ fn render_permission(
     agent: &mut AgentView,
     theme: &Theme,
 ) -> Option<(u16, u16)> {
+    minimal_api::set_permission_area(agent, area);
     let perm = agent.permission_queue.front()?;
     // Clone so the immutable borrow of `agent.prompt` ends before the mutable
     // `agent.prompt.draw` below.

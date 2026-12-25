@@ -27,3 +27,28 @@ impl SlashCommand for HomeCommand {
         CommandResult::Action(Action::ExitSession)
     }
 }
+
+pub struct AssistantCommand(pub &'static str, pub &'static str, pub &'static str);
+
+impl SlashCommand for AssistantCommand {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn description(&self) -> &str {
+        self.1
+    }
+    fn usage(&self) -> &str {
+        self.2
+    }
+    fn takes_args(&self) -> bool {
+        true
+    }
+    fn run(&self, _: &mut CommandExecCtx, args: &str) -> CommandResult {
+        let name = args.trim();
+        let command = match self.0 {
+            "assistants" | "chief" if name.is_empty() => "team",
+            command => command,
+        };
+        CommandResult::Action(Action::Assistant(command, name.into()))
+    }
+}

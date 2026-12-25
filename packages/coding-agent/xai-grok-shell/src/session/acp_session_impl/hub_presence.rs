@@ -33,7 +33,9 @@ impl SessionActor {
     }
 
     /// The hub bus of this session and its peer id on the bus.
-    fn hub_peer(&self) -> Option<(&xai_grok_tools::implementations::grok_build::AgentBus, &str)> {
+    pub(super) fn hub_peer(
+        &self,
+    ) -> Option<(&xai_grok_tools::implementations::grok_build::AgentBus, &str)> {
         let bus = self.tool_context.agent_bus.as_ref()?;
         let peer = self
             .tool_context

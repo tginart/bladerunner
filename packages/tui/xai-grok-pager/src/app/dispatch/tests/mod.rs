@@ -15,6 +15,7 @@ mod rewind;
 mod router;
 mod session;
 mod settings;
+mod ssh;
 mod status;
 mod task_result;
 mod transcript;
@@ -207,9 +208,12 @@ fn test_app() -> AppView {
         welcome_tip_typing_dismissed: false,
         welcome_menu_index: None,
         welcome_menu_rects: Vec::new(),
+        assistant_home: Default::default(),
+        assistant_picker: None,
         welcome_show_changelog_action: false,
         welcome_import_banner_rect: None,
         last_mouse_pos: None,
+        tooltips: Default::default(),
         last_scroll_pos: None,
         last_cache_evict_at: None,
         welcome_prompt_rect: None,
@@ -268,6 +272,10 @@ fn test_app() -> AppView {
         welcome_doc_viewer: None,
         screen_mode: crate::app::ScreenMode::Inline,
         pending_effects: Vec::new(),
+        pending_ssh: None,
+        ssh_busy: None,
+        pending_ssh_login: None,
+        ssh_setup: None,
         pending_editor: None,
         pending_pager_path: None,
         pending_pager_ansi: false,
@@ -280,10 +288,13 @@ fn test_app() -> AppView {
         has_external_auth_provider: false,
         tier_restricted_commands: Vec::new(),
         leader_mode: true,
+        assistant_incompatible: false,
+        no_memory: false,
         credit_balance: None,
         auto_topup: None,
         billing_poll_wanted: false,
         leader_roster: Vec::new(),
+        projects: Default::default(),
         dashboard_local_sessions: Vec::new(),
         dashboard_sessions_loading: false,
         shared_prompt_queues: std::collections::HashMap::new(),

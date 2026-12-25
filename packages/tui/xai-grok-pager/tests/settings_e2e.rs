@@ -48,6 +48,8 @@ const ALL_SETTINGS_EXERCISED: &[&str] = &[
     "permission_mode",
     "default_model",
     "max_thoughts_width",
+    "project_thread_page_size",
+    "project_chat_worktrees",
     "scroll_speed",
     "scroll_mode",
     "scroll_lines",
@@ -227,6 +229,12 @@ fn assert_set_bool_action(outcome: SettingsKeyOutcome, key: &str, expected: bool
         }
         ("show_timeline", Action::SetTimeline(b)) => {
             assert_eq!(b, expected, "SetTimeline value differs from expected")
+        }
+        ("project_chat_worktrees", Action::SetProjectChatWorktrees(b)) => {
+            assert_eq!(
+                b, expected,
+                "SetProjectChatWorktrees value differs from expected"
+            )
         }
         ("page_flip_on_send", Action::SetPageFlipOnSend(b)) => {
             assert_eq!(b, expected, "SetPageFlipOnSend value differs from expected")
@@ -1859,6 +1867,7 @@ fn registry_kind_membership_through_pr_14() {
             "show_timeline",
             "show_timestamps",
             "page_flip_on_send",
+            "project_chat_worktrees",
             "confirm_before_rewind",
             "combine_queued_prompts",
             "simple_mode",
@@ -1939,6 +1948,7 @@ fn registry_kind_membership_through_pr_14() {
         sorted_int,
         vec![
             "max_thoughts_width",
+            "project_thread_page_size",
             "scroll_lines",
             "scroll_speed",
             "subagents.max_depth"
@@ -2047,6 +2057,8 @@ fn defaults_round_trip_through_registry() {
             "permission_mode" => SettingValue::Enum("ask"),
             "default_model" => SettingValue::String(String::new()),
             "max_thoughts_width" => SettingValue::Int(120),
+            "project_thread_page_size" => SettingValue::Int(5),
+            "project_chat_worktrees" => SettingValue::Bool(true),
             "scroll_speed" => SettingValue::Int(50),
             "scroll_mode" => SettingValue::Enum("auto"),
             "scroll_lines" => SettingValue::Int(3),
@@ -2150,6 +2162,7 @@ fn settings_value_payload_matches_kind() {
             SettingsKeyOutcome::Action(Action::SetCompactMode(_))
             | SettingsKeyOutcome::Action(Action::SetTimestamps(_))
             | SettingsKeyOutcome::Action(Action::SetTimeline(_))
+            | SettingsKeyOutcome::Action(Action::SetProjectChatWorktrees(_))
             | SettingsKeyOutcome::Action(Action::SetPageFlipOnSend(_))
             | SettingsKeyOutcome::Action(Action::SetConfirmBeforeRewind(_))
             | SettingsKeyOutcome::Action(Action::SetCombineQueuedPrompts(_))
@@ -7133,6 +7146,60 @@ fn keep_text_selection_hold_snapshot_seeds_picker_at_hold() {
         }
         other => panic!("expected PickingEnum, got {other:?}"),
     }
+}
+
+#[test]
+fn project_chat_worktrees_space_turns_off_the_default() {
+    let mut state = make_state();
+    navigate_to(&mut state, "project_chat_worktrees");
+    let outcome = handle_settings_key(&mut state, &press(KeyCode::Char(' ')));
+    assert_set_bool_action(outcome, "project_chat_worktrees", false);
+}
+
+#[test]
+fn project_chat_worktrees_mouse_turns_worktrees_back_on() {
+    let ui = UiConfig {
+        project_chat_worktrees: Some(false),
+        ..UiConfig::default()
+    };
+    let mut state = SettingsModalState::new(
+        Arc::new(SettingsRegistry::defaults()),
+        ui,
+        PagerLocalSnapshot::default(),
+    );
+    synth_rects(&mut state);
+    let row = row_idx_for(&state, "project_chat_worktrees") as u16;
+    let click = MouseEventKind::Down(crossterm::event::MouseButton::Left);
+    let outcome = handle_settings_mouse(&mut state, click, 72, row);
+    assert_set_bool_action(outcome, "project_chat_worktrees", true);
+}
+
+#[test]
+fn project_thread_page_size_keyboard_selects_adaptive() {
+    let mut state = make_state();
+    navigate_to(&mut state, "project_thread_page_size");
+    handle_settings_key(&mut state, &press(KeyCode::Enter));
+    assert_eq!(state.editing_buffer(), Some("5"));
+    handle_settings_key(&mut state, &press(KeyCode::Left));
+    assert!(matches!(
+        handle_settings_key(&mut state, &press(KeyCode::Enter)),
+        SettingsKeyOutcome::Action(Action::SetProjectThreadPageSize(0))
+    ));
+}
+
+#[test]
+fn project_thread_page_size_mouse_opens_fixed_size_editor() {
+    let mut state = make_state();
+    synth_rects(&mut state);
+    let row = row_idx_for(&state, "project_thread_page_size") as u16;
+    let click = MouseEventKind::Down(crossterm::event::MouseButton::Left);
+    handle_settings_mouse(&mut state, click, 10, row);
+    handle_settings_mouse(&mut state, click, 10, row);
+    handle_settings_key(&mut state, &press(KeyCode::Up));
+    assert!(matches!(
+        handle_settings_key(&mut state, &press(KeyCode::Enter)),
+        SettingsKeyOutcome::Action(Action::SetProjectThreadPageSize(6))
+    ));
 }
 
 // ---------------------------------------------------------------------------

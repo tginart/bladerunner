@@ -5,6 +5,7 @@ use tokio::task::JoinSet;
 use xai_acp_lib::{AcpAgentTx, acp_send};
 use super::actions::{PermissionModePersist, SubagentKillOutcome, TaskResult};
 use super::agent::AgentId;
+use crate::acp::permission_mode_request;
 use crate::unified_log as ulog;
 use xai_grok_shell::sampling::error::{
     RATE_LIMITED_ERROR_CODE, error_detail_from_data, http_status_from_error,
@@ -1483,6 +1484,22 @@ pub(crate) async fn persist_setting(
                 .await
                 .map_err(|e| e.to_string())
         }
+        key @ crate::settings::defs::PROJECT_THREAD_PAGE_SIZE_KEY => {
+            let SettingValue::Int(i) = value else {
+                return Err(kind_mismatch(key, "Int", &value));
+            };
+            xai_grok_shell::util::config::set_project_thread_page_size(i)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        key @ crate::settings::defs::PROJECT_CHAT_WORKTREES_KEY => {
+            let SettingValue::Bool(enabled) = value else {
+                return Err(kind_mismatch(key, "Bool", &value));
+            };
+            xai_grok_shell::util::config::set_project_chat_worktrees(enabled)
+                .await
+                .map_err(|e| e.to_string())
+        }
         "show_tips" => {
             let SettingValue::Bool(b) = value else {
                 return Err(kind_mismatch("show_tips", "Bool", &value));
@@ -1510,48 +1527,41 @@ pub(crate) async fn persist_setting(
         other => Err(format!("unknown setting key for persist: `{other}`")),
     }
 }
-/// Body for `Effect::PersistPermissionMode`. Factored out for testability.
-///
-/// 1. Persist `ui.permission_mode` to disk.
-/// 2. Fire ACP `x.ai/yolo_mode_changed` (gated on disk success for
-///    `WithRollback`; always for `BestEffort`).
-/// 3. Return the matching `TaskResult`.
+/// Purpose: Save the default and change only the selected session.
+/// Input: The mode, session ID, disk failure policy and transport.
+/// Output: The outcome after the actor acknowledges the request.
 pub(crate) async fn persist_permission_mode_and_notify(
     canonical: &'static str,
     session_id: Option<acp::SessionId>,
     persist: PermissionModePersist,
     tx: AcpAgentTx,
 ) -> TaskResult {
-    let enabled = canonical == "always-approve";
-    let auto_mode = canonical == "auto";
-    let config_str: &'static str = canonical;
-    let disk_result = xai_grok_shell::util::config::update_config(|cfg| {
-            cfg.ui.permission_mode = Some(config_str.to_string());
-        })
-        .await;
-    let disk_outcome: Result<(), String> = disk_result.map_err(|e| e.to_string());
-    if should_send_yolo_acp_notification(&disk_outcome, persist) && session_id.is_some()
+    let disk_outcome = xai_grok_shell::util::config::update_config(|cfg| {
+        cfg.ui.permission_mode = Some(canonical.to_string());
+    })
+    .await
+    .map_err(|e| e.to_string());
+    if should_send_yolo_acp_notification(&disk_outcome, persist)
+        && let Some(id) = session_id
     {
-        let params = serde_json::json!({
-            "yolo_mode": enabled,
-            "auto_mode": auto_mode,
-            "permission_mode": config_str,
-        });
-        let notification = acp::ExtNotification::new(
-            "x.ai/yolo_mode_changed",
-            serde_json::value::to_raw_value(&params)
-                .expect("serialize yolo_mode_changed params")
-                .into(),
-        );
-        if let Err(e) = acp_send(notification, &tx).await {
-            tracing::warn!("Failed to send yolo_mode_changed notification: {e}");
+        let request = permission_mode_request(&id, canonical);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            acp_send(request, &tx),
+        ).await;
+        let error = match result {
+            Ok(Ok(_)) => None,
+            Ok(Err(e)) => Some(format!("Could not apply permission mode: {e}")),
+            Err(_) => Some("Session permission change timed out".to_string()),
+        };
+        if let Some(error) = error {
+            return route_permission_mode_result(Err(error), persist, canonical);
         }
     }
-    route_permission_mode_result(disk_outcome, persist, config_str)
+    route_permission_mode_result(disk_outcome, persist, canonical)
 }
-/// Whether to fire the ACP `x.ai/yolo_mode_changed` notification.
-/// `WithRollback` suppresses on disk failure (agent must not see the
-/// optimistic value). `BestEffort` always fires.
+
+/// WithRollback requires a successful write before the actor can change.
 pub(super) fn should_send_yolo_acp_notification(
     disk_outcome: &Result<(), String>,
     persist: PermissionModePersist,
@@ -1979,9 +1989,7 @@ pub(crate) async fn apply_initial_modes(
             acp_send(acp::SetSessionModeRequest::new(session_id.clone(), acp::SessionModeId::new(mode.as_id())), tx).await?;
         }
         if let Some(permission_mode) = permission_mode {
-            let params = serde_json::json!({ "sessionId": session_id.0, "permissionMode": permission_mode });
-            let request = acp::ExtRequest::new("x.ai/session/permission_mode", serde_json::value::to_raw_value(&params).expect("serialize initial permission mode").into());
-            acp_send(request, tx).await?;
+            acp_send(permission_mode_request(session_id, permission_mode), tx).await?;
         }
         Ok::<(), acp::Error>(())
     };

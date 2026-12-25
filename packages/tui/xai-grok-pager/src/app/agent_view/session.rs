@@ -26,6 +26,49 @@ impl AgentView {
         self.last_turn_summary = summary;
         self.last_turn_summary_gen = self.last_turn_summary_gen.wrapping_add(1);
     }
+
+    /*
+    Purpose: Keep both path menus in sync with the session directory.
+    Input: The directory after a worktree switch or fork.
+    Output: The prompt discards old paths and ignores late shell responses.
+    */
+    pub(crate) fn set_session_cwd(&mut self, cwd: &std::path::Path) {
+        self.set_session_location(cwd, self.ssh_host.clone());
+    }
+
+    /// Purpose: Invalidate local paths even if both computers use the same directory name.
+    /// Input: The session directory and the optional SSH host.
+    /// Output: Only a local prompt can search or preview local files.
+    pub(crate) fn set_session_location(&mut self, cwd: &std::path::Path, host: Option<String>) {
+        if self.session.cwd == cwd && self.ssh_host == host {
+            return;
+        }
+        if self.ssh_host != host
+            && (self.prompt.pending_viewer_request.take().is_some() || self.line_viewer.is_some())
+        {
+            self.cancel_line_viewer();
+        }
+        self.session.cwd = cwd.to_owned();
+        self.prompt.file_search.retarget(cwd);
+        self.prompt.suggestions.invalidate_draft();
+        self.prompt.local_files_enabled = host.is_none();
+        self.ssh_host = host;
+    }
+
+    /// Purpose: Keep the transcript when the leader starts a new actor.
+    /// Input: The new ACP sender. Output: A view ready for the new event sequence.
+    /// Note: The new actor can reuse event numbers from the old actor.
+    pub(crate) fn attach_to_new_actor(&mut self, tx: xai_acp_lib::AcpAgentTx) {
+        self.session.acp_tx = tx.clone();
+        self.mcp_init_progress = None;
+        self.last_seen_event_id = None;
+        self.last_applied_event_seq = None;
+        self.last_applied_xai_event_seq = None;
+        for child in self.subagent_views.values_mut() {
+            child.attach_to_new_actor(tx.clone());
+        }
+    }
+
     /// Bind this view to a root session id, resetting the per-session
     /// reconnect cursor and both dedup highwaters (ACP + xAI) when the id
     /// actually changes — all three are meaningless against another session's
@@ -38,6 +81,7 @@ impl AgentView {
     ) -> Vec<crate::app::actions::Effect> {
         let mut effects = vec![];
         if self.session.session_id.as_ref() != Some(&session_id) {
+            self.unread_completion = false;
             self.desktop = None;
             self.file_browser = None;
             self.pull_request = None;
@@ -65,6 +109,7 @@ impl AgentView {
     pub(crate) fn unbind_session_id(&mut self) -> Vec<crate::app::actions::Effect> {
         let mut effects = vec![];
         if self.session.session_id.take().is_some() {
+            self.unread_completion = false;
             self.desktop = None;
             self.file_browser = None;
             self.pull_request = None;
@@ -148,6 +193,7 @@ impl AgentView {
             queue: QueuePane::new(),
             shared_queue: Vec::new(),
             attached_as_viewer: false,
+            auto_before_assistant: None,
             self_originated_prompt_ids: VecDeque::new(),
             rewound_prompt_ids: VecDeque::new(),
             last_applied_event_seq: None,
@@ -160,6 +206,7 @@ impl AgentView {
             replayed_terminal_prompts: HashSet::new(),
             failed_wake_marker_for: None,
             running_wake_turn: None,
+            awaiting_wake_queue: false,
             finished_wake_prompts: HashSet::new(),
             active_pane: ActivePane::Prompt,
             prompt_stash: None,
@@ -183,6 +230,8 @@ impl AgentView {
             chat_kind: false,
             conversation_entry: false,
             app_chat_mode: false,
+            ssh_host: None,
+            ssh_link: None,
             #[cfg(feature = "local-workspace")]
             workspace_mode: crate::views::welcome::WelcomeWorkspaceMode::Sandbox,
             #[cfg(feature = "local-workspace")]
@@ -199,6 +248,7 @@ impl AgentView {
             show_workflows: false,
             workflows_view: crate::views::workflows::WorkflowsViewState::default(),
             pending_stop_hooks: None,
+            unread_completion: false,
             last_cleared_goal_id: None,
             show_goal_detail: false,
             hub_browser: None,
@@ -361,6 +411,7 @@ impl AgentView {
             acp_synced_generation: 0,
             hovered_permission_item: None,
             last_permission_click: None,
+            permission_shortcuts: Default::default(),
             permission_queue: VecDeque::new(),
             next_perm_req_id: 0,
             permission_stashed_prompt: None,
@@ -419,7 +470,7 @@ impl AgentView {
             pending_cancel_resend: None,
             expect_send_now_cancel: None,
             front_message_committed: true,
-            optimistic_queue_ids: std::collections::HashSet::new(),
+            unconfirmed_prompts: Default::default(),
             send_now_awaiting_confirm: None,
             send_now_painted_blocks: std::collections::HashMap::new(),
             follow_without_jump_prompt_id: None,
@@ -509,12 +560,13 @@ impl AgentView {
         self.unexpected_replay_drops = 0;
         self.late_replay_until = None;
         self.running_wake_turn = None;
+        self.awaiting_wake_queue = false;
         self.finished_wake_prompts.clear();
         self.pending_cancel_resend = None;
         self.pending_stop_hooks = None;
         self.clear_send_now_expectation();
         self.front_message_committed = true;
-        self.optimistic_queue_ids.clear();
+        self.unconfirmed_prompts.clear();
         self.send_now_awaiting_confirm = None;
         self.send_now_painted_blocks.clear();
         self.workflow_blocks.clear();
@@ -703,11 +755,14 @@ impl AgentView {
             cancel_sent: false,
         });
     }
+    /// The shell can run a wake turn while the local session stays idle.
+    pub(crate) fn can_send_now(&self) -> bool {
+        self.session.state.is_turn_running()
+            || (self.wake_turn_active() && !self.wake_turn_cancelling())
+    }
     /// Local turn, running `/compact`, or streaming wake not yet asked to stop.
     pub(crate) fn stoppable_activity_running(&self) -> bool {
-        self.session.state.is_turn_running()
-            || self.session.state.is_compact_running()
-            || (self.wake_turn_active() && !self.wake_turn_cancelling())
+        self.can_send_now() || self.session.state.is_compact_running()
     }
     /// Local or wake cancel still in flight.
     pub(crate) fn any_cancel_pending(&self) -> bool {

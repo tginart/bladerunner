@@ -110,6 +110,56 @@ session shots, so there the tool runs the shots as background subagents, logged 
 `subagents/<id>/meta.json` carries `workflow_run_id`. Subagent shots need
 background workflows, which are on by default (`[workflows] enabled`).
 
+### JavaScript workflows
+
+Use `/create-workflow` with a description to have the agent draft a reusable
+workflow. You can also save this example as `.bladerunner/workflows/trace-change.js`
+in a trusted project. The embedded JavaScript engine requires no Node installation.
+
+```js
+/**
+ * ---
+ * name: trace-change
+ * description: Locate callers and tests for a change
+ * phase: Inspect -- Find file references
+ * ---
+ */
+export default async function traceChange(args) {
+    const subject = args?.query ?? "the current diff";
+    const notes = await Promise.all(["callers", "tests"].map(area =>
+        host.agent(`Find ${area} for ${subject}. Include file paths.`, {
+            label: `Inspect/${area}`,
+            readonly: true
+        }).wait()
+    ));
+    return notes.map(note => `${note.status}: ${note.text}`).join("\n\n");
+}
+```
+
+Run `/trace-change parser` or `/workflow trace-change {"query":"parser"}`.
+Use the second form if a skill or command already has that name. No input
+passes `null`. Text sets both `args.query` and `args.objective`. A JSON object
+passes through unchanged. To cap the number of agent calls, put the budget
+before the input, as in `/trace-change --agent-budget 8 parser`.
+
+The module can use standard JavaScript and `host.agent`. It cannot import
+modules, open files, run commands or use the network directly. Set
+`readonly: true` to restrict a child to inspection. The optional `model`
+selects a provider model. Pass a JSON Schema as `schema` to get a validated
+`structured` result. Each reply includes `text` and a `status` of `completed`,
+`failed` or `cancelled`. The host starts independent requests together and
+waits for the batch before the module continues.
+
+Use `/workflow list` to see saved workflows and skipped files. Check this
+session with `/workflow runs` or watch runs in fullscreen with `/workflows`.
+To raise the cap on a budget-limited run, use
+`/workflow resume <name> --agent-budget 256`. Use `/workflow pause <name>`,
+`/workflow resume <name>` or `/workflow stop <name>` to control one. A resume
+uses the original source and replays completed agent calls. Run edited
+source as a new workflow. The `workflow` tool accepts inline source, a
+registered name or a file path. Its `validate_only` option simulates one
+path without starting agents. Its default budget is 128 agent calls.
+
 ### `/new`
 
 Start a fresh session and clear the current conversation. Alias: `/clear`.

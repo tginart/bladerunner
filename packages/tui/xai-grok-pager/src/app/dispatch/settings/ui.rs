@@ -933,6 +933,12 @@ pub(in crate::app::dispatch) fn action_for_reset(
         }
         // max_thoughts_width: direct round-trip.
         ("max_thoughts_width", SettingValue::Int(i)) => Some(Action::SetMaxThoughtsWidth(*i)),
+        (crate::settings::defs::PROJECT_THREAD_PAGE_SIZE_KEY, SettingValue::Int(i)) => {
+            Some(Action::SetProjectThreadPageSize(*i))
+        }
+        (crate::settings::defs::PROJECT_CHAT_WORKTREES_KEY, SettingValue::Bool(b)) => {
+            Some(Action::SetProjectChatWorktrees(*b))
+        }
         // coding_data_sharing: "opt-in" / "opt-out" → bool.
         // Both arms needed (registry default is "opt-out").
         ("coding_data_sharing", SettingValue::Enum("opt-in")) => {
@@ -1213,6 +1219,12 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
         }
         // max_thoughts_width: direct inner call.
         ("max_thoughts_width", SettingValue::Int(i)) => set_max_thoughts_width_inner(app, *i),
+        (crate::settings::defs::PROJECT_THREAD_PAGE_SIZE_KEY, SettingValue::Int(i)) => {
+            app.current_ui.set_project_thread_page_size(*i)
+        }
+        (crate::settings::defs::PROJECT_CHAT_WORKTREES_KEY, SettingValue::Bool(b)) => {
+            app.current_ui.project_chat_worktrees = Some(*b)
+        }
         // scroll_speed: direct inner call (clamp handled by inner).
         ("scroll_speed", SettingValue::Int(i)) => set_scroll_speed_inner(app, *i as u8),
         // scroll_mode: restore the cache mirror to the canonical value.

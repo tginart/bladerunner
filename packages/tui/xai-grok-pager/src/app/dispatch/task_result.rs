@@ -253,6 +253,49 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
         app.finish_startup(xai_grok_telemetry::startup::StartupOutcome::Ok);
     }
     match result {
+        TaskResult::AssistantStartup(notice) => {
+            if let Some(message) = notice {
+                app.show_toast(&message);
+            }
+            vec![]
+        }
+        TaskResult::AssistantAttached { agent_id, result } => {
+            app.assistant_home.invalidate();
+            let Some(agent) = app.agents.get_mut(&agent_id) else {
+                return vec![];
+            };
+            if agent.session_reload.is_some() {
+                return vec![];
+            }
+            agent.session.loading_replay = false;
+            if agent
+                .toast
+                .as_ref()
+                .is_some_and(|(text, _)| text == "Connecting to assistants…")
+            {
+                agent.toast = None;
+            }
+            let message = match result {
+                Ok(message) => message,
+                Err(error) => {
+                    agent
+                        .scrollback
+                        .push_block(crate::scrollback::block::RenderBlock::system(format!(
+                            "Assistant connection failed. {error}"
+                        )));
+                    return vec![];
+                }
+            };
+            if !message.is_empty() {
+                agent
+                    .scrollback
+                    .push_block(crate::scrollback::block::RenderBlock::system(message));
+            }
+            if app.reconnect_pending {
+                return vec![];
+            }
+            super::queue::maybe_drain_queue_and_note_peek(app, agent_id)
+        }
         TaskResult::SessionCreated {
             agent_id,
             session_id,
@@ -478,6 +521,14 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
             tracing::debug!(error = %error, "leader roster fetch failed");
             app.dashboard_sessions_loading = false;
             vec![]
+        }
+        TaskResult::ProjectsLoaded(result) => {
+            app.projects.apply_history(result);
+            app.projects.next_edit()
+        }
+        TaskResult::ProjectEditSaved(result) => {
+            app.projects.apply_edit(result);
+            app.projects.next_edit()
         }
         TaskResult::DashboardSessionsLoaded { sessions } => {
             app.dashboard_local_sessions = sessions;
@@ -1614,9 +1665,10 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
                 .as_ref()
                 .is_none_or(|chat| chat.borrow().parent_session_id != sid)
             {
-                agent.review_chat = Some(std::rc::Rc::new(std::cell::RefCell::new(
-                    crate::views::review_chat::ReviewChatState::new(sid, &agent.session.cwd),
-                )));
+                let mut chat =
+                    crate::views::review_chat::ReviewChatState::new(sid, &agent.session.cwd);
+                chat.prompt.local_files_enabled = agent.prompt.local_files_enabled;
+                agent.review_chat = Some(std::rc::Rc::new(std::cell::RefCell::new(chat)));
             }
             if let Some(chat) = &agent.review_chat {
                 chat.borrow_mut().refresh_anchors(&hunks);

@@ -2148,6 +2148,9 @@ impl DashboardState {
             // dispatch input). Otherwise route through the dispatch paste
             // pipeline.
             Event::Paste(text) => {
+                if let Some(panel) = self.peek.as_mut() {
+                    panel.permission_shortcuts.defer();
+                }
                 if let Some(wrap) =
                     crate::wrap_clipboard_image::try_decode_wrap_host_image_paste(text)
                 {
@@ -2654,6 +2657,20 @@ impl DashboardState {
         from_registry: Option<crate::actions::ActionId>,
     ) -> Option<InputOutcome> {
         let dashboard_owned = from_registry.is_some();
+        let mut editing_feedback = false;
+        if let Some(panel) = self.peek.as_mut()
+            && panel.request_id.is_some()
+        {
+            editing_feedback = panel.focused
+                && panel.selected_option.is_some()
+                && panel.reject_option == panel.selected_option;
+            let ready = panel.permission_shortcuts.accept_key(key);
+            let selects = matches!(key.code, KeyCode::Char('1'..='9'))
+                || (key.code == KeyCode::Enter && panel.selected_option.is_some());
+            if selects && !editing_feedback && (!ready || !key.modifiers.is_empty()) {
+                return Some(InputOutcome::Changed);
+            }
+        }
         // Paste → reply widget (text + images). Handled up-front because
         // the paste chord carries CONTROL / SUPER and must not be
         // mistaken for a dashboard chord.
@@ -2747,7 +2764,8 @@ impl DashboardState {
         // is showing — they no longer answer directly. Selecting focuses the
         // panel so it becomes an answer surface (`Enter` then answers);
         // pressing the selected option's key again deselects it (→ navigation).
-        if let KeyCode::Char(c) = key.code
+        if !editing_feedback
+            && let KeyCode::Char(c) = key.code
             && let Some(d) = c.to_digit(10)
             && (1..=9).contains(&d)
             && self.peek.as_ref().is_some_and(|p| p.question.is_some())
@@ -4919,7 +4937,7 @@ pub fn write_persisted_to_path(
 /// fsync the parent is logged at `debug` but does not propagate (the
 /// rename itself succeeded; durability of the directory entry is the
 /// only loss).
-fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let pid = std::process::id();
     let tmp = path.with_extension(format!("toml.dashboard.tmp.{pid}"));
@@ -6577,6 +6595,50 @@ mod tests {
         assert!(state.peek_reply.text().is_empty());
     }
 
+    #[test]
+    fn peek_permission_blocks_clipped_choices_and_typing_bursts() {
+        let mut state = make_state_with_selection();
+        let mut fields = peek_fields_for_test("Permission");
+        fields.question = Some("Allow?".into());
+        fields.options = vec![("allow".into(), "Allow".into())];
+        fields.request_id = Some(1);
+        state.peek = Some(super::super::peek::PeekPanelState::new(
+            DashboardRowId::TopLevel(AgentId(0)),
+            fields,
+        ));
+        let reg = crate::actions::ActionRegistry::defaults();
+        let digit = KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE);
+        for (w, h) in [(12, 8), (80, 3)] {
+            let panel = state.peek.as_mut().unwrap();
+            panel.permission_shortcuts.ready_for_test();
+            panel.update_permission_visibility(Rect::new(0, 0, w, h));
+            state.handle_key(&digit, &reg);
+            assert_eq!(state.peek.as_ref().unwrap().selected_option, None);
+        }
+        state
+            .peek
+            .as_mut()
+            .unwrap()
+            .permission_shortcuts
+            .ready_for_test();
+        state.handle_key(&KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE), &reg);
+        state.handle_key(&digit, &reg);
+        assert_eq!(state.peek.as_ref().unwrap().selected_option, None);
+        state
+            .peek
+            .as_mut()
+            .unwrap()
+            .permission_shortcuts
+            .ready_for_test();
+        state.handle_key(&digit, &reg);
+        assert_eq!(state.peek.as_ref().unwrap().selected_option, Some(0));
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(matches!(
+            state.handle_key(&enter, &reg),
+            InputOutcome::Changed
+        ));
+    }
+
     /// Question picker flow: no option is selected by default (arrows switch
     /// agents, Enter opens). A number key selects (and toggles) an option;
     /// then `↑`/`↓` move within the options (spilling to the prev/next agent
@@ -6606,6 +6668,12 @@ mod tests {
         ));
         assert_eq!(state.peek.as_ref().unwrap().selected_option, None);
 
+        state
+            .peek
+            .as_mut()
+            .unwrap()
+            .permission_shortcuts
+            .ready_for_test();
         // Pressing `1` selects the first option (and focuses the picker).
         let one = KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE);
         assert!(matches!(
@@ -6628,6 +6696,12 @@ mod tests {
         ));
         assert_eq!(state.peek.as_ref().unwrap().selected_option, Some(1));
 
+        state
+            .peek
+            .as_mut()
+            .unwrap()
+            .permission_shortcuts
+            .ready_for_test();
         // Enter answers the selected option (index 1 → "deny").
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         match state.handle_key(&enter, &reg) {
@@ -6653,6 +6727,12 @@ mod tests {
         ));
         assert_eq!(state.peek.as_ref().unwrap().selected_option, Some(0));
 
+        state
+            .peek
+            .as_mut()
+            .unwrap()
+            .permission_shortcuts
+            .ready_for_test();
         // Pressing `1` again toggles the selection off → back to navigation,
         // where Enter opens the agent in detail.
         assert!(matches!(
@@ -6729,13 +6809,19 @@ mod tests {
         let _ = state.handle_key(&KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE), &reg);
         assert!(state.peek_reply.text().is_empty());
 
+        state
+            .peek
+            .as_mut()
+            .unwrap()
+            .permission_shortcuts
+            .ready_for_test();
         // Select the reject option (index 1 → key `2`), then type feedback.
         let _ = state.handle_key(&KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE), &reg);
         assert_eq!(state.peek.as_ref().unwrap().selected_option, Some(1));
-        for c in ['n', 'o', 'p', 'e'] {
+        for c in ['n', 'o', 'p', 'e', '1'] {
             let _ = state.handle_key(&KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), &reg);
         }
-        assert_eq!(state.peek_reply.text(), "nope");
+        assert_eq!(state.peek_reply.text(), "nope1");
 
         // Enter sends the rejection with the typed feedback.
         match state.handle_key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &reg) {
@@ -6743,7 +6829,7 @@ mod tests {
                 request_id, text, ..
             }) => {
                 assert_eq!(request_id, 9);
-                assert_eq!(text, "nope");
+                assert_eq!(text, "nope1");
             }
             other => panic!("expected DashboardPermissionFollowup, got {other:?}"),
         }
@@ -6894,6 +6980,12 @@ mod tests {
             "paste must not fill the hidden reply when no reject option is selected",
         );
 
+        state
+            .peek
+            .as_mut()
+            .unwrap()
+            .permission_shortcuts
+            .ready_for_test();
         // Select the reject option → paste now lands in the feedback field.
         let _ = state.handle_key(&KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE), &reg);
         assert_eq!(state.peek.as_ref().unwrap().selected_option, Some(1));

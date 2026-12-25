@@ -17,8 +17,8 @@ Use `general-purpose` with `capability_mode: "read-only"` when advertised and it
 retains the necessary retrieval tools. Short-turn `scout` and library-specific
 `librarian` profiles are not general deep-research roles. The task schema supports
 `prompt`, `description`, `subagent_type`, `run_in_background`, `capability_mode`,
-`isolation`, `resume_from`, `cwd`, and `model`; it does not support per-call
-`reasoning_effort`, `max_turns`, or `timeout`. Follow the live schema if different.
+`isolation`, `resume_from`, `cwd`, `model`, and `reasoning_effort`. Per-call
+`max_turns` and `timeout` are unavailable. Follow the live schema if different.
 Keep configured models unless the user requests a change.
 
 Read-only workers return complete findings for the lead to save. Supply source

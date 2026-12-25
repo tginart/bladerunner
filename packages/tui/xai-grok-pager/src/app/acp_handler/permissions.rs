@@ -190,6 +190,9 @@ fn enqueue_permission(
     let active_idx = crate::appearance::permission_cursor::resolve_initial_cursor(&options);
 
     // 8. Queue the request FIFO (do NOT replace/cancel existing requests).
+    if agent.permission_queue.is_empty() {
+        agent.permission_shortcuts.set_visible(false);
+    }
     agent.permission_queue.push_back(PermissionViewState {
         request: perm,
         id: perm_id,

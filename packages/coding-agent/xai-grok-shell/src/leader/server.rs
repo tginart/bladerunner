@@ -323,7 +323,7 @@ fn parse_response_id(json: &mut serde_json::Value) -> Option<(ClientId, String)>
     Some((ClientId(client_id), namespaced_id))
 }
 /// Extract session_id from a message's params (for session-based routing).
-fn extract_session_id(json: &serde_json::Value) -> Option<String> {
+pub(crate) fn extract_session_id(json: &serde_json::Value) -> Option<String> {
     let params = json.get("params")?;
     params
         .get("sessionId")
@@ -493,7 +493,7 @@ fn is_scheduled_task_inject_prompt(json: &serde_json::Value) -> bool {
 /// reverse-requests (driver-only), these are **shared**: broadcast to every
 /// subscriber so any client can render + answer the modal, first-answer-wins.
 /// See `SHARED_INTERACTIVE_MODALS.md`.
-fn is_interaction_request(json: &serde_json::Value) -> bool {
+pub(crate) fn is_interaction_request(json: &serde_json::Value) -> bool {
     matches!(
         method_of(json),
         Some(
@@ -510,7 +510,7 @@ fn is_interaction_request(json: &serde_json::Value) -> bool {
 /// `exit_plan_mode` / `mcp/elicit`) carry it directly under (inner) `params`;
 /// `request_permission` nests it under `toolCall`. Tolerant of the gateway
 /// wrapper (via `interaction_inner_params`) and camel/snake spelling.
-fn extract_interaction_tool_call_id(json: &serde_json::Value) -> Option<String> {
+pub(crate) fn extract_interaction_tool_call_id(json: &serde_json::Value) -> Option<String> {
     let params = interaction_inner_params(json)?;
     if let Some(id) = params
         .get("toolCallId")
@@ -532,7 +532,9 @@ fn extract_interaction_tool_call_id(json: &serde_json::Value) -> Option<String> 
 /// the cached interaction request (first-answer-wins). Tolerant of the gateway
 /// wrapper and camel/snake spelling for the inner field.
 /// A typed sandbox withdrawal evicts the same unique card identity.
-fn extract_interaction_resolved_tool_call_id(json: &serde_json::Value) -> Option<String> {
+pub(crate) fn extract_interaction_resolved_tool_call_id(
+    json: &serde_json::Value,
+) -> Option<String> {
     if method_of(json)
         == Some(xai_grok_workspace::sandbox_permission::SANDBOX_PERMISSION_WITHDRAW_METHOD)
     {

@@ -35,6 +35,7 @@ pub(crate) async fn handle(
 ) -> Result<acp::ExtResponse, acp::Error> {
     match args.method.as_ref() {
         "x.ai/session/permission_mode" => handle_session_permission_mode(agent, args).await,
+        crate::assistant::DEMOTE_METHOD => handle_demote_assistant(agent, args).await,
         "x.ai/session/info" => handle_session_info(agent, args).await,
         "x.ai/session/close" => handle_session_close(agent, args).await,
         "x.ai/session/list" => handle_session_list(agent, args).await,
@@ -44,6 +45,21 @@ pub(crate) async fn handle(
         }
         _ => Err(acp::Error::method_not_found()),
     }
+}
+
+async fn handle_demote_assistant(
+    agent: &MvpAgent,
+    args: &acp::ExtRequest,
+) -> Result<acp::ExtResponse, acp::Error> {
+    let req: crate::assistant::DemoteRequest = serde_json::from_str(args.params.get())
+        .map_err(|e| acp::Error::invalid_params().data(e.to_string()))?;
+    let id = acp::SessionId::new(req.session_id);
+    let profile = agent
+        .demote_assistant(&id, req.generation, &req.successor)
+        .await?;
+    ExtMethodResult::success(profile)
+        .to_ext_response()
+        .map_err(|e| acp::Error::internal_error().data(e.to_string()))
 }
 
 /// `x.ai/sessions/list` — the FleetView roster. Returns every
@@ -64,6 +80,8 @@ async fn handle_roster_list(
 #[serde(rename_all = "camelCase")]
 struct SessionInfoRequest {
     session_id: Option<String>,
+    #[serde(default)]
+    probe_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +116,14 @@ async fn handle_session_info(
             .to_ext_response()
             .map_err(|e| acp::Error::internal_error().data(e.to_string()));
     };
+
+    if req.probe_only {
+        // A heartbeat needs the actor's reply, without a full tool and token inventory.
+        wait_for_session_actor(&session.cmd_tx).await?;
+        return ExtMethodResult::success(serde_json::json!({"sessionId": session_id}))
+            .to_ext_response()
+            .map_err(|e| acp::Error::internal_error().data(e.to_string()));
+    }
 
     let (tx, rx) = tokio::sync::oneshot::channel();
     let _ = session
@@ -378,6 +404,10 @@ async fn handle_session_permission_mode(
     let actual_yolo = session.permission_handle.is_yolo_mode();
     let actual_auto = session.permission_handle.is_auto_mode();
     agent.with_resident_mut(&session_id, |handle| handle.yolo_mode = actual_yolo);
+    if session.assistant_generation.is_some() {
+        crate::assistant::remember_mode(&session_id.0, actual_yolo, actual_auto)
+            .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
+    }
     if actual_yolo != yolo || actual_auto != auto {
         return Err(acp::Error::invalid_request()
             .data("The requested permission mode is disabled by policy"));
@@ -406,6 +436,15 @@ async fn apply_permission_mode_to_actor(
             enabled: permission_mode == "auto",
         })
         .map_err(|_| unavailable())?;
+    wait_for_session_actor(sender).await
+}
+
+/// Purpose: Confirm the actor can process commands after all previous requests.
+/// Input: The actor queue. Output: Success or a bounded failure.
+async fn wait_for_session_actor(
+    sender: &tokio::sync::mpsc::UnboundedSender<SessionCommand>,
+) -> Result<(), acp::Error> {
+    let unavailable = || acp::Error::internal_error().data("Session actor is unavailable");
     let (response, receiver) = tokio::sync::oneshot::channel();
     sender
         .send(SessionCommand::GetCurrentPromptMode {
@@ -414,7 +453,7 @@ async fn apply_permission_mode_to_actor(
         .map_err(|_| unavailable())?;
     tokio::time::timeout(std::time::Duration::from_secs(10), receiver)
         .await
-        .map_err(|_| acp::Error::internal_error().data("Permission mode actor timed out"))?
+        .map_err(|_| acp::Error::internal_error().data("Session actor timed out"))?
         .map_err(|_| unavailable())?;
     Ok(())
 }

@@ -21,6 +21,7 @@ use super::terminal_pane::TerminalPane as DesktopPane;
 use host::DesktopPane;
 #[cfg(unix)]
 pub use host::maybe_run_host;
+mod dock_animation;
 mod input;
 mod render;
 mod state;
@@ -34,8 +35,11 @@ use ratatui::layout::{Position, Rect};
 use uuid::Uuid;
 
 use directory::Directory;
+use dock_animation::{Direction, DockAnimation};
 use geometry::{ChatLayout, Drag, Geometry, Placement};
 use state::{App, Layout, Pin, Preferences, WindowRecord};
+
+const FIRST_PIN_ROW: usize = 6;
 
 enum Surface {
     Terminal(DesktopPane),
@@ -96,6 +100,13 @@ enum Edit {
     AddPin,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dock {
+    Hidden,
+    Hovered,
+    Focused,
+}
+
 pub(crate) enum Response {
     Consumed,
     Unchanged,
@@ -122,8 +133,9 @@ pub(crate) struct Desktop {
     chat_open: bool,
     chat_layout: ChatLayout,
     chat_focus: bool,
-    dock_open: bool,
+    dock: Dock,
     dock_index: usize,
+    dock_animation: Option<DockAnimation>,
     leader: bool,
     area: Rect,
     workspace: Rect,
@@ -241,8 +253,9 @@ impl Desktop {
             chat_open: false,
             chat_layout: layout.chat,
             chat_focus: false,
-            dock_open: false,
+            dock: Dock::Hidden,
             dock_index: 0,
+            dock_animation: None,
             leader: false,
             area: Rect::default(),
             workspace: Rect::default(),
@@ -275,6 +288,8 @@ impl Desktop {
         self.chat_capture = false;
         self.file_drag = None;
         self.leader = false;
+        self.dock = Dock::Hidden;
+        self.dock_animation = None;
         if !self.visible {
             self.flush();
         }
@@ -282,6 +297,7 @@ impl Desktop {
 
     pub(crate) fn needs_tick(&self) -> bool {
         self.dirty
+            || self.dock_animation.is_some()
             || self
                 .windows
                 .iter()
@@ -302,6 +318,13 @@ impl Desktop {
             changed = true;
         }
         let now = std::time::Instant::now();
+        if let Some(animation) = &self.dock_animation {
+            // Request one last frame for the live window or the hidden dock.
+            changed = true;
+            if animation.finished(now) {
+                self.dock_animation = None;
+            }
+        }
         if self.visible && now.duration_since(self.preferences_poll).as_secs() >= 1 {
             self.preferences_poll = now;
             if let Ok(Some(prefs)) =
@@ -310,7 +333,9 @@ impl Desktop {
             {
                 self.saved_preferences = prefs.clone();
                 self.preferences = prefs;
-                self.settings_row = self.settings_row.min(self.preferences.pins.len() + 4);
+                self.settings_row = self
+                    .settings_row
+                    .min(FIRST_PIN_ROW + self.preferences.pins.len() - 1);
                 self.dock_index = 0;
                 changed = true;
             }
@@ -426,7 +451,7 @@ impl Desktop {
             approvals: vec![],
         });
         self.chat_focus = false;
-        self.dock_open = false;
+        self.dock = Dock::Hidden;
         self.dirty = true;
         Ok(())
     }
@@ -530,12 +555,79 @@ impl Desktop {
         let Some(index) = self.windows.iter().position(|w| w.record.id == id) else {
             return;
         };
+        self.dock_animation = None;
         let mut window = self.windows.remove(index);
+        if window.record.minimized {
+            self.dock_index = 0;
+        }
         window.record.minimized = false;
         self.windows.push(window);
         self.focused = Some(id);
         self.chat_focus = false;
+        self.dock = Dock::Hidden;
         self.dirty = true;
+    }
+
+    /// Purpose: Hide the window immediately and show its path to the dock.
+    /// Input: The window ID from the title bar, keyboard, or desktop command.
+    /// Output: The desktop transfers focus and saves only the final placement.
+    fn minimize(&mut self, id: Uuid) {
+        let Some(index) = self
+            .windows
+            .iter()
+            .position(|w| w.record.id == id && !w.record.minimized)
+        else {
+            return;
+        };
+        self.windows[index].record.minimized = true;
+        if self.visible && !self.workspace.is_empty() {
+            // Reveal the destination even when the dock spans several pages.
+            self.dock_index = self.preferences.pins.len()
+                + self.windows[..index]
+                    .iter()
+                    .filter(|w| w.record.minimized)
+                    .count();
+            self.dock_animation =
+                self.window_animation(index, Hit::Restore(id), Direction::Minimize);
+        }
+        self.focus_after_removal(id);
+        self.dirty = true;
+    }
+
+    /// Purpose: Restore a minimized window from its dock entry or app pin.
+    /// Input: The window ID and the dock item that the user chose.
+    /// Output: The window has focus immediately. Only the image moves.
+    fn restore_from_dock(&mut self, id: Uuid, source: Hit) {
+        self.menu_index = None;
+        let Some(index) = self
+            .windows
+            .iter()
+            .position(|w| w.record.id == id && w.record.minimized)
+        else {
+            self.focus(id);
+            return;
+        };
+        // Capture the page before focus removes the dock entry and changes the window order.
+        let animation = match self.dock_animation.take() {
+            Some(mut animation) if animation.window == id && source == Hit::Restore(id) => {
+                animation.reverse(std::time::Instant::now());
+                Some(animation)
+            }
+            _ => self.window_animation(index, source, Direction::Restore),
+        };
+        self.focus(id);
+        self.dock_animation = animation;
+    }
+
+    fn focus_after_removal(&mut self, id: Uuid) {
+        if self.focused == Some(id) {
+            self.focused = self
+                .windows
+                .iter()
+                .rev()
+                .find(|w| !w.record.minimized)
+                .map(|w| w.record.id);
+        }
     }
 
     fn directory_for(&mut self, id: Option<Uuid>) -> Option<&mut Directory> {

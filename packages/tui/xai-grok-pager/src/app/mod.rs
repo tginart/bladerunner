@@ -13,6 +13,8 @@ pub mod actions;
 pub mod agent;
 pub mod agent_view;
 pub mod app_view;
+pub(crate) mod assistant_home;
+pub mod assistant_picker;
 pub mod bundle;
 pub mod cli;
 pub use crate::link_opener;
@@ -57,6 +59,7 @@ mod display_refresh_startup;
 mod effects;
 pub(crate) mod error_display;
 mod hub_bot;
+pub mod project_sidebar;
 mod review_chat;
 pub mod roster;
 pub mod session_startup;
@@ -86,6 +89,7 @@ pub(crate) mod replica_picker;
 pub(crate) mod screen_mode_relaunch;
 mod session_load_barrier;
 pub mod signal_handler;
+pub mod ssh_setup;
 mod startup_failure;
 mod turn_completion;
 pub(crate) mod turn_speed;
@@ -706,14 +710,22 @@ pub async fn run(
     let raw_config = xai_grok_shell::config::load_effective_config()
         .map_err(|e| anyhow::anyhow!("Failed to load config: {e}"))?;
     let prefetch_elapsed = startup_start.elapsed();
+    let attached_assistant = args.session_to_resume().is_some_and(|id| {
+        xai_grok_shell::assistant::profile(id).is_ok_and(|a| a.is_some_and(|a| a.active))
+    });
     let requested_confinement = xai_grok_sandbox::requested_confinement_profile();
+    anyhow::ensure!(
+        !attached_assistant || requested_confinement.is_none(),
+        "The leader cannot preserve this sandbox"
+    );
     let LeaderMode {
         use_leader,
         policy_disable_reason,
         disabled_by_confinement,
     } = resolve_leader_mode(
         args.leader,
-        args.no_leader,
+        // A shared leader cannot inherit the terminal's memory opt-out.
+        args.no_leader || args.no_memory,
         &raw_config,
         remote_settings.as_ref(),
         true,
@@ -946,6 +958,7 @@ pub async fn run(
         set_terminal_title(t);
     }
     const CONNECT_UI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+    let assistant_flags = connect_flags.clone();
     let fallback_flags = use_leader.then(|| connect_flags.clone());
     let primary_target = if use_leader {
         crate::acp::AgentKind::Leader
@@ -980,7 +993,7 @@ pub async fn run(
     )
     .await;
     let (connect_result, embedded_fallback, timer, connect_target) = match connect_result {
-        Err(f) if use_leader && !cancel.is_cancelled() => {
+        Err(f) if use_leader && !attached_assistant && !cancel.is_cancelled() => {
             tracing::warn!(error = %f.error, "leader connect failed; falling back to embedded agent");
             timer.emit_telemetry(primary_target, f.outcome, f.timeout_secs, false);
             let flags = fallback_flags.expect("set on the use_leader path");
@@ -1034,7 +1047,7 @@ pub async fn run(
             return Err(f.error);
         }
     };
-    let agent_guard =
+    let mut agent_guard =
         crate::acp::spawn::AgentShutdownGuard::new(cancel.clone(), connection.agent_thread.take());
     let effective_args = PagerArgs {
         resume_session: None,
@@ -1055,6 +1068,8 @@ pub async fn run(
     let result = event_loop::run(
         &mut terminal,
         connection,
+        &mut agent_guard,
+        assistant_flags,
         pending_startup,
         &mut config_watcher,
         &effective_args,

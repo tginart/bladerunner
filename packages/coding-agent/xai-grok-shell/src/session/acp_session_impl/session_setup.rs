@@ -35,7 +35,8 @@ impl SessionActor {
     pub(super) async fn initialize(&self, system_prompt: String) {
         let bridge = self.agent.borrow().tool_bridge().clone();
         bridge.on_skill_discovery_clear().await;
-        save_system_prompt(&self.session_info, &system_prompt);
+        let system_prompt = self.rebuild_spec.apply_assistant_profile(system_prompt);
+        save_system_prompt(self.history_info(), &system_prompt);
         let system_message = ConversationItem::system(system_prompt);
         let mut messages = vec![system_message];
         if let Some(effects) = self.inject_baseline_skill_reminder(&mut messages).await
@@ -45,7 +46,7 @@ impl SessionActor {
         }
         self.chat_state_handle
             .replace_conversation(messages.clone());
-        persist_chat_history_jsonl_sync(&self.session_info, &messages);
+        persist_chat_history_jsonl_sync(self.history_info(), &messages);
     }
     /// Ensure the conversation carries the correct baseline skill
     /// `<system-reminder>`: exactly one for an agent that has skills and uses reminders,
@@ -86,6 +87,7 @@ impl SessionActor {
                 ConversationItem::User(u)
                     if u.synthetic_reason
                         == Some(xai_grok_sampling_types::SyntheticReason::SystemReminder)
+                        && !crate::session::hub::is_membership_reminder(item)
                         && parse_membership_notice(&item.text_content()).is_none()
             )
         });

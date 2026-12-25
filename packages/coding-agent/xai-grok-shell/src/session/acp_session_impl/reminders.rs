@@ -712,7 +712,7 @@ impl SessionActor {
             fresh = ?names(&fresh),
             "draining between-turn workflow completions"
         );
-        let session_dir = crate::session::persistence::session_dir(&self.session_info);
+        let session_dir = crate::session::persistence::session_dir(self.history_info());
         let bridge = self.tool_bridge_handle();
         let read_tool_name =
             xai_grok_tools::reminders::task_completion::resolve_read_tool_name(&bridge).await;
@@ -764,7 +764,7 @@ impl SessionActor {
                 "persisting background task manifest for session resume"
             );
         }
-        let session_dir = crate::session::persistence::session_dir(&self.session_info);
+        let session_dir = crate::session::persistence::session_dir(self.history_info());
         crate::terminal::persist_manifest(&session_dir, entries);
     }
     /// Load the background task manifest from a prior session and inject a
@@ -772,7 +772,7 @@ impl SessionActor {
     ///
     /// The manifest file is deleted after loading so it is only shown once.
     pub(super) fn inject_resumed_tasks_reminder(&self) {
-        let session_dir = crate::session::persistence::session_dir(&self.session_info);
+        let session_dir = crate::session::persistence::session_dir(self.history_info());
         let entries = crate::terminal::load_and_clear_manifest(&session_dir);
         if entries.is_empty() {
             return;

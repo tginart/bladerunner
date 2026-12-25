@@ -885,6 +885,9 @@ pub(super) fn action_for_bool(key: SettingKey, new: bool) -> Option<Action> {
         "compact_mode" => Some(Action::SetCompactMode(new)),
         "show_timestamps" => Some(Action::SetTimestamps(new)),
         "show_timeline" => Some(Action::SetTimeline(new)),
+        crate::settings::defs::PROJECT_CHAT_WORKTREES_KEY => {
+            Some(Action::SetProjectChatWorktrees(new))
+        }
         "simple_mode" => Some(Action::SetSimpleMode(new)),
         "contextual_hints.undo" => Some(Action::SetContextualHintUndo(new)),
         "contextual_hints.plan_mode" => Some(Action::SetContextualHintPlanMode(new)),
@@ -1055,6 +1058,9 @@ pub(super) fn action_for_int(key: SettingKey, value: i64) -> Option<Action> {
     match key {
         crate::settings::defs::SUBAGENT_MAX_DEPTH_KEY => Some(Action::SetSubagentMaxDepth(value)),
         "max_thoughts_width" => Some(Action::SetMaxThoughtsWidth(value)),
+        crate::settings::defs::PROJECT_THREAD_PAGE_SIZE_KEY => {
+            Some(Action::SetProjectThreadPageSize(value))
+        }
         "scroll_speed" => Some(Action::SetScrollSpeed(value)),
         "scroll_lines" => Some(Action::SetScrollLines(value)),
         _ => None,

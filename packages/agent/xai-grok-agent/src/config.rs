@@ -298,7 +298,6 @@ fn default_grok_build_toolset() -> ToolServerConfig {
             (&search_tool::SearchTool).into(),
             (&use_tool::UseTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            #[cfg(not(feature = "bladerunner-product"))]
             (&grok_build::WorkflowTool).into(),
             (&grok_build::NShotTool).into(),
         ],
@@ -325,7 +324,6 @@ fn grok_build_concise_toolset() -> ToolServerConfig {
             (&grok_build::SchedulerListTool).into(),
             (&grok_build::MonitorTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            #[cfg(not(feature = "bladerunner-product"))]
             (&grok_build::WorkflowTool).into(),
             (&grok_build::NShotTool).into(),
         ],
@@ -359,7 +357,6 @@ pub fn grok_build_hashline_toolset(
         (&search_tool::SearchTool).into(),
         (&use_tool::UseTool).into(),
         (&grok_build::UpdateGoalTool).into(),
-        #[cfg(not(feature = "bladerunner-product"))]
         (&grok_build::WorkflowTool).into(),
         (&grok_build::NShotTool).into(),
     ]);
@@ -459,7 +456,6 @@ fn grok_build_plan_toolset() -> ToolServerConfig {
             (&search_tool::SearchTool).into(),
             (&use_tool::UseTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            #[cfg(not(feature = "bladerunner-product"))]
             (&grok_build::WorkflowTool).into(),
             (&grok_build::NShotTool).into(),
             // Plan mode tools
@@ -502,7 +498,6 @@ fn orchestrator_toolset() -> ToolServerConfig {
         (&grok_build::ExitPlanModeTool).into(),
         (&grok_build::AskUserQuestionTool).into(),
         (&grok_build::UpdateGoalTool).into(),
-        #[cfg(not(feature = "bladerunner-product"))]
         (&grok_build::WorkflowTool).into(),
         (&grok_build::NShotTool).into(),
         // Scheduling and monitoring
@@ -560,7 +555,6 @@ fn grok_build_plan_no_subagents_toolset() -> ToolServerConfig {
             (&search_tool::SearchTool).into(),
             (&use_tool::UseTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            #[cfg(not(feature = "bladerunner-product"))]
             (&grok_build::WorkflowTool).into(),
             (&grok_build::NShotTool).into(),
             // Plan mode tools
@@ -600,7 +594,6 @@ fn grok_build_ask_user_toolset() -> ToolServerConfig {
             (&search_tool::SearchTool).into(),
             (&use_tool::UseTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            #[cfg(not(feature = "bladerunner-product"))]
             (&grok_build::WorkflowTool).into(),
             (&grok_build::NShotTool).into(),
             // Ask user tool (without plan mode)
@@ -754,8 +747,8 @@ where
 /// agents for centralized name management and `by_name()` dispatch.
 ///
 /// `subagent_variants()` returns the built-ins exposed to the LLM via the
-/// `TaskTool` description. The remaining variants are top-level agent
-/// profiles resolvable by name but not advertised as subagent types.
+/// `TaskTool` description. Other profiles, including Oracle in Bladerunner,
+/// still resolve by name.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, EnumIter, AsRefStr, IntoStaticStr,
 )]
@@ -808,14 +801,13 @@ impl BuiltinAgentName {
             Self::GrokBuildOrchestrator => AgentDefinition::grok_build_orchestrator(),
         }
     }
-    /// Built-in agents available as subagents via the Task tool.
+    /// Built-in subagents advertised for automatic delegation.
     pub fn subagent_variants() -> &'static [Self] {
         #[cfg(feature = "bladerunner-product")]
         const SUBAGENTS: &[BuiltinAgentName] = &[
             BuiltinAgentName::GeneralPurpose,
             BuiltinAgentName::Explore,
             BuiltinAgentName::Plan,
-            BuiltinAgentName::Oracle,
         ];
         #[cfg(not(feature = "bladerunner-product"))]
         const SUBAGENTS: &[BuiltinAgentName] = &[
@@ -1783,8 +1775,8 @@ impl AgentDefinition {
     /// consults when stuck. Read-only at the toolset (same tools as
     /// explore); the working agent keeps ownership of every edit.
     ///
-    /// Pairs with a stronger pinned model: `/agents` → `m`, or
-    /// `[subagents.models] oracle = "..."` in config.toml.
+    /// Bladerunner bundles Oracle for explicit calls. Users can pin a model
+    /// with `[subagents.models] oracle = "..."` in config.toml.
     pub fn oracle() -> Self {
         use crate::prompt::subagent_prompts;
         Self {
@@ -1909,12 +1901,13 @@ mod tests {
             ToolConfig::from(&grok_build::ImageToVideoTool).id,
             ToolConfig::from(&grok_build::ReferenceToVideoTool).id,
             ToolConfig::from(&grok_build::LspTool).id,
-            ToolConfig::from(&grok_build::WorkflowTool).id,
         ];
         for (registry_name, registry) in [
             ("workspace", workspace_grok_build_toolset()),
             ("orchestrator", orchestrator_toolset()),
         ] {
+            let workflow = ToolConfig::from(&grok_build::WorkflowTool);
+            assert!(registry.tools.iter().any(|tool| tool.id == workflow.id));
             for hidden_id in &hidden_ids {
                 assert!(
                     !registry.tools.iter().any(|tool| tool.id == *hidden_id),
@@ -2897,23 +2890,12 @@ description: Test default tool config
     }
     #[test]
     fn test_builtin_agent_name_subagent_variants() {
-        let variants = BuiltinAgentName::subagent_variants();
-        assert_eq!(
-            variants.len(),
-            if cfg!(feature = "bladerunner-product") {
-                4
-            } else {
-                5
-            }
-        );
-        assert!(variants.contains(&BuiltinAgentName::GeneralPurpose));
-        assert!(variants.contains(&BuiltinAgentName::Explore));
-        assert!(variants.contains(&BuiltinAgentName::Plan));
-        assert!(variants.contains(&BuiltinAgentName::Oracle));
-        assert_eq!(
-            variants.contains(&BuiltinAgentName::Xdotcom),
-            !cfg!(feature = "bladerunner-product")
-        );
+        use BuiltinAgentName::*;
+        let mut expected = vec![GeneralPurpose, Explore, Plan];
+        if !cfg!(feature = "bladerunner-product") {
+            expected.extend([Oracle, Xdotcom]);
+        }
+        assert_eq!(BuiltinAgentName::subagent_variants(), expected);
     }
     #[test]
     fn test_all_builtins_have_inherit_model() {

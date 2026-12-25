@@ -116,8 +116,24 @@ impl Channel {
     }
 }
 
+/// The service keeps the task until the leader confirms a completed turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assignment {
+    pub id: uuid::Uuid,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubMeta {
+    #[serde(default)]
+    pub root_session_id: Option<String>,
+    #[serde(default)]
+    pub assistants: bool,
+    /// Only the assistants hub accepts explicit tasks from its root.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assignments: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assignments_in_flight: BTreeMap<String, Assignment>,
     pub name: String,
     pub created_ms: u64,
     #[serde(default)]
@@ -134,13 +150,8 @@ pub struct HubMeta {
     #[serde(default)]
     pub tokens: BTreeMap<String, u64>,
     /// When true, a person's channel post wakes every member, as `@here` does.
-    /// Hubs saved before this field existed load with the default, true.
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub person_posts_alert_all: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 impl HubMeta {
@@ -192,6 +203,9 @@ pub struct Cursors {
     /// Messages already checked for DMs and mentions to deliver.
     #[serde(default)]
     pub notified: BTreeMap<String, usize>,
+    /// Current pins already shown to this member, by channel.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seen_pins: BTreeMap<String, Vec<PinnedMessage>>,
     /// Byte offset in `<conv>.jsonl` after the `read[conv]` complete lines.
     #[serde(default)]
     pub read_bytes: BTreeMap<String, LineOffset>,
@@ -396,11 +410,15 @@ pub struct Hub {
 impl Hub {
     /// Create a new hub with `#general`. Fails when the hub exists.
     pub fn create(hubs_root: &Path, name: &str) -> Result<Hub> {
+        Self::create_for(hubs_root, name, None)
+    }
+
+    pub fn create_for(hubs_root: &Path, name: &str, creator: Option<&str>) -> Result<Hub> {
         let hub = Self::at(hubs_root, name)?;
         if hub.dir.join(META_FILE).exists() {
             bail!("hub {name:?} already exists");
         }
-        hub.init()?;
+        hub.init(creator, false)?;
         Ok(hub)
     }
 
@@ -438,7 +456,7 @@ impl Hub {
             name,
         };
         if !hub.dir.join(META_FILE).exists() {
-            hub.init()?;
+            hub.init(Some(root_session_id), false)?;
         }
         Ok(hub)
     }
@@ -470,7 +488,21 @@ impl Hub {
     }
 
     pub fn meta(&self) -> Result<HubMeta> {
-        read_json(&self.dir.join(META_FILE))
+        let mut meta: HubMeta = read_json(&self.dir.join(META_FILE))?;
+        if !meta.archived && meta.root_session_id.is_none() {
+            meta.root_session_id = self
+                .name
+                .strip_prefix(SESSION_HUB_PREFIX)
+                .map(str::to_owned)
+                .or_else(|| {
+                    meta.members
+                        .iter()
+                        .filter(|m| m.active && m.label == "main")
+                        .min_by_key(|m| m.joined_ms)
+                        .and_then(|m| m.session_id.clone())
+                });
+        }
+        Ok(meta)
     }
 
     /// Change `hub.json` under the hub lock and return the closure's result.
@@ -599,11 +631,38 @@ impl Hub {
         start_byte: Option<LineOffset>,
         limit: Option<usize>,
     ) -> Result<MessagesSlice> {
+        let mut messages = Vec::new();
+        let (next_byte_offset, stamp, remaining) =
+            self.scan_from_offset(conv, start_line, start_byte, limit, |message| {
+                messages.push(message);
+                true
+            })?;
+        Ok(MessagesSlice {
+            messages,
+            next_byte_offset,
+            remaining,
+            stamp,
+        })
+    }
+
+    /// Purpose: Scan complete messages and preserve the first unaccepted line.
+    /// Input: A conversation, a cursor, an optional limit, and a message consumer.
+    /// Output: The next offset, file stamp, and count of lines past the limit.
+    /// Note: If the consumer stops early, do not scan the rest of the file.
+    pub(super) fn scan_from_offset(
+        &self,
+        conv: &str,
+        start_line: usize,
+        start_byte: Option<LineOffset>,
+        limit: Option<usize>,
+        accept: impl FnMut(Message) -> bool,
+    ) -> Result<(Option<LineOffset>, FileStamp, usize)> {
         let Some((mut file, stamp)) = self.open_conv(conv)? else {
-            return Ok(MessagesSlice {
-                next_byte_offset: (start_line == 0).then_some(LineOffset::default()),
-                ..MessagesSlice::default()
-            });
+            return Ok((
+                (start_line == 0).then_some(LineOffset::default()),
+                FileStamp::default(),
+                0,
+            ));
         };
         let seek_to = match start_byte {
             Some(offset)
@@ -623,27 +682,19 @@ impl Hub {
             None => {
                 reader.seek(SeekFrom::Start(0))?;
                 let Some(offset) = skip_lines(&mut reader, start_line)? else {
-                    return Ok(MessagesSlice {
-                        stamp,
-                        ..MessagesSlice::default()
-                    });
+                    return Ok((None, stamp, 0));
                 };
                 offset
             }
         };
         reader.seek(SeekFrom::Start(start))?;
-        let (messages, end, remaining) = read_messages(&mut reader, start, limit)?;
-        let next_byte_offset = Some(LineOffset {
-            lines: start_line + messages.len(),
+        let (count, end, remaining) = scan_messages(&mut reader, start, limit, accept)?;
+        let offset = LineOffset {
+            lines: start_line + count,
             bytes: end,
             stamp: Some(stamp),
-        });
-        Ok(MessagesSlice {
-            messages,
-            next_byte_offset,
-            remaining,
-            stamp,
-        })
+        };
+        Ok((Some(offset), stamp, remaining))
     }
 
     /// Purpose: Read the messages that were appended to `conv` after `tail`.
@@ -671,7 +722,11 @@ impl Hub {
         let start = if is_append { tail.byte_offset } else { 0 };
         let mut reader = BufReader::new(file);
         reader.seek(SeekFrom::Start(start))?;
-        let (messages, end, _) = read_messages(&mut reader, start, None)?;
+        let mut messages = Vec::new();
+        let (_, end, _) = scan_messages(&mut reader, start, None, |message| {
+            messages.push(message);
+            true
+        })?;
         let base = if is_append { tail.message_count } else { 0 };
         *tail = ConvTail {
             byte_offset: end,
@@ -853,12 +908,26 @@ impl Hub {
         })
     }
 
-    fn init(&self) -> Result<()> {
+    /// Create the reserved hub without adopting an unrelated project.
+    pub fn assistants(root: &Path, chief: &str) -> Result<Self> {
+        let hub = Self::at(root, "assistants")?;
+        hub.init(Some(chief), true)?;
+        if !hub.meta()?.assistants {
+            bail!("the name assistants is already in use by a project hub");
+        }
+        Ok(hub)
+    }
+
+    fn init(&self, root: Option<&str>, assistants: bool) -> Result<()> {
         for sub in ["channels", "dms", "cursors"] {
             create_private_dir(&self.dir.join(sub))?;
         }
         let now = now_ms();
         let meta = HubMeta {
+            root_session_id: root.map(str::to_owned),
+            assistants,
+            assignments: BTreeMap::new(),
+            assignments_in_flight: BTreeMap::new(),
             name: self.name.clone(),
             created_ms: now,
             archived: false,
@@ -871,7 +940,7 @@ impl Hub {
             members: Vec::new(),
             agent_wake_streak: 0,
             tokens: BTreeMap::new(),
-            person_posts_alert_all: true,
+            person_posts_alert_all: false,
         };
         let _lock = self.lock()?;
         if !self.dir.join(META_FILE).exists() {
@@ -1162,6 +1231,15 @@ pub fn session_hub_name(root_session_id: &str) -> String {
     format!("{SESSION_HUB_PREFIX}{root_session_id}")
 }
 
+/// Use the public @work address for a session's private directory name.
+pub fn display_hub_name(name: &str) -> &str {
+    if name.starts_with(SESSION_HUB_PREFIX) {
+        "@work"
+    } else {
+        name
+    }
+}
+
 /// Visible hubs on disk, sorted by name. Session hubs are never listed.
 pub fn list_hubs(hubs_root: &Path, include_archived: bool) -> Result<Vec<HubMeta>> {
     let mut out = Vec::new();
@@ -1213,21 +1291,22 @@ pub fn prune_idle_session_hubs(hubs_root: &Path, keep_session_id: &str) -> Resul
     Ok(removed)
 }
 
-/// Purpose: Find the visible hub where a session is an active member.
+/// Purpose: Find all visible hubs where a session is an active member.
 /// Input: The hubs root and a session id.
-/// Output: The hub name and the member handle, or `None`.
+/// Output: The names and handles in hub name order.
 /// Note: The shell uses this on resume and on fork. Archived hubs are skipped.
-pub fn find_membership(hubs_root: &Path, session_id: &str) -> Option<(String, String)> {
-    for meta in list_hubs(hubs_root, false).ok()? {
-        let found = meta
+pub fn memberships(root: &Path, session_id: &str) -> Result<Vec<(String, String)>> {
+    let mut result = Vec::new();
+    for meta in list_hubs(root, false)? {
+        if let Some(member) = meta
             .members
             .iter()
-            .find(|m| m.active && m.session_id.as_deref() == Some(session_id));
-        if let Some(member) = found {
-            return Some((meta.name.clone(), member.handle.clone()));
+            .find(|m| m.active && m.session_id.as_deref() == Some(session_id))
+        {
+            result.push((meta.name, member.handle.clone()));
         }
     }
-    None
+    Ok(result)
 }
 
 /// The closest visible hub name to a name that does not exist.
@@ -1357,7 +1436,6 @@ fn hub_names(hubs_root: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// True when a session hub is old, has no live member, and holds no message.
 fn is_idle_session_hub(hub: &Hub) -> bool {
     let Ok(meta) = hub.meta() else {
         return false;
@@ -1441,20 +1519,18 @@ fn skip_lines(reader: &mut impl BufRead, count: usize) -> Result<Option<u64>> {
     Ok(Some(offset))
 }
 
-/// Purpose: Read complete messages from a reader at byte `start`.
-/// Input: The reader, its byte offset in the file, and an optional limit.
-/// Output: Up to `limit` messages, the byte offset after the last of them,
-///     and the count of complete messages after the limit.
-/// Note: A line without a newline or a closing brace is a write in progress.
-///     The read stops before it, so the next read gets the line whole.
-fn read_messages(
+/// Purpose: Stop before a partial line or a message that does not fit.
+/// Input: A reader at the start offset and a function that accepts messages.
+/// Output: The accepted line count and the next byte offset.
+fn scan_messages(
     reader: &mut impl BufRead,
     start: u64,
     limit: Option<usize>,
-) -> Result<(Vec<Message>, u64, usize)> {
-    let mut messages = Vec::new();
-    let mut end = start;
+    mut accept: impl FnMut(Message) -> bool,
+) -> Result<(usize, u64, usize)> {
     let mut remaining = 0;
+    let mut count = 0;
+    let mut end = start;
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -1465,14 +1541,17 @@ fn read_messages(
         let Ok(message) = serde_json::from_slice::<Message>(&line) else {
             break;
         };
-        if limit.is_some_and(|limit| messages.len() >= limit) {
+        if limit.is_some_and(|limit| count >= limit) {
             remaining += 1;
             continue;
         }
+        if !accept(message) {
+            break;
+        }
         end += read as u64;
-        messages.push(message);
+        count += 1;
     }
-    Ok((messages, end, remaining))
+    Ok((count, end, remaining))
 }
 
 fn has_messages(dir: &Path) -> bool {
@@ -2199,10 +2278,10 @@ mod tests {
         hub.update_meta(|meta| meta.members.push(agent("backend")))
             .unwrap();
         assert_eq!(
-            find_membership(root.path(), "sid-backend"),
-            Some(("api-rewrite".into(), "backend".into()))
+            memberships(root.path(), "sid-backend").unwrap(),
+            [("api-rewrite".into(), "backend".into())]
         );
-        assert_eq!(find_membership(root.path(), "nobody"), None);
+        assert!(memberships(root.path(), "nobody").unwrap().is_empty());
         assert_eq!(
             suggest_hub_name(root.path(), "api-rewirte"),
             Some("api-rewrite".into())
@@ -2223,6 +2302,10 @@ mod tests {
         );
 
         let meta = HubMeta {
+            root_session_id: None,
+            assistants: false,
+            assignments: BTreeMap::new(),
+            assignments_in_flight: BTreeMap::new(),
             name: "h".into(),
             created_ms: 0,
             archived: false,
@@ -2424,6 +2507,10 @@ mod tests {
         assert!(!member.is_live());
 
         let meta = HubMeta {
+            root_session_id: None,
+            assistants: false,
+            assignments: BTreeMap::new(),
+            assignments_in_flight: BTreeMap::new(),
             name: "h".into(),
             created_ms: 0,
             archived: false,

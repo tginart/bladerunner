@@ -28,15 +28,12 @@ use xai_tool_types::SubagentCompletedOutput;
 use xai_tool_types::TaskOutputOutput;
 /// Default tool name used in auto-wake completion messages.
 pub const DEFAULT_TASK_OUTPUT_TOOL: &str = "get_task_output";
-/// Inline preview cap applied ONLY to bash completion reminders that ship
-/// with a disk-pointer footer. Subagent completions (which have no
-/// disk-backed output file) are never truncated -- the inline branch is
-/// their only chance to see the output.
+/// Bash completion preview when the full log is available on disk.
 const MAX_INLINE_COMPLETION_BYTES: usize = 4_000;
-/// Byte cap for a subagent's final text inlined next to a polling tool.
-/// Most outputs fit, which saves the parent one poll per child. The rest of
-/// a longer output is one poll away.
-pub const INLINE_SUBAGENT_OUTPUT_BYTES: usize = 16_000;
+/// The parent can request the full result by task ID.
+pub const INLINE_SUBAGENT_OUTPUT_BYTES: usize = 512;
+const BATCH_PREVIEW_BYTES: usize = 4096;
+
 #[derive(Clone, Debug, Default)]
 pub struct TaskCompletionReservations(pub Arc<std::sync::Mutex<HashMap<String, usize>>>);
 impl TaskCompletionReservations {
@@ -401,19 +398,20 @@ fn render_subagent_output(
     subagent_id: &str,
     output: &str,
     task_output_name: Option<&str>,
+    preview_bytes: usize,
 ) {
     use std::fmt::Write as _;
     let Some(name) = task_output_name else {
         let _ = write!(buf, "response:\n{output}");
         return;
     };
-    let head = truncate_str(output, INLINE_SUBAGENT_OUTPUT_BYTES);
+    let head = truncate_str(output, preview_bytes);
     let _ = write!(buf, "response:\n{head}");
     if head.len() < output.len() {
         let _ = write!(
             buf,
             "\n[output truncated: {} of {} bytes shown]\n\
-             Use {name}(\"{subagent_id}\") to see the full output.",
+             Use {name}(task_ids=[\"{subagent_id}\"]) to see the full output.",
             head.len(),
             output.len(),
         );
@@ -446,6 +444,21 @@ pub fn format_subagent_completion(
     c: &SubagentCompletionSummary,
     task_output_name: Option<&str>,
 ) -> String {
+    completion_with_preview(c, task_output_name, INLINE_SUBAGENT_OUTPUT_BYTES)
+}
+
+fn preview_bytes_per_agent(count: usize) -> usize {
+    INLINE_SUBAGENT_OUTPUT_BYTES.min(BATCH_PREVIEW_BYTES / count.max(1))
+}
+
+/// Purpose: Summarize one completion and preserve access to its full output.
+/// Input: The completion, optional retrieval tool, and preview size.
+/// Output: The reminder for the parent agent.
+fn completion_with_preview(
+    c: &SubagentCompletionSummary,
+    task_output_name: Option<&str>,
+    preview_bytes: usize,
+) -> String {
     let status = if c.success {
         "successfully"
     } else {
@@ -463,7 +476,13 @@ pub fn format_subagent_completion(
         c.turns,
     );
     out.push_str("\n\n");
-    render_subagent_output(&mut out, &c.subagent_id, &c.output, task_output_name);
+    render_subagent_output(
+        &mut out,
+        &c.subagent_id,
+        &c.output,
+        task_output_name,
+        preview_bytes,
+    );
     out
 }
 /// Format buffered between-turn subagent completions into a system-reminder
@@ -489,7 +508,13 @@ pub fn format_between_turn_completions(
             c.subagent_type, c.description, c.tool_calls, c.subagent_id,
         );
         buf.push_str("\n  ");
-        render_subagent_output(&mut buf, &c.subagent_id, &c.output, task_output_name);
+        render_subagent_output(
+            &mut buf,
+            &c.subagent_id,
+            &c.output,
+            task_output_name,
+            preview_bytes_per_agent(n),
+        );
         buf.push('\n');
     }
     buf
@@ -785,7 +810,11 @@ impl Reminder for TaskCompletionReminder {
                 let state = res.get_or_default::<State<ReportedTaskCompletions>>();
                 for c in &completions {
                     if state.reported.insert(c.subagent_id.clone()) && !goal_loop_active {
-                        reminders.push(format_subagent_completion(c, task_output_name.as_deref()));
+                        reminders.push(completion_with_preview(
+                            c,
+                            task_output_name.as_deref(),
+                            preview_bytes_per_agent(completions.len()),
+                        ));
                     }
                 }
             }
@@ -1749,7 +1778,9 @@ mod tests {
             "[output truncated: {INLINE_SUBAGENT_OUTPUT_BYTES} of {} bytes shown]",
             long_output.len()
         )));
-        assert!(msg.contains(r#"Use get_task_output("sub-long") to see the full output."#));
+        assert!(
+            msg.contains(r#"Use get_task_output(task_ids=["sub-long"]) to see the full output."#)
+        );
     }
     #[test]
     fn inlined_subagent_output_is_cut_on_a_char_boundary() {
@@ -1758,8 +1789,27 @@ mod tests {
         let long_output = format!("a{}", "é".repeat(INLINE_SUBAGENT_OUTPUT_BYTES));
         c.output = std::sync::Arc::from(long_output.as_str());
         let msg = format_subagent_completion(&c, Some("get_task_output"));
-        assert!(msg.contains("[output truncated: 15999 of"));
+        assert!(msg.contains(&format!(
+            "[output truncated: {} of",
+            INLINE_SUBAGENT_OUTPUT_BYTES - 1
+        )));
     }
+    #[test]
+    fn batch_previews_share_one_budget_and_keep_every_retrieval_hint() {
+        let mut completions = Vec::new();
+        for n in 0..16 {
+            let mut c = make_subagent_completion(&format!("worker-{n}"), true);
+            c.output = std::sync::Arc::from("~".repeat(10_000));
+            completions.push(c);
+        }
+        let text = format_between_turn_completions(&completions, Some("get_task_output"));
+        assert_eq!(text.matches('~').count(), BATCH_PREVIEW_BYTES);
+        assert_eq!(
+            text.matches("Use get_task_output(").count(),
+            completions.len()
+        );
+    }
+
     #[test]
     fn between_turn_completions_inline_output_with_poll_tool() {
         let c = make_subagent_completion("sub-batch", true);

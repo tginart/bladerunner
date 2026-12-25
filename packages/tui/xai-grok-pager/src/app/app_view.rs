@@ -4,6 +4,7 @@
 //! `handle_input()` and `draw()` methods. The event loop calls these
 //! and knows nothing about input routing, overlays, or view internals.
 use super::ScreenMode;
+use super::assistant_home::{AssistantHome, AssistantRow};
 use crate::acp::model_state::ModelState;
 use crate::actions::{ActionId, ActionRegistry, When};
 use crate::appearance::AppearanceConfig;
@@ -14,6 +15,7 @@ use crate::input::mouse::{MouseScrollState, ScrollConfig, ScrollDirection};
 use crate::key;
 use crate::notifications::NotificationService;
 use crate::render::draw::CursorState;
+use crate::render::tooltip::TooltipHover;
 use crate::scrollback::render::ScratchBuffer;
 use crate::views::prompt_widget::PromptWidget;
 use crate::views::welcome::WelcomePromptFocus;
@@ -595,6 +597,7 @@ fn is_official_xai_model(model_id: &str) -> bool {
 pub(crate) fn is_api_key_label(s: &str) -> bool {
     s.trim().to_ascii_lowercase().replace([' ', '_', '-'], "") == "apikey"
 }
+
 /// Pending re-exec into another screen mode (see `/minimal` / `/fullscreen`).
 #[derive(Debug, Clone)]
 pub struct ScreenModeRelaunch {
@@ -620,6 +623,7 @@ pub struct AppView {
     pub auth_return_view: Option<ActiveView>,
     /// Per-agent views (keyed by AgentId).
     pub agents: IndexMap<AgentId, AgentView>,
+    pub(crate) projects: super::project_sidebar::Sidebar,
     /// Monotonically increasing counter for agent ID allocation.
     /// Never reuse IDs after `shift_remove` to avoid collisions.
     pub next_agent_id: usize,
@@ -740,6 +744,9 @@ pub struct AppView {
     /// `event_loop::run` from `connection.leader_status_rx.is_some()`;
     /// defaults to `false` (non-leader, dashboard hidden).
     pub leader_mode: bool,
+    pub assistant_incompatible: bool,
+    /// The local --no-memory flag also blocks direct note writes in the pager.
+    pub no_memory: bool,
     /// App-level credit balance used to show the usage warning on the
     /// welcome screen before any agent session exists.
     pub credit_balance: Option<crate::views::credit_bar::CreditBalance>,
@@ -822,6 +829,10 @@ pub struct AppView {
     pub welcome_tip_typing_dismissed: bool,
     /// Effects queued by notification handlers (drained by the event loop).
     pub pending_effects: Vec<crate::app::actions::Effect>,
+    pub(crate) pending_ssh: Option<crate::ssh::Request>,
+    pub(crate) ssh_busy: Option<ActiveView>,
+    pub(crate) pending_ssh_login: Option<crate::ssh::Connection>,
+    pub ssh_setup: Option<super::ssh_setup::SshSetup>,
     /// Typed `$EDITOR` work consumed by the event loop after the current cycle.
     /// Both configuration-file and prompt-draft edits share the existing
     /// leave-raw-mode / child / restore handoff.
@@ -849,6 +860,8 @@ pub struct AppView {
     pub welcome_menu_index: Option<usize>,
     /// Hit-test rects for welcome menu items (populated during render).
     pub welcome_menu_rects: Vec<ratatui::layout::Rect>,
+    pub(crate) assistant_home: AssistantHome,
+    pub assistant_picker: Option<super::assistant_picker::AssistantPicker>,
     /// Whether the welcome menu currently includes a "Changelog" row (above
     /// Quit). Set during render; the input handler uses it to size the menu and
     /// map the extra row to the release-notes action.
@@ -860,6 +873,7 @@ pub struct AppView {
     /// brighter red on the import row's `[x]` when the mouse is exactly on
     /// those cells).
     pub last_mouse_pos: Option<(u16, u16)>,
+    pub(crate) tooltips: TooltipHover,
     /// Origin (column, row) of the in-progress scroll gesture. Reused by
     /// `update_tick`'s residual flush so sub-line carry / stream-gap flushes
     /// route via `hit_test` to the originating pane instead of leaking into
@@ -1574,15 +1588,22 @@ impl AppView {
             welcome_prompt_focused: true,
             welcome_tip_typing_dismissed: false,
             pending_effects: Vec::new(),
+            pending_ssh: None,
+            ssh_busy: None,
+            pending_ssh_login: None,
+            ssh_setup: None,
             pending_editor: None,
             pending_pager_path: None,
             pending_pager_ansi: false,
             minimal_state: crate::minimal_api::MinimalState::default(),
             welcome_menu_index: None,
             welcome_menu_rects: Vec::new(),
+            assistant_home: Default::default(),
+            assistant_picker: None,
             welcome_show_changelog_action: false,
             welcome_import_banner_rect: None,
             last_mouse_pos: None,
+            tooltips: TooltipHover::default(),
             last_scroll_pos: None,
             last_cache_evict_at: None,
             welcome_prompt_rect: None,
@@ -1727,10 +1748,13 @@ impl AppView {
             has_external_auth_provider: false,
             tier_restricted_commands: Vec::new(),
             leader_mode: false,
+            assistant_incompatible: false,
+            no_memory: false,
             credit_balance: None,
             auto_topup: None,
             billing_poll_wanted: false,
             leader_roster: Vec::new(),
+            projects: Default::default(),
             dashboard_local_sessions: Vec::new(),
             dashboard_sessions_loading: false,
             shared_prompt_queues: std::collections::HashMap::new(),
@@ -2664,6 +2688,41 @@ impl AppView {
         arrived_at: Instant,
         paste_provenance: PasteProvenance,
     ) -> InputOutcome {
+        if self.ssh_setup.is_some() && !matches!(ev, Event::Resize(..)) {
+            return super::dispatch::ssh::setup_input(self, ev);
+        }
+        // Keep the draft editable but do not submit it to the outgoing backend.
+        if self.ssh_busy == Some(self.active_view)
+            && matches!(ev, Event::Key(key) if key.code == KeyCode::Enter)
+        {
+            self.show_toast("Waiting for SSH…");
+            return InputOutcome::Changed;
+        }
+        let pointer = match ev {
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => {
+                Some((mouse.column, mouse.row).into())
+            }
+            _ => None,
+        };
+        if !matches!(ev, Event::Resize(..))
+            && let Some(picker) = &mut self.assistant_picker
+        {
+            return picker.input(ev);
+        }
+        let hover_changed = self.tooltips.update(pointer, arrived_at);
+        let outcome = self.route_input(ev, arrived_at, paste_provenance);
+        if hover_changed && matches!(outcome, InputOutcome::Unchanged) {
+            return InputOutcome::Changed;
+        }
+        outcome
+    }
+
+    fn route_input(
+        &mut self,
+        ev: &Event,
+        arrived_at: Instant,
+        paste_provenance: PasteProvenance,
+    ) -> InputOutcome {
         debug_assert!(
             matches!(ev, Event::Paste(_)) || paste_provenance == PasteProvenance::Terminal,
             "non-paste events cannot carry paste provenance"
@@ -2749,6 +2808,29 @@ impl AppView {
             return InputOutcome::Action(Action::Quit);
         }
         let modal_open = self.is_scroll_blocking_modal_open();
+        if !modal_open
+            && !self.screen_mode.is_minimal()
+            && matches!(self.active_view, ActiveView::Agent(_))
+        {
+            if self.projects.focused()
+                && let Some(key) = key_event
+            {
+                if let Some(action) = self.registry.lookup(key, When::Always) {
+                    return self.handle_global_action(action, key);
+                }
+                if self.registry.lookup(key, When::DashboardFocused)
+                    == Some(ActionId::DashboardTogglePin)
+                {
+                    return self.projects.pin_selected();
+                }
+            }
+            if let Some(outcome) = self.projects.input(ev) {
+                if let Event::Mouse(mouse) = ev {
+                    self.last_mouse_pos = Some((mouse.column, mouse.row));
+                }
+                return outcome;
+            }
+        }
         if let Event::Mouse(mouse) = ev
             && let Some(direction) = ScrollDirection::from_mouse_event(mouse)
             && !modal_open
@@ -2823,14 +2905,17 @@ impl AppView {
                     palantir_setup_active: self.palantir_setup.is_some(),
                     auth_code_input: &mut self.auth_code_input,
                     prompt: &mut self.welcome_prompt,
+                    models: &self.models,
                     prompt_focused: &mut self.welcome_prompt_focused,
                     new_worktree_dialog: &mut self.new_worktree_dialog,
                     menu_index: &mut self.welcome_menu_index,
                     menu_rects: &self.welcome_menu_rects,
+                    assistant_rows: &self.assistant_home.rows,
                     menu_count: if zdr_blocked {
                         2
                     } else {
-                        3 + if self.has_claude_import { 1 } else { 0 }
+                        3 + self.assistant_home.rows.len()
+                            + if self.has_claude_import { 1 } else { 0 }
                             + if self.welcome_show_changelog_action {
                                 1
                             } else {
@@ -3445,6 +3530,12 @@ impl AppView {
         };
         let action = match action_id {
             ActionId::Quit => Action::Quit,
+            ActionId::NewSession if self.projects.focused() => {
+                let Some(root) = self.projects.selected_root() else {
+                    return InputOutcome::Unchanged;
+                };
+                Action::NewProjectChat(root)
+            }
             ActionId::NewSession => Action::NewSession,
             ActionId::NewSessionInWorktree => Action::NewWorktreeSession {
                 load_session_id: None,
@@ -3462,7 +3553,7 @@ impl AppView {
         };
         if def.requires_confirmation {
             let shortcut = KeyShortcut::from(*key);
-            let action = if action_id == ActionId::NewSession
+            let action = if matches!(action, Action::NewSession)
                 && matches!(self.active_view, ActiveView::Agent(_))
                 && self.new_session_worktree_mode == WorktreeMode::Ask
             {
@@ -3551,10 +3642,12 @@ struct WelcomeInputCtx<'a> {
     palantir_setup_active: bool,
     auth_code_input: &'a mut LineEditor,
     prompt: &'a mut PromptWidget,
+    models: &'a ModelState,
     prompt_focused: &'a mut bool,
     new_worktree_dialog: &'a mut Option<NewWorktreeDialogState>,
     menu_index: &'a mut Option<usize>,
     menu_rects: &'a [ratatui::layout::Rect],
+    assistant_rows: &'a [AssistantRow],
     menu_count: usize,
     prompt_rect: Option<&'a ratatui::layout::Rect>,
     import_banner_rect: Option<&'a ratatui::layout::Rect>,
@@ -3638,6 +3731,43 @@ struct WelcomeInputCtx<'a> {
     #[cfg(feature = "local-workspace")]
     session_picker_open: bool,
 }
+
+impl WelcomeInputCtx<'_> {
+    fn refresh_ssh_menu(&mut self) {
+        if self.prompt.text().starts_with("/ssh ")
+            && self.prompt.cursor() == self.prompt.text().len()
+        {
+            self.prompt.refresh_slash(self.models);
+        } else {
+            self.prompt.slash_close();
+        }
+    }
+
+    /// Purpose: Complete SSH destinations before Home sends text to the chief.
+    /// Input: One key from the focused prompt. Output: True if the menu consumed the key.
+    fn handle_ssh_menu(&mut self, key: KeyCode) -> bool {
+        if self.prompt.text() == "/ssh" && matches!(key, KeyCode::Enter | KeyCode::Tab) {
+            self.prompt.append_text(" ");
+            self.refresh_ssh_menu();
+            return true;
+        }
+        if !self.prompt.slash_open() {
+            return false;
+        }
+        match key {
+            KeyCode::Up => self.prompt.slash_move_selection(-1),
+            KeyCode::Down => self.prompt.slash_move_selection(1),
+            KeyCode::Esc => self.prompt.slash_close(),
+            KeyCode::Tab | KeyCode::Enter => {
+                self.prompt.accept_slash_completion(self.models);
+                return key == KeyCode::Tab || self.prompt.text().ends_with(' ');
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
 /// Welcome view input -- auth-state-aware routing.
 fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutcome {
     if let Some(modal) = ctx.import_claude_modal.as_mut() {
@@ -4123,9 +4253,35 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
             );
         }
         if matches!(ctx.auth_state, AuthState::Done)
+            && key.modifiers.is_empty()
+            && *ctx.prompt_focused
+            && ctx.handle_ssh_menu(key.code)
+        {
+            return InputOutcome::Changed;
+        }
+        if matches!(ctx.auth_state, AuthState::Done)
             && key!(Enter).matches(key)
             && key.modifiers.is_empty()
+            && (*ctx.prompt_focused || ctx.menu_index.is_none())
         {
+            let text = ctx.prompt.text().trim();
+            if let Some(args) = text.strip_prefix("/ssh")
+                && (args.is_empty() || args.starts_with(char::is_whitespace))
+            {
+                let action = Action::Ssh(args.trim().to_owned());
+                ctx.prompt.set_text("");
+                return InputOutcome::Action(action);
+            }
+            if matches!(ctx.prompt.text().trim(), "/assistants" | "/chief") {
+                ctx.prompt.set_text("");
+                return InputOutcome::Action(Action::Assistant("team", String::new()));
+            }
+            if let Some(chief) = ctx.assistant_rows.first() {
+                if ctx.prompt.text().trim().is_empty() {
+                    return chief.action();
+                }
+                return InputOutcome::Action(Action::Assistant("send-chief", chief.name.clone()));
+            }
             return InputOutcome::Action(Action::NewSession);
         }
         if matches!(ctx.auth_state, AuthState::Done) {
@@ -4136,6 +4292,33 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
             }
             if key!('w', CONTROL).matches(key) && ctx.cwd_has_git_ancestor {
                 return InputOutcome::Action(Action::OpenNewWorktreeDialog);
+            }
+            if key!('a', CONTROL).matches(key) {
+                return InputOutcome::Action(Action::Assistant("team", String::new()));
+            }
+            if let Some(chief) = ctx.assistant_rows.first() {
+                if key!('g', CONTROL).matches(key) {
+                    return chief.action();
+                }
+                if key!('n', CONTROL).matches(key) {
+                    return InputOutcome::Action(Action::NewSession);
+                }
+                if key!(Esc).matches(key) && !*ctx.prompt_focused {
+                    *ctx.menu_index = None;
+                    *ctx.prompt_focused = true;
+                    return InputOutcome::Changed;
+                }
+                if *ctx.prompt_focused
+                    && ctx.prompt.text().is_empty()
+                    && let Some(outcome) = handle_menu_nav(key, ctx.menu_index, ctx.menu_count)
+                {
+                    *ctx.prompt_focused = false;
+                    return outcome;
+                }
+                if !*ctx.prompt_focused && crate::input::key::is_text_input_key(key) {
+                    *ctx.prompt_focused = true;
+                    *ctx.menu_index = None;
+                }
             }
             if key!('s', CONTROL).matches(key) {
                 return InputOutcome::Action(Action::FetchSessionList);
@@ -4156,7 +4339,8 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
         if matches!(ctx.auth_state, AuthState::Done) && crate::input::key::is_shift_tab(key) {
             return InputOutcome::ActionThenForward(Action::NewSession);
         }
-        if *ctx.prompt_focused
+        if ctx.assistant_rows.is_empty()
+            && *ctx.prompt_focused
             && matches!(ctx.auth_state, AuthState::Done)
             && let KeyCode::Char(ch) = key.code
             && (crate::input::key::is_text_input_key(key)
@@ -4167,6 +4351,7 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
         if *ctx.prompt_focused {
             match ctx.prompt.handle_key(key) {
                 crate::views::prompt_widget::PromptEvent::Edited => {
+                    ctx.refresh_ssh_menu();
                     return InputOutcome::Changed;
                 }
                 crate::views::prompt_widget::PromptEvent::Ignored => {
@@ -4184,8 +4369,11 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
             if key!(Enter).matches(key)
                 && let Some(idx) = *ctx.menu_index
             {
+                if let Some(row) = ctx.assistant_rows.get(idx) {
+                    return row.action();
+                }
                 return dispatch_menu_action(
-                    idx,
+                    idx - ctx.assistant_rows.len(),
                     ctx.has_claude_import,
                     ctx.show_changelog_action,
                     ctx.changelog_markdown.as_deref(),
@@ -4299,6 +4487,13 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
                 if !ctx.has_access || ctx.is_zdr_blocked {
                     return InputOutcome::Unchanged;
                 }
+                if !ctx.assistant_rows.is_empty() {
+                    *ctx.prompt_focused = true;
+                    *ctx.menu_index = None;
+                    ctx.prompt.handle_paste(text);
+                    ctx.refresh_ssh_menu();
+                    return InputOutcome::Changed;
+                }
                 return InputOutcome::ActionThenForward(Action::NewSession);
             }
             AuthState::Authenticating {
@@ -4333,6 +4528,10 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
                         if !ctx.has_access {
                             return dispatch_access_gate_menu_action(i);
                         }
+                        if let Some(row) = ctx.assistant_rows.get(i) {
+                            return row.action();
+                        }
+                        let i = i - ctx.assistant_rows.len();
                         if ctx.has_claude_import
                             && i == 0
                             && mouse.column >= rect.x + rect.width.saturating_sub(4)
@@ -4674,11 +4873,10 @@ impl AppView {
     ///
     /// Kitty graphics survive cell redraws until explicitly deleted, and
     /// every regular clear lives inside `AgentView::draw` / the prompt
-    /// widget's per-frame self-heal. Once the dashboard takes over the
+    /// widget's per-frame self-heal. Once the dashboard or project picker takes over the
     /// frame those paths stop running, so an image overlay (or inline
     /// scrollback media) the user left open in the agent view would float
-    /// above the dashboard forever. Called from the
-    /// `ActiveView::AgentDashboard` draw branch every frame:
+    /// above the new view. Both full-screen views use the same cleanup.
     ///
     /// - Placement id 1 is cleared only when no popup agent is drawn; a popup
     ///   owns and reuses that slot across consecutive dashboard frames.
@@ -4816,6 +5014,7 @@ impl AppView {
         self.set_status_line_width(terminal.size().map(|size| size.width).unwrap_or(80));
         self.resync_announcement_slash_gate_on_divergence();
         if self.screen_mode.is_minimal() {
+            self.projects.reset_area();
             if let Some(hooks) = crate::minimal_hook::hooks() {
                 (hooks.draw)(self, terminal);
             }
@@ -4904,6 +5103,16 @@ impl AppView {
         };
         #[cfg(not(feature = "codex-live"))]
         let _live_visualizer_state: Option<()> = None;
+        let allow_tooltips = !self.is_scroll_blocking_modal_open() && self.n_shot_columns.is_none();
+        self.tooltips.begin_frame();
+        let allow_projects = allow_tooltips
+            && self.active_agent().is_some_and(|agent| {
+                agent.active_subagent.is_none()
+                    && !agent
+                        .desktop
+                        .as_ref()
+                        .is_some_and(|desktop| desktop.visible)
+            });
         let status_line_frame = self.status_line_frame();
         let Self {
             active_view,
@@ -4977,6 +5186,23 @@ impl AppView {
                 } else {
                     (None, full_area)
                 };
+            if !allow_projects || view_area.height == 0 {
+                self.projects.reset_area();
+            }
+            let mut overlay_picker =
+                |buf: &mut ratatui::buffer::Buffer, links: &mut Vec<_>, cursor| {
+                    if let Some(setup) = &mut self.ssh_setup {
+                        links.clear();
+                        setup.draw(buf, view_area);
+                        None
+                    } else if let Some(picker) = &mut self.assistant_picker {
+                        links.clear();
+                        picker.draw(buf, view_area);
+                        None
+                    } else {
+                        cursor
+                    }
+                };
             if view_area.height > 0 {
                 match *active_view {
                     ActiveView::Welcome => {
@@ -5015,7 +5241,11 @@ impl AppView {
                                 )
                             })
                             .or(self.announcement.as_ref());
+                        self.assistant_home
+                            .refresh(!self.welcome_prompt.text().is_empty());
                         let welcome_params = crate::views::welcome::WelcomeRenderParams {
+                            chief: self.assistant_home.chief.as_ref(),
+                            assistant_rows: &self.assistant_home.rows,
                             prompt_focus: if self.welcome_prompt_focused {
                                 WelcomePromptFocus::Focused
                             } else {
@@ -5102,6 +5332,34 @@ impl AppView {
                         self.welcome_menu_rects = result.menu_rects;
                         self.welcome_show_changelog_action = result.changelog_action_present;
                         self.welcome_prompt_rect = result.prompt_rect;
+                        if self.welcome_prompt_focused
+                            && self.welcome_prompt.slash_open()
+                            && let Some(prompt) = result.prompt_rect
+                        {
+                            use super::agent_view::{dropdown_items_width, render_dropdown_chrome};
+                            use crate::views::slash_dropdown::{
+                                desired_item_rows, render_dropdown,
+                            };
+                            let snap = self.welcome_prompt.slash_snapshot();
+                            let layout = &self.appearance.scrollback.layout;
+                            let width = dropdown_items_width(prompt, layout, compact);
+                            let rows = desired_item_rows(&snap.matches, width);
+                            let theme = crate::theme::Theme::current();
+                            if let Some(chrome) = render_dropdown_chrome(
+                                f.buffer_mut(),
+                                snap.matches.len(),
+                                rows,
+                                None,
+                                prompt,
+                                view_area,
+                                layout,
+                                compact,
+                                false,
+                                &theme,
+                            ) {
+                                render_dropdown(f.buffer_mut(), chrome.items, &snap, None, &theme);
+                            }
+                        }
                         self.welcome_import_banner_rect = result.import_banner_rect;
                         self.welcome_auth_url_rect = result.auth_url_rect;
                         self.welcome_auth_fallback_rect = result.auth_fallback_rect;
@@ -5235,7 +5493,10 @@ impl AppView {
                             }
                         }
                         self.welcome_on_auth_url = on_url;
-                        return (cursor, post_flush);
+                        return (
+                            overlay_picker(f.buffer_mut(), link_spans, cursor),
+                            post_flush,
+                        );
                     }
                     ActiveView::Agent(id) => {
                         let overlay_focused = false;
@@ -5301,7 +5562,24 @@ impl AppView {
                         {
                             d.restore_peek_viewport(agents);
                         }
+                        let agent_area = if allow_projects {
+                            let Some(chat) = self.projects.draw(
+                                f.buffer_mut(),
+                                agent_area,
+                                agents,
+                                id,
+                                self.current_ui.project_thread_page_size(),
+                                &mut self.tooltips,
+                            ) else {
+                                let clears = Self::dashboard_stale_image_clears(agents, None);
+                                return (None, Self::merge_escapes(notif_escapes, clears));
+                            };
+                            chat
+                        } else {
+                            agent_area
+                        };
                         if let Some(agent) = agents.get_mut(&id) {
+                            agent.unread_completion = false;
                             let announcement_banner_h =
                                 crate::views::announcements::session_banner_height(
                                     &self.active_announcements,
@@ -5351,6 +5629,7 @@ impl AppView {
                                 link_spans,
                                 AppRenderParams {
                                     hide_task_progress,
+                                    tooltips: allow_tooltips.then_some(&mut self.tooltips),
                                     voice_available,
                                     voice_listening,
                                     voice_interim: voice_interim.as_deref(),
@@ -5405,12 +5684,18 @@ impl AppView {
                             {
                                 link_spans.clear();
                             }
-                            let cursor = if has_cloud || self.tutorial.is_some() {
+                            let cursor = if has_cloud
+                                || self.tutorial.is_some()
+                                || self.projects.focused()
+                            {
                                 None
                             } else {
                                 cursor_pos
                             };
-                            return (cursor, Self::merge_escapes(notif_escapes, post_flush));
+                            return (
+                                overlay_picker(f.buffer_mut(), link_spans, cursor),
+                                Self::merge_escapes(notif_escapes, post_flush),
+                            );
                         }
                     }
                     ActiveView::AgentDashboard => {
@@ -5492,7 +5777,10 @@ impl AppView {
                                                     false,
                                                     false,
                                                     link_spans,
-                                                    AppRenderParams::default(),
+                                                    AppRenderParams {
+                                                        tooltips: allow_tooltips.then_some(&mut self.tooltips),
+                                                        ..Default::default()
+                                                    },
                                                 )
                                             } else {
                                                 (None, None)
@@ -5529,7 +5817,10 @@ impl AppView {
                             } else {
                                 dash_cursor
                             };
-                            return (cursor, Self::merge_escapes(notif_escapes, popup_post_flush));
+                            return (
+                                overlay_picker(f.buffer_mut(), link_spans, cursor),
+                                Self::merge_escapes(notif_escapes, popup_post_flush),
+                            );
                         }
                     }
                 }
@@ -5542,6 +5833,7 @@ impl AppView {
             }
             (None, Self::merge_escapes(notif_escapes, None))
         });
+        self.tooltips.end_frame(Instant::now());
         if let Some(started) = fps_frame_started {
             self.fps_hud.record(started.elapsed());
         }
@@ -5650,7 +5942,9 @@ impl AppView {
     /// True when any modal that should swallow scroll input is open.
     fn is_scroll_blocking_modal_open(&self) -> bool {
         let cloud_modal_open = false;
-        matches!(self.active_view, ActiveView::Agent(id) if self.agents.get(&id).is_some_and(|a| a.extensions_modal.is_some() || a.active_modal.is_some()))
+        self.ssh_setup.is_some()
+            || self.assistant_picker.is_some()
+            || matches!(self.active_view, ActiveView::Agent(id) if self.agents.get(&id).is_some_and(|a| a.extensions_modal.is_some() || a.active_modal.is_some()))
             || self.import_claude_modal.is_some()
             || self.new_worktree_dialog.is_some()
             || self.welcome_doc_viewer.is_some()
@@ -5841,6 +6135,7 @@ impl AppView {
     /// or when new tracing entries arrive via the channel.
     pub fn tick(&mut self) -> bool {
         let mut needs_redraw = self.tick_status_line();
+        needs_redraw |= self.ssh_setup.as_mut().is_some_and(|panel| panel.tick());
         if let Some(link) = &mut self.desktop_parent {
             let requests = self
                 .agents
@@ -6225,6 +6520,9 @@ impl AppView {
     /// the ~12fps welcome logo shimmer and the macOS Cmd link-hover poll —
     /// so an app that *looks* idle doesn't spin a 30fps loop for them.
     pub fn tick_demand(&self) -> TickDemand {
+        if self.ssh_setup.as_ref().is_some_and(|panel| panel.busy()) {
+            return TickDemand::Fast;
+        }
         if self.pending_action.is_some() {
             return TickDemand::Fast;
         }
@@ -6676,9 +6974,12 @@ pub(crate) mod tests {
             welcome_tip_typing_dismissed: false,
             welcome_menu_index: None,
             welcome_menu_rects: Vec::new(),
+            assistant_home: Default::default(),
+            assistant_picker: None,
             welcome_show_changelog_action: false,
             welcome_import_banner_rect: None,
             last_mouse_pos: None,
+            tooltips: TooltipHover::default(),
             last_scroll_pos: None,
             last_cache_evict_at: None,
             welcome_prompt_rect: None,
@@ -6738,6 +7039,10 @@ pub(crate) mod tests {
             welcome_doc_viewer: None,
             screen_mode: ScreenMode::Inline,
             pending_effects: Vec::new(),
+            pending_ssh: None,
+            ssh_busy: None,
+            pending_ssh_login: None,
+            ssh_setup: None,
             pending_editor: None,
             pending_pager_path: None,
             pending_pager_ansi: false,
@@ -6750,10 +7055,13 @@ pub(crate) mod tests {
             has_external_auth_provider: false,
             tier_restricted_commands: Vec::new(),
             leader_mode: true,
+            assistant_incompatible: false,
+            no_memory: false,
             credit_balance: None,
             auto_topup: None,
             billing_poll_wanted: false,
             leader_roster: Vec::new(),
+            projects: Default::default(),
             dashboard_local_sessions: Vec::new(),
             dashboard_sessions_loading: false,
             shared_prompt_queues: std::collections::HashMap::new(),
@@ -9950,6 +10258,93 @@ pub(crate) mod tests {
         let outcome = app.handle_input(&key_event(KeyCode::Char('n'), KeyModifiers::NONE));
         assert!(matches!(outcome, InputOutcome::Unchanged));
     }
+    fn welcome_with_chief() -> AppView {
+        let mut app = test_app();
+        app.auth_state = AuthState::Done;
+        app.welcome_prompt_focused = true;
+        app.assistant_home.rows.push(AssistantRow {
+            name: "Ada".into(),
+            command: "assistants",
+            label: "Talk to Ada".into(),
+            key: "ctrl+g",
+        });
+        app
+    }
+
+    #[test]
+    fn welcome_chief_keeps_text_and_paste_until_enter() {
+        let mut app = welcome_with_chief();
+        let typed = app.handle_input(&key_event(KeyCode::Char('h'), KeyModifiers::NONE));
+        assert!(matches!(typed, InputOutcome::Changed));
+        let _ = app.handle_input(&Event::Paste("ello\nAda".into()));
+        assert_eq!(app.welcome_prompt.text(), "hello\nAda");
+        let sent = app.handle_input(&key_event(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(sent,
+            InputOutcome::Action(Action::Assistant("send-chief", name)) if name == "Ada"));
+    }
+
+    #[test]
+    fn welcome_assistants_command_never_goes_to_the_chief() {
+        let mut app = welcome_with_chief();
+        app.welcome_prompt.set_text("/assistants");
+        assert!(matches!(
+            app.handle_input(&key_event(KeyCode::Enter, KeyModifiers::NONE)),
+            InputOutcome::Action(Action::Assistant("team", _))
+        ));
+        assert!(app.welcome_prompt.text().is_empty());
+    }
+
+    #[test]
+    fn welcome_ssh_menu_completes_before_chief_dispatch() {
+        let mut app = welcome_with_chief();
+        let press =
+            |app: &mut AppView, code| app.handle_input(&key_event(code, KeyModifiers::NONE));
+        let _ = app.handle_input(&Event::Paste("/ssh".into()));
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            InputOutcome::Changed
+        ));
+        assert_eq!(app.welcome_prompt.text(), "/ssh ");
+        assert!(app.welcome_prompt.slash_open());
+        let _ = press(&mut app, KeyCode::Esc);
+        assert!(!app.welcome_prompt.slash_open());
+        let _ = app.handle_input(&Event::Paste("new ".into()));
+        assert!(
+            app.welcome_prompt
+                .slash_snapshot()
+                .matches
+                .iter()
+                .any(|row| row.insert_text == "new local")
+        );
+        let _ = app.handle_input(&Event::Paste("user@box ~/app".into()));
+        assert!(!app.welcome_prompt.slash_open());
+        assert!(matches!(press(&mut app, KeyCode::Enter),
+            InputOutcome::Action(Action::Ssh(args)) if args == "new user@box ~/app"));
+        assert!(app.welcome_prompt.text().is_empty());
+    }
+
+    #[test]
+    fn welcome_chief_shortcuts_and_menu_have_distinct_destinations() {
+        let mut app = welcome_with_chief();
+        let ctrl = |ch| key_event(KeyCode::Char(ch), KeyModifiers::CONTROL);
+        assert!(matches!(app.handle_input(&ctrl('g')),
+            InputOutcome::Action(Action::Assistant("assistants", name)) if name == "Ada"));
+        assert!(matches!(
+            app.handle_input(&ctrl('n')),
+            InputOutcome::Action(Action::NewSession)
+        ));
+        assert!(matches!(
+            app.handle_input(&ctrl('a')),
+            InputOutcome::Action(Action::Assistant("team", _))
+        ));
+        let _ = app.handle_input(&key_event(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.welcome_menu_index, Some(0));
+        assert!(
+            matches!(app.handle_input(&key_event(KeyCode::Enter, KeyModifiers::NONE)),
+            InputOutcome::Action(Action::Assistant("assistants", name)) if name == "Ada")
+        );
+    }
+
     #[test]
     fn welcome_done_n_starts_session() {
         let mut app = test_app();

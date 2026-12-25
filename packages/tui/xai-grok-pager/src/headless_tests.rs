@@ -86,7 +86,7 @@ async fn hub_startup_completes_before_the_headless_task_and_reports_errors() {
                     panic!("expected a text task");
                 };
                 assert_eq!(text.text, "task");
-                assert_eq!(bus.hub_name(), "team");
+                assert_eq!(bus.memberships(), ["team"]);
                 task.response_tx
                     .send(Ok(acp::PromptResponse::new(acp::StopReason::EndTurn)))
                     .unwrap();
@@ -111,11 +111,11 @@ async fn hub_startup_completes_before_the_headless_task_and_reports_errors() {
                         .to_string()
                         .contains("Hub startup failed")
                 );
-                assert!(bus.is_session_hub());
+                assert!(bus.memberships().is_empty());
                 return;
             }
             result.unwrap();
-            assert_eq!(bus.hub_name(), "team");
+            assert_eq!(bus.memberships(), ["team"]);
             let response: acp::PromptResponse = acp_send(
                 acp::PromptRequest::new(
                     session_id.clone(),

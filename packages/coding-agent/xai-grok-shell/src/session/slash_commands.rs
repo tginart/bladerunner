@@ -45,7 +45,7 @@ pub(crate) enum BuiltinGate {
     WorkflowLaunches,
     WorkflowManagement,
     /// The background workflow engine runs, even when the model-facing
-    /// `workflow` tool is not registered (as in Bladerunner).
+    /// `workflow` tool is not registered for the current agent.
     BackgroundWorkflows,
 }
 /// All built-in slash commands. Order here = display order in autocomplete.
@@ -291,13 +291,19 @@ pub(super) const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
     },
     BuiltinCommand {
         name: "workflow",
-        description: "Launch a saved workflow, or manage a run (pause, resume, stop, save)",
-        argument_hint: Some("<name> [args] | pause|resume|stop|save [name]"),
+        description: "List or launch workflows and manage runs",
+        argument_hint: Some("<name> [args] | list | runs | pause|resume|stop|save [name]"),
         aliases: &[],
         gate: BuiltinGate::WorkflowManagement,
         resolve: |args| {
             const OPS: [&str; 4] = ["pause", "resume", "stop", "save"];
             let trimmed = args.trim();
+            if matches!(trimmed, "list" | "runs") {
+                return BuiltinAction::WorkflowManage {
+                    run_id: String::new(),
+                    op: trimmed.to_owned(),
+                };
+            }
             let mut parts = trimmed.split_whitespace();
             let first = parts.next().unwrap_or_default();
             let second = parts.next().unwrap_or_default();
@@ -373,14 +379,24 @@ fn parse_goal_budget(trimmed: &str) -> (String, Option<i64>) {
     }
     (trimmed.to_string(), None)
 }
-const PROMPT_COMMANDS: &[BuiltinCommand] = &[BuiltinCommand {
-    name: "loop",
-    description: "Run a prompt on a recurring interval",
-    argument_hint: Some("[interval] <prompt>"),
-    aliases: &[],
-    gate: BuiltinGate::Scheduler,
-    resolve: |_| unreachable!("/loop is dispatched via the PROMPT_COMMANDS path in resolve()"),
-}];
+const PROMPT_COMMANDS: &[BuiltinCommand] = &[
+    BuiltinCommand {
+        name: "loop",
+        description: "Run a prompt on a recurring interval",
+        argument_hint: Some("[interval] <prompt>"),
+        aliases: &[],
+        gate: BuiltinGate::Scheduler,
+        resolve: |_| unreachable!("/loop is dispatched via the PROMPT_COMMANDS path in resolve()"),
+    },
+    BuiltinCommand {
+        name: "subtask",
+        description: "Delegate a task to a subagent",
+        argument_hint: Some("<task>"),
+        aliases: &[],
+        gate: BuiltinGate::AlwaysOn,
+        resolve: |_| unreachable!("/subtask is dispatched via PROMPT_COMMANDS in resolve()"),
+    },
+];
 /// Per-session capability snapshot used to gate which built-in slash
 /// commands the shell advertises and resolves.
 ///
@@ -500,6 +516,7 @@ pub const PAGER_COMMAND_KEYS: &[&str] = &[
     "dashboard",
     "debug",
     "delete",
+    "desktop",
     "docs",
     "doctor",
     "edit-prompt",
@@ -519,6 +536,10 @@ pub const PAGER_COMMAND_KEYS: &[&str] = &[
     "help",
     "history",
     "home",
+    "promote",
+    "demote",
+    "chief",
+    "assistants",
     "hub",
     "hooks",
     "hooks-add",
@@ -555,6 +576,8 @@ pub const PAGER_COMMAND_KEYS: &[&str] = &[
     "preferences",
     "prefs",
     "privacy",
+    "progress",
+    "projects",
     "provider",
     "providers",
     "queue",
@@ -582,6 +605,7 @@ pub const PAGER_COMMAND_KEYS: &[&str] = &[
     "show-plan",
     "skills",
     "sovereign",
+    "ssh",
     "subtask",
     "summarize",
     "t",
@@ -1659,24 +1683,33 @@ pub(super) fn resolve(
         .find(|c| slash_key(c.name) == command_key)
         && availability.allows(prompt_cmd.gate)
     {
-        let mut blocks = match prompt_cmd.name {
-            "loop" => build_loop_prompt_blocks(args, loop_fire_mode),
-            other => {
-                unreachable!("prompt-only command /{other} has no resolver wired in resolve()")
-            }
-        };
         let display_text = if args.is_empty() {
             format!("/{command_name}")
         } else {
             format!("/{command_name} {args}")
         };
-        if let Some(acp::ContentBlock::Text(tb)) = blocks.first_mut() {
-            let map = tb.meta.get_or_insert_with(acp::Meta::new);
-            map.insert(
-                "displayText".to_string(),
-                serde_json::Value::String(display_text),
-            );
-        }
+        let mut blocks = match prompt_cmd.name {
+            "loop" => build_loop_prompt_blocks(args, loop_fire_mode),
+            "subtask" => {
+                // Replace only the command. Direct Send Now can carry attachments.
+                let instruction = subtask_instruction(args);
+                let mut blocks = prompt_blocks;
+                first_text_mut(&mut blocks).text = instruction;
+                blocks
+            }
+            other => {
+                unreachable!("prompt-only command /{other} has no resolver wired in resolve()")
+            }
+        };
+        let map = first_text_mut(&mut blocks)
+            .meta
+            .get_or_insert_with(acp::Meta::new);
+        map.insert(
+            "displayText".to_string(),
+            serde_json::Value::String(display_text),
+        );
+        // Match the pager's command accent when the shell expands the prompt.
+        map.insert("displayAsSkill".to_string(), serde_json::Value::Bool(true));
         return Err(SlashCommandOutcome::InvokeSkill {
             blocks,
             skills: vec![],
@@ -1812,12 +1845,28 @@ fn first_text(prompt_blocks: &[acp::ContentBlock]) -> Option<&str> {
         _ => None,
     })
 }
+
+fn first_text_mut(blocks: &mut [acp::ContentBlock]) -> &mut acp::TextContent {
+    blocks
+        .iter_mut()
+        .find_map(|block| match block {
+            acp::ContentBlock::Text(t) => Some(t),
+            _ => None,
+        })
+        .expect("a prompt command must contain text")
+}
+
 /// Identify goal pause commands before they can queue behind a retry sleep.
 pub(super) fn is_goal_pause_command(prompt_blocks: &[acp::ContentBlock]) -> bool {
-    let Some((name, args)) = parse_slash_prefix(prompt_blocks) else {
+    first_text(prompt_blocks).is_some_and(is_goal_pause_text)
+}
+
+/// Match the same text in the pager and in the shell's retry interrupt path.
+pub fn is_goal_pause_text(text: &str) -> bool {
+    let Some((name, args)) = parse_slash_text(text) else {
         return false;
     };
-    slash_key(name) == "goal"
+    name.eq_ignore_ascii_case("goal")
         && matches!(args.trim().to_ascii_lowercase().as_str(), "pause" | "stop")
 }
 
@@ -1826,13 +1875,15 @@ pub(super) fn is_goal_pause_command(prompt_blocks: &[acp::ContentBlock]) -> bool
 /// - `"/compact keep auth"` → `Some(("compact", "keep auth"))`
 /// - `"please run /commit"` → `None` (not at start)
 fn parse_slash_prefix(prompt_blocks: &[acp::ContentBlock]) -> Option<(&str, &str)> {
-    let text = prompt_blocks.iter().find_map(|b| {
-        if let acp::ContentBlock::Text(t) = b {
-            Some(t.text.as_str())
-        } else {
-            None
-        }
-    })?;
+    parse_slash_text(first_text(prompt_blocks)?)
+}
+
+pub(super) fn subtask_args(text: &str) -> Option<&str> {
+    let (name, args) = parse_slash_text(text)?;
+    name.eq_ignore_ascii_case("subtask").then_some(args)
+}
+
+fn parse_slash_text(text: &str) -> Option<(&str, &str)> {
     let trimmed = text.trim();
     let without_slash = trimmed.strip_prefix('/')?;
     let (name, args) = match without_slash.find(char::is_whitespace) {
@@ -1844,6 +1895,40 @@ fn parse_slash_prefix(prompt_blocks: &[acp::ContentBlock]) -> Option<(&str, &str
     }
     Some((name, args))
 }
+
+/// Purpose: Give the model one delegation request for a normal turn or Send Now.
+/// Input: The task text after the command name.
+/// Output: A delegation instruction with the original task, or the usage hint.
+pub(super) fn subtask_instruction(task: &str) -> String {
+    if task.is_empty() {
+        return "Usage: /subtask <task>".into();
+    }
+    format!(
+        "The user ran /subtask. Delegate the task below to a subagent. \
+         Do not do the task yourself.\n\
+         \n\
+         1. Call your subagent tool (the tool that launches a subagent) exactly \
+         once, in the background (run_in_background: true).\n\
+         2. Use the general-purpose subagent type unless the task clearly fits a \
+         more specific type listed in the tool description.\n\
+         3. Set the prompt to the task text exactly as written. The subagent \
+         does not see this conversation, so after the task text add only the \
+         context it needs (file paths, decisions, constraints already set here).\n\
+         4. Set the description to a 3-5 word summary of the task.\n\
+         5. After the subagent starts, tell the user in one line that it is \
+         running, then end your turn. Do not wait for it or poll it, and do \
+         not start the task yourself, even if the tool result says to continue \
+         parent work. You will be notified when it completes.\n\
+         6. When the completion notice arrives, give the user a short summary \
+         of the result. Say plainly if it failed or did not finish.\n\
+         \n\
+         If you have no subagent tool, tell the user that /subtask is not \
+         available in this session and stop.\n\
+         \n\
+         <task>\n{task}\n</task>"
+    )
+}
+
 /// Build the `/loop` prompt blocks for the shell client.
 ///
 /// The wording (usage hint + scheduling instruction) is sourced from
@@ -2212,6 +2297,40 @@ mod tests {
             None
         );
     }
+    /// Purpose: Check the delegation request and its transcript after Send Now.
+    /// Input: A raw subtask command with two lines of task text.
+    /// Output: One background delegation request and the original display text.
+    #[test]
+    fn resolve_subtask_preserves_task_and_command_display() {
+        let input = "/subtask check the logs\ninclude warnings";
+        let outcome = resolve(
+            vec![text_block(input)],
+            &[],
+            CommandAvailability::default(),
+            SkillSlashRewrite::default(),
+            &[],
+        )
+        .unwrap_err();
+        let SlashCommandOutcome::InvokeSkill { blocks, skills } = outcome else {
+            panic!("expected subtask instructions");
+        };
+        assert!(skills.is_empty());
+        let [acp::ContentBlock::Text(block)] = blocks.as_slice() else {
+            panic!("expected one text block");
+        };
+        assert!(block.text.contains("subagent tool"));
+        assert!(block.text.contains("run_in_background: true"));
+        assert!(block.text.contains("end your turn"));
+        assert!(
+            block
+                .text
+                .ends_with("<task>\ncheck the logs\ninclude warnings\n</task>")
+        );
+        let meta = block.meta.as_ref().unwrap();
+        assert_eq!(meta["displayText"], input);
+        assert_eq!(meta["displayAsSkill"], true);
+    }
+
     #[test]
     fn resolve_loop_annotates_block_with_compact_display_text() {
         let outcome = resolve(
@@ -2242,12 +2361,13 @@ mod tests {
             .and_then(|m| m.get("displayText"))
             .and_then(|v| v.as_str());
         assert_eq!(display, Some("/loop 1m echo hello"));
-        assert!(
+        assert_eq!(
             tb.meta
                 .as_ref()
                 .and_then(|m| m.get("displayAsSkill"))
-                .is_none(),
-            "/loop renders as a plain prompt, not a skill"
+                .and_then(|v| v.as_bool()),
+            Some(true),
+            "replay must highlight the /loop token"
         );
     }
     #[test]
@@ -2481,6 +2601,7 @@ mod tests {
                 "workflow",
                 "goal",
                 "loop",
+                "subtask",
                 "commit",
                 "deploy",
             ]
@@ -3441,7 +3562,11 @@ mod tests {
             background_workflows: false,
             ..CommandAvailability::all_enabled()
         };
-        assert!(!advertised_names(without_engine).iter().any(|n| n == "n-shot"));
+        assert!(
+            !advertised_names(without_engine)
+                .iter()
+                .any(|n| n == "n-shot")
+        );
         assert!(
             resolve(
                 vec![text_block("/n-shot 2 do it")],
@@ -3747,6 +3872,13 @@ mod tests {
             }
         };
         for (args, want_id, want_op) in [
+            ("list", "", "list"),
+            ("runs", "", "runs"),
+            (
+                "resume example --agent-budget 256",
+                "example --agent-budget 256",
+                "resume",
+            ),
             ("resume", "", "resume"),
             ("pause", "", "pause"),
             ("wf_12ab pause", "wf_12ab", "pause"),
@@ -3807,7 +3939,9 @@ mod tests {
         assert!(matches!(resolve_goal("stop"), BuiltinAction::GoalPause));
         assert!(is_goal_pause_command(&[text_block("/goal STOP")]));
         assert!(!is_goal_pause_command(&[text_block("explain /goal pause")]));
-        assert!(!is_goal_pause_command(&[text_block("/goal pause after deployment")]));
+        assert!(!is_goal_pause_command(&[text_block(
+            "/goal pause after deployment"
+        )]));
     }
     #[test]
     fn goal_resume_resolves_to_resume() {

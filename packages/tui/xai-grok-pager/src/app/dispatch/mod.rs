@@ -12,6 +12,7 @@
 //! Imports in this tree use at most one `super::` hop (absolute `crate::` paths
 //! otherwise); tests/ shares a fixture prelude via `use super::*;`.
 
+pub(super) mod assistant;
 mod auth;
 mod billing;
 mod cta;
@@ -34,6 +35,7 @@ mod rewind;
 mod router;
 mod session;
 mod settings;
+pub(super) mod ssh;
 mod status;
 mod task_result;
 mod transcript;

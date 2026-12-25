@@ -128,6 +128,16 @@ impl PromptOrigin {
     pub fn is_synthetic(&self) -> bool {
         !matches!(self, Self::User)
     }
+    /// Wake turns have no client prompt response to release a local queue.
+    pub fn is_wake(&self) -> bool {
+        matches!(
+            self,
+            Self::TaskCompleted { .. }
+                | Self::SubagentCompleted { .. }
+                | Self::WorkflowCompleted { .. }
+                | Self::NotificationDrain
+        )
+    }
     /// Whether a `UserMessageChunk` echo for this origin must stay out of
     /// client scrollback (live and on resume). Model-only / side-channel
     /// content — UI already surfaces it via task pane, monitor gutter, etc.
@@ -357,7 +367,8 @@ pub mod result;
 pub mod signals;
 pub(crate) mod slash_commands;
 pub use slash_commands::{
-    PAGER_COMMAND_KEYS, find_n_shot_trigger, n_shot_draft_count, parse_n_shot_args,
+    PAGER_COMMAND_KEYS, find_n_shot_trigger, is_goal_pause_text, n_shot_draft_count,
+    parse_n_shot_args,
 };
 pub(crate) mod p2_scaffolds;
 pub mod storage;

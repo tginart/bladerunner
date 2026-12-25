@@ -15,6 +15,16 @@ use crate::views::prompt_widget::PromptEvent;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 impl AgentView {
+    /// Set the mode before a key, paste, or restored draft can start a chat search.
+    pub(crate) fn set_prompt_input_mode(&mut self, mode: PromptInputMode) {
+        self.prompt_input_mode = mode;
+        self.prompt.chat_completions_enabled = mode != PromptInputMode::Bash;
+        if mode == PromptInputMode::Bash {
+            self.prompt.slash_state.replace(Default::default());
+            self.prompt.file_search.clear_context();
+        }
+    }
+
     pub fn prompt_history_loading(&self) -> bool {
         self.session.prompt_history_loading && self.prompt.text().is_empty()
     }
@@ -331,11 +341,7 @@ impl AgentView {
                     }
                     _ => {}
                 }
-            } else if cfg!(not(windows))
-                && key!(Tab).matches(key)
-                && self.prompt_input_mode == PromptInputMode::Bash
-                && !self.prompt.text().is_empty()
-            {
+            } else if self.is_shell_tab(key) {
                 // Priority 5: terminal-like Tab in bash mode — always on.
                 // Windows keeps the legacy focus-cycling Tab instead: the
                 // completion stack's tokenizer/quoting is POSIX-only (see
@@ -345,7 +351,7 @@ impl AgentView {
                 // dropdown, per `tab_decision`); `Nothing` (none fetched, or
                 // outdated by an edit or cursor move) fires a deterministic
                 // fetch whose landing runs the same semantics. An empty
-                // draft falls through to focus-cycling: no token to complete.
+                // shell prompt lists the session directory.
                 use crate::views::suggestion_controller::TabAction;
                 match self
                     .prompt
@@ -475,7 +481,7 @@ impl AgentView {
             && !self.prompt.file_search_visible()
             && !self.prompt.history_search.is_active()
         {
-            self.prompt_input_mode = PromptInputMode::Bash;
+            self.set_prompt_input_mode(PromptInputMode::Bash);
             return InputOutcome::Changed;
         }
 
@@ -488,14 +494,15 @@ impl AgentView {
             && !self.prompt.history_search.is_active()
             && remember_mode_enabled()
         {
-            self.prompt_input_mode = PromptInputMode::Remember;
-            return InputOutcome::Changed;
+            // Use the same session and storage checks as /remember.
+            return InputOutcome::Action(Action::EnterRememberMode);
         }
 
         // 0e. Exit special input mode on empty prompt using per-mode exit keys (Bash/Remember: Backspace/Esc/Ctrl+W/U).
         //     With non-empty text, Esc falls through to the Esc clear shortcut. Mode is preserved for re-focus.
         if self.prompt_input_mode.is_exit_key(key) && self.prompt.text().is_empty() {
-            self.prompt_input_mode = PromptInputMode::Normal;
+            self.prompt.suggestions.invalidate_draft();
+            self.set_prompt_input_mode(PromptInputMode::Normal);
             return InputOutcome::Changed;
         }
 
@@ -536,7 +543,7 @@ impl AgentView {
         if self.multiline_mode && crate::input::is_mod_enter(key) {
             if let Some(text) = self.prompt.try_send() {
                 let action = self.prompt_input_mode.send_action(text);
-                self.prompt_input_mode = PromptInputMode::Normal;
+                self.set_prompt_input_mode(PromptInputMode::Normal);
                 return InputOutcome::Action(action);
             }
             return InputOutcome::Changed;
@@ -574,7 +581,6 @@ impl AgentView {
                     {
                         if matches!(self.prompt_mode, PromptMode::Normal)
                             && self.prompt.text().trim().is_empty()
-                            && self.session.state.is_turn_running()
                             && let Some(outcome) = self.try_send_now_queued_from_prompt()
                         {
                             return outcome;
@@ -593,7 +599,7 @@ impl AgentView {
                             self.prompt_input_mode
                         };
                         let action = action_mode.send_action(text);
-                        self.prompt_input_mode = PromptInputMode::Normal;
+                        self.set_prompt_input_mode(PromptInputMode::Normal);
                         return InputOutcome::Action(action);
                     }
                     // Empty (or backslash continuation). Mid-turn + a queued
@@ -607,7 +613,6 @@ impl AgentView {
                     // insert the newline, not fire a queued follow-up.
                     if matches!(self.prompt_mode, PromptMode::Normal)
                         && self.prompt.text().trim().is_empty()
-                        && self.session.state.is_turn_running()
                         && let Some(outcome) = self.try_send_now_queued_from_prompt()
                     {
                         return outcome;
@@ -633,9 +638,8 @@ impl AgentView {
                     //    same as bare Enter: send the top row now.
                     // 3) Idle / nothing to send → no-op (not send-like-Enter).
                     let text = self.prompt.text().trim().to_string();
-                    let turn_running = self.session.state.is_turn_running();
                     if !text.is_empty() {
-                        if !turn_running {
+                        if !self.can_send_now() {
                             return InputOutcome::Changed;
                         }
                         // Paste-then-immediate-send: an image probe is still
@@ -651,7 +655,7 @@ impl AgentView {
                         self.note_draft_consumed();
                         return InputOutcome::Action(Action::SendPromptNow { text, images });
                     }
-                    if turn_running && let Some(outcome) = self.try_send_now_queued_from_prompt() {
+                    if let Some(outcome) = self.try_send_now_queued_from_prompt() {
                         return outcome;
                     }
                     return InputOutcome::Changed;
@@ -826,10 +830,10 @@ impl AgentView {
     /// activates from Normal input mode.
     fn populate_prompt_from_history(&mut self, text: &str) {
         if let Some(cmd) = text.strip_prefix("! ") {
-            self.prompt_input_mode = PromptInputMode::Bash;
+            self.set_prompt_input_mode(PromptInputMode::Bash);
             self.prompt.set_text(cmd);
         } else {
-            self.prompt_input_mode = PromptInputMode::Normal;
+            self.set_prompt_input_mode(PromptInputMode::Normal);
             self.prompt.set_text(text);
         }
         let len = self.prompt.textarea.text().len();
@@ -863,7 +867,7 @@ impl AgentView {
         if was_browse {
             // Populate may have flipped the composer to Bash for a `! `
             // entry; the restored (pre-open, empty) composer is Normal.
-            self.prompt_input_mode = PromptInputMode::Normal;
+            self.set_prompt_input_mode(PromptInputMode::Normal);
         }
     }
 
@@ -896,10 +900,10 @@ impl AgentView {
                 if self.prompt_input_mode != PromptInputMode::Remember
                     && let Some(cmd) = text.strip_prefix("! ")
                 {
-                    self.prompt_input_mode = PromptInputMode::Bash;
+                    self.set_prompt_input_mode(PromptInputMode::Bash);
                     self.prompt.set_text(cmd);
                 } else if self.prompt_input_mode == PromptInputMode::Bash {
-                    self.prompt_input_mode = PromptInputMode::Normal;
+                    self.set_prompt_input_mode(PromptInputMode::Normal);
                     self.prompt.set_text(&text);
                 } else {
                     self.prompt.set_text(&text);
@@ -966,7 +970,6 @@ impl AgentView {
             self.reclaim_stash_recalled_into_composer();
             self.prompt.history_search.deactivate();
             self.prompt.textarea.input(*key);
-            // The populated text may be a slash command — refresh completion.
             self.prompt.refresh_slash(&self.session.models);
             return InputOutcome::Changed;
         }
@@ -1486,7 +1489,7 @@ mod history_browse_panel_tests {
     #[test]
     fn bash_mode_up_does_not_open() {
         let mut agent = agent_with_history(&["say cherry"]);
-        agent.prompt_input_mode = PromptInputMode::Bash;
+        agent.set_prompt_input_mode(PromptInputMode::Bash);
         agent.handle_prompt_key_for_test(&key(KeyCode::Up));
         assert!(!agent.prompt.history_search.is_active());
         assert_eq!(agent.prompt.text(), "");
@@ -1676,7 +1679,7 @@ mod prompt_suggestion_key_tests {
     #[test]
     fn bash_mode_gates_ghost_off() {
         let mut agent = suggestion_agent("run the tests");
-        agent.prompt_input_mode = PromptInputMode::Bash;
+        agent.set_prompt_input_mode(PromptInputMode::Bash);
         agent.refresh_prompt_suggestion_gate();
         assert!(!agent.prompt.prompt_suggestion_visible());
     }

@@ -988,6 +988,104 @@ fn image_prompt_with_ranges_styles_echo_but_wire_meta_absent() {
     }
 }
 
+/// Purpose: Check the command accent before and after session restore.
+/// Input: A built-in command that sends a separate instruction to the model.
+/// Output: Only the command name has the accent in both transcripts.
+#[test]
+fn injected_commands_keep_their_highlight_on_submit_and_replay() {
+    let tools = std::collections::HashSet::from([
+        "scheduler_create".to_string(),
+        "image_gen".to_string(),
+        "image_to_video".to_string(),
+    ]);
+    for (command, args) in [
+        ("/subtask", "check the logs"),
+        ("/loop", "5m check the logs"),
+        #[cfg(not(feature = "community-build"))]
+        ("/imagine", "a sunset"),
+        #[cfg(not(feature = "community-build"))]
+        ("/imagine-video", "a sunset"),
+    ] {
+        let mut app = test_app_with_agent();
+        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+        agent
+            .prompt
+            .sync_acp_commands(&[], Some(&tools), &agent.session.models);
+        let input = format!("{command} {args}");
+        let effects = dispatch(Action::SendPrompt(input.clone()), &mut app);
+        let [Effect::SendPromptBlocks { blocks, .. }] = effects.as_slice() else {
+            panic!("expected a structured prompt for {command}, got {effects:?}");
+        };
+
+        let mut replay = ScrollbackState::new();
+        let chunk = acp::ContentChunk::new(blocks[0].clone());
+        AcpUpdateTracker::new().handle_update(
+            acp::SessionUpdate::UserMessageChunk(chunk),
+            &crate::acp::meta::NotificationMeta {
+                is_replay: true,
+                ..Default::default()
+            },
+            &mut replay,
+        );
+        for transcript in [&app.agents[&AgentId(0)].scrollback, &replay] {
+            let RenderBlock::UserPrompt(block) = &transcript.get(0).unwrap().block else {
+                panic!("expected a user prompt for {command}");
+            };
+            assert_eq!(block.text, input);
+            assert_eq!(block.skill_token_ranges, vec![0..command.len()], "{input}");
+        }
+    }
+}
+
+/// Purpose: Send a queued subtask through the same shortcut as a plain prompt.
+/// Input: A busy session, a subtask, and Enter on the empty prompt.
+/// Output: One Send Now request with the complete command and no local copy.
+#[test]
+fn enter_sends_queued_subtask_now() {
+    use crate::app::app_view::InputOutcome;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = test_app_with_agent();
+    app.contextual_hints.send_now = true;
+    let id = AgentId(0);
+    dispatch(Action::SendPrompt("first".into()), &mut app);
+    let input = "/subtask check the logs\ninclude warnings";
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.last_terminal_size = (100, 40);
+    agent.front_message_committed = true;
+    agent.prompt.set_text(input);
+    assert!(dispatch(Action::SendPrompt(input.into()), &mut app).is_empty());
+
+    let agent = app.agents.get_mut(&id).unwrap();
+    assert!(agent.prompt.text().is_empty());
+    assert!(agent.held_queue_top_sendable());
+    assert_eq!(
+        agent.ephemeral_tip.current_key(),
+        Some(crate::tips::send_now::SEND_NOW_TIP_KEY)
+    );
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    let InputOutcome::Action(action) = agent.handle_prompt_key_for_test(&enter) else {
+        panic!("Enter must send the queued subtask");
+    };
+    assert!(agent.session.pending_prompts.is_empty());
+    let effects = dispatch(action, &mut app);
+    let [
+        Effect::SendPromptNow {
+            blocks, prompt_id, ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("expected one Send Now request, got {effects:?}");
+    };
+    let [acp::ContentBlock::Text(block)] = blocks.as_slice() else {
+        panic!("expected one text block");
+    };
+    assert_eq!(block.text, input);
+    let agent = &app.agents[&id];
+    assert_eq!(agent.expect_send_now_cancel.as_ref(), Some(prompt_id));
+    assert_eq!(agent.session.prompt_history[0], input);
+}
+
 /// A leading skill invocation still takes the InjectSkill path: the drained
 /// block is a skill prompt (`display_as_skill`), not the mid-text styling.
 #[test]
@@ -2863,6 +2961,79 @@ fn palette_dispatch_preserves_prompt_draft() {
     );
 }
 
+/// Purpose: Check that a running goal can leave retry backoff before its turn ends.
+/// Input: A goal control between two ordinary prompts in a busy session.
+/// Output: Only the control reaches the shell immediately. The prompts keep their order.
+#[test]
+fn goal_controls_reach_the_shell_while_a_turn_is_running() {
+    let id = AgentId(0);
+    for command in ["/goal pause", "/goal stop", "/goal STOP"] {
+        for leader in [true, false] {
+            let mut app = test_app_with_agent();
+            app.leader_mode = leader;
+            let agent = app.agents.get_mut(&id).unwrap();
+            agent.prompt.sync_acp_commands(
+                &[acp::AvailableCommand::new("goal", "Set a goal")],
+                None,
+                &agent.session.models,
+            );
+            agent.session.state = AgentState::TurnRunning;
+            agent.session.enqueue_prompt("one".into());
+            agent.prompt.set_text(command);
+            let effects = dispatch(Action::SendPrompt(command.into()), &mut app);
+
+            let [
+                Effect::SendPrompt {
+                    agent_id,
+                    session_id,
+                    text,
+                    prompt_id,
+                    ..
+                },
+            ] = effects.as_slice()
+            else {
+                panic!("{command} must reach the shell before the turn ends");
+            };
+            assert_eq!(*agent_id, id);
+            assert_eq!(session_id.0.as_ref(), "test-session");
+            assert_eq!(text, command);
+            let agent = &app.agents[&id];
+            assert!(agent.prompt.text().is_empty());
+            assert!(agent.session.state.is_turn_running());
+            assert!(agent.is_self_originated_prompt(prompt_id));
+            assert_eq!(agent.shared_queue.len(), 1);
+            assert_eq!(&agent.shared_queue[0].id, prompt_id);
+            assert!(dispatch(Action::SendPrompt("two".into()), &mut app).is_empty());
+            let pending = &app.agents[&id].session.pending_prompts;
+            assert_eq!(pending.len(), 2);
+            assert_eq!(pending[0].text, "one");
+            assert_eq!(pending[1].text, "two");
+        }
+    }
+}
+
+#[test]
+fn only_exact_goal_controls_bypass_a_busy_queue() {
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.session.state = AgentState::TurnRunning;
+    agent.prompt.set_text("unfinished draft");
+    for command in [
+        "/goal resume",
+        "/goal pause after deployment",
+        "/goal status",
+    ] {
+        let action = Action::SendSlashCommandPreservingDraft(command.into());
+        assert!(dispatch(action, &mut app).is_empty());
+    }
+    let action = Action::SendSlashCommandPreservingDraft("/goal pause".into());
+    assert!(matches!(dispatch(action, &mut app).as_slice(),
+        [Effect::SendPrompt { text, .. }] if text == "/goal pause"));
+    assert_eq!(app.agents[&id].prompt.text(), "unfinished draft");
+    assert_eq!(app.agents[&id].session.queue_len(), 3);
+}
+
 #[test]
 fn goal_detail_buttons_submit_commands_and_keep_the_draft() {
     use crate::app::agent::{GoalDisplayState, GoalDisplayStatus};
@@ -4071,7 +4242,7 @@ fn goal_send_now_painted_block_survives_queue_changed_removal() {
     app.agents
         .get_mut(&id)
         .unwrap()
-        .optimistic_queue_ids
+        .unconfirmed_prompts
         .remove(&painted_pid);
     assert!(app.agents[&id].is_send_now_awaiting_interjection_claim(&painted_pid));
 

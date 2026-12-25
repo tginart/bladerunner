@@ -2,6 +2,23 @@
 
 use super::*;
 
+#[test]
+fn new_session_does_not_inherit_saved_assistant_permissions() {
+    for mode in ["auto", "always-approve"] {
+        let mut app = test_app_with_agent();
+        app.current_ui.permission_mode = Some(mode.into());
+        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+        agent.auto_before_assistant = Some(false);
+        agent.session.auto_mode = mode == "auto";
+        agent.session.yolo_mode = mode == "always-approve";
+        let effects = dispatch(Action::NewSession, &mut app);
+        let session = &app.active_agent().unwrap().session;
+        assert!(!session.is_yolo() && !session.is_auto());
+        let flags = crate::app::event_loop::session_flags_for_effects(&mut app, &effects);
+        assert!(!flags.yolo_mode && !flags.auto_mode);
+    }
+}
+
 /// `ShowPlanNudge` is a no-op when its per-tip gate is off: no tip shown,
 /// no count burned, even on a drawable agent.
 #[test]

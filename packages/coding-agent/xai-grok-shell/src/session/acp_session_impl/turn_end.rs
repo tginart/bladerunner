@@ -346,11 +346,13 @@ impl SessionActor {
         cancel_trigger: Option<&str>,
     ) {
         let (stop_reason, agent_result) = crate::sampling::error::prompt_complete_fields(mapped);
-        let extra_meta = cancel_trigger.map(|t| {
-            [("cancelTrigger".to_string(), serde_json::json!(t))]
-                .into_iter()
-                .collect()
-        });
+        let mut extra_meta = serde_json::Map::new();
+        if let Some(trigger) = cancel_trigger {
+            extra_meta.insert("cancelTrigger".into(), trigger.into());
+        }
+        if PromptOrigin::from_prompt_id(&prompt_id).is_wake() {
+            extra_meta.insert("wakeQueueUpdateFollows".into(), true.into());
+        }
         self.send_xai_notification_with_extra_meta(
             crate::session::turn_completion::build_turn_completed(
                 prompt_id,
@@ -358,7 +360,7 @@ impl SessionActor {
                 agent_result,
                 usage,
             ),
-            extra_meta,
+            Some(extra_meta),
         )
         .await;
     }

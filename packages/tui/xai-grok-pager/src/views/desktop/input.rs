@@ -11,11 +11,17 @@ use ratatui::layout::Position;
 use uuid::Uuid;
 
 use super::geometry::DragKind;
-use super::{App, Desktop, Drag, Edit, Geometry, Hit, Pin, Placement, Response, Surface};
+use super::{App, Desktop, Dock, Drag, Edit, Geometry, Hit, Pin, Placement, Response, Surface};
+use super::{Direction, FIRST_PIN_ROW};
 
 impl Desktop {
     pub(crate) fn input(&mut self, event: &Event) -> Response {
+        let animating = self.dock_animation.is_some();
         match self.route(event) {
+            // Replace the last animation frame even if the app ignored the key.
+            Ok(Response::Unchanged) if animating && self.dock_animation.is_none() => {
+                Response::Consumed
+            }
             Ok(outcome) => outcome,
             Err(err) => {
                 self.message = Some(format!("{err:#}"));
@@ -94,6 +100,14 @@ impl Desktop {
         if matches!(event,Event::Key(k) if k.kind==KeyEventKind::Release) {
             return Ok(Response::Unchanged);
         }
+        if matches!(event, Event::Key(_) | Event::Paste(_))
+            && self
+                .dock_animation
+                .as_ref()
+                .is_some_and(|a| a.direction == Direction::Restore)
+        {
+            self.dock_animation = None;
+        }
         if let Event::Key(key) = event {
             if key.code == KeyCode::F(self.preferences.prefix) && self.leader {
                 self.leader = false;
@@ -105,6 +119,7 @@ impl Desktop {
                 return Ok(Response::Consumed);
             }
             if key.code == KeyCode::F(self.preferences.prefix) {
+                self.dock_animation = None;
                 self.leader = !self.leader;
                 self.message = None;
                 return Ok(Response::Consumed);
@@ -113,8 +128,20 @@ impl Desktop {
                 self.leader = false;
                 return self.shortcut(key.code);
             }
-            if self.dock_open && !self.chat_focus {
+            if self.dock == Dock::Focused && !self.chat_focus {
                 return self.dock_key(key);
+            }
+            if (self.focused.is_some() || self.chat_has_focus())
+                && self.drag.is_none()
+                && let Some((modifiers, _)) = self.preferences.snap_keys.chord()
+                && modifiers == key.modifiers
+                && matches!(
+                    key.code,
+                    KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
+                )
+            {
+                self.dock_animation = None;
+                return self.shortcut(key.code);
             }
         }
         if self.chat_focus && self.chat_open {
@@ -168,7 +195,10 @@ impl Desktop {
         match key {
             Esc | Char('q') => self.toggle(),
             Char('d') => {
-                self.dock_open = !self.dock_open;
+                self.dock = match self.dock {
+                    Dock::Focused => Dock::Hidden,
+                    Dock::Hovered | Dock::Hidden => Dock::Focused,
+                };
                 self.chat_focus = false;
             }
             Char('a') => return self.activate(Hit::Avatar),
@@ -353,7 +383,7 @@ impl Desktop {
         match key.code {
             KeyCode::Left => self.dock_index = self.dock_index.saturating_sub(1),
             KeyCode::Right | KeyCode::Tab => self.dock_index = (self.dock_index + 1) % n.max(1),
-            KeyCode::Esc => self.dock_open = false,
+            KeyCode::Esc => self.dock = Dock::Hidden,
             KeyCode::Enter if self.dock_index < self.preferences.pins.len() => {
                 return self.activate(if key.modifiers.contains(KeyModifiers::SHIFT) {
                     Hit::NewInstance(self.dock_index)
@@ -377,8 +407,8 @@ impl Desktop {
     }
 
     fn settings_key(&mut self, key: &KeyEvent) -> Result<Response> {
-        let count = self.preferences.pins.len() + 5;
-        let pin = self.settings_row.checked_sub(5);
+        let count = FIRST_PIN_ROW + self.preferences.pins.len();
+        let pin = self.settings_row.checked_sub(FIRST_PIN_ROW);
         match (key.code, pin) {
             (KeyCode::Up, _) => self.settings_row = self.settings_row.saturating_sub(1),
             (KeyCode::Down, _) => self.settings_row = (self.settings_row + 1).min(count - 1),
@@ -392,10 +422,10 @@ impl Desktop {
                 let j = if key.code == KeyCode::Char('+') {
                     i.saturating_sub(1)
                 } else {
-                    (i + 1).min(count - 6)
+                    (i + 1).min(self.preferences.pins.len() - 1)
                 };
                 self.preferences.pins.swap(i, j);
-                self.settings_row = j + 5;
+                self.settings_row = FIRST_PIN_ROW + j;
                 self.save_preferences();
             }
             _ => {}
@@ -542,7 +572,6 @@ impl Desktop {
                     {
                         super::attention::jump(&self.state_dir, id, &request)?;
                         self.focus(id);
-                        self.dock_open = false;
                         self.chat_open = false;
                     }
                 } else if let Some(w) = self.window_mut(id)
@@ -578,12 +607,14 @@ impl Desktop {
                 return Ok(Response::Chat);
             }
             Hit::Restore(id) => {
-                self.menu_index = None;
-                self.focus(id);
-                self.dock_open = false;
+                let source = self
+                    .menu_index
+                    .and(self.instances)
+                    .map_or(Hit::Restore(id), Hit::Pin);
+                self.restore_from_dock(id, source);
             }
             Hit::Dock => {
-                self.dock_open = true;
+                self.dock = Dock::Focused;
                 self.chat_focus = false;
             }
             Hit::Pin(i) => {
@@ -595,7 +626,7 @@ impl Desktop {
                         .map(|w| w.record.id);
                     match (instances.next(), instances.next()) {
                         (None, _) => self.launch(pin)?,
-                        (Some(id), None) => return self.activate(Hit::Restore(id)),
+                        (Some(id), None) => self.restore_from_dock(id, Hit::Pin(i)),
                         _ => {
                             self.instances = Some(i);
                             self.menu_index = Some(0);
@@ -616,24 +647,16 @@ impl Desktop {
                     w.record.geometry.maximize();
                 }
             }
-            Hit::Close(id) | Hit::Minimize(id) => {
-                if matches!(hit, Hit::Close(_)) {
-                    #[cfg(unix)]
-                    if let Some(w) = self.window_mut(id)
-                        && let Surface::Terminal(pane) = &mut w.surface
-                    {
-                        pane.close()?;
-                    }
-                    self.windows.retain(|w| w.record.id != id);
-                } else if let Some(w) = self.window_mut(id) {
-                    w.record.minimized = true;
+            Hit::Minimize(id) => self.minimize(id),
+            Hit::Close(id) => {
+                #[cfg(unix)]
+                if let Some(w) = self.window_mut(id)
+                    && let Surface::Terminal(pane) = &mut w.surface
+                {
+                    pane.close()?;
                 }
-                self.focused = self
-                    .windows
-                    .iter()
-                    .rev()
-                    .find(|w| !w.record.minimized)
-                    .map(|w| w.record.id);
+                self.windows.retain(|w| w.record.id != id);
+                self.focus_after_removal(id);
                 self.dirty = true;
             }
             Hit::Location(id) => {
@@ -668,7 +691,8 @@ impl Desktop {
                             _ => 12,
                         }
                     }
-                    4 => {
+                    4 => self.preferences.snap_keys = self.preferences.snap_keys.next(),
+                    5 => {
                         self.edit = Some((Edit::AddPin, String::new()));
                         self.command_index = 0;
                         let (tx, rx) = std::sync::mpsc::channel();
@@ -678,12 +702,11 @@ impl Desktop {
                                 let _ = tx.send(super::state::installed_commands());
                             })?;
                         self.command_search = Some(rx);
+                        return Ok(Response::Consumed);
                     }
-                    _ => {}
+                    _ => return Ok(Response::Consumed),
                 }
-                if i < 4 {
-                    self.save_preferences();
-                }
+                self.save_preferences();
             }
             Hit::Restart(id) => {
                 let Some(mut record) = self.window(id).map(|w| w.record.clone()) else {
@@ -836,6 +859,9 @@ impl Desktop {
         })
         .unwrap_or(Hit::Canvas);
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            if !matches!(hit, Hit::Restore(_)) {
+                self.dock_animation = None;
+            }
             self.drag = None;
             self.child_capture = None;
             self.chat_capture = false;
@@ -843,7 +869,7 @@ impl Desktop {
                 hit,
                 Hit::Dock | Hit::Pin(_) | Hit::Restore(_) | Hit::DockPage(_)
             ) {
-                self.dock_open = false;
+                self.dock = Dock::Hidden;
             }
             if mouse.modifiers.contains(KeyModifiers::SHIFT)
                 && let Hit::Pin(i) = hit
@@ -955,9 +981,11 @@ impl Desktop {
             }
         }
         if mouse.kind == MouseEventKind::Moved {
-            let dock =
-                self.workspace.contains(pos) && pos.y == self.workspace.bottom().saturating_sub(1);
-            self.dock_open = dock;
+            if !self.workspace.contains(pos) || pos.y != self.workspace.bottom() - 1 {
+                self.dock = Dock::Hidden;
+            } else if self.dock == Dock::Hidden {
+                self.dock = Dock::Hovered;
+            }
         }
         if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
             if let Some(path) = self.file_drag.take()

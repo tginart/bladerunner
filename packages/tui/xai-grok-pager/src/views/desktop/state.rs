@@ -4,6 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use crossterm::event::KeyModifiers;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
@@ -42,6 +43,43 @@ pub(super) struct Pin {
     pub app: App,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) enum SnapKeys {
+    #[default]
+    CtrlAlt,
+    CtrlShift,
+    AltShift,
+    PrefixOnly,
+}
+
+impl SnapKeys {
+    pub fn chord(self) -> Option<(KeyModifiers, &'static str)> {
+        use KeyModifiers as Keys;
+        let mac = cfg!(target_os = "macos");
+        match self {
+            Self::CtrlAlt => Some((
+                Keys::CONTROL | Keys::ALT,
+                if mac { "Ctrl+Option" } else { "Ctrl+Alt" },
+            )),
+            Self::CtrlShift => Some((Keys::CONTROL | Keys::SHIFT, "Ctrl+Shift")),
+            Self::AltShift => Some((
+                Keys::ALT | Keys::SHIFT,
+                if mac { "Option+Shift" } else { "Alt+Shift" },
+            )),
+            Self::PrefixOnly => None,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::CtrlAlt => Self::CtrlShift,
+            Self::CtrlShift => Self::AltShift,
+            Self::AltShift => Self::PrefixOnly,
+            Self::PrefixOnly => Self::CtrlAlt,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct Preferences {
     pub pins: Vec<Pin>,
@@ -50,6 +88,8 @@ pub(super) struct Preferences {
     pub reconnect: bool,
     #[serde(default = "default_prefix")]
     pub prefix: u8,
+    #[serde(default)]
+    pub snap_keys: SnapKeys,
 }
 
 fn default_prefix() -> u8 {
@@ -89,6 +129,7 @@ impl Default for Preferences {
             corner: 1,
             reconnect: false,
             prefix: 12,
+            snap_keys: SnapKeys::default(),
         }
     }
 }
@@ -163,22 +204,74 @@ pub(super) fn update_preferences(
     if before.prefix != edit.prefix {
         current.prefix = edit.prefix;
     }
+    if before.snap_keys != edit.snap_keys {
+        current.snap_keys = edit.snap_keys;
+    }
     if before.reconnect != edit.reconnect {
         current.reconnect = edit.reconnect;
     }
     if before.pins != edit.pins {
-        // Retain pins that another session added after this editor opened.
-        let additions = current
-            .pins
-            .iter()
-            .filter(|pin| !before.pins.contains(pin) && !edit.pins.contains(pin))
-            .cloned()
-            .collect::<Vec<_>>();
-        current.pins = edit.pins.clone();
-        current.pins.extend(additions);
+        merge_pins(&mut current.pins, &before.pins, &edit.pins);
     }
     save(&path, &current)?;
     Ok(current)
+}
+
+/// Purpose: Apply dock changes without restoring pins another desktop removed.
+/// Input: The saved pins, the desktop's last snapshot, and its edit.
+/// Output: The new dock order, with independent edits from other desktops intact.
+fn merge_pins(current: &mut Vec<Pin>, before: &[Pin], edit: &[Pin]) {
+    if current.as_slice() == before {
+        edit.clone_into(current);
+        return;
+    }
+
+    // Settings saves each move as a swap. Locate both pins again after concurrent edits.
+    if before.len() == edit.len()
+        && let Some(i) = before.iter().zip(edit).position(|(a, b)| a != b)
+        && let Some(from) = pin_position(current, &before[i], &before[..i])
+        && let Some(to) = pin_position(current, &edit[i], &edit[..i])
+        && from < to
+    {
+        current.swap(from, to);
+    }
+
+    // Match the retained prefix so a deletion targets the same occurrence,
+    // even if another desktop shifted the pin's absolute index.
+    let mut kept = 0;
+    for pin in before {
+        if edit.get(kept) == Some(pin) {
+            kept += 1;
+            continue;
+        }
+        let wanted = pin_count(edit, pin);
+        if wanted < pin_count(before, pin) && pin_count(current, pin) > wanted {
+            let index = pin_position(current, pin, &edit[..kept]).expect("extra pin");
+            current.remove(index);
+        }
+    }
+    for pin in edit {
+        let wanted = pin_count(edit, pin);
+        if wanted > pin_count(before, pin) && pin_count(current, pin) < wanted {
+            current.push(pin.clone());
+        }
+    }
+}
+
+/// Purpose: Locate the same copy of a pin after unrelated dock edits.
+/// Input: Saved pins, the target pin, and the pins that preceded it in the snapshot.
+/// Output: The saved index of that occurrence, if it still exists.
+fn pin_position(pins: &[Pin], pin: &Pin, prefix: &[Pin]) -> Option<usize> {
+    let occurrence = pin_count(prefix, pin);
+    pins.iter()
+        .enumerate()
+        .filter(|(_, item)| *item == pin)
+        .nth(occurrence)
+        .map(|(index, _)| index)
+}
+
+fn pin_count(pins: &[Pin], pin: &Pin) -> usize {
+    pins.iter().filter(|item| *item == pin).count()
 }
 
 pub(super) fn load<T: DeserializeOwned>(path: &Path) -> anyhow::Result<Option<T>> {

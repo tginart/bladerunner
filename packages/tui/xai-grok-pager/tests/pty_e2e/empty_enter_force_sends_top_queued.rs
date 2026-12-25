@@ -9,7 +9,7 @@ use super::common::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
 async fn empty_enter_force_sends_top_queued() {
-    let content = ContentController::start().await.expect("start content");
+    let content = start_mock_model().await;
     let mut turn_one = content
         .expect_agent_turn_blocked("running turn before send-now", slow_turn_text("TURNONE"));
     let mut turn_two = content.expect_agent_turn(
@@ -42,10 +42,12 @@ async fn empty_enter_force_sends_top_queued() {
         .wait_for_text("please also check the logs", Duration::from_secs(10))
         .expect("queued text visible");
 
-    // Composer is empty after queue; bare Enter sends the top row now. The
-    // shell cancels turn 1 (the abort beats the held completion) and promotes
-    // the row to run as turn 2.
+    // Keep turn 1 blocked until the model sees the follow-up. Otherwise a
+    // normal queue drain can hide a missed interrupt.
     harness.inject_keys(b"\r").expect("empty Enter send-now");
+    tokio::time::timeout(Duration::from_secs(15), turn_two.wait_received())
+        .await
+        .expect("second Enter must interrupt the blocked turn");
     turn_one.release();
     // The promoted row renders as a standard "❯ " prompt block via the
     // turn-start adoption (the arrow prefix distinguishes the committed block
@@ -73,10 +75,16 @@ async fn empty_enter_force_sends_top_queued() {
     );
 
     let users = all_user_message_blobs(&content);
-    let promoted = users
+    let mut follow_ups = users
         .iter()
-        .find(|u| u.contains("please also check the logs"))
+        .filter(|u| u.contains("please also check the logs"));
+    let promoted = follow_ups
+        .next()
         .unwrap_or_else(|| panic!("queued follow-up never reached the wire: {users:#?}"));
+    assert!(
+        follow_ups.next().is_none(),
+        "duplicate follow-up: {users:#?}"
+    );
     assert!(
         promoted.contains(INTERJECTION_WIRE_PREFIX),
         "send-now must use the interjection preamble: {promoted}"

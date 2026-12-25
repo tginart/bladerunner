@@ -166,7 +166,7 @@ pub(super) fn handle_queue_changed(notif: &acp::ExtNotification, app: &mut AppVi
                     running_prompt_id.as_deref() != Some(pid.as_str())
                         && stashed_pid.as_deref() != Some(pid.as_str())
                         && !raw_entries.iter().any(|(eid, _)| eid == *pid)
-                        && !agent.optimistic_queue_ids.contains(*pid)
+                        && !agent.unconfirmed_prompts.contains_key(*pid)
                         // An active-goal Send Now painted block awaiting its
                         // interjection claim: its row legitimately vanishes from
                         // the broadcast the instant the shell converts the Send
@@ -233,10 +233,14 @@ pub(super) fn handle_queue_changed(notif: &acp::ExtNotification, app: &mut AppVi
     // broadcast naming a wake prompt offers the stop affordance even before
     // its first delta; any other value retires a stale marker (recovery for
     // a lost wake terminal).
+    let mut drain_after_wake = false;
     if let Some(aid) = agent_id
         && let Some(agent) = app.agents.get_mut(&aid)
     {
         let running = running_prompt_id.as_deref();
+        // Either queue/changed or TurnCompleted can reach this pane first.
+        drain_after_wake = agent.awaiting_wake_queue || agent.wake_turn_active();
+        agent.awaiting_wake_queue = false;
         if agent
             .running_wake_turn
             .as_ref()
@@ -280,6 +284,10 @@ pub(super) fn handle_queue_changed(notif: &acp::ExtNotification, app: &mut AppVi
             {
                 agent.discard_pending_adoption_updates(&p.prompt_id);
             }
+            if drain_after_wake && !app.reconnect_pending {
+                let effects = super::super::dispatch::maybe_drain_queue_and_note_peek(app, aid);
+                app.pending_effects.extend(effects);
+            }
         }
         // Non-adoptable running prompt (see `AgentView::should_adopt_running_prompt`):
         // either an actor-run synthetic turn with no `prompt_complete` /
@@ -309,10 +317,16 @@ pub(super) fn handle_queue_changed(notif: &acp::ExtNotification, app: &mut AppVi
             );
         }
         (Some(pid), Some(aid)) => {
-            let current = app
-                .agents
-                .get(&aid)
-                .and_then(|a| a.session.current_prompt_id.clone());
+            // A resumed viewer can retain the wake ID for live output. No
+            // PromptResponse will arrive for it to release a deferred adoption.
+            let current = app.agents.get(&aid).and_then(|agent| {
+                agent
+                    .session
+                    .current_prompt_id
+                    .as_ref()
+                    .filter(|id| !(agent.session.state.is_idle() && is_wake_prompt(id)))
+                    .cloned()
+            });
             match current {
                 // Already tracking this running prompt — inert.
                 Some(c) if c == pid => {}

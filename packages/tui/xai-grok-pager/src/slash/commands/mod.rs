@@ -57,6 +57,7 @@ pub mod plugin;
 pub mod pr;
 pub mod privacy;
 pub mod progress;
+pub mod projects;
 pub mod providers;
 pub mod queue;
 pub mod readiness;
@@ -74,6 +75,7 @@ pub mod settings_cmd;
 pub mod share;
 pub mod shots;
 pub mod sovereign;
+pub mod ssh;
 pub mod subtask;
 pub mod tasks;
 pub mod theme;
@@ -115,6 +117,27 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(help::HelpCommand),
         Arc::new(docs::DocsCommand),
         Arc::new(home::HomeCommand),
+        Arc::new(ssh::SshCommand::default()),
+        Arc::new(home::AssistantCommand(
+            "promote",
+            "Make this session a named assistant",
+            "/promote [name]",
+        )),
+        Arc::new(home::AssistantCommand(
+            "demote",
+            "Return to regular chat",
+            "/demote [successor]",
+        )),
+        Arc::new(home::AssistantCommand(
+            "chief",
+            "Designate the Chief of Staff",
+            "/chief [name]",
+        )),
+        Arc::new(home::AssistantCommand(
+            "assistants",
+            "View assistants and choose a Chief of Staff",
+            "/assistants [name]",
+        )),
         Arc::new(delete::DeleteCommand),
         Arc::new(new::NewCommand),
         Arc::new(fork::ForkCommand),
@@ -123,6 +146,7 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(find::FindCommand),
         Arc::new(desktop::DesktopCommand),
         Arc::new(files::FilesCommand),
+        Arc::new(projects::ProjectsCommand),
         Arc::new(pr::PullRequestCommand),
         Arc::new(progress::ProgressCommand),
         Arc::new(history::HistoryCommand),
@@ -163,7 +187,6 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(view_plan::ViewPlanCommand),
         Arc::new(resume::ResumeCommand),
         Arc::new(mcps::McpsCommand),
-        #[cfg(not(feature = "community-build"))]
         Arc::new(workflows::WorkflowsCommand),
         Arc::new(shots::ShotsCommand),
         Arc::new(hub::HubCommand),
@@ -280,6 +303,7 @@ mod tests {
         assert!(reg.get("compact").is_some());
         assert!(reg.get("model").is_some());
         assert!(reg.get("home").is_some());
+        assert!(reg.get("projects").is_some());
         assert!(reg.get("view-plan").is_some());
         reg.set_available_tools(std::collections::HashSet::from([
             "scheduler_create".to_string()
@@ -672,11 +696,11 @@ mod tests {
     }
     #[cfg(feature = "community-build")]
     #[test]
-    fn community_build_hides_workflows_command() {
+    fn community_build_registers_workflows_command() {
         assert!(
             CommandRegistry::new(builtin_commands())
                 .get("workflows")
-                .is_none()
+                .is_some()
         );
     }
     #[test]

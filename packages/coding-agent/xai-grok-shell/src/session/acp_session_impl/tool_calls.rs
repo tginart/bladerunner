@@ -75,7 +75,7 @@ fn is_interruptible_wait_tool(tool_name: &str, args: &serde_json::Value) -> bool
         _ => false,
     }
 }
-async fn wait_for_pending_interjection(buf: &InterjectionBuffer<acp::ImageContent>) {
+async fn wait_for_pending_interjection(buf: &InterjectionBuffer) {
     loop {
         if !buf.is_empty() {
             return;
@@ -3732,9 +3732,8 @@ mod wait_interrupt_tests {
     #[tokio::test(start_paused = true)]
     async fn pending_interjection_aborts_in_flight_wait() {
         use super::InterjectionBuffer;
-        use xai_interjection_core::PendingInterjection;
-        let buf: InterjectionBuffer<agent_client_protocol::ImageContent> =
-            InterjectionBuffer::default();
+        use crate::session::PendingInterjection;
+        let buf = InterjectionBuffer::default();
         let out = tokio::select! {
             biased;
             r = async { "wait-result" } => r,
@@ -3744,6 +3743,7 @@ mod wait_interrupt_tests {
         buf.push(PendingInterjection {
             text: "user message".into(),
             attachments: Vec::new(),
+            is_hub_delivery: false,
         });
         let out = tokio::select! {
             biased;

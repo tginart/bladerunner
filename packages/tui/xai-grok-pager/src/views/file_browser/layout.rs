@@ -49,26 +49,16 @@ impl BrowserLayout {
 }
 
 /*
-Purpose: Size the Files pane and track the divider while the mouse drags it.
+Purpose: Size a side pane and track the divider while the mouse drags it.
 Input: The host rectangle, layout, and terminal mouse coordinates.
 Output: Pane rectangles and a width share that survives terminal resizes.
 */
+#[derive(Default)]
 pub(crate) struct SideDivider {
-    width_per_mille: u16,
+    width_per_mille: Option<u16>,
     bounds: Rect,
     area: Rect,
     pub(crate) dragging: bool,
-}
-
-impl Default for SideDivider {
-    fn default() -> Self {
-        Self {
-            width_per_mille: 500,
-            bounds: Rect::default(),
-            area: Rect::default(),
-            dragging: false,
-        }
-    }
 }
 
 impl SideDivider {
@@ -83,19 +73,45 @@ impl SideDivider {
         bounds: Rect,
         gutter: u16,
     ) -> (Rect, Option<Rect>) {
-        let (files, chat) = split_area(layout, bounds, gutter, self.width_per_mille);
-        self.bounds = bounds;
+        let share = self.width_per_mille.unwrap_or(500).clamp(350, 650);
+        let (files, chat) = split_area(layout, bounds, gutter, share);
         if chat.is_some() && matches!(layout, BrowserLayout::Left | BrowserLayout::Right) {
             let x = if layout == BrowserLayout::Left {
                 files.right()
             } else {
                 files.x - 1
             };
-            self.area = Rect::new(x, bounds.y, 1, bounds.height);
+            self.place_at(bounds, x);
         } else {
             self.clear();
         }
         (files, chat)
+    }
+
+    /*
+    Purpose: Keep the automatic sidebar width until the user moves the divider.
+    Input: The window bounds, default sidebar width and minimum pane widths.
+    Output: The sidebar width, including the divider in its last column.
+    */
+    pub(crate) fn place_sidebar(
+        &mut self,
+        bounds: Rect,
+        default_width: u16,
+        min_width: u16,
+        min_chat_width: u16,
+    ) -> u16 {
+        let width = self
+            .width_per_mille
+            .map(|share| scaled_width(bounds.width, share).saturating_add(1))
+            .unwrap_or(default_width)
+            .clamp(min_width, bounds.width - min_chat_width);
+        self.place_at(bounds, bounds.x + width - 1);
+        width
+    }
+
+    fn place_at(&mut self, bounds: Rect, x: u16) {
+        self.bounds = bounds;
+        self.area = Rect::new(x, bounds.y, 1, bounds.height);
     }
 
     /*
@@ -124,7 +140,7 @@ impl SideDivider {
                 };
                 let total = u32::from(self.bounds.width);
                 let share = (u32::from(width) * 1000 + total / 2) / total;
-                self.width_per_mille = share.clamp(350, 650) as u16;
+                self.width_per_mille = Some(share.min(1000) as u16);
                 self.dragging = kind == MouseEventKind::Drag(MouseButton::Left);
                 return true;
             }
@@ -156,6 +172,10 @@ impl SideDivider {
             buf[(area.x, y)].set_symbol(symbol).set_style(style);
         }
     }
+}
+
+fn scaled_width(total: u16, share: u16) -> u16 {
+    ((u32::from(total) * u32::from(share) + 499) / 1000) as u16
 }
 
 /*
@@ -203,7 +223,7 @@ fn split_area(
         };
         return (browser, Some(conversation));
     }
-    let browser_width = ((u32::from(area.width) * u32::from(width_per_mille) + 499) / 1000) as u16;
+    let browser_width = scaled_width(area.width, width_per_mille);
     let conversation_width = area.width - browser_width - 1;
     if layout == BrowserLayout::Left {
         let browser = Rect {

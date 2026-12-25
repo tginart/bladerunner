@@ -812,8 +812,16 @@ pub struct EditToolCallBlock {
 
 fn workflow_script_name(path: &str) -> Option<String> {
     let p = Path::new(path);
-    if p.extension().is_none_or(|e| e != "rhai") {
-        return None;
+    match p.extension()?.to_str()? {
+        "rhai" => {}
+        "js" if p.ancestors().any(|dir| {
+            matches!(
+                dir.file_name().and_then(|s| s.to_str()),
+                Some(".grok" | ".bladerunner")
+            )
+        }) || p.file_name()? == "script.js"
+            && p.parent()?.file_name()?.to_str()?.starts_with("wf_") => {}
+        _ => return None,
     }
     if !p
         .ancestors()
@@ -1617,6 +1625,19 @@ mod tests {
         );
         let text: String = header.spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(text, "Edit main.rs (3 edits)");
+    }
+
+    #[test]
+    fn workflow_script_header_recognizes_only_workflow_javascript() {
+        assert_eq!(
+            workflow_script_name(".bladerunner/workflows/review.js").as_deref(),
+            Some("review")
+        );
+        assert_eq!(
+            workflow_script_name("workflows/wf_123/script.js").as_deref(),
+            Some("script")
+        );
+        assert_eq!(workflow_script_name("src/workflows/review.js"), None);
     }
 
     #[test]

@@ -113,6 +113,12 @@ fn mode_specific_builtin_refusals_are_pinned() {
                     .to_string()
             ),
             (
+                "desktop",
+                "/desktop isn't available in minimal mode (the desktop needs the fullscreen TUI). \
+                 Run /fullscreen to switch this session."
+                    .to_string()
+            ),
+            (
                 "expand",
                 "/expand isn't available in fullscreen mode — press Tab to focus the \
                  scrollback, then → on the block."
@@ -148,6 +154,18 @@ fn mode_specific_builtin_refusals_are_pinned() {
                  Run /fullscreen to switch this session.".to_string()
             ),
             (
+                "progress",
+                "/progress isn't available in minimal mode (the progress window needs fullscreen). \
+                 Run /fullscreen to switch this session."
+                    .to_string()
+            ),
+            (
+                "projects",
+                "/projects isn't available in minimal mode (the project sidebar needs the fullscreen TUI). \
+                 Run /fullscreen to switch this session."
+                    .to_string()
+            ),
+            (
                 "shots",
                 "/shots isn't available in minimal mode (the n-shot columns need fullscreen). \
                  Run /fullscreen to switch this session."
@@ -174,7 +192,6 @@ fn mode_specific_builtin_refusals_are_pinned() {
                  Run /fullscreen to switch this session."
                     .to_string()
             ),
-            #[cfg(not(feature = "community-build"))]
             (
                 "workflows",
                 "/workflows isn't available in minimal mode \

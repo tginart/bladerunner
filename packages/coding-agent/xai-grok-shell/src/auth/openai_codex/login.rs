@@ -67,10 +67,12 @@ pub async fn run_openai_codex_login(
         eprintln!("  Account: {email}");
     }
     eprintln!("  Models:");
-    eprintln!("    openai-codex/gpt-6-astra");
-    eprintln!("    openai-codex/gpt-6.1-sol");
-    eprintln!("    openai-codex/gpt-6-luna");
-    eprintln!("  e.g.  grok -m openai-codex/gpt-6.1-sol -p \"ping\"");
+    for model in xai_grok_models::platform_builtin_models() {
+        if model.legacy_platform() == Some(xai_grok_models::PlatformId::OpenAiCodex) {
+            eprintln!("    {}", model.catalog_key());
+        }
+    }
+    eprintln!("  e.g.  bladerunner -m openai-codex/gpt-6.1-sol -p \"ping\"");
     eprintln!("  TUI:  /model openai-codex/gpt-6.1-sol");
     Ok(auth)
 }

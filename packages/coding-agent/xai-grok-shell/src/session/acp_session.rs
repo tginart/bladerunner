@@ -9,8 +9,8 @@
 //! - Session → Client: `session_notification` via a shared gateway handle
 //!
 use super::commands::{
-    ParsedPromptInfo, PromptCompletionKind, PromptTurnOk, PromptTurnResult, SessionCommand,
-    TaskWakeAdmission, TaskWakeFallback, ok_end_turn,
+    ParsedPromptInfo, PendingInterjection, PromptCompletionKind, PromptTurnOk, PromptTurnResult,
+    SessionCommand, TaskWakeAdmission, TaskWakeFallback, ok_end_turn,
 };
 use super::handle::SessionHandle;
 use super::notifications::NotificationSender;
@@ -788,7 +788,7 @@ pub(crate) struct SessionActor {
     /// Pending mid-turn interjections from the user (Ctrl+Enter).
     /// Pushed by `SessionCommand::Interject` handler, drained at safe
     /// points in `process_conversation_turn`. Internally synchronized.
-    pub(crate) pending_interjections: InterjectionBuffer<acp::ImageContent>,
+    pub(crate) pending_interjections: InterjectionBuffer,
     /// Advisory per-turn deadline configuration and active timer.
     pub(crate) deadline: deadline::SessionDeadline,
     /// Skill-announcement reminders that arrived while a turn was running,
@@ -1212,6 +1212,10 @@ pub(crate) struct TraceConfigTemplate {
     pub(crate) upload_method: crate::session::repo_changes::UploadMethod,
 }
 impl SessionActor {
+    pub(crate) fn history_info(&self) -> &SessionInfo {
+        self.startup_hints.history_info(&self.session_info)
+    }
+
     /// Get the signals handle for tracking session events.
     fn signals_handle(&self) -> SessionSignalsHandle {
         self.feedback_manager.signals_handle()

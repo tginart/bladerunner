@@ -7,7 +7,7 @@ use crate::acp::tracker::AcpUpdateTracker;
 use crate::app::actions::{Action, Effect, SwitchModelError};
 use crate::app::agent::{AgentCommand, AgentId, AgentSession, AgentState, DeferredModelSwitch};
 use crate::app::agent_view::{ActivePane, AgentView, McpInitProgress};
-use crate::app::app_view::{ActiveView, AppView, TrustState};
+use crate::app::app_view::{ActiveView, AppView, TrustState, WorktreeMode};
 use crate::app::dispatch::ctx::{
     SwitchCause, get_active_agent, reseed_tip_for_new_session, show_welcome, switch_to_agent,
 };
@@ -22,6 +22,7 @@ use crate::scrollback::block::RenderBlock;
 use crate::scrollback::blocks::SessionEvent;
 use crate::scrollback::state::ScrollbackState;
 use agent_client_protocol as acp;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use xai_grok_shell::sampling::types::ReasoningEffort;
 /// A deferred model switch to apply once the session exists, plus any effort
@@ -160,6 +161,29 @@ pub(crate) fn apply_deferred_switch_outcome(
     }
     outcome.switch
 }
+
+/*
+Purpose: Use the same Git context for the /new question and its answer.
+Input: The active session and the cached Git state of the launch folder.
+Output: The source folder for a new worktree, if it belongs to a repository.
+*/
+fn new_worktree_source(app: &AppView) -> Option<&Path> {
+    let Some(agent) = get_active_agent(app) else {
+        return app.cwd_has_git_ancestor.then_some(&app.cwd);
+    };
+    let cwd = &agent.session.cwd;
+    if agent.current_branch.is_some() {
+        return Some(cwd);
+    }
+    if cwd == &app.cwd {
+        return app.cwd_has_git_ancestor.then_some(cwd);
+    }
+    // The first branch update may still be pending after a project switch.
+    cwd.ancestors()
+        .any(|dir| dir.join(".git").exists())
+        .then_some(cwd)
+}
+
 /// Top-level `/new` dispatcher. If the working directory is inside a
 /// git repository, consults the persisted `new_session_worktree_mode`
 /// preference: `Always` skips the popup and creates a worktree, `Never`
@@ -173,7 +197,6 @@ pub(crate) fn apply_deferred_switch_outcome(
 /// path falls through to `dispatch_new_session_inner` in that case
 /// because `open_new_session_question` requires an active agent.
 pub(in crate::app::dispatch) fn dispatch_new_session(app: &mut AppView) -> Vec<Effect> {
-    use crate::app::app_view::WorktreeMode;
     if !app.session_startup_allowed() {
         app.deferred_startup.new_session = true;
         return vec![];
@@ -185,27 +208,45 @@ pub(in crate::app::dispatch) fn dispatch_new_session(app: &mut AppView) -> Vec<E
             return effects;
         }
     }
-    let in_git_repo = get_active_agent(app)
-        .map(|a| a.current_branch.is_some())
-        .unwrap_or(app.cwd_has_git_ancestor);
-    if in_git_repo {
-        match app.new_session_worktree_mode {
-            WorktreeMode::Always => {
-                dispatch_new_worktree_session(app, None, None, None, None, None, None)
-            }
-            WorktreeMode::Never => dispatch_new_session_inner(app, None),
-            WorktreeMode::Ask => {
-                if matches!(app.active_view, ActiveView::Agent(_)) {
-                    open_new_session_question(app)
-                } else {
-                    dispatch_new_session_inner(app, None)
-                }
-            }
+    match app.new_session_worktree_mode {
+        WorktreeMode::Never => dispatch_new_session_inner(app, None),
+        _ if new_worktree_source(app).is_none() => dispatch_new_session_inner(app, None),
+        WorktreeMode::Always => {
+            dispatch_new_worktree_session(app, None, None, None, None, None, None)
         }
-    } else {
-        dispatch_new_session_inner(app, None)
+        WorktreeMode::Ask if matches!(app.active_view, ActiveView::Agent(_)) => {
+            open_new_session_question(app)
+        }
+        WorktreeMode::Ask => dispatch_new_session_inner(app, None),
     }
 }
+/*
+Purpose: Start a chat at the selected project root. Keep the launch folder intact.
+Input: The app with the Projects preference and the selected project root.
+Output: A new agent in a worktree or the project folder, or a sidebar error.
+*/
+pub(in crate::app::dispatch) fn dispatch_new_project_chat(
+    app: &mut AppView,
+    root: PathBuf,
+) -> Vec<Effect> {
+    if !app.session_startup_allowed() {
+        app.projects
+            .creation_error("Finish sign-in and folder setup");
+        return vec![];
+    }
+    if !root.is_absolute() || !root.is_dir() {
+        app.projects
+            .creation_error(&format!("Folder unavailable: {}", root.display()));
+        return vec![];
+    }
+    app.projects.enter_project(&root);
+    if app.current_ui.project_chat_worktrees_enabled() && root.join(".git").exists() {
+        create_worktree_session(app, root, None, None, None, None, None, None)
+    } else {
+        create_session_at(app, None, root, false).1
+    }
+}
+
 /// Open the local worktree question modal for `/new`. Mirrors
 /// [`open_fork_question`] but uses [`LocalQuestionKind::NewSession`] so
 /// the answer routes to [`dispatch_new_session_inner`] or
@@ -396,6 +437,22 @@ pub(in crate::app::dispatch) fn dispatch_new_session_inner_with_id(
         None => (None, app.cwd.clone(), false),
     };
     let mut effects = unregister_session_effect(previous_session_id);
+    let (id, create) = create_session_at(app, model_id, effective_cwd, inherit_worktree);
+    effects.extend(create);
+    (id, effects)
+}
+
+/*
+Purpose: Use the same folder for the new agent and its ACP request.
+Input: The app, optional model, target folder and worktree state.
+Output: The new agent ID and the session request.
+*/
+pub(in crate::app::dispatch) fn create_session_at(
+    app: &mut AppView,
+    model_id: Option<acp::ModelId>,
+    effective_cwd: PathBuf,
+    inherit_worktree: bool,
+) -> (AgentId, Vec<Effect>) {
     reseed_tip_for_new_session(app);
     let agent_id = AgentId(app.next_agent_id);
     app.next_agent_id += 1;
@@ -505,13 +562,13 @@ pub(in crate::app::dispatch) fn dispatch_new_session_inner_with_id(
         agent.session.prompt_history_loading = true;
     }
     let preferred_session_id = app.deferred_startup.preferred_session_id.take();
-    effects.push(Effect::CreateSession {
+    let effects = vec![Effect::CreateSession {
         agent_id,
         cwd: effective_cwd,
         model_id,
         preferred_session_id,
         chat_kind,
-    });
+    }];
     (agent_id, effects)
 }
 /// Exit the current session and return to the welcome screen.
@@ -631,6 +688,10 @@ pub(in crate::app::dispatch) fn dispatch_delete_current_session_answered(
         app.show_toast("No active session to delete");
         return vec![];
     };
+    if let Err(error) = xai_grok_shell::session::persistence::deletion_workspace(&session_id.0) {
+        app.show_toast(&error.to_string());
+        return vec![];
+    }
     let after = after_delete_current_session(app, id);
     let mut effects = vec![Effect::CancelTurn {
         session_id: session_id.clone(),
@@ -902,7 +963,12 @@ pub(in crate::app::dispatch) fn dispatch_new_worktree_session(
         }
         return vec![];
     }
-    if !app.cwd_has_git_ancestor {
+    let source_cwd = if load_session_id.is_some() {
+        app.cwd_has_git_ancestor.then_some(app.cwd.as_path())
+    } else {
+        new_worktree_source(app)
+    };
+    let Some(source_cwd) = source_cwd.map(Path::to_owned) else {
         let msg: String = rust_i18n::t!("warn.not_git_repo").into_owned();
         if !app.startup_warnings.iter().any(|w| w.message == msg) {
             app.startup_warnings.push(crate::startup::StartupWarning {
@@ -917,7 +983,34 @@ pub(in crate::app::dispatch) fn dispatch_new_worktree_session(
             app.welcome_history_load_as_build = false;
         }
         return vec![];
-    }
+    };
+    create_worktree_session(
+        app,
+        source_cwd,
+        load_session_id,
+        label,
+        prompt,
+        model_id,
+        git_ref,
+        preferred_session_id,
+    )
+}
+
+/*
+Purpose: Create the worktree agent after the session startup checks.
+Input: The source folder and the options for the new or saved session.
+Output: A request to create the worktree from that folder.
+*/
+fn create_worktree_session(
+    app: &mut AppView,
+    source_cwd: PathBuf,
+    load_session_id: Option<String>,
+    label: Option<String>,
+    prompt: Option<String>,
+    model_id: Option<acp::ModelId>,
+    git_ref: Option<String>,
+    preferred_session_id: Option<String>,
+) -> Vec<Effect> {
     if load_session_id.is_none() {
         reseed_tip_for_new_session(app);
     }
@@ -933,7 +1026,7 @@ pub(in crate::app::dispatch) fn dispatch_new_worktree_session(
             models: app.models.clone(),
             state: AgentState::Idle,
             tracker: AcpUpdateTracker::new(),
-            cwd: app.cwd.clone(),
+            cwd: source_cwd.clone(),
             is_worktree: false,
             forked_from: None,
             pending_prompts: std::collections::VecDeque::new(),
@@ -1032,6 +1125,7 @@ pub(in crate::app::dispatch) fn dispatch_new_worktree_session(
     }
     switch_to_agent(app, agent_id, SwitchCause::New);
     let effects = vec![Effect::CreateWorktreeSession {
+        source_cwd,
         agent_id,
         load_session_id,
         label,
@@ -1151,6 +1245,16 @@ pub(in crate::app::dispatch) fn handle_session_created(
     let switch_hint =
         crate::views::dashboard::session_switch_hint_command(app.screen_mode.is_minimal());
     if let Some(agent) = app.agents.get_mut(&agent_id) {
+        // The leader can finish startup before this tab receives its session ID.
+        // Keep real server progress, but retire the local startup spinner.
+        if app.leader_mode
+            && agent
+                .mcp_init_progress
+                .as_ref()
+                .is_some_and(|p| p.total == 0)
+        {
+            agent.mcp_init_progress = None;
+        }
         let session_id_clone = session_id.clone();
         if agent.session.created_via_new
             && agent_count > 1
@@ -1260,7 +1364,7 @@ pub(in crate::app::dispatch) fn handle_worktree_session_created(
         app.pending_effects
             .extend(agent.bind_session_id(session_id));
         agent.scheduler_background_loops = scheduler_background_loops;
-        agent.session.cwd = session_cwd.clone();
+        agent.set_session_cwd(&session_cwd);
         agent.session.is_worktree = true;
         agent.current_branch = None;
         agent.main_repo = None;
@@ -1272,7 +1376,6 @@ pub(in crate::app::dispatch) fn handle_worktree_session_created(
             app.models.reload_config_on_model_command = reload_config;
             agent.session.models = app.models.clone();
         }
-        agent.prompt.file_search.retarget(&session_cwd);
         agent.scrollback.push_block(RenderBlock::system(format!(
             "Worktree ready: {}",
             worktree_path.display()

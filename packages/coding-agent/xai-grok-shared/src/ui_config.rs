@@ -7,6 +7,12 @@ pub struct UiConfig {
     /// Optional local status row. Script execution requires a trusted local config.
     pub status_line: xai_grok_status_line::StatusLineConfig,
     pub max_thoughts_width: u16,
+    /// Threads per expanded project in the sidebar. Zero selects adaptive pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_thread_page_size: Option<u16>,
+    /// Start each chat from the Projects sidebar in a new Git worktree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_chat_worktrees: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
     /// Model ID to use for the secondary agent when forking.
@@ -293,6 +299,8 @@ impl Default for UiConfig {
         Self {
             status_line: Default::default(),
             max_thoughts_width: DEFAULT_MAX_THOUGHTS_WIDTH,
+            project_thread_page_size: None,
+            project_chat_worktrees: None,
             transparent_background: None,
             theme: None,
             fork_secondary_model: xai_grok_models::default_model().to_string(),
@@ -344,6 +352,23 @@ impl Default for UiConfig {
 }
 
 impl UiConfig {
+    pub const MAX_PROJECT_THREAD_PAGE_SIZE: u16 = 100;
+
+    pub fn project_thread_page_size(&self) -> u16 {
+        self.project_thread_page_size
+            .unwrap_or(5)
+            .min(Self::MAX_PROJECT_THREAD_PAGE_SIZE)
+    }
+
+    pub fn set_project_thread_page_size(&mut self, value: i64) {
+        let size = value.clamp(0, i64::from(Self::MAX_PROJECT_THREAD_PAGE_SIZE));
+        self.project_thread_page_size = Some(size as u16);
+    }
+
+    pub fn project_chat_worktrees_enabled(&self) -> bool {
+        self.project_chat_worktrees.unwrap_or(true)
+    }
+
     /// The single source of truth for the timeline-sidebar default (opt-in).
     /// Flip this one line to change the default everywhere.
     ///

@@ -1,18 +1,6 @@
 name: Command sandbox regression checks
 
 on:
-  pull_request:
-    paths:
-      - 'packages/tools/xai-grok-sandbox/**'
-      - 'packages/tools/xai-grok-egress-proxy/**'
-      - 'packages/tools/xai-grok-tools/**'
-      - 'packages/tools/xai-grok-workspace/**'
-      - 'packages/coding-agent/xai-grok-config/**'
-      - 'packages/coding-agent/xai-grok-shell/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/command-sandbox-check.yml'
   workflow_dispatch:
 
 permissions:

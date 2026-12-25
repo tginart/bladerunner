@@ -799,6 +799,8 @@ pub struct AgentView {
     /// client drives (e.g. a `/loop` cron, or a plain prompt typed in another
     /// pane), so this flag is no longer a one-way latch.
     pub attached_as_viewer: bool,
+    /// The Auto default for other sessions before this assistant applied its own mode.
+    pub(crate) auto_before_assistant: Option<bool>,
     /// Prompt ids of turns THIS client originated (sent to the agent as the
     /// turn driver). The ACP gate consults this to keep `attached_as_viewer`
     /// per-turn accurate: a prompt id present here is this client's own turn
@@ -868,6 +870,8 @@ pub struct AgentView {
     pub(crate) finished_wake_prompts: std::collections::HashSet<String>,
     /// The wake turn currently streaming, if any. See [`RunningWakeTurn`].
     pub(crate) running_wake_turn: Option<RunningWakeTurn>,
+    /// The wake ended, but the shell may promote a second wake before local drafts can run.
+    pub(crate) awaiting_wake_queue: bool,
     pub active_pane: AgentPane,
     /// Current mode of the prompt widget (normal vs editing a queued prompt).
     pub prompt_mode: PromptMode,
@@ -930,6 +934,9 @@ pub struct AgentView {
     /// Unlike `chat_kind`, stays `false` for a `/chat` one-shot session in
     /// a Build process, whose picker still lists local sessions.
     pub app_chat_mode: bool,
+    /// The SSH alias belongs to this terminal. Never save it in the conversation.
+    pub(crate) ssh_host: Option<String>,
+    pub(in crate::app) ssh_link: Option<crate::app::dispatch::ssh::Link>,
     /// Durable workspace mode for the in-session status indicator (`--chat`).
     #[cfg(feature = "local-workspace")]
     pub workspace_mode: crate::views::welcome::WelcomeWorkspaceMode,
@@ -960,6 +967,7 @@ pub struct AgentView {
     /// that pushes it). Consumed or flushed by `push_turn_terminal_marker`;
     /// dropped on every replay-window entry.
     pub(crate) pending_stop_hooks: Option<PendingStopHooks>,
+    pub(crate) unread_completion: bool,
     /// Goal id of the most recently cleared goal, captured from the dropped
     /// state (the `cleared` event itself carries an empty id). Drops a late
     /// in-flight `GoalUpdated` that would otherwise resurrect the cleared
@@ -1418,6 +1426,7 @@ pub struct AgentView {
     /// Hovered permission option index (visual highlight only, like question view).
     pub(crate) hovered_permission_item: Option<usize>,
     pub(crate) last_permission_click: Option<(Instant, usize)>,
+    pub(crate) permission_shortcuts: crate::views::permission_view::PermissionShortcuts,
     /// Queue of pending permission requests. Only the front request is rendered
     /// and interactive. Subsequent requests wait until the front is resolved.
     /// Matches the TUI's `VecDeque<PermissionRequest>` semantics.
@@ -1645,7 +1654,9 @@ pub struct AgentView {
     /// `x.ai/queue/changed` broadcast has confirmed the row yet. Inserted by
     /// the echo push, drained when a broadcast lists the id (queued or
     /// running) or the RPC resolves without the row landing.
-    pub(crate) optimistic_queue_ids: std::collections::HashSet<String>,
+    /// Keep the submitted draft for recovery until the shell confirms its ID.
+    pub(crate) unconfirmed_prompts:
+        std::collections::HashMap<String, Option<crate::app::actions::BtwDraft>>,
     /// A queue-row send-now the user fired while the row was still an
     /// optimistic echo. Firing `x.ai/queue/interject` then would race the
     /// row's own in-flight `session/prompt` and silently no-op shell-side

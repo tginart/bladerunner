@@ -1553,7 +1553,7 @@ pub use replay::{
 };
 pub(crate) use replay::{
     ReplayToolCollapser, completed_compaction_usage, filter_delta_replay_lines,
-    read_last_context_tokens,
+    prepare_replay_bytes, read_last_context_tokens,
 };
 
 /// Extracts `method` and raw `params` from an updates.jsonl envelope
@@ -1614,29 +1614,51 @@ enum RewindStep {
 /// two paths share one algorithm.
 fn filter_rewind_by<T>(items: Vec<T>, classify: impl Fn(&T) -> RewindStep) -> Vec<T> {
     let mut result: Vec<T> = Vec::with_capacity(items.len());
-    let mut prompt_starts: Vec<usize> = Vec::new();
-    let mut tracker = UserRunTurnTracker::new();
+    let mut timeline = RewindTimeline::new();
 
     for item in items {
-        match classify(&item) {
-            RewindStep::Rewind { target } => {
-                // Out-of-range target keeps every survivor: fold to `result.len()`.
-                let trunc = prompt_starts.get(target).copied().unwrap_or(result.len());
-                result.truncate(trunc);
-                prompt_starts.truncate(target);
-                tracker.on_non_user();
-                continue;
-            }
-            RewindStep::UserChunk { prompt_index } => {
-                if tracker.on_user_chunk(prompt_index) {
-                    prompt_starts.push(result.len());
-                }
-            }
-            RewindStep::Other => tracker.on_non_user(),
+        if let Some(trunc) = timeline.step(classify(&item), result.len()) {
+            result.truncate(trunc);
+        } else {
+            result.push(item);
         }
-        result.push(item);
     }
     result
+}
+
+/// Purpose: Share prompt boundaries between replay and disk-backed SSH exports.
+/// Input: An update and its index or byte offset.
+/// Output: The position to truncate on rewind, or None to keep the update.
+struct RewindTimeline<T> {
+    prompt_starts: Vec<T>,
+    tracker: UserRunTurnTracker,
+}
+
+impl<T: Copy> RewindTimeline<T> {
+    fn new() -> Self {
+        Self {
+            prompt_starts: Vec::new(),
+            tracker: UserRunTurnTracker::new(),
+        }
+    }
+
+    fn step(&mut self, step: RewindStep, position: T) -> Option<T> {
+        match step {
+            RewindStep::Rewind { target } => {
+                let trunc = self.prompt_starts.get(target).copied().unwrap_or(position);
+                self.prompt_starts.truncate(target);
+                self.tracker.on_non_user();
+                return Some(trunc);
+            }
+            RewindStep::UserChunk { prompt_index } => {
+                if self.tracker.on_user_chunk(prompt_index) {
+                    self.prompt_starts.push(position);
+                }
+            }
+            RewindStep::Other => self.tracker.on_non_user(),
+        }
+        None
+    }
 }
 
 /// Classify a raw JSONL line by peeking at its tag and `_meta` without fully

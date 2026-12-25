@@ -66,7 +66,7 @@ impl SessionActor {
     #[must_use = "true means the caller must cancel the running turn"]
     pub(super) async fn queue_input(&self, request: QueueInputRequest) -> bool {
         let QueueInputRequest {
-            prompt_blocks,
+            mut prompt_blocks,
             prompt_id,
             prompt_mode,
             trace_gcs_config,
@@ -82,6 +82,14 @@ impl SessionActor {
             persist_ack,
             parsed_prompt_tx,
         } = request;
+        // Only the internal fallback queue can mark a delivery. Clients control prompt metadata.
+        for block in &mut prompt_blocks {
+            if let acp::ContentBlock::Text(text) = block
+                && let Some(meta) = &mut text.meta
+            {
+                meta.remove(crate::session::hub::HUB_DELIVERY_META_KEY);
+            }
+        }
         tracing::info!("queueing prompt: {prompt_id}");
         let queue_depth = { self.state.lock().await.pending_inputs.len() };
         xai_grok_telemetry::unified_log::info(
@@ -416,6 +424,16 @@ impl SessionActor {
         out
     }
 
+    /// Purpose: Release client-side drafts only after the actor has selected the next turn.
+    /// Input: The queue after all promotions and notification drains.
+    /// Output: An idle snapshot if no promotion supplied the next queue state.
+    pub(super) async fn broadcast_queue_if_idle(&self) {
+        let state = self.state.lock().await;
+        if !state_is_busy(&state) {
+            self.broadcast_queue_changed(&state);
+        }
+    }
+
     /// Broadcast the current authoritative prompt queue to all subscribers
     /// Fire-and-forget via the gateway, carrying `sessionId`
     /// so session routing fans it to every attached client. Never persisted.
@@ -596,6 +614,7 @@ impl SessionActor {
         self.pending_interjections.push(PendingInterjection {
             text: text.clone(),
             attachments,
+            is_hub_delivery: false,
         });
         self.broadcast_interjection(&text, Some(&prompt_id));
         self.events
@@ -977,10 +996,12 @@ impl SessionActor {
             .unwrap_or("");
         xai_prompt_queue::CombineGate {
             id: item.prompt_id.as_str(),
+            // Send Now carries raw /subtask text. Keep adjacent prompts out of its task.
             // A row with its own override can't merge into another turn (that would drop its bound).
             is_plain_prompt: is_plain_prompt
                 && has_text
                 && !non_text_non_image
+                && slash_commands::subtask_args(text).is_none()
                 && item.tool_overrides_update.is_none(),
             is_synthetic: item.origin.is_synthetic(),
             is_expanded_skill,

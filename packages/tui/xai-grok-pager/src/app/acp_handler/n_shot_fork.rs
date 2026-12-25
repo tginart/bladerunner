@@ -58,6 +58,9 @@ fn prepare_request(app: &AppView, params: &str) -> Result<NShotRequest, String> 
         _ => return Err("no top-level session view for this session".into()),
     };
     let agent = app.agents.get(&parent).ok_or("session view is gone")?;
+    if agent.ssh_link.is_some() {
+        return Err("SSH sessions cannot fork local worktrees".into());
+    }
     let in_git_repo = agent.current_branch.is_some()
         || crate::git_info::cwd_git_info_lazy(&agent.session.cwd).is_some();
     if !in_git_repo {

@@ -1,6 +1,71 @@
 //! Tests for session loading, restore, pickers, and deep search.
 use super::*;
 use xai_grok_shell::session::unified_list::ListScope;
+#[test]
+fn assistant_promotion_waits_for_background_work_on_a_leader() {
+    let mut app = test_app_with_agent();
+    app.leader_mode = true;
+    app.agents[&AgentId(0)]
+        .session
+        .bg_tasks
+        .insert("job".into(), make_bg_task("job"));
+    let effects = crate::app::dispatch::assistant::dispatch_assistant(&mut app, "promote", "Ada");
+    assert!(effects.is_empty());
+    assert!(app.relaunch.is_none());
+    assert!(
+        app.assistant_home
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("background tasks")
+    );
+    assert!(app.agents[&AgentId(0)].session.has_running_bg_tasks());
+}
+
+#[test]
+fn assistant_demotion_waits_for_background_work_without_changing_permissions() {
+    let mut app = test_app_with_agent();
+    app.leader_mode = true;
+    let session = &mut app.agents[&AgentId(0)].session;
+    session.yolo_mode = true;
+    session.bg_tasks.insert("job".into(), make_bg_task("job"));
+
+    let effects = crate::app::dispatch::assistant::dispatch_assistant(&mut app, "demote", "");
+    assert!(effects.is_empty());
+    assert!(app.assistant_home.pending.is_none());
+    assert!(
+        app.assistant_home
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("background tasks")
+    );
+    assert!(app.agents[&AgentId(0)].session.is_yolo());
+
+    app.agents[&AgentId(0)].session.bg_tasks.clear();
+    crate::app::dispatch::assistant::dispatch_assistant(&mut app, "demote", "");
+    assert!(matches!(
+        app.assistant_home.pending,
+        Some(crate::app::dispatch::assistant::Handoff::Demote { .. })
+    ));
+}
+
+#[test]
+fn assistant_handoff_preserves_draft_and_accepts_events_from_new_actor() {
+    let mut app = test_app_with_agent();
+    let agent = &mut app.agents[&AgentId(0)];
+    agent.last_seen_event_id = Some("old-50".into());
+    agent.last_applied_event_seq = Some(50);
+    agent.last_applied_xai_event_seq = Some(51);
+    agent.prompt.set_text("Keep this draft");
+    agent.attach_to_new_actor(app.acp_tx.clone());
+    assert!(agent.last_seen_event_id.is_none());
+    assert!(agent.last_applied_event_seq.is_none());
+    assert!(agent.last_applied_xai_event_seq.is_none());
+    assert_eq!(agent.prompt.text(), "Keep this draft");
+    assert_eq!(app.active_session_id(), Some("test-session"));
+}
+
 /// Opening the cancel-turn picker while scrollback is focused must
 /// hand keyboard focus to the picker — otherwise up/down keys go
 /// to scrollback and the modal is only navigable via mouse.

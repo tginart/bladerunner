@@ -34,6 +34,7 @@ fn open_permission(agent: &mut AgentView) {
         option("reject-always", acp::PermissionOptionKind::RejectAlways),
     ];
     agent.permission_queue.push_back(perm);
+    agent.set_permission_area(ratatui::layout::Rect::new(0, 0, 80, 12));
 }
 
 fn open_cancel_turn(agent: &mut AgentView) {

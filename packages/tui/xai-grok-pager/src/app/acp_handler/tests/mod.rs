@@ -1033,7 +1033,7 @@ pub(super) fn xai_wake_turn_completed_notif(
     prompt_id: &str,
     agent_timestamp_ms: Option<i64>,
 ) -> acp::ExtNotification {
-    let mut meta = serde_json::json!({ "isReplay": false });
+    let mut meta = serde_json::json!({ "isReplay": false, "wakeQueueUpdateFollows": true });
     if let Some(ms) = agent_timestamp_ms {
         meta["agentTimestampMs"] = ms.into();
     }

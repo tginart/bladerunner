@@ -46,7 +46,7 @@ impl AgentView {
             && self.prompt.text().is_empty()
         {
             if let Some(command) = text.strip_prefix("! ") {
-                self.prompt_input_mode = super::PromptInputMode::Bash;
+                self.set_prompt_input_mode(super::PromptInputMode::Bash);
                 command
             } else {
                 text
@@ -252,10 +252,7 @@ impl AgentView {
             }
             AgentDeferredSend::Interject => {
                 let text = self.prompt.text().trim().to_string();
-                if !ActionRegistry::interjection_possible(
-                    self.session.state.is_turn_running(),
-                    !text.is_empty(),
-                ) {
+                if !ActionRegistry::interjection_possible(self.can_send_now(), !text.is_empty()) {
                     return None;
                 }
                 let images = self.prompt.drain_images();
@@ -1347,7 +1344,7 @@ pub(super) mod paste_key_tests {
             "a busy turn must suppress the nudge"
         );
         let mut agent = make_agent();
-        agent.prompt_input_mode = PromptInputMode::Bash;
+        agent.set_prompt_input_mode(PromptInputMode::Bash);
         arm_plan_nudge(&mut agent);
         assert!(
             agent.take_prompt_tip_signal().is_none(),

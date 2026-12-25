@@ -1493,6 +1493,8 @@ fn tick_propagates_available_commands_to_bootstrap() {
 #[test]
 fn all_constructor_paths_initialize_slash_fields() {
     let mut app = test_app();
+    app.cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    app.cwd_has_git_ancestor = true;
     dispatch(Action::NewSession, &mut app);
     {
         let s = &app.agents[&AgentId(0)].session;
@@ -1505,8 +1507,6 @@ fn all_constructor_paths_initialize_slash_fields() {
         assert_eq!(s.available_commands_generation, 1);
         assert!(!s.model_switch_pending);
     }
-    app.cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    app.cwd_has_git_ancestor = true;
     dispatch(
         Action::NewWorktreeSession {
             load_session_id: None,

@@ -36,6 +36,13 @@ async fn desktop_preserves_session_and_interactive_shell() {
         .unwrap();
     h.wait_for_text("nested-terminal-ready", wait)
         .unwrap_or_else(|e| panic!("{e}\n{}", h.screen_contents()));
+    // Ctrl+Alt+Right must reach the desktop before the shell.
+    h.inject_keys(b"\x1b[1;7C").unwrap();
+    h.wait_until("terminal snaps to the right half", wait, |p| {
+        locate_screen_text(&p.screen_contents(), "⠿ Terminal")
+            .is_some_and(|(_, column)| column == 61)
+    })
+    .unwrap();
     h.inject_keys(b"\x1b[24~q").unwrap();
     h.wait_for_text("desktop-continuity-sentinel", wait)
         .unwrap();
@@ -174,6 +181,59 @@ api_key = "test"
     std::fs::write(content.sandbox().grok_home().join("config.toml"), config).unwrap();
 }
 
+/*
+Purpose: Check the first turn in a New Agent window after a dock click.
+Input: A compact desktop, mouse reports, and a mock model.
+Output: The child shows its reply. The parent keeps its own chat.
+*/
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "uses nested pager processes and a local mock inference server"]
+async fn desktop_new_agent_from_dock() {
+    let content = start_mock_model().await;
+    content.set_response("PARENT_REPLY");
+    let repo = tempfile::tempdir().unwrap();
+    let mut h = PtyHarness::spawn_with_content_in_dir(
+        &pager_binary().unwrap(),
+        24,
+        80,
+        &content,
+        &["--fullscreen", "hello"],
+        Some(repo.path()),
+    )
+    .unwrap();
+    let wait = Duration::from_secs(20);
+    h.wait_for_text("PARENT_REPLY", wait).unwrap();
+    h.wait_for_turn_idle(wait).unwrap();
+    inject_keys_paced(&mut h, b"/desktop");
+    h.inject_keys(b"\r").unwrap();
+    h.wait_for_text("Desktop controls", wait).unwrap();
+    h.inject_keys(sgr_mouse(35, 23, 40, 'M').as_bytes())
+        .unwrap();
+    h.wait_for_text("New Agent", wait).unwrap();
+    let (row, col) = locate_screen_text(&h.screen_contents(), "New Agent").unwrap();
+    let click = format!(
+        "{}{}",
+        sgr_mouse(0, row, col, 'M'),
+        sgr_mouse(0, row, col, 'm')
+    );
+    h.inject_keys(click.as_bytes()).unwrap();
+    h.wait_for_text("⠿ New Agent", wait).unwrap();
+    h.wait_for_text("Shift+Tab:mode", wait).unwrap();
+    assert!(!h.contains_text("Starting Bladerunner"));
+
+    // A small move after the click reveals the dock again.
+    h.inject_keys(sgr_mouse(35, row, col + 1, 'M').as_bytes())
+        .unwrap();
+    h.wait_for_text("›_ Terminal", wait).unwrap();
+    content.set_response("CHILD_REPLY");
+    h.inject_keys(b"first question\r").unwrap();
+    h.wait_for_text("CHILD_REPLY", wait).unwrap();
+    h.inject_keys(b"\x1b[24~q").unwrap();
+    h.wait_for_text("PARENT_REPLY", wait).unwrap();
+    assert!(!h.contains_text("CHILD_REPLY"));
+    h.quit().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "uses nested pager processes and a local mock inference server"]
 async fn desktop_minimized_agents_route_separate_approvals() {
@@ -247,6 +307,7 @@ async fn desktop_minimized_agents_route_separate_approvals() {
         std::fs::read_to_string(repo.path().join("first.txt")).unwrap(),
         "before\n"
     );
+    check_permission_typeahead(&mut h);
     // Approve this edit once in its own permission view.
     h.inject_keys(b"3").unwrap();
     h.wait_until("only the first edit is applied", wait, |_| {

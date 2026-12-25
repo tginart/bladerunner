@@ -1,6 +1,7 @@
-//! Filesystem completion for the shell token under the cursor: any
-//! command's file arguments (plus path-like first tokens and redirection
-//! targets), with fuzzy matching, shell quoting, and `~`/`$VAR` awareness.
+//! Purpose: Complete file paths at the shell cursor.
+//! Input: A command line, cursor position, and session directory.
+//! Output: Shell-quoted paths for the current token. Tab uses prefixes.
+//! Automatic suggestions also include fuzzy matches.
 //!
 //! Token *syntax* — the minimal tokenizer and the re-quoting rules, with
 //! their documented limits — lives in [`super::shell_token`]. This module
@@ -55,6 +56,13 @@ const FILE_CMD_BOOST: i32 = 2;
 
 pub(crate) struct FilePathProvider;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileMatch {
+    Fuzzy,
+    Prefix,
+    DirectoryPrefix,
+}
+
 impl FilePathProvider {
     pub(crate) async fn suggest(&self, ctx: &SuggestContext) -> Vec<RankedSuggestion> {
         // shell_token quoting is POSIX-only: cmd/pwsh would misparse the
@@ -66,16 +74,54 @@ impl FilePathProvider {
             Some(t) => t,
             None => return Vec::new(),
         };
+        self.complete_token(ctx, &tok, FileMatch::Fuzzy).await
+    }
+
+    /*
+    Purpose: Complete paths when Tab finds no command on PATH.
+    Input: The command line and cursor from the shell prompt.
+    Output: Prefix matches in the session directory or the specified directory.
+    Note: A fuzzy match can hide a unique prefix match.
+    */
+    pub(super) async fn complete_tab(&self, ctx: &SuggestContext) -> Vec<RankedSuggestion> {
+        let tok = parse_current_token(ctx.prefix());
+        if cfg!(windows) || tok.value.starts_with('-') {
+            return Vec::new();
+        }
+        let mode = if !tok.after_redirect && tok.command.as_deref() == Some("cd") {
+            FileMatch::DirectoryPrefix
+        } else {
+            FileMatch::Prefix
+        };
+        self.complete_token(ctx, &tok, mode).await
+    }
+
+    /*
+    Purpose: Complete one shell word without a change to the rest of the command.
+    Input: The session directory, command line, and current token.
+    Output: Quoted paths and the span each path replaces.
+    */
+    async fn complete_token(
+        &self,
+        ctx: &SuggestContext,
+        tok: &CurrentToken,
+        mode: FileMatch,
+    ) -> Vec<RankedSuggestion> {
         // Completions replace the whole quoted/escaped token up to the cursor.
         let arg_range = (tok.start, ctx.prefix().len());
-        let split = split_token(
-            &tok,
+        let mut split = split_token(
+            tok,
             &ctx.text,
             &ctx.cwd,
             dirs::home_dir().as_deref(),
             |name| std::env::var(name).ok(),
         );
-        let (entries, truncated) = list_ranked_entries(&split.list_dir, split.match_prefix).await;
+        // A bare name would make the shell search PATH again.
+        if is_bare_command(tok) {
+            split.raw_dir = "./".into();
+        }
+        let (entries, truncated) =
+            list_token_entries(&split.list_dir, split.match_prefix, mode).await;
         let boost = file_command_boost(tok.command.as_deref());
 
         let mut results: Vec<RankedSuggestion> = entries
@@ -83,7 +129,7 @@ impl FilePathProvider {
             .map(|e| RankedSuggestion {
                 // Token replacement for the arg range: the completed path,
                 // re-quoted to match how the user opened the token.
-                insert_text: build_insert_token(&tok, &split.raw_dir, &e.name, e.is_dir),
+                insert_text: build_insert_token(tok, &split.raw_dir, &e.name, e.is_dir),
                 display: if e.is_dir {
                     format!("{}/", e.name)
                 } else {
@@ -107,7 +153,7 @@ impl FilePathProvider {
     }
 }
 
-/// Decide whether the token under the cursor file-completes:
+/// Decide whether to suggest files as the user types:
 /// - flag-looking tokens (`-x`, `--foo`) never do;
 /// - any command's arguments (non-first tokens) and redirection targets do;
 /// - a first token only when path-like (`./script.sh`, `/bin/…`, `~`) —
@@ -117,10 +163,14 @@ fn extract_file_context(prefix: &str) -> Option<CurrentToken> {
     if tok.value.starts_with('-') {
         return None;
     }
-    if tok.tokens_before == 0 && !tok.after_redirect && !is_path_like(&tok.value) {
+    if is_bare_command(&tok) {
         return None;
     }
     Some(tok)
+}
+
+fn is_bare_command(tok: &CurrentToken) -> bool {
+    tok.tokens_before == 0 && !tok.after_redirect && !is_path_like(&tok.value)
 }
 
 fn is_path_like(s: &str) -> bool {
@@ -274,7 +324,11 @@ struct ScoredEntry {
 /// ranked matches exceeded [`MAX_RESULTS`] — the returned set may be
 /// incomplete, so the pager must not conclude from it (no insta-accept or
 /// LCP fill over rows a hidden entry could disprove).
-async fn list_ranked_entries(dir: &Path, match_prefix: &str) -> (Vec<ScoredEntry>, bool) {
+async fn list_token_entries(
+    dir: &Path,
+    match_prefix: &str,
+    mode: FileMatch,
+) -> (Vec<ScoredEntry>, bool) {
     let mut read_dir = match tokio::fs::read_dir(dir).await {
         Ok(rd) => rd,
         Err(_) => return (Vec::new(), false),
@@ -282,7 +336,7 @@ async fn list_ranked_entries(dir: &Path, match_prefix: &str) -> (Vec<ScoredEntry
 
     let show_hidden = match_prefix.starts_with('.');
     let prefix_lower = match_prefix.to_lowercase();
-    let atom = (!match_prefix.is_empty()).then(|| {
+    let atom = (mode == FileMatch::Fuzzy && !match_prefix.is_empty()).then(|| {
         Atom::new(
             match_prefix,
             CaseMatching::Ignore,
@@ -356,6 +410,9 @@ async fn list_ranked_entries(dir: &Path, match_prefix: &str) -> (Vec<ScoredEntry
             Err(_) => false,
         };
 
+        if mode == FileMatch::DirectoryPrefix && !is_dir {
+            continue;
+        }
         entries.push(ScoredEntry {
             name,
             is_dir,
@@ -397,6 +454,10 @@ fn ci_starts_with(name: &str, prefix_lower: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn list_ranked_entries(dir: &Path, prefix: &str) -> (Vec<ScoredEntry>, bool) {
+        list_token_entries(dir, prefix, FileMatch::Fuzzy).await
+    }
 
     // --- extract_file_context (completion decision) ---
 
@@ -867,6 +928,61 @@ mod tests {
             text.len(),
             cwd.to_string_lossy().into_owned(),
         )
+    }
+
+    #[tokio::test]
+    async fn tab_excludes_fuzzy_matches_before_the_result_limit() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("alpha"), "").unwrap();
+        for i in 0..MAX_RESULTS {
+            std::fs::write(tmp.path().join(format!("local_{i}")), "").unwrap();
+        }
+        let request = ctx("cat al", tmp.path());
+        let items = FilePathProvider.complete_tab(&request).await;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].insert_text, "cat alpha");
+        assert!(!items[0].truncated);
+        assert_eq!(FilePathProvider.suggest(&request).await.len(), MAX_RESULTS);
+    }
+
+    #[tokio::test]
+    async fn local_command_uses_the_session_directory_and_escapes_names() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(tmp.path().join("my tools")).unwrap();
+        std::fs::write(tmp.path().join("my script"), "").unwrap();
+        std::fs::write(tmp.path().join(".secret"), "").unwrap();
+
+        let items = FilePathProvider.complete_tab(&ctx("", tmp.path())).await;
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].insert_text, r"./my\ tools/");
+        assert_eq!(items[0].replace_range, Some((0, 0)));
+        assert_eq!(items[1].insert_text, r"./my\ script");
+
+        let items = FilePathProvider
+            .complete_tab(&ctx("ls | my\\ s", tmp.path()))
+            .await;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].insert_text, r"ls | ./my\ script");
+        assert_eq!(items[0].replace_range, Some((5, 10)));
+    }
+
+    #[tokio::test]
+    async fn cd_completes_only_directories_except_after_a_redirect() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(tmp.path().join("source")).unwrap();
+        std::fs::write(tmp.path().join("source.txt"), "").unwrap();
+
+        let items = FilePathProvider
+            .complete_tab(&ctx("cd sou", tmp.path()))
+            .await;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].insert_text, "cd source/");
+
+        let items = FilePathProvider
+            .complete_tab(&ctx("cd > source.t", tmp.path()))
+            .await;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].insert_text, "cd > source.txt");
     }
 
     #[tokio::test]

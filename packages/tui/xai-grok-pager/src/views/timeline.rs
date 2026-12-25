@@ -10,7 +10,7 @@ use std::ops::Range;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::text::{Line, Span};
+use ratatui::text::Span;
 
 use crate::theme::Theme;
 
@@ -266,12 +266,9 @@ pub fn render_rail(
     }
 }
 
-/// Floating preview card for a hovered tick, anchored left of the rail.
-///
-/// Shrink-to-fit, in the house popup chrome (clear + dark base fill +
-/// rounded `Block`, like the pickers and /btw panel). The interior must
-/// stay `bg_base`: border glyphs draw mid-cell, so any lighter fill
-/// bleeds a half-cell past the border line.
+/// Purpose: Keep a turn preview beside the timeline, clear of its ticks.
+/// Input: The visible rail and the preview of its active tick.
+/// Output: The rectangle that hides transcript cells, if the pointer rests.
 pub fn render_tick_hover_popup(
     buf: &mut Buffer,
     rail: &TimelineRail,
@@ -279,81 +276,18 @@ pub fn render_tick_hover_popup(
     turn_idx: usize,
     preview: &str,
     theme: &Theme,
-) {
-    if !rail.window.contains(&turn_idx) {
-        return;
+    tooltips: &mut crate::render::tooltip::TooltipHover,
+) -> Option<Rect> {
+    if !rail.window.contains(&turn_idx) || preview.trim().is_empty() {
+        return None;
     }
-    let tick_y = rail.ticks_y + (turn_idx - rail.window.start) as u16;
-
-    // Wrap to at most 2 lines by display width; ellipsize the last.
-    let max_text = ((scrollback_area.width / 2).clamp(16, 32)) as usize;
-    let mut lines: Vec<String> = Vec::new();
-    let mut rest: &str = preview.trim();
-    while !rest.is_empty() && lines.len() < 2 {
-        if lines.len() == 1 {
-            lines.push(crate::render::line_utils::truncate_str(rest, max_text));
-            rest = "";
-        } else {
-            let end = crate::render::line_utils::byte_offset_at_width(rest, max_text);
-            lines.push(rest[..end].to_string());
-            rest = rest[end..].trim_start();
-        }
-    }
-    if lines.is_empty() {
-        return;
-    }
-
-    let text_w = lines
-        .iter()
-        .map(|l| unicode_width::UnicodeWidthStr::width(l.as_str()))
-        .max()
-        .unwrap_or(0) as u16;
-    let card_w = text_w + 4;
-    let card_h = lines.len() as u16 + 2;
-    // Too short a terminal to place the card without painting over the
-    // panes above/below — skip it.
-    if card_h > scrollback_area.height {
-        return;
-    }
-    let card_x = rail
-        .rect
-        .x
-        .saturating_sub(card_w + 1)
-        .max(scrollback_area.x);
-    // Vertically centered on the tick row, clamped to the scrollback rows.
-    let card_y = tick_y
-        .saturating_sub(card_h / 2)
-        .max(scrollback_area.y)
-        .min(
-            (scrollback_area.y + scrollback_area.height)
-                .saturating_sub(card_h)
-                .min(buf.area.height.saturating_sub(card_h)),
-        );
-    let card_area = Rect::new(card_x, card_y, card_w, card_h);
-
-    let bg = theme.bg_base;
-    ratatui::widgets::Widget::render(ratatui::widgets::Clear, card_area, buf);
-    buf.set_style(card_area, Style::default().bg(bg));
-    let block = ratatui::widgets::Block::default()
-        .borders(ratatui::widgets::Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(Style::default().fg(theme.gray).bg(bg));
-    let inner = block.inner(card_area);
-    ratatui::widgets::Widget::render(block, card_area, buf);
-
-    let text_style = Style::default().fg(theme.text_primary).bg(bg);
-    for (i, line) in lines.iter().enumerate() {
-        let y = inner.y + i as u16;
-        if y >= inner.y + inner.height {
-            break;
-        }
-        buf.set_line(
-            inner.x + 1,
-            y,
-            &Line::from(Span::styled(line.clone(), text_style)),
-            text_w,
-        );
-    }
+    let y = rail.ticks_y + (turn_idx - rail.window.start) as u16;
+    let tick = Rect::new(rail.rect.x, y, rail.rect.width, 1);
+    tooltips
+        .on_hover(tick, || preview.trim())?
+        .left_of_anchor()
+        .max_size((scrollback_area.width / 2).clamp(16, 32), 2)
+        .render(buf, scrollback_area, theme)
 }
 
 #[cfg(test)]
@@ -379,6 +313,25 @@ mod tests {
             at_bottom: false,
         };
         compute_rail(area(), 76, turn_count, vp)
+    }
+
+    #[test]
+    fn timeline_tooltip_keeps_the_tick_visible() {
+        let rail = rail(3, Some(1)).unwrap();
+        let mut buf = Buffer::empty(area());
+        let theme = Theme::current();
+        let mut hover = crate::render::tooltip::TooltipHover::default();
+        let now = std::time::Instant::now();
+        hover.update(Some((rail.rect.x, rail.ticks_y).into()), now);
+        let draw = |buf: &mut Buffer, hover: &mut crate::render::tooltip::TooltipHover| {
+            render_tick_hover_popup(buf, &rail, area(), 0, "Previous turn", &theme, hover)
+        };
+        assert!(draw(&mut buf, &mut hover).is_none());
+        hover.end_frame(now);
+        assert!(hover.reveal(hover.deadline().unwrap()));
+        let popup = draw(&mut buf, &mut hover).unwrap();
+        assert!(popup.right() < rail.rect.x);
+        assert_eq!(buf[(popup.x + 2, rail.ticks_y)].symbol(), "P");
     }
 
     #[test]

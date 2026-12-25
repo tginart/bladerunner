@@ -25,6 +25,19 @@ enum QuestionSwitch {
     Prev,
 }
 impl AgentView {
+    /// Both screen modes must record the actual modal area before shortcut handling.
+    pub(crate) fn set_permission_area(&mut self, area: ratatui::layout::Rect) {
+        self.pane_areas.prompt = area;
+        let visible = self
+            .permission_queue
+            .front()
+            .is_some_and(|perm| crate::views::permission_view::permission_options_fit(perm, area));
+        self.permission_shortcuts.set_visible(visible);
+        if !visible {
+            self.last_permission_click = None;
+        }
+    }
+
     /// Handle key input for the permission card. Like the question card it has
     /// an option-row mode and text modes (a followup message to the agent, and
     /// a hand-written always-allow pattern); `Esc` is the ladder back down
@@ -46,11 +59,25 @@ impl AgentView {
             perm.args_expanded = !perm.args_expanded;
             return InputOutcome::Changed;
         }
+        if key!('c', CONTROL).matches(key) {
+            return InputOutcome::Action(Action::PermissionCancel);
+        }
+        if !crate::views::permission_view::permission_options_fit(perm, self.pane_areas.prompt) {
+            return InputOutcome::Changed;
+        }
+        let ready = self.permission_shortcuts.accept_key(key);
+        let confirms = match perm.focus {
+            PermissionFocus::Options => {
+                matches!(key.code, KeyCode::Enter | KeyCode::Char('1'..='9'))
+            }
+            PermissionFocus::PatternEdit => key.code == KeyCode::Enter,
+            PermissionFocus::FollowupInput => false,
+        };
+        if confirms && (!ready || !key.modifiers.is_empty()) {
+            return InputOutcome::Changed;
+        }
         match perm.focus {
             PermissionFocus::FollowupInput => {
-                if key!('c', CONTROL).matches(key) {
-                    return InputOutcome::Action(Action::PermissionCancel);
-                }
                 match self.prompt.route_enter(key) {
                     EnterOutcome::NewlineInserted => return InputOutcome::Changed,
                     EnterOutcome::Submit => {
@@ -65,9 +92,6 @@ impl AgentView {
                 }
             }
             PermissionFocus::Options => {
-                if key!('c', CONTROL).matches(key) {
-                    return InputOutcome::Action(Action::PermissionCancel);
-                }
                 if let Some(walk) = RowWalk::from_key(key) {
                     perm.active_idx = walk.step(perm.active_idx, perm.options.len());
                     return InputOutcome::Changed;
@@ -99,7 +123,7 @@ impl AgentView {
                     }
                     return InputOutcome::Changed;
                 }
-                if key!('o', CONTROL).matches(key) {
+                if ready && key!('o', CONTROL).matches(key) {
                     return InputOutcome::Action(Action::SetYoloMode(!self.session.is_yolo()));
                 }
                 let is_right = key.code == KeyCode::Right || key.code == KeyCode::Char('>');
@@ -156,7 +180,8 @@ impl AgentView {
                 let on_reject_once = perm.options.get(perm.active_idx).is_some_and(|o| {
                     o.kind == agent_client_protocol::PermissionOptionKind::RejectOnce
                 });
-                if key.code == KeyCode::Char('e')
+                if ready
+                    && key.code == KeyCode::Char('e')
                     && key.modifiers.is_empty()
                     && perm.has_editable_bash_pattern()
                     && !on_reject_once
@@ -182,9 +207,6 @@ impl AgentView {
                 InputOutcome::Changed
             }
             PermissionFocus::PatternEdit => {
-                if key!('c', CONTROL).matches(key) {
-                    return InputOutcome::Action(Action::PermissionCancel);
-                }
                 let Some(edit) = self.permission_pattern_edit.as_mut() else {
                     perm.focus = PermissionFocus::Options;
                     return InputOutcome::Changed;
@@ -1293,10 +1315,13 @@ impl AgentView {
     ///
     /// Uses the prompt area and permission chrome height to determine which
     /// option row the mouse is over. Returns `None` if outside the options.
-    pub(super) fn permission_item_at(&self, _col: u16, row: u16) -> Option<usize> {
+    pub(super) fn permission_item_at(&self, col: u16, row: u16) -> Option<usize> {
         let perm = self.permission_queue.front()?;
         let prompt_area = self.pane_areas.prompt;
-        if prompt_area.area() == 0 {
+        if !self.permission_shortcuts.visible()
+            || !prompt_area.contains((col, row).into())
+            || !crate::views::permission_view::permission_options_fit(perm, prompt_area)
+        {
             return None;
         }
         let content_w = prompt_area.width.saturating_sub(QUESTION_VIEW_HPAD) as usize;
@@ -1592,6 +1617,7 @@ mod permission_mouse_tests {
         ];
         agent.permission_queue.push_back(perm);
         agent.pane_areas.prompt = Rect::new(0, 20, 80, 10);
+        agent.permission_shortcuts.ready_for_test();
         assert_eq!(agent.permission_item_at(10, OPTIONS_START_Y), Some(0));
     }
     /// Option-row hit targets track the planned-args rows in both toggle
@@ -1625,6 +1651,62 @@ mod permission_mouse_tests {
     fn click_row(agent: &mut AgentView, registry: &ActionRegistry, idx: u16) -> InputOutcome {
         click_at(agent, registry, OPTIONS_START_Y + idx)
     }
+    #[test]
+    fn minimal_permission_shortcuts_follow_the_modal_area() {
+        let mut agent = make_agent();
+        setup_permission(&mut agent);
+        crate::minimal_api::set_permission_area(&mut agent, Rect::new(0, 0, 80, 2));
+        assert!(!agent.permission_shortcuts.visible());
+        crate::minimal_api::set_permission_area(&mut agent, Rect::new(0, 0, 80, 10));
+        assert!(agent.permission_shortcuts.visible());
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(matches!(
+            agent.handle_permission_key(&enter),
+            InputOutcome::Changed
+        ));
+        agent.permission_shortcuts.ready_for_test();
+        assert!(matches!(
+            agent.handle_permission_key(&enter),
+            InputOutcome::Action(Action::PermissionSelect(_))
+        ));
+    }
+
+    #[test]
+    fn permission_shortcuts_require_a_visible_card_and_a_quiet_keyboard() {
+        let mut agent = make_agent();
+        setup_permission(&mut agent);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let digit = key(KeyCode::Char('1'));
+        let enter = key(KeyCode::Enter);
+        agent.handle_permission_key(&key(KeyCode::Char('a')));
+        for k in [digit, enter] {
+            assert!(matches!(
+                agent.handle_permission_key(&k),
+                InputOutcome::Changed
+            ));
+        }
+        agent.permission_shortcuts.ready_for_test();
+        assert!(matches!(
+            agent.handle_permission_key(&digit),
+            InputOutcome::Action(Action::PermissionSelect(_))
+        ));
+        assert!(matches!(
+            agent.handle_permission_key(&enter),
+            InputOutcome::Changed
+        ));
+        for (w, h) in [(9, 12), (80, 4)] {
+            agent.pane_areas.prompt = Rect::new(0, 20, w, h);
+            for k in [digit, enter] {
+                agent.permission_shortcuts.ready_for_test();
+                assert!(matches!(
+                    agent.handle_permission_key(&k),
+                    InputOutcome::Changed
+                ));
+            }
+            assert_eq!(agent.permission_item_at(3, OPTIONS_START_Y), None);
+        }
+    }
+
     #[test]
     fn double_click_on_permission_row_submits_that_row() {
         let mut agent = make_agent();
@@ -1732,6 +1814,8 @@ mod permission_scope_key_tests {
         );
         perm.bash_selection_count = 2;
         perm.bash_deny_selection_count = 2;
+        agent.pane_areas.prompt = ratatui::layout::Rect::new(0, 0, 80, 15);
+        agent.permission_shortcuts.ready_for_test();
         agent.permission_queue.push_back(perm);
     }
     /// ←/→ on the "Never allow" (RejectAlways) row must adjust the scope in
@@ -1887,6 +1971,11 @@ mod permission_scope_key_tests {
             assert_eq!(perm.active_idx, 1, "`e` must land on allow-always-command");
         }
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::empty());
+        assert!(matches!(
+            agent.handle_permission_key(&enter),
+            InputOutcome::Changed
+        ));
+        agent.permission_shortcuts.ready_for_test();
         let outcome = agent.handle_permission_key(&enter);
         match outcome {
             InputOutcome::Action(Action::PermissionSelect(id)) => {

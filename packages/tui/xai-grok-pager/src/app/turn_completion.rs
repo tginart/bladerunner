@@ -35,6 +35,9 @@ pub(super) fn push_turn_terminal_marker(
     event: Option<SessionEvent>,
     ending_prompt_id: Option<&str>,
 ) {
+    if !agent.session.loading_replay {
+        agent.unread_completion = matches!(event, Some(SessionEvent::TurnCompleted { .. }));
+    }
     let pending = agent.pending_stop_hooks.take();
     let groups = match pending {
         None => Vec::new(),

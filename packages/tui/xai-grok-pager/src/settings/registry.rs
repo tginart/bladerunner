@@ -297,6 +297,16 @@ pub enum SettingValue {
     Int(i64),
 }
 
+/// Use the same label in the numeric editor, the settings list and the save toast.
+pub(crate) fn display_int(key: SettingKey, value: impl ToString) -> String {
+    let text = value.to_string();
+    if key == super::defs::PROJECT_THREAD_PAGE_SIZE_KEY && text == "0" {
+        rust_i18n::t!("settings_modal.value_adaptive").into_owned()
+    } else {
+        text
+    }
+}
+
 /// Why `coding_data_sharing` cannot be changed in the settings modal.
 /// Computed by `AppView::coding_data_sharing_lock`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -799,6 +809,12 @@ pub fn current_value_for(
         )),
         // max_thoughts_width: `u16` widened to `i64`.
         "max_thoughts_width" => Some(SettingValue::Int(ui.max_thoughts_width as i64)),
+        super::defs::PROJECT_THREAD_PAGE_SIZE_KEY => {
+            Some(SettingValue::Int(i64::from(ui.project_thread_page_size())))
+        }
+        super::defs::PROJECT_CHAT_WORKTREES_KEY => {
+            Some(SettingValue::Bool(ui.project_chat_worktrees_enabled()))
+        }
         // coding_data_sharing: inverts the `_opt_out` bool.
         "coding_data_sharing" => Some(SettingValue::Enum(if pager.coding_data_sharing_opt_out {
             "opt-out"
@@ -1107,6 +1123,12 @@ mod tests {
                         *default, ui.max_thoughts_width as i64,
                         "max_thoughts_width default drifts from UiConfig::default()",
                     );
+                }
+                ("project_thread_page_size", SettingKind::Int { default, .. }) => {
+                    assert_eq!(*default, i64::from(ui.project_thread_page_size()));
+                }
+                ("project_chat_worktrees", SettingKind::Bool { default }) => {
+                    assert_eq!(*default, ui.project_chat_worktrees_enabled());
                 }
                 // coding_data_sharing: no UiConfig field; default pinned
                 // against auth metadata (opt_out=true → "opt-out").

@@ -254,7 +254,7 @@ pub(crate) fn switch_to_agent(app: &mut AppView, target: AgentId, cause: SwitchC
     // cycle's `sync_active_auto_flag` (which derives from the global) can't copy a
     // different agent's stale Auto/Always-Approve onto this one. Per-session
     // yolo/auto are the source of truth; the global is a write-only mirror.
-    if let Some(agent) = app.agents.get(&target) {
+    if let Some(agent) = app.agents.get_mut(&target) {
         let (is_yolo, is_auto) = (agent.session.is_yolo(), agent.session.is_auto());
         let reanchor = if is_yolo {
             Some("always-approve")

@@ -506,6 +506,7 @@ pub(super) fn render_version_badge(
 #[allow(clippy::too_many_arguments)]
 fn render_prompt_and_version(
     layout: &WelcomeLayout,
+    recipient: Option<&str>,
     content_width: u16,
     buf: &mut Buffer,
     theme: &Theme,
@@ -550,8 +551,17 @@ fn render_prompt_and_version(
         };
         crate::tips::render::render_tip(tip_inset, buf, tip_text);
     }
-    let prompt_result =
-        prompt::render_prompt(prompt_centered, buf, focus, prompt, info, 2, 2, compact);
+    let prompt_result = prompt::render_prompt(
+        prompt_centered,
+        buf,
+        focus,
+        prompt,
+        info,
+        2,
+        2,
+        compact,
+        recipient,
+    );
 
     if let Some(pending) = &pending_hint {
         let key_style = Style::default()
@@ -629,6 +639,8 @@ pub struct WelcomeRenderParams<'a> {
     pub selected: Option<usize>,
     pub team_name: Option<&'a str>,
     pub has_access: bool,
+    pub(crate) chief: Option<&'a crate::app::assistant_home::Briefing>,
+    pub(crate) assistant_rows: &'a [crate::app::assistant_home::AssistantRow],
     pub has_claude_import: bool,
     pub mouse_pos: Option<(u16, u16)>,
     pub is_zdr_blocked: bool,
@@ -925,6 +937,7 @@ fn render_welcome_blocked(
             2,
             2,
             compact,
+            None,
         )
         .1
     } else {
@@ -1806,6 +1819,9 @@ fn render_welcome_done(
         // Insert the import row at the top when there are pending `.claude/`
         // settings to import — it's the most actionable item right now.
         let mut items: Vec<(&str, &str)> = Vec::with_capacity(5);
+        for row in p.assistant_rows {
+            items.push((row.key, &row.label));
+        }
         if p.has_claude_import {
             // The trailing "[x]" is a clickable dismiss affordance — the
             // welcome screen mouse handler treats clicks on the rightmost
@@ -1840,10 +1856,11 @@ fn render_welcome_done(
     #[cfg(not(feature = "local-workspace"))]
     let workspace_picker_rows = 0u16;
 
+    let chief = p.chief.filter(|_| p.has_access && !show_picker);
     let menu_height = if show_picker {
         0
     } else {
-        menu_items.len() as u16 + workspace_picker_rows
+        menu_items.len() as u16 + workspace_picker_rows + menu::briefing_height(chief)
     };
 
     // Session picker height: 1 row per entry (no dividers), scrollable.
@@ -1931,6 +1948,7 @@ fn render_welcome_done(
             buf,
             theme,
             menu_items,
+            chief,
             p.selected,
             p.mouse_pos,
             p.announcement,
@@ -1983,11 +2001,12 @@ fn render_welcome_done(
             menu_area
         };
         (
-            render_menu(
+            menu::render_home_menu(
                 menu_area,
                 buf,
                 theme,
                 menu_items,
+                chief,
                 p.selected,
                 p.mouse_pos,
                 MENU_MIN_WIDTH,
@@ -2253,9 +2272,12 @@ fn render_welcome_done(
             Some((text, critical)) => (Some(text), critical),
             None => (None, false),
         };
+        // The Chief has its own model and permission mode. Home's defaults
+        // apply only to new sessions, so show the recipient on the draft.
+        let recipient = chief.map(|c| format!("To {}", c.name));
         let usage_info = PromptInfo {
-            model_name: p.model_name,
-            flags: p.flags,
+            model_name: recipient.as_deref().unwrap_or(p.model_name),
+            flags: if chief.is_some() { &[] } else { p.flags },
             multiline: false,
             usage_warning: usage_warning_text.as_deref(),
             usage_warning_critical,
@@ -2263,6 +2285,7 @@ fn render_welcome_done(
 
         render_prompt_and_version(
             &layout,
+            chief.map(|c| c.name.as_str()),
             content_area.width,
             buf,
             theme,
@@ -3027,6 +3050,8 @@ mod tests {
             selected: None,
             team_name: None,
             has_access: true,
+            chief: None,
+            assistant_rows: &[],
             has_claude_import: false,
             mouse_pos: None,
             is_zdr_blocked: false,
@@ -3073,6 +3098,66 @@ mod tests {
         let mut picker = PickerState::default();
         render_welcome(area, &mut buf, params, &mut prompt, &mut picker);
         buffer_text(&buf)
+    }
+
+    #[test]
+    fn chief_briefing_leaves_menu_and_prompt_available() {
+        use crate::app::assistant_home::{AssistantRow, Briefing};
+        let rows = [
+            AssistantRow {
+                label: "Talk to Ada".into(),
+                key: "ctrl+g",
+                command: "assistants",
+                name: "Ada".into(),
+            },
+            AssistantRow {
+                label: "View assistants".into(),
+                key: "ctrl+a",
+                command: "team",
+                name: "Ada".into(),
+            },
+            AssistantRow {
+                label: "New session".into(),
+                key: "ctrl+n",
+                command: "new",
+                name: String::new(),
+            },
+        ];
+        let chief = Briefing {
+            name: "Ada".into(),
+            status: "Online".into(),
+            lines: vec!["Build passed.".into(), "Two reviews ready.".into()],
+        };
+        let mut params = render_params(&AuthState::Done, &TrustState::Done, None);
+        params.chief = Some(&chief);
+        params.assistant_rows = &rows;
+        params.prompt_focus = WelcomePromptFocus::Focused;
+        for (width, height) in [(120, 45), (72, 34), (45, 24)] {
+            let area = Rect::new(0, 0, width, height);
+            let mut buf = Buffer::empty(area);
+            let mut prompt = PromptWidget::new();
+            let mut picker = PickerState::default();
+            let result = render_welcome(area, &mut buf, &params, &mut prompt, &mut picker);
+            let text = buffer_text(&buf);
+            for part in [
+                "Ada · Chief of Staff",
+                "Online",
+                "Build passed.",
+                "Two reviews ready.",
+                "Message Ada",
+            ] {
+                assert!(
+                    text.contains(part),
+                    "missing {part} at {width}x{height}\n{text}"
+                );
+            }
+            assert_eq!(result.menu_rects.len(), 6, "{text}");
+            assert!(result.prompt_rect.is_some());
+            assert!(
+                text.contains("Talk to Ada") && text.contains("ctrl+n"),
+                "{text}"
+            );
+        }
     }
 
     #[test]

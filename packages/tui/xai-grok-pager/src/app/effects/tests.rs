@@ -970,8 +970,7 @@ async fn persist_setting_type_mismatch_errors_simple_mode() {
 }
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-/// Spawn a fake ACP agent that counts `x.ai/yolo_mode_changed`
-/// notifications. Exits when the channel closes.
+/// Count and acknowledge requests for the selected session only.
 fn spawn_fake_acp_agent(
     mut rx: tokio::sync::mpsc::UnboundedReceiver<xai_acp_lib::AcpAgentMessage>,
 ) -> Arc<AtomicUsize> {
@@ -979,12 +978,17 @@ fn spawn_fake_acp_agent(
     let counter_clone = counter.clone();
     tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            if let xai_acp_lib::AcpAgentMessage::ExtNotification(args) = msg {
-                if args.request.method.as_ref() == "x.ai/yolo_mode_changed" {
-                    counter_clone.fetch_add(1, Ordering::SeqCst);
-                }
-                let _ = args.response_tx.send(Ok(()));
-            }
+            let xai_acp_lib::AcpAgentMessage::ExtMethod(args) = msg else {
+                panic!("expected a session-scoped permission request");
+            };
+            assert_eq!(args.request.method.as_ref(), "x.ai/session/permission_mode");
+            let params: serde_json::Value =
+                serde_json::from_str(args.request.params.get()).unwrap();
+            assert_eq!(params["sessionId"], "test-session");
+            assert_eq!(params["permissionMode"], "always-approve");
+            counter_clone.fetch_add(1, Ordering::SeqCst);
+            let raw = serde_json::value::RawValue::from_string("{}".into()).unwrap();
+            args.response_tx.send(Ok(acp::ExtResponse::new(Arc::from(raw)))).unwrap();
         }
     });
     counter
@@ -1094,7 +1098,7 @@ async fn persist_permission_mode_acp_notification_fires_once_on_best_effort() {
     assert_eq!(
             counter.load(Ordering::SeqCst),
             1,
-            "ACP `x.ai/yolo_mode_changed` notification must fire exactly once \
+            "ACP permission request must fire exactly once \
              on BestEffort path (regardless of disk outcome)",
         );
     assert!(

@@ -9,6 +9,7 @@ use crate::actions::{ActionId, ActionRegistry};
 use crate::key;
 use crate::render::SafeBuf;
 use crate::render::line_utils::truncate_line;
+use crate::render::tooltip::TooltipHover;
 use crate::scrollback::block::BlockContent;
 use crate::scrollback::layout::HorizontalLayout;
 use crate::scrollback::render::ScratchBuffer;
@@ -23,7 +24,7 @@ use crate::views::plan_approval_view::PlanApprovalFocus;
 use crate::views::prompt_widget::{PromptBg, PromptFlag, PromptInfo, PromptStyle};
 use crate::views::question_view::{QUESTION_VIEW_HPAD, feedback_input};
 use crate::views::shortcuts_bar::{HintItem, PendingHint, ShortcutsBar};
-use crate::views::{agent, turn_status};
+use crate::views::{agent, agent_status, turn_status};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -32,13 +33,15 @@ use ratatui::widgets::Widget;
 use std::collections::HashSet;
 use std::time::Instant;
 /// AppView-owned per-frame inputs to [`AgentView::draw`] — state the agent
-/// view cannot see itself (the voice pipeline).
+/// view cannot see itself (the voice pipeline and hover timer).
 /// Grouped (mirroring `WelcomeRenderParams`) so the next app-level render
 /// fact extends this struct instead of every `draw` call site; tests take
 /// `Default` and override only what they exercise.
 #[derive(Default)]
 pub struct AppRenderParams<'a> {
     pub hide_task_progress: bool,
+    /// One timer and one set of tooltip targets for the visible window.
+    pub tooltips: Option<&'a mut TooltipHover>,
     /// Voice feature available (shows the mic affordances).
     pub voice_available: bool,
     /// Mic open and streaming on the active surface — drives the recording
@@ -505,8 +508,7 @@ impl AgentView {
             self.multiline_mode,
             self.vim_mode,
             self.is_subagent_view,
-            (self.session.state.is_turn_running() || self.wake_turn_active())
-                && !self.renders_parked(),
+            self.can_send_now() && !self.renders_parked(),
             !self.visible_queue_is_empty(),
             selected_is_user_prompt,
             selected_is_agent_message,
@@ -560,6 +562,7 @@ impl AgentView {
     fn draw_subagent_fullscreen(
         &mut self,
         child_sid: &str,
+        tooltips: Option<&mut TooltipHover>,
         area: Rect,
         buf: &mut Buffer,
         registry: &ActionRegistry,
@@ -790,12 +793,132 @@ impl AgentView {
                 false,
                 false,
                 &mut Vec::new(),
-                AppRenderParams::default(),
+                AppRenderParams {
+                    tooltips,
+                    ..Default::default()
+                },
             );
             child_post_flush = post_flush;
         }
         (None, child_post_flush)
     }
+
+    fn context_limit(&self) -> Option<u64> {
+        self.context_state
+            .as_ref()
+            .and_then(|c| (c.total > 0).then_some(c.total))
+            .or_else(|| self.session.models.get_context_window())
+    }
+
+    /// Purpose: Keep all header targets active as the pointer moves between them.
+    /// Input: The visible title, status controls, and shared hover timer.
+    /// Output: The tooltip for the active control after the delay.
+    fn status_tooltip(
+        &self,
+        buf: &mut Buffer,
+        area: Rect,
+        title: Rect,
+        theme: &Theme,
+        hover: &mut TooltipHover,
+    ) -> Option<crate::render::tooltip::Tooltip<'static>> {
+        let labels = [Some(title), self.hit_queue_badge.rect, self.hit_badge.rect];
+        if let Some(rect) = labels.into_iter().flatten().find(|r| hover.is_hovered(*r)) {
+            let style = if theme.bg_hover == theme.bg_base {
+                Style::default().add_modifier(Modifier::UNDERLINED)
+            } else {
+                Style::default().bg(theme.bg_hover)
+            };
+            buf.set_style(rect.intersection(area), style);
+        }
+        let mut tip = None;
+        if !title.is_empty() {
+            tip = hover
+                .on_hover(title, || {
+                    crate::views::session_title::full_status_title(self).unwrap_or_default()
+                })
+                .map(|tip| tip.max_size(80, area.height));
+        }
+        if let Some(path) = self.hit_cwd.rect {
+            tip = tip.or(hover.on_hover(path, || {
+                let cwd = self.session.cwd.to_string_lossy();
+                let path = crate::views::session_title::sanitize_display_text(&cwd);
+                vec![
+                    Line::from(path.into_owned()),
+                    Line::styled(
+                        "Click to copy the full path",
+                        Style::default().fg(theme.path),
+                    ),
+                ]
+            }));
+        }
+        if let Some(rect) = self.hit_context.rect
+            && let Some(context) = &self.context_state
+            && let Some(total) = self.context_limit()
+        {
+            tip = tip.or(hover.on_hover(rect, || {
+                agent_status::context_tooltip(context.used, total, theme)
+            }));
+        }
+        if let Some(rect) = self.hit_queue_badge.rect {
+            tip = tip.or(hover.on_hover(rect, || agent_status::queue_tooltip(&self.queue, theme)));
+        }
+        if let Some(rect) = self.hit_badge.rect {
+            tip = tip.or(hover.on_hover(rect, || agent_status::todo_tooltip(&self.todo, theme)));
+        }
+        tip
+    }
+
+    /// Purpose: Draw chat tooltips after the content and before link export.
+    /// Input: The active chat layout and hover state.
+    /// Output: The cells that must not expose links from the transcript.
+    fn render_tooltip(
+        &self,
+        buf: &mut Buffer,
+        layout: &AgentViewLayout,
+        area: Rect,
+        title: Rect,
+        theme: &Theme,
+        hover: &mut TooltipHover,
+    ) -> Option<Rect> {
+        if let Some(tip) = self.status_tooltip(buf, area, title, theme, hover) {
+            return tip.render(buf, area, theme);
+        }
+        for (entry, rect) in &self.tasks.kill_button_rects {
+            use crate::views::tasks_pane::TaskEntryId;
+            if let Some(tip) = hover.on_hover(*rect, || match entry {
+                TaskEntryId::BgTask(_) => "Stop task",
+                TaskEntryId::Agent(_) => "Stop subagent",
+                TaskEntryId::Scheduled(_) => "Cancel scheduled task",
+                TaskEntryId::Workflow(_) => "Stop workflow",
+            }) {
+                return tip.render(buf, area, theme);
+            }
+        }
+        if let Some(rail) = &self.timeline_rail
+            && let Some(crate::views::timeline::TimelineHit::Tick(idx)) = self.timeline_hover
+            && let Some((turn, preview)) = &self.timeline_hover_preview
+            && *turn == idx
+        {
+            return crate::views::timeline::render_tick_hover_popup(
+                buf,
+                rail,
+                layout.scrollback.union(rail.rect),
+                idx,
+                preview,
+                theme,
+                hover,
+            );
+        }
+        agent::render_hook_hover_popup(
+            buf,
+            layout.scrollback_content,
+            &self.scrollback,
+            self.hovered_entry,
+            theme,
+            hover,
+        )
+    }
+
     pub fn should_show_tip(&mut self) -> bool {
         false
     }
@@ -957,6 +1080,7 @@ impl AgentView {
     ) {
         let AppRenderParams {
             hide_task_progress,
+            tooltips,
             voice_available,
             voice_listening,
             voice_interim,
@@ -1038,6 +1162,7 @@ impl AgentView {
             self.privacy_banner.clear_hits();
             return self.draw_subagent_fullscreen(
                 &child_sid.clone(),
+                tooltips,
                 area,
                 buf,
                 registry,
@@ -1698,28 +1823,16 @@ impl AgentView {
             );
         }
         let ctx_used = self.context_state.as_ref().map(|c| c.used);
-        let model_window = self.session.models.get_context_window();
-        let ctx_total = self
-            .context_state
-            .as_ref()
-            .and_then(|c| (c.total > 0).then_some(c.total))
-            .or(model_window);
         if let Some(ctx_line) = context_bar::context_bar_line_for_session(
             ctx_used,
-            ctx_total,
+            self.context_limit(),
             self.hit_context.hovered,
             &theme,
             self.chat_kind,
         ) {
             status.push("context", ctx_line);
         }
-        let running = self.session.current_prompt_id.as_deref();
-        let queue_len = self.session.queue_len()
-            + self
-                .shared_queue
-                .iter()
-                .filter(|e| Some(e.id.as_str()) != running)
-                .count();
+        let queue_len = self.queue.previews().len();
         if queue_len > 0 {
             use ratatui::style::Modifier;
             let mut queue_style = ratatui::style::Style::default()
@@ -1790,12 +1903,23 @@ impl AgentView {
             path_offset += shot_width;
             parts.push(Span::styled(shot_text, shot_style));
         }
+        if let Some(host) = &self.ssh_host {
+            let label = format!("SSH {host} · ");
+            path_offset += label.width() as u16;
+            parts.push(Span::styled(
+                label,
+                Style::default().fg(theme.accent_user).bg(theme.bg_base),
+            ));
+        }
+        let title_offset = path_offset;
+        let mut title_width = 0;
         if let Some(title) = crate::views::session_title::status_chip_title(self) {
             let title_style = Style::default()
                 .fg(theme.text_primary)
                 .bg(theme.bg_base)
                 .add_modifier(ratatui::style::Modifier::BOLD);
-            path_offset += title.width() as u16 + 1;
+            title_width = title.width() as u16;
+            path_offset += title_width + 1;
             parts.push(Span::styled(title, title_style));
             parts.push(Span::styled(" ", Style::default().bg(theme.bg_base)));
         }
@@ -1887,6 +2011,12 @@ impl AgentView {
             width: visible_shot_width,
             height: 1,
         });
+        let title_rect = Rect::new(
+            layout.status_bar.x + title_offset.min(cwd_width),
+            layout.status_bar.y,
+            title_width.min(cwd_width.saturating_sub(title_offset)),
+            1,
+        );
         let visible_hub_width = hub_width.min(cwd_width.saturating_sub(hub_offset));
         self.hit_hub_label.rect = (visible_hub_width > 0).then_some(Rect {
             x: layout.status_bar.x + hub_offset,
@@ -2088,14 +2218,6 @@ impl AgentView {
                     buf,
                 );
             }
-            agent::render_hook_hover_popup(
-                buf,
-                layout.scrollback,
-                &self.scrollback,
-                self.hovered_entry,
-                self.last_mouse_pos,
-                &theme,
-            );
             let any_drag_active =
                 self.drag_selection.is_some() || self.block_drag_selection.is_some();
             if !any_drag_active
@@ -2137,25 +2259,6 @@ impl AgentView {
             }
             if let Some(ref rail) = self.timeline_rail {
                 crate::views::timeline::render_rail(buf, rail, self.timeline_hover, &theme);
-                if let Some(crate::views::timeline::TimelineHit::Tick(turn_idx)) =
-                    self.timeline_hover
-                {
-                    let preview = self
-                        .timeline_hover_preview
-                        .as_ref()
-                        .filter(|(idx, _)| *idx == turn_idx)
-                        .map(|(_, text)| text.as_str());
-                    if let Some(preview) = preview {
-                        crate::views::timeline::render_tick_hover_popup(
-                            buf,
-                            rail,
-                            layout.scrollback,
-                            turn_idx,
-                            preview,
-                            &theme,
-                        );
-                    }
-                }
             }
         }
         // A split browser leaves the conversation, its scrollbar, and its
@@ -2269,7 +2372,7 @@ impl AgentView {
                 &self.subagent_sessions,
                 &self.session.scheduled_tasks,
             );
-            let close_rect = agent::render_todo_chrome(
+            let close_rect = agent::render_todo_chrome_with_close_label(
                 buf,
                 layout.tasks,
                 layout_cfg,
@@ -2277,9 +2380,14 @@ impl AgentView {
                 false,
                 self.hit_bg_close.hovered,
                 &theme,
+                Some("[close]"),
             )
             .and_then(|sel| sel.close_button_rect());
             self.hit_bg_close.set(close_rect);
+        } else {
+            self.hit_bg_close.clear();
+            self.tasks.kill_button_rects.clear();
+            self.tasks.view_button_rects.clear();
         }
         if catalog_height > 0 {
             let cat_focused = self.active_pane == ActivePane::Catalog && !overlay_focused;
@@ -2324,7 +2432,7 @@ impl AgentView {
                 queue_focused,
                 layout_cfg,
                 Some(layout.scrollback),
-                self.session.state.is_turn_running(),
+                self.can_send_now(),
             );
             let close_rect = agent::render_todo_chrome_with_close_label(
                 buf,
@@ -2799,6 +2907,7 @@ impl AgentView {
         }
         if permission_view_h > 0 {
             let perm_area = layout.prompt;
+            self.set_permission_area(perm_area);
             if let Some(perm) = self.permission_queue.front() {
                 let followup_text = self.prompt.text();
                 let render_result = crate::views::permission_view::render_permission_view(
@@ -4861,6 +4970,21 @@ impl AgentView {
                 self.frame_occluder_rects.push(popup);
             }
         }
+        if let Some(hover) = tooltips
+            && !overlay_focused
+            && !self.show_workflows
+        {
+            if let Some(browser) = &self.hub_browser {
+                crate::views::hub_browser::render_member_tooltip(buf, browser, &theme, hover);
+            } else if !dropdown_active
+                && !is_browser_full
+                && self.browser_area_available()
+                && let Some(rect) =
+                    self.render_tooltip(buf, &layout, area, title_rect, &theme, hover)
+            {
+                self.frame_occluder_rects.push(rect);
+            }
+        }
         self.pane_areas = layout.pane_areas();
         {
             let route = crate::hyperlink_route::hyperlink_route();
@@ -5493,7 +5617,8 @@ mod status_title_chip_tests {
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
-    fn render_text(agent: &mut AgentView) -> String {
+    fn render_buffer(agent: &mut AgentView, hover: &mut super::TooltipHover) -> Buffer {
+        hover.begin_frame();
         let reg = ActionRegistry::defaults();
         let area = Rect::new(0, 0, 120, 30);
         let mut buf = Buffer::empty(area);
@@ -5510,8 +5635,18 @@ mod status_title_chip_tests {
             false,
             false,
             &mut Vec::new(),
-            super::AppRenderParams::default(),
+            super::AppRenderParams {
+                tooltips: Some(hover),
+                ..Default::default()
+            },
         );
+        hover.end_frame(super::Instant::now());
+        buf
+    }
+
+    fn render_text(agent: &mut AgentView, hover: &mut super::TooltipHover) -> String {
+        let buf = render_buffer(agent, hover);
+        let area = buf.area;
         (0..area.height)
             .map(|y| {
                 (0..area.width)
@@ -5522,13 +5657,169 @@ mod status_title_chip_tests {
             .collect()
     }
 
+    #[test]
+    fn title_highlights_immediately_and_reveals_the_full_title_after_hover() {
+        let mut agent = make_agent();
+        let mut hover = super::TooltipHover::default();
+        let title = "Restore archived conversations and preserve every draft on restart";
+        agent.generated_session_title = Some(title.into());
+        let before = render_buffer(&mut agent, &mut hover);
+        let y = agent.hit_cwd.rect.unwrap().y;
+        let end = (0..before.area.width)
+            .find(|&x| before[(x, y)].symbol() == "…")
+            .unwrap();
+        let gap = (end + 1, y);
+        assert!(hover.update(Some((end, y).into()), super::Instant::now()));
+        let pending = render_buffer(&mut agent, &mut hover);
+        assert_ne!(pending[(end, y)].style(), before[(end, y)].style());
+        assert_eq!(pending[gap], before[gap]);
+        assert!(!render_text(&mut agent, &mut hover).contains("on restart"));
+        assert!(hover.reveal(hover.deadline().unwrap()));
+        assert!(render_text(&mut agent, &mut hover).contains(title));
+
+        assert!(hover.update(Some(gap.into()), super::Instant::now()));
+        assert!(hover.deadline().is_none());
+        let after = render_buffer(&mut agent, &mut hover);
+        assert_eq!(after[(end, y)], before[(end, y)]);
+        assert!(!render_text(&mut agent, &mut hover).contains("on restart"));
+    }
+
+    #[test]
+    fn short_manual_title_has_a_tooltip_across_its_full_cell_width() {
+        let mut agent = make_agent();
+        let mut hover = super::TooltipHover::default();
+        agent.generated_session_title = Some("Old title".into());
+        agent.display_name = Some("調査".into());
+        let buf = render_buffer(&mut agent, &mut hover);
+        let y = agent.hit_cwd.rect.unwrap().y;
+        let start = (0..buf.area.width)
+            .find(|&x| buf[(x, y)].symbol() == "調")
+            .unwrap();
+        assert!(hover.update(Some((start + 3, y).into()), super::Instant::now()));
+        assert!(hover.reveal(hover.deadline().unwrap()));
+        let shown = render_buffer(&mut agent, &mut hover);
+        assert_eq!(shown[(start + 2, y + 2)].symbol(), "調");
+        assert_eq!(shown[(start + 4, y + 2)].symbol(), "査");
+    }
+
+    fn hover_badge(agent: &mut AgentView, hover: &mut super::TooltipHover, rect: Rect) -> String {
+        hover.update(Some((rect.x, rect.y).into()), super::Instant::now());
+        assert!(hover.reveal(hover.deadline().unwrap()));
+        render_text(agent, hover)
+    }
+
+    #[test]
+    fn context_tooltip_uses_the_model_limit_and_never_shows_negative_space() {
+        let mut agent = make_agent();
+        let mut hover = super::TooltipHover::default();
+        agent.session.models.override_context_window(128_000);
+        agent.apply_context_used(42_567, 0);
+        render_buffer(&mut agent, &mut hover);
+        let rect = agent.hit_context.rect.unwrap();
+        let text = hover_badge(&mut agent, &mut hover, rect);
+        assert!(text.contains("85,433 tokens left"));
+        assert!(text.contains("42,567 of 128,000 tokens used"));
+        agent.apply_context_used(42_567, 40_000);
+        hover.update(None, super::Instant::now());
+        render_buffer(&mut agent, &mut hover);
+        let rect = agent.hit_context.rect.unwrap();
+        assert!(hover_badge(&mut agent, &mut hover, rect).contains("0 tokens left"));
+    }
+
+    #[test]
+    fn queue_tooltip_matches_the_badge_and_omits_the_active_prompt() {
+        let mut agent = make_agent();
+        let mut hover = super::TooltipHover::default();
+        agent.session.current_prompt_id = Some("active".into());
+        agent.shared_queue = serde_json::from_value(serde_json::json!([
+            {"id": "active", "text": "Already running"},
+            {"id": "next", "text": "Check the logs\nSecond line"}
+        ]))
+        .unwrap();
+        agent.session.enqueue_prompt("Run tests".into());
+        render_buffer(&mut agent, &mut hover);
+        agent.queue.overlay.escape();
+        let rect = agent.hit_queue_badge.rect.unwrap();
+        let text = hover_badge(&mut agent, &mut hover, rect);
+        assert!(text.contains("+2"));
+        assert!(text.contains("1. Check the logs"));
+        assert!(text.contains("2. Run tests"));
+        assert!(!text.contains("Already running") && !text.contains("Second line"));
+        assert!(!agent.queue.overlay.visible);
+    }
+
+    #[test]
+    fn tasks_distinguish_close_from_stop() {
+        let mut agent = make_agent();
+        let mut hover = super::TooltipHover::default();
+        super::super::test_fixtures::add_running_bg_task(&mut agent);
+        agent.tasks.overlay.visible = true;
+        agent.set_active_pane(super::AgentPane::Tasks, true);
+
+        let text = render_text(&mut agent, &mut hover);
+        assert!(text.contains("[close]"));
+        assert_eq!(agent.hit_bg_close.rect.unwrap().width, 7);
+        assert!(!text.contains("Stop task"));
+        let stop = agent.tasks.kill_button_rects[0].1;
+        assert!(hover_badge(&mut agent, &mut hover, stop).contains("Stop task"));
+    }
+
+    #[test]
+    fn todo_tooltip_shows_current_and_next_tasks_without_opening_the_pane() {
+        let mut agent = make_agent();
+        let mut hover = super::TooltipHover::default();
+        agent.todo.update_todos(
+            serde_json::from_value(serde_json::json!([
+                {"status": "completed", "content": "Old task"},
+                {"status": "pending", "content": "Verify results"},
+                {"status": "in_progress", "content": "Run tests"}
+            ]))
+            .unwrap(),
+        );
+        render_buffer(&mut agent, &mut hover);
+        let rect = agent.hit_badge.rect.unwrap();
+        let text = hover_badge(&mut agent, &mut hover, rect);
+        assert!(text.find("Run tests").unwrap() < text.find("Verify results").unwrap());
+        assert!(!text.contains("Old task"));
+        assert!(!agent.todo.overlay.visible);
+    }
+
+    #[test]
+    fn path_tooltip_preserves_the_prompt_and_dismisses_on_leave() {
+        let mut agent = make_agent();
+        let mut hover = super::TooltipHover::default();
+        agent.prompt.set_text("Keep this draft");
+        let hint = "Click to copy the full path";
+        assert!(!render_text(&mut agent, &mut hover).contains(hint));
+        let path = agent.hit_cwd.rect.unwrap();
+        let prompt = agent.pane_areas.prompt;
+        hover.update(Some((path.x, path.y).into()), super::Instant::now());
+        assert!(!render_text(&mut agent, &mut hover).contains(hint));
+        assert!(hover.reveal(hover.deadline().unwrap()));
+        assert!(render_text(&mut agent, &mut hover).contains(hint));
+        assert_eq!(agent.pane_areas.prompt, prompt);
+        assert_eq!(agent.prompt.text(), "Keep this draft");
+        assert!(hover.update(None, super::Instant::now()));
+        assert!(!render_text(&mut agent, &mut hover).contains(hint));
+    }
+
+    #[test]
+    fn ssh_host_precedes_the_session_title() {
+        let mut agent = make_agent();
+        agent.ssh_host = Some("me@box".into());
+        agent.generated_session_title = Some("Build".into());
+        let text = render_text(&mut agent, &mut super::TooltipHover::default());
+        assert!(text.contains("SSH me@box · Build"), "{text}");
+    }
+
     /// The status line shows the generated title once the session has one.
     #[test]
     fn status_line_shows_generated_title_chip() {
         let mut agent = make_agent();
-        assert!(!render_text(&mut agent).contains("Fix flaky login test"));
+        let mut hover = super::TooltipHover::default();
+        assert!(!render_text(&mut agent, &mut hover).contains("Fix flaky login test"));
         agent.generated_session_title = Some("Fix flaky login test".into());
-        let text = render_text(&mut agent);
+        let text = render_text(&mut agent, &mut hover);
         let cwd = agent.session.cwd.display().to_string();
         let title_line = text
             .lines()

@@ -30,6 +30,66 @@ mod yolo_toggle_report_tests {
 /// Best-effort removal of this session's per-session scratch staging on
 /// teardown. A no-op in builds without a scratch producer.
 fn cleanup_session_scratch(_session: &SessionActor) {}
+
+/// Purpose: Start one copy of each configured continuous monitor per actor.
+/// Input: A local assistant and its watch definitions.
+/// Output: Monitor events through the existing terminal and permission pipeline.
+async fn restore_monitors(
+    session: &SessionActor,
+    profile: &crate::assistant::Assistant,
+) -> anyhow::Result<()> {
+    use crate::sampling::types::{ToolCallFunction, ToolCallResponse};
+    let bridge = session.tool_bridge_handle();
+    for watch in crate::assistant::service::watches(profile)? {
+        let name = bridge
+            .tool_for_kind(xai_grok_tools::types::tool::ToolKind::Monitor)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("monitor tool unavailable"))?;
+        let arguments = serde_json::json!({"command":watch.command,
+            "description":watch.description,"persistent":true})
+        .to_string();
+        let call = ToolCallResponse {
+            id: format!("watch-{}", uuid::Uuid::now_v7()),
+            kind: "function".into(),
+            function: ToolCallFunction { name, arguments },
+        };
+        let prepared = session
+            .prepare_tool_call(call, &mut Vec::new())
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .map_err(|_| anyhow::anyhow!("{} needs approval", watch.description))?;
+        let result = dispatch_tool(&session.workspace_ops, &prepared, &profile.id).await;
+        let status = if result.is_ok() {
+            acp::ToolCallStatus::Completed
+        } else {
+            acp::ToolCallStatus::Failed
+        };
+        session
+            .send_update(
+                acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                    prepared.tool_call_id.clone(),
+                    acp::ToolCallUpdateFields::new().status(Some(status)),
+                )),
+                None,
+            )
+            .await;
+        result.map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
+    Ok(())
+}
+
+async fn stop_monitors(session: &SessionActor) {
+    let bridge = session.tool_bridge_handle();
+    for task in bridge.list_tasks().await.unwrap_or_default() {
+        if !task.completed
+            && task.kind == xai_grok_tools::computer::types::TaskKind::Monitor
+            && task.owner_session_id.as_deref() == Some(session.session_info.id.0.as_ref())
+            && let Err(e) = bridge.kill_background_task(&task.task_id).await
+        {
+            tracing::warn!(%e,"Could not stop assistant monitor");
+        }
+    }
+}
 /// SessionEnd hooks + stop dispatch. Shared so channel-closed and Shutdown
 /// cannot drift on hook ordering (memory save still runs after this).
 async fn fire_session_end_hooks(session: &SessionActor, reason: &str) {
@@ -390,9 +450,42 @@ pub(super) async fn run_session(
         None => tokio::time::sleep(std::time::Duration::MAX),
     };
     tokio::pin!(dream_check_sleep);
+    let mut assistant = if session.startup_hints.is_subagent {
+        None
+    } else {
+        crate::assistant::profile(&session.session_info.id.0)
+            .unwrap_or_else(|e| {
+                tracing::error!(%e,"Could not load assistant profile");
+                None
+            })
+            .filter(|a| a.active)
+    };
+    let mut monitor_tick = tokio::time::interval(std::time::Duration::from_secs(2));
+    let mut restore = None;
+    if let Some(profile) = assistant.clone() {
+        let actor = session.clone();
+        restore = Some(tokio::task::spawn_local(async move {
+            let message = match restore_monitors(&actor, &profile).await {
+                Ok(()) => String::new(),
+                Err(e) => format!("Monitor blocked · {e}"),
+            };
+            if let Err(e) = std::fs::write(profile.dir().join("watch-error"), message) {
+                tracing::warn!(%e,"Cannot publish monitor status");
+            }
+        }));
+    }
+    let restore = restore.map(tokio_util::task::AbortOnDropHandle::new);
     loop {
         tokio::select! {
                 biased;
+                _ = monitor_tick.tick(), if assistant.is_some() => {
+                    let current=crate::assistant::profile(&session.session_info.id.0);
+                    if !matches!(&current, Ok(Some(p)) if p.active && p.cwd==assistant.as_ref().unwrap().cwd) {
+                        if let Some(task)=&restore{task.abort();}
+                        stop_monitors(&session).await;
+                        assistant=None;
+                    }
+                }
                 // Idle flush timer fired — run background flush.
                 _ = &mut idle_flush_sleep, if session.idle_flush_timeout.is_some()
                     && session.memory.is_enabled()
@@ -585,6 +678,11 @@ pub(super) async fn run_session(
                     SessionActor::maybe_start_running_task(session.clone(), completion_tx.clone()).await;
                     // If no user prompt started, check for pending notifications
                     SessionActor::maybe_drain_notifications(session.clone(), completion_tx.clone()).await;
+                    // A wake has no shared queue entry or PromptResponse. Its
+                    // terminal alone cannot tell clients if another wake won.
+                    if owned_completion && PromptOrigin::from_prompt_id(&completed_prompt_id).is_wake() {
+                        session.broadcast_queue_if_idle().await;
+                    }
                     session.emit_session_idle_if_idle().await;
                     // Layer-3 LazinessDetector: spawn an idle-triggered
                     // classifier dispatch. The method is a no-op when the
@@ -1125,6 +1223,8 @@ pub(super) async fn run_session(
                                 )
                                 .await;
                             }
+                            // A stopped wake can also leave local drafts waiting.
+                            session.broadcast_queue_if_idle().await;
                         }
                         SessionCommand::CompactSession { user_context, respond_to } => {
                             let s = session.clone();
@@ -1207,6 +1307,10 @@ pub(super) async fn run_session(
                             // that never happened.
                             let actual = session.permissions.is_yolo_mode();
                             if let Some(enabled) = yolo_toggle_report(was, actual) {
+                                if assistant.is_some() && let Err(e)=crate::assistant::remember_mode(
+                                    &session.session_info.id.0,actual,session.permissions.is_auto_mode()){
+                                    tracing::error!(%e,"Could not persist assistant permissions");
+                                }
                                 session.emit_event(crate::session::events::Event::YoloToggled { enabled });
                             }
                         }
@@ -1218,6 +1322,10 @@ pub(super) async fn run_session(
                                 && crate::util::config::auto_permission_mode_enabled_from_disk();
                             tracing::info!("Session received SetAutoMode: {}", enabled);
                             session.permissions.set_auto_mode(enabled);
+                            if assistant.is_some() && let Err(e)=crate::assistant::remember_mode(
+                                &session.session_info.id.0,session.permissions.is_yolo_mode(),session.permissions.is_auto_mode()){
+                                tracing::error!(%e,"Could not persist assistant permissions");
+                            }
                             if enabled {
                                 session.wire_permission_auto_llm_classifier().await;
                             } else {
@@ -1363,13 +1471,16 @@ pub(super) async fn run_session(
                                 .send(PersistenceMsg::CopyFile { one_shot: respond_to });
                         }
                         SessionCommand::IsBusy { respond_to } => {
-                            // "Any work pending?" — a running turn or queued
-                            // inputs. Consulted by the leader's idle-unload
-                            // decision. Cheap: a single state lock.
                             let busy = {
                                 let state = session.state.lock().await;
                                 state_is_busy(&state)
                             };
+                            let busy = busy || session.workflow_manager.lock().await.has_live_work();
+                            let busy = busy || session.tool_bridge_handle()
+                                .list_tasks().await.unwrap_or_default().iter().any(|task| {
+                                    !task.completed && task.owner_session_id.as_deref()
+                                        == Some(session.session_info.id.0.as_ref())
+                                });
                             let _ = respond_to.send(busy);
                         }
                         SessionCommand::FlushComplete { respond_to } => {
@@ -1988,19 +2099,19 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(result);
                             });
                         }
-                        SessionCommand::Interject { text, id, images } => {
+                        SessionCommand::Interject { message, id } => {
                             // Broadcast to every attached client so all panes
                             // viewing this session render the interjection block
                             // — not just the originating client. The originator
                             // dedups this echo by `id` against its optimistic
                             // local block; viewers render it.
-                            session.broadcast_interjection(&text, id.as_deref());
+                            session.broadcast_interjection(&message.text, id.as_deref());
                             // Telemetry at enqueue (not drain) so it is recorded
                             // even when a cancel clears the buffer before the
                             // next drain point.
                             session.events.emit(crate::session::events::Event::Interjected {
                                 source: crate::session::events::InterjectionSource::Direct,
-                                image_count: images.len() as u32,
+                                image_count: message.attachments.len() as u32,
                                 redirect_kind: crate::session::events::RedirectKind::Interjection,
                             });
                             // Buffer only into an actually-running turn — the
@@ -2016,14 +2127,11 @@ pub(super) async fn run_session(
                                 .and_then(|g| g.clone())
                                 .is_some();
                             if turn_running {
-                                session.pending_interjections.push(PendingInterjection {
-                                    text,
-                                    attachments: images,
-                                });
+                                session.pending_interjections.push(message);
                                 tracing::info!("Queued mid-turn interjection");
                             } else {
                                 session
-                                    .queue_interjection_fallback_prompt(text, images, true)
+                                    .queue_interjection_fallback_prompt(message)
                                     .await;
                                 SessionActor::maybe_start_running_task(
                                     session.clone(),

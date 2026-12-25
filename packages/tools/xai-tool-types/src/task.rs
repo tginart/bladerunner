@@ -20,10 +20,10 @@ pub struct TaskToolInput {
     #[schemars(description = "Short description of the task (3-5 words).")]
     pub description: String,
 
-    /// Name of the subagent type to launch. The tool description lists the
-    /// built-in and user-defined types available in the current session.
+    /// The tool description lists the default choices for delegation.
     #[schemars(
-        description = "Name of the subagent type to launch. Use one of the types advertised in this tool's description; additional user-defined types may be available."
+        description = "Use an advertised subagent type unless the user explicitly \
+            requests another installed agent by name."
     )]
     #[serde(default = "default_subagent_type")]
     pub subagent_type: String,
@@ -93,17 +93,22 @@ pub struct TaskToolInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
 
-    /// Optional model slug for this subagent.
+    /// The catalog key identifies both the provider and the model.
     #[schemars(
-        description = "Optional model slug for this agent. If provided, it must resolve to one \
-            of the available model slugs. If omitted, the runtime resolves the configured \
-            per-agent pin, then the agent definition, then the parent model. Do not pass if \
-            resume_from is set (the source model will be used). To apply a changed model pin, \
-            start a fresh child without resume_from and omit this field. Only choose an explicit \
-            model when the user directly requests it."
+        description = "Optional model slug, including the provider prefix (provider/model) \
+            when present in the catalog. Omit to use configured overrides or inherit the \
+            parent model and provider. Only choose an explicit model when the user directly \
+            requests it. Omit on resume to keep the source model."
     )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+
+    #[schemars(
+        description = "Optional reasoning effort for the selected model. Omit to use \
+            the agent's configured or default effort. Use a level the model supports."
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<SubagentReasoningEffort>,
 
     /// Server-injected before execution. Becomes the subagent's session ID.
     #[schemars(skip)]
@@ -1772,6 +1777,7 @@ mod tests {
         let input: TaskToolInput =
             serde_json::from_str(r#"{"description": "d", "prompt": "p"}"#).unwrap();
         assert!(input.model.is_none());
+        assert!(input.reasoning_effort.is_none());
     }
 
     #[test]
@@ -1794,10 +1800,12 @@ mod tests {
             resume_from: None,
             cwd: None,
             model: None,
+            reasoning_effort: None,
             task_id: None,
         };
         let value = serde_json::to_value(&input).unwrap();
         assert!(value.get("model").is_none());
+        assert!(value.get("reasoning_effort").is_none());
     }
 
     #[test]

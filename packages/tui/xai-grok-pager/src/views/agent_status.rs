@@ -18,14 +18,17 @@ use std::collections::HashMap;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::context_bar::SEPARATOR;
+use super::queue_pane::QueuePane;
+use super::todo_pane::TodoPane;
 use super::turn_status::SPINNER_DIVISOR;
 use crate::app::agent::{GoalDisplayPhase, GoalDisplayState, GoalDisplayStatus};
 use crate::app::agent_view::McpInitProgress;
 use crate::theme::Theme;
+use crate::util::group_thousands;
 
 /// A named status bar item.
 struct StatusEntry {
@@ -132,6 +135,85 @@ impl<'a> AgentStatusBar<'a> {
 
         areas
     }
+}
+
+pub(crate) fn context_tooltip(used: u64, total: u64, theme: &Theme) -> Vec<Line<'static>> {
+    let left = xai_token_estimation::free_tokens(total, used);
+    vec![
+        tooltip_heading(format!(
+            "Context window · {} tokens left",
+            group_thousands(left)
+        )),
+        Line::from(format!(
+            "{} of {} tokens used",
+            group_thousands(used),
+            group_thousands(total)
+        )),
+        Line::styled("Click for a breakdown", Style::default().fg(theme.path)),
+    ]
+}
+
+/// Purpose: Preview the first three prompts in the same order as the queue.
+/// Input: The queue for this frame and the active theme.
+/// Output: Numbered previews and the action for the current pane state.
+pub(crate) fn queue_tooltip(queue: &QueuePane, theme: &Theme) -> Vec<Line<'static>> {
+    let mut lines = vec![tooltip_heading("Prompt queue")];
+    let mut previews = queue.previews();
+    for (i, text) in previews.by_ref().take(3).enumerate() {
+        let preview = if text.is_empty() {
+            "Attachment".to_owned()
+        } else {
+            tooltip_preview(text)
+        };
+        lines.push(Line::from(format!("{}. {preview}", i + 1)));
+    }
+    if previews.len() > 0 {
+        lines.push(Line::from(format!("+{} more", previews.len())));
+    }
+    let hint = if queue.overlay.focused {
+        "Click to hide the queue"
+    } else {
+        "Click to manage the queue"
+    };
+    lines.push(Line::styled(hint, Style::default().fg(theme.path)));
+    lines
+}
+
+/// Purpose: Show the current and next tasks without a change to the list filter.
+/// Input: The full task list and the active theme.
+/// Output: A preview of open tasks or a summary if no task remains.
+pub(crate) fn todo_tooltip(todo: &TodoPane, theme: &Theme) -> Vec<Line<'static>> {
+    use xai_grok_shell::tools::TodoStatus;
+
+    let mut lines = Vec::new();
+    for (status, label) in [
+        (TodoStatus::InProgress, "In progress"),
+        (TodoStatus::Pending, "Up next"),
+    ] {
+        if let Some(item) = todo.todos().iter().find(|item| item.status == status) {
+            lines.push(tooltip_heading(label));
+            lines.push(Line::from(tooltip_preview(&item.content)));
+        }
+    }
+    if lines.is_empty() {
+        lines.push(tooltip_heading("No open tasks"));
+    }
+    let hint = if todo.overlay.focused {
+        "Click to hide the task list"
+    } else {
+        "Click to view the task list"
+    };
+    lines.push(Line::styled(hint, Style::default().fg(theme.path)));
+    lines
+}
+
+fn tooltip_heading(text: impl Into<String>) -> Line<'static> {
+    Line::styled(text.into(), Style::default().add_modifier(Modifier::BOLD))
+}
+
+fn tooltip_preview(text: &str) -> String {
+    let clean = super::session_title::sanitize_display_text(text.trim());
+    crate::render::line_utils::truncate_str(&clean, 48)
 }
 
 // ---------------------------------------------------------------------------

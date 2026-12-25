@@ -107,6 +107,10 @@ fn voice_missing_finding(error: String) -> DiagnosticFinding {
 /// `session_model` is `None` for headless `grok doctor` (no live session), so
 /// only the unpinned case is reported there.
 pub fn apply_oracle_model_pin_probe(report: &mut DiagnosticReport, session_model: Option<&str>) {
+    // Bladerunner does not offer Oracle in /agents.
+    if cfg!(feature = "community-build") {
+        return;
+    }
     let pins = crate::views::agents_modal::load_agent_model_pins();
     for finding in oracle_model_pin_findings(&pins, session_model) {
         report.findings.push(finding);
@@ -558,7 +562,7 @@ pub fn ssh_wrap_hint(
     let mut warning = TerminalWarning::new(
         WarningCategory::SshWithoutWrap,
         "Use local SSH wrapping for more reliable clipboard copy and terminal recovery",
-        Some("bladerunner wrap ssh <host>"),
+        Some(SSH_WRAP_ONE_OFF),
         None,
     );
     warning.note = Some(
@@ -2300,7 +2304,7 @@ mod tests {
         // is_ssh, no sink, not VS Code remote → recommend wrap.
         let w = ssh_wrap_hint(true, false, false).expect("hint must fire");
         assert_eq!(w.category, WarningCategory::SshWithoutWrap);
-        assert_eq!(w.fix.as_deref(), Some("grok wrap ssh <host>"));
+        assert_eq!(w.fix.as_deref(), Some("bladerunner wrap ssh <host>"));
         assert!(
             w.config_path.is_none(),
             "fix is a command, not a config line"

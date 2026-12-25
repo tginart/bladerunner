@@ -50,6 +50,41 @@ fn ids(wire: &[crate::session::prompt_queue::QueueEntryWire]) -> Vec<String> {
     wire.iter().map(|e| e.id.clone()).collect()
 }
 
+/// Purpose: Release local drafts only after the final wake.
+/// Input: A second wake, then a stopped session with no work left.
+/// Output: One idle queue notification, even if the user suppressed future wakes.
+#[tokio::test]
+async fn idle_queue_snapshot_waits_for_last_wake() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, mut rx) = build_actor().await;
+            actor.state.lock().await.running_task = Some(running_task_stub("subagent-completed-b"));
+            actor.broadcast_queue_if_idle().await;
+            {
+                let mut state = actor.state.lock().await;
+                state.running_task = None;
+                state.notifications_suppressed = true;
+            }
+            actor.broadcast_queue_if_idle().await;
+
+            let mut snapshots = Vec::new();
+            while let Ok(msg) = rx.try_recv() {
+                if let xai_acp_lib::AcpClientMessage::ExtNotification(args) = msg
+                    && args.request.method.as_ref()
+                        == crate::session::prompt_queue::QUEUE_CHANGED_METHOD
+                {
+                    let queue: crate::session::prompt_queue::QueueChanged =
+                        serde_json::from_str(args.request.params.get()).unwrap();
+                    snapshots.push(queue);
+                }
+            }
+            assert_eq!(snapshots.len(), 1);
+            assert!(snapshots[0].running_prompt_id.is_none());
+            assert!(snapshots[0].entries.is_empty());
+        })
+        .await;
+}
+
 /// A queued user bash item (`!cmd`), mirroring `queue_input`'s derivation.
 fn bash_item(id: &str, owner: &str, command: &str) -> InputItem {
     let mut item = user_item(id, owner);
@@ -188,6 +223,26 @@ fn combine_front_noop_when_ineligible() {
     SessionActor::combine_front_pending_inputs(&mut bash_front, &[]);
     assert_eq!(bash_front.len(), 2);
     assert_eq!(bash_front[0].prompt_id, "b");
+}
+
+#[test]
+fn combine_front_keeps_send_now_subtask_separate() {
+    let mut task = user_item("task", "A");
+    let text = "/subtask check the logs";
+    task.send_now = true;
+    task.prompt_blocks = vec![acp::ContentBlock::Text(acp::TextContent::new(text))];
+    task.queue_meta.as_mut().unwrap().text = text.into();
+    let mut pending =
+        std::collections::VecDeque::from([user_item("before", "A"), task, user_item("after", "A")]);
+
+    SessionActor::combine_front_pending_inputs(&mut pending, &[]);
+    assert_eq!(pending.pop_front().unwrap().prompt_id, "before");
+    SessionActor::combine_front_pending_inputs(&mut pending, &[]);
+    assert_eq!(pending.len(), 2);
+    assert_eq!(
+        SessionActor::queue_text_from_blocks(&pending[0].prompt_blocks),
+        text
+    );
 }
 
 #[test]
@@ -2046,12 +2101,13 @@ async fn agent_rebuild_preserves_hub_membership_notices() {
             let join = crate::session::hub::run_command(&bus, "new api as backend", "main")
                 .agent_notice
                 .expect("join notice");
-            let leave = crate::session::hub::run_command(&bus, "leave", "main")
+            let reminder = crate::session::hub::membership_reminder(&bus, MAIN_PEER_ID).unwrap();
+            let leave = crate::session::hub::run_command(&bus, "leave api", "main")
                 .agent_notice
                 .expect("leave notice");
             let (actor, _rx) = build_actor().await;
             let mut expected = Vec::new();
-            for notice in [join, leave] {
+            for notice in [join, reminder, leave] {
                 expected.push(notice.clone());
                 actor.push_or_queue_reminder(ConversationItem::system_reminder(notice));
                 actor.push_or_queue_reminder(ConversationItem::system_reminder(
@@ -2066,8 +2122,11 @@ async fn agent_rebuild_preserves_hub_membership_notices() {
                 let conversation = actor.chat_state_handle.get_conversation().await;
                 let notices: Vec<_> = conversation
                     .iter()
+                    .filter(|item| {
+                        crate::session::hub::is_membership_reminder(item)
+                            || parse_membership_notice(&item.text_content()).is_some()
+                    })
                     .map(ConversationItem::text_content)
-                    .filter(|text| parse_membership_notice(text).is_some())
                     .collect();
                 assert_eq!(notices, expected);
                 assert!(
@@ -2234,6 +2293,7 @@ async fn send_now_cancel_flushes_buffered_interjections_as_prompts() {
                 .lock()
                 .expect("current_prompt_id mutex poisoned") = Some("wait-turn".into());
             actor.pending_interjections.push(PendingInterjection {
+                is_hub_delivery: false,
                 text: "buffered steer".to_string(),
                 attachments: vec![],
             });

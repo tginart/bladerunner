@@ -3757,6 +3757,10 @@ pub async fn list_summaries(cwd: Option<&str>) -> io::Result<Vec<Summary>> {
 /// on [`delete_session_history`]).
 #[derive(Debug, thiserror::Error)]
 pub enum DeleteSessionError {
+    #[error("Cannot verify assistant status: {0}")]
+    Profile(#[source] anyhow::Error),
+    #[error("Demote {0} before deleting its session")]
+    ActiveAssistant(String),
     /// Listing local summaries (to resolve the on-disk session dir) failed.
     #[error("failed to list sessions: {0}")]
     List(#[source] io::Error),
@@ -3792,6 +3796,17 @@ impl SessionDeletion {
     }
 }
 
+/// Purpose: Reject deletion before actor teardown or any remote or local removal.
+/// Input: The saved session ID. Output: The original storage path for a retired profile.
+pub fn deletion_workspace(session_id: &str) -> Result<Option<String>, DeleteSessionError> {
+    let profile = crate::assistant::profile(session_id).map_err(DeleteSessionError::Profile)?;
+    match profile {
+        Some(a) if a.active => Err(DeleteSessionError::ActiveAssistant(a.name)),
+        Some(a) => Ok(Some(a.original.to_string_lossy().into_owned())),
+        None => Ok(None),
+    }
+}
+
 /// Permanently delete a session's history: the remote (writeback) copy
 /// when `needs_remote`, the local on-disk session directory, and the
 /// FTS search-index entry.
@@ -3813,6 +3828,8 @@ pub async fn delete_session_history(
     needs_remote: bool,
     auth_manager: Arc<crate::auth::AuthManager>,
 ) -> Result<SessionDeletion, DeleteSessionError> {
+    let original = deletion_workspace(session_id)?;
+    let cwd = original.as_deref().or(cwd);
     let sid = acp::SessionId::new(Arc::from(session_id));
 
     // Resolve the local session info, scoping to cwd if provided. A
@@ -3965,6 +3982,7 @@ static CLEANUP_SESSIONS_ONCE: std::sync::Once = std::sync::Once::new();
 
 /// Default TTL for stale session files (30 days).
 const DEFAULT_CLEANUP_TTL_DAYS: u32 = 30;
+const ASSISTANT_CLEANUP_TTL_DAYS: u32 = 300_000;
 
 /// The only subdirectories swept inside a live session. Everything else in a
 /// live session (compaction checkpoints, prompt offloads, ...) is a write-once
@@ -4006,13 +4024,12 @@ pub(crate) fn cleanup_stale_sessions(skip_session_dir: Option<&Path>) {
             "SESSION_CLEANUP_START: scanning for stale session files"
         );
 
-        let stats = cleanup_stale_sessions_inner(
+        let stats = sweep_sessions(
             &sessions_root,
             ttl_days,
             skip_session_dir,
             &relocation_view,
             &root,
-            CleanupLevel::SessionsRoot,
         );
 
         tracing::info!(
@@ -4056,6 +4073,42 @@ enum CleanupLevel {
     Session,
 }
 
+/// Purpose: Keep active assistants and their media under the same retention policy.
+/// Input: The home directory, session root, normal retention, exclusion and relocation view.
+/// Output: Cleanup counts. A damaged registry stops the sweep before any deletion.
+fn sweep_sessions(
+    root: &Path,
+    ttl_days: u32,
+    skip: Option<&Path>,
+    relocation_view: &crate::session::storage::relocation::RelocationView,
+    grok_home: &Path,
+) -> CleanupStats {
+    let profiles = match crate::assistant::read_registry(&grok_home.join("assistants")) {
+        Ok(profiles) => profiles,
+        Err(error) => {
+            tracing::error!(%error, "cannot verify assistant retention, skip cleanup");
+            return CleanupStats {
+                errors: 1,
+                ..Default::default()
+            };
+        }
+    };
+    let active = profiles
+        .into_iter()
+        .filter(|a| a.active)
+        .map(|a| a.id)
+        .collect();
+    cleanup_stale_sessions_inner(
+        root,
+        ttl_days,
+        skip,
+        relocation_view,
+        grok_home,
+        CleanupLevel::SessionsRoot,
+        &active,
+    )
+}
+
 /// Recursive cleanup: delete stale files, then rmdir empty dirs (post-order).
 fn cleanup_stale_sessions_inner(
     root: &Path,
@@ -4064,6 +4117,7 @@ fn cleanup_stale_sessions_inner(
     relocation_view: &crate::session::storage::relocation::RelocationView,
     grok_home: &Path,
     level: CleanupLevel,
+    active: &std::collections::HashSet<String>,
 ) -> CleanupStats {
     let mut stats = CleanupStats::default();
 
@@ -4117,6 +4171,16 @@ fn cleanup_stale_sessions_inner(
             {
                 continue;
             }
+            let ttl_days = if matches!(level, CleanupLevel::Cwd)
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|id| active.contains(id))
+            {
+                ASSISTANT_CLEANUP_TTL_DAYS
+            } else {
+                ttl_days
+            };
             let lease = if matches!(level, CleanupLevel::Cwd) {
                 let summary = path.join("summary.json");
                 let summary_type = match std::fs::symlink_metadata(&summary) {
@@ -4129,6 +4193,7 @@ fn cleanup_stale_sessions_inner(
                             relocation_view,
                             grok_home,
                             CleanupLevel::Session,
+                            active,
                         );
                         stats.files_deleted += child_stats.files_deleted;
                         stats.dirs_removed += child_stats.dirs_removed;
@@ -4200,6 +4265,7 @@ fn cleanup_stale_sessions_inner(
                 relocation_view,
                 grok_home,
                 next,
+                active,
             );
             stats.files_deleted += child_stats.files_deleted;
             stats.dirs_removed += child_stats.dirs_removed;
@@ -4370,14 +4436,39 @@ mod cleanup_stale_sessions_tests {
     fn sweep(grok_home: &Path) -> CleanupStats {
         let sessions_root = grok_home.join("sessions");
         let view = storage_view(&sessions_root).unwrap();
-        cleanup_stale_sessions_inner(
-            &sessions_root,
-            TTL_DAYS,
-            None,
-            &view,
-            grok_home,
-            CleanupLevel::SessionsRoot,
-        )
+        sweep_sessions(&sessions_root, TTL_DAYS, None, &view, grok_home)
+    }
+
+    #[test]
+    fn sweep_respects_assistant_lifetime_and_fails_closed() {
+        let home = TempDir::new().unwrap();
+        let sessions = home.path().join("sessions");
+        let active = make_session(&sessions, "active", 365);
+        let demoted = make_session(&sessions, "demoted", 31);
+        let regular = make_session(&sessions, "regular", 31);
+        let dir = home.path().join("assistants");
+        fs::create_dir(&dir).unwrap();
+        let registry = dir.join("registry.json");
+        fs::write(&registry, "{").unwrap();
+        assert_eq!(sweep(home.path()).errors, 1);
+        assert!(regular.exists());
+
+        let profile = |id: &str, active: bool| {
+            serde_json::json!({
+                "name": id, "id": id, "active": active, "generation": 1,
+                "original": "/project", "cwd": "/moved", "chief": false,
+                "yolo": false, "auto": false
+            })
+        };
+        let profiles = [profile("active", true), profile("demoted", false)];
+        fs::write(registry, serde_json::to_vec(&profiles).unwrap()).unwrap();
+        assert_eq!(sweep(home.path()).errors, 0);
+        assert!(active.join("updates.jsonl").exists());
+        assert!(active.join("summary.json").exists());
+        assert!(active.join("images/image-1.png").exists());
+        assert!(active.join("compaction_checkpoints/ckpt1.json").exists());
+        assert!(!demoted.exists());
+        assert!(!regular.exists());
     }
 
     #[test]

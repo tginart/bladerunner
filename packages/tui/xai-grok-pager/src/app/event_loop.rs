@@ -297,6 +297,9 @@ fn plan_reconnect_load(
     agent: &super::agent_view::AgentView,
     fallback_cwd: &std::path::Path,
 ) -> Option<ReconnectLoadPlan> {
+    if agent.ssh_link.is_some() {
+        return None;
+    }
     let session_id = agent.session.session_id.clone()?;
     let cwd = if agent.session.cwd.as_os_str().is_empty() {
         fallback_cwd.to_path_buf()
@@ -603,6 +606,7 @@ fn suspend_retry_ready(retry_after: Option<Instant>, now: Instant) -> bool {
 struct SuspendWaitReports {
     editor_reported: bool,
     pager_reported: bool,
+    ssh_reported: bool,
 }
 
 impl SuspendWaitReports {
@@ -723,20 +727,52 @@ fn run_pending_suspends(
     presenter: &mut Presenter,
     suspend_retry_after: &mut Option<Instant>,
     suspend_wait_reports: &mut SuspendWaitReports,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<Action>> {
     let editor_pending = app.pending_editor.is_some();
     let pager_pending = app.pending_pager_path.is_some();
     suspend_wait_reports.reset_missing(editor_pending, pager_pending);
     if !suspend_retry_ready(*suspend_retry_after, Instant::now()) {
-        return Ok(());
+        return Ok(None);
     }
     // The gate is consumed before any blocking park/drain attempt. A timeout
     // must arm a fresh deadline before this function returns.
-    if !editor_pending && !pager_pending {
+    if !tty_suspend_armed(app) {
         *suspend_retry_after = None;
-        return Ok(());
+        return Ok(None);
     }
     *suspend_retry_after = None;
+
+    if let Some(connection) = app.pending_ssh_login.take() {
+        let mut result = None;
+        let moved_cursor = match suspend_for_child(
+            app.screen_mode,
+            terminal,
+            input_paused,
+            reader_parked,
+            input_rx,
+            || result = Some(connection.login()),
+        ) {
+            Ok(cursor) => cursor,
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                app.pending_ssh_login = Some(connection);
+                if defer_suspend_retry(
+                    suspend_retry_after,
+                    &mut suspend_wait_reports.ssh_reported,
+                    Instant::now(),
+                ) {
+                    report_suspend_wait(app, "Waiting for the terminal before SSH…");
+                    presenter.request_presentation(app, terminal, false);
+                }
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        suspend_wait_reports.ssh_reported = false;
+        restore_after_child(terminal, app.screen_mode, moved_cursor);
+        dispatch::ssh::finish_login(app, result.expect("SSH login ran"));
+        presenter.request_presentation(app, terminal, true);
+        return Ok(None);
+    }
 
     // $EDITOR suspend: leave alt screen, disable raw mode, spawn
     // editor, wait for exit, then restore. Preparation materializes prompt
@@ -776,7 +812,7 @@ fn run_pending_suspends(
                             report_suspend_wait(app, EDITOR_SUSPEND_WAIT);
                             presenter.request_presentation(app, terminal, false);
                         }
-                        return Ok(());
+                        return Ok(None);
                     }
                     Err(error) => return Err(error.into()),
                 };
@@ -867,7 +903,7 @@ fn run_pending_suspends(
                     report_suspend_wait(app, TRANSCRIPT_SUSPEND_WAIT);
                     presenter.request_presentation(app, terminal, false);
                 }
-                return Ok(());
+                return Ok(None);
             }
             Err(error) => return Err(error.into()),
         };
@@ -879,7 +915,7 @@ fn run_pending_suspends(
         presenter.request_presentation(app, terminal, true);
         suspend_wait_reports.pager_reported = false;
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Minimal mode opens an empty session after the welcome branch (now, or
@@ -1000,6 +1036,116 @@ fn run_pending_mode_switch(
         }
     }
 }
+
+/// Purpose: Connect before the registry changes. Keep the old client on failure.
+/// Input: An idle session and its launch options.
+/// Output: A new connection only when the pager still uses an embedded agent.
+async fn prepare_assistant(
+    app: &AppView,
+    request: &dispatch::assistant::Handoff,
+    flags: &crate::acp::ConnectFlags,
+) -> anyhow::Result<(
+    Option<crate::acp::AcpConnection>,
+    Option<xai_grok_shell::assistant::Assistant>,
+)> {
+    if app.leader_mode {
+        return Ok((None, request.apply(app, &app.acp_tx).await?));
+    }
+    let config =
+        xai_grok_shell::config::load_effective_config().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let guard = cancel.clone().drop_guard();
+    let connection = tokio::time::timeout(
+        Duration::from_secs(30),
+        crate::acp::connect_via_leader(&cancel, flags.clone(), &config),
+    )
+    .await
+    .context("Assistant connection timed out")??;
+    anyhow::ensure!(!connection.needs_login, "Sign in to connect to assistants.");
+    let profile = request.apply(app, &connection.tx).await?;
+    guard.disarm();
+    Ok((Some(connection), profile))
+}
+
+/// Purpose: Keep each tab and its transcript while the leader takes ownership.
+/// Input: The tabs, the connection change and the profile with a new role.
+/// Output: One load per affected session. The pager retains its local transcript.
+fn attach_assistant_sessions(
+    app: &mut AppView,
+    tasks: &mut JoinSet<TaskResult>,
+    migrated: bool,
+    profile: Option<xai_grok_shell::assistant::Assistant>,
+) {
+    for (&agent_id, agent) in &mut app.agents {
+        let session_id = agent.session.session_id.as_ref().map(|id| id.0.as_ref());
+        let changed = profile
+            .as_ref()
+            .filter(|a| Some(a.id.as_str()) == session_id)
+            .cloned();
+        if agent.ssh_link.is_some() || (!migrated && changed.is_none()) {
+            continue;
+        }
+        agent.attach_to_new_actor(app.acp_tx.clone());
+        if let Some(a) = &changed {
+            agent.auto_before_assistant = a.active.then(|| agent.session.is_auto());
+            agent.session.yolo_mode = a.yolo && app.yolo_policy_block.is_none();
+            agent.session.auto_mode = a.auto && app.auto_mode_gate && !agent.session.is_yolo();
+        }
+        let Some(mut plan) = plan_reconnect_load(agent, &app.cwd) else {
+            continue;
+        };
+        plan.meta["noReplay"] = true.into();
+        plan.meta["x.ai/restore_code"] = false.into();
+        agent.session.loading_replay = true;
+        let tx = app.acp_tx.clone();
+        tasks.spawn(async move {
+            let result = attach_assistant(&tx, plan, changed).await;
+            TaskResult::AssistantAttached {
+                agent_id,
+                result: result.map_err(|e| e.to_string()),
+            }
+        });
+    }
+}
+
+/// Purpose: Subscribe to live events without a second copy of the transcript.
+/// Input: An idle tab and the profile to activate, if any.
+/// Output: A confirmation for the tab or the reason the handoff failed.
+async fn attach_assistant(
+    tx: &xai_acp_lib::AcpAgentTx,
+    plan: ReconnectLoadPlan,
+    changed: Option<xai_grok_shell::assistant::Assistant>,
+) -> anyhow::Result<String> {
+    let notice = match changed {
+        Some(a) if a.active => {
+            let activated = xai_grok_shell::assistant::service::activate(&a).await;
+            let role = if a.chief {
+                "Chief of Staff"
+            } else {
+                "an assistant"
+            };
+            activated.map(|startup| {
+                let mut notice = format!("{} is now {role}.", a.name);
+                if let Some(message) = startup {
+                    notice.push_str(&format!(" {message}"));
+                }
+                notice
+            })
+        }
+        Some(a) => Ok(format!("{} is now a regular chat.", a.name)),
+        None => Ok(String::new()),
+    };
+    // Activation rolls back on failure. Load the regular chat in that case.
+    let servers = effects::discover_mcp_servers(plan.cwd.clone()).await;
+    let req = acp::LoadSessionRequest::new(plan.session_id, plan.cwd)
+        .mcp_servers(servers)
+        .meta(plan.meta.as_object().cloned());
+    tokio::time::timeout(Duration::from_secs(45), acp_send(req, tx))
+        .await
+        .context("Session attachment timed out")??;
+    notice
+}
+
 /// Run the main event loop until quit.
 ///
 /// Returns a [`RunResult`] with optional exit info (for the resume hint)
@@ -1012,6 +1158,8 @@ fn run_pending_mode_switch(
 pub(crate) async fn run(
     terminal: &mut PagerTerminal,
     connection: crate::acp::AcpConnection,
+    agent_guard: &mut crate::acp::spawn::AgentShutdownGuard,
+    assistant_flags: crate::acp::ConnectFlags,
     pending_startup: xai_grok_telemetry::startup::PendingStartup,
     config_watcher: &mut ConfigWatcher,
     args: &PagerArgs,
@@ -1058,6 +1206,13 @@ pub(crate) async fn run(
     // sessions regardless); `leader_mode` only controls whether we additionally
     // poll the leader roster (see the roster-poll arm below).
     app.leader_mode = connection.leader_status_rx.is_some();
+    app.no_memory = args.no_memory;
+    app.assistant_incompatible = args.no_leader
+        || args.disable_web_search
+        || !args.allow_rules.is_empty()
+        || !args.deny_rules.is_empty()
+        || args.no_memory
+        || xai_grok_sandbox::requested_confinement_profile().is_some();
     app.screen_mode = term_state.screen_mode;
     // `AppView::new` precedes the terminal's resolved screen mode. Rebuild the
     // registry at this I/O boundary; the later config-aware rebuild preserves
@@ -1839,9 +1994,15 @@ pub(crate) async fn run(
     });
     let _reader_thread = super::reader_thread::ReaderThread::new(reader_handle, reader_stop);
     let mut acp_rx = connection.rx;
-    let connection_cancel = connection.cancel;
+    let mut connection_cancel = connection.cancel;
     let mut leader_status_rx = connection.leader_status_rx;
     let mut tasks: JoinSet<TaskResult> = JoinSet::new();
+    if !app.assistant_incompatible {
+        // Existing Chiefs need the login job on the first launch after an upgrade.
+        tasks.spawn_blocking(|| {
+            TaskResult::AssistantStartup(xai_grok_shell::assistant::startup::ensure_for_chief())
+        });
+    }
     let mut session_load_barrier = SessionLoadBarrier::new();
     let mut acp_peek: Option<AcpClientMessage> = None;
     let (progress_tx, mut progress_rx) =
@@ -2208,7 +2369,47 @@ pub(crate) async fn run(
     let quit_notify = std::sync::Arc::new(tokio::sync::Notify::new());
     crate::app::signal_handler::set_quit_notify(quit_notify.clone());
 
+    let (ssh_tx, mut ssh_rx) = tokio::sync::mpsc::unbounded_channel();
     loop {
+        if dispatch::ssh::start(&mut app, &ssh_tx) {
+            schedule_tick(&mut animation_tick_at, &app, tick_interval);
+            presenter.request(false);
+        }
+        if let Some(handoff) = app.assistant_home.pending.take() {
+            let prepared = prepare_assistant(&app, &handoff, &assistant_flags).await;
+            match prepared {
+                Err(error) => dispatch::assistant::report_error(&mut app, error.to_string()),
+                Ok((connection, profile)) => {
+                    let migrated = connection.is_some();
+                    if let Some(conn) = connection {
+                        // Stop the embedded writer before the leader loads the same history.
+                        *agent_guard =
+                            crate::acp::spawn::AgentShutdownGuard::new(conn.cancel.clone(), None);
+                        connection_cancel = conn.cancel;
+                        acp_rx = conn.rx;
+                        acp_peek = None;
+                        leader_status_rx = conn.leader_status_rx;
+                        app.leader_mode = true;
+                        app.acp_tx = conn.tx;
+                        crate::unified_log::replace_sender(app.acp_tx.clone());
+                        app.models = conn.models;
+                        app.bootstrap_acp_commands = conn.available_commands;
+                    }
+                    attach_assistant_sessions(&mut app, &mut tasks, migrated, profile);
+                    if let dispatch::assistant::Handoff::Open { profile, message } = handoff {
+                        match dispatch::assistant::open(&mut app, profile, message) {
+                            Ok(effects) => {
+                                process_effects(effects, &mut tasks, &mut app, &progress_tx);
+                            }
+                            Err(error) => {
+                                dispatch::assistant::report_error(&mut app, error.to_string())
+                            }
+                        }
+                    }
+                }
+            }
+            presenter.request(false);
+        }
         if run_pending_mode_switch(
             &mut app,
             terminal,
@@ -2259,7 +2460,7 @@ pub(crate) async fn run(
             break;
         }
 
-        if let Err(e) = run_pending_suspends(
+        match run_pending_suspends(
             &mut app,
             terminal,
             &input_paused,
@@ -2269,8 +2470,18 @@ pub(crate) async fn run(
             &mut suspend_retry_after,
             &mut suspend_wait_reports,
         ) {
-            app.finish_startup(xai_grok_telemetry::startup::StartupOutcome::Error);
-            return Err(e);
+            Ok(Some(action)) => {
+                let effects = dispatch::dispatch(action, &mut app);
+                if process_effects(effects, &mut tasks, &mut app, &progress_tx) {
+                    break;
+                }
+                presenter.request(true);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                app.finish_startup(xai_grok_telemetry::startup::StartupOutcome::Error);
+                return Err(e);
+            }
         }
 
         // Lazy voice pipeline: only after `/voice` or Ctrl+Space while gates
@@ -2421,6 +2632,13 @@ pub(crate) async fn run(
             n_shot_poll_at = Some(Instant::now() + N_SHOT_POLL_INTERVAL);
         }
 
+        // A new worktree can appear while the sidebar stays open.
+        if app.projects.needs_history(&app.agents) {
+            let effects = app.projects.request_history(&app.agents);
+            if process_effects(effects, &mut tasks, &mut app, &progress_tx) {
+                break;
+            }
+        }
         // Re-arm the dashboard roster poll when the dashboard is open but the
         // poll has gone dormant — i.e. the dashboard was just opened. The poll
         // arm leaves `roster_poll_at = None` only when it fired with the
@@ -2471,6 +2689,15 @@ pub(crate) async fn run(
             }
         };
 
+        // One wake per target, even when the TUI has no animation ticks.
+        let tooltip_at = app.tooltips.deadline();
+        let tooltip = async move {
+            match tooltip_at {
+                Some(at) => sleep_until(at.into()).await,
+                None => std::future::pending().await,
+            }
+        };
+
         // Future that sleeps until the resize debounce fires, or waits forever.
         let resize_debounce = async {
             match resize_debounce_at {
@@ -2489,7 +2716,7 @@ pub(crate) async fn run(
         };
 
         // Wake a deferred suspend retry without requiring unrelated input.
-        let suspend_retry_at = if app.pending_editor.is_some() || app.pending_pager_path.is_some() {
+        let suspend_retry_at = if tty_suspend_armed(&app) {
             suspend_retry_after
         } else {
             None
@@ -2715,6 +2942,15 @@ pub(crate) async fn run(
                 }
             }
 
+            Some(event) = ssh_rx.recv(), if input_rx.is_empty() => {
+                let mut effects = dispatch::ssh::receive(&mut app, event, &ssh_tx);
+                effects.append(&mut app.pending_effects);
+                if process_effects(effects, &mut tasks, &mut app, &progress_tx) {
+                    break;
+                }
+                presenter.request(false);
+                schedule_tick(&mut animation_tick_at, &app, tick_interval);
+            }
             Some(join_result) = tasks.join_next() => {
                 match join_result {
                     Ok(result) => {
@@ -2847,6 +3083,12 @@ pub(crate) async fn run(
 
                 // Sync appearance watcher when auto-mode toggles.
                 sync_appearance_watcher(&mut appearance_watcher);
+            }
+
+            _ = tooltip => {
+                if app.tooltips.reveal(Instant::now().into_std()) {
+                    presenter.request(false);
+                }
             }
 
             // Debounced resize: draw once the terminal size has stabilized.
@@ -3730,7 +3972,9 @@ struct RoutedInputEvent {
 }
 
 fn tty_suspend_armed(app: &AppView) -> bool {
-    app.pending_editor.is_some() || app.pending_pager_path.is_some()
+    app.pending_editor.is_some()
+        || app.pending_pager_path.is_some()
+        || app.pending_ssh_login.is_some()
 }
 
 fn normalize_input_event(timed: TimedInputEvent) -> RoutedInputEvent {
@@ -3922,6 +4166,8 @@ async fn drain_and_process(
                 return false;
             }
             Event::FocusLost => {
+                needs_draw |= app.tooltips.update(None, routed.arrived_at);
+                needs_draw |= matches!(app.projects.input(ev), Some(InputOutcome::Changed));
                 app.notification_service.focus_tracker.on_focus_lost();
                 // The /gboom game latches held keys until their release; a
                 // release can be lost while unfocused, so stop all movement.
@@ -4038,7 +4284,7 @@ async fn drain_and_process(
             }
             InputOutcome::Unchanged => {}
         }
-        suspend_armed_after_event.set(tty_suspend_armed(app));
+        suspend_armed_after_event.set(tty_suspend_armed(app) || app.pending_ssh.is_some());
         false
     };
 
@@ -4620,7 +4866,8 @@ fn process_effects(
 ) -> bool {
     let flags = session_flags_for_effects(app, &effs);
     for eff in effs {
-        let (quit, meta) = effects::execute(eff, tasks, &app.acp_tx, &app.cwd, &flags, progress_tx);
+        let tx = dispatch::ssh::sender(app, &eff);
+        let (quit, meta) = effects::execute(eff, tasks, tx, &app.cwd, &flags, progress_tx);
         // Install auth abort handle if the current auth state still matches.
         if let Some((seq, abort_handle)) = meta.auth_abort_handle
             && let super::app_view::AuthState::Authenticating {
@@ -4658,6 +4905,8 @@ fn process_effects(
 ///     message there, so its mentions are not announced again. A browser in
 ///     a hidden tab does not count, because the person cannot see it.
 fn announce_hub_mentions(app: &mut AppView) {
+    use xai_grok_tools::implementations::grok_build::agent_hub::store::display_hub_name;
+
     for new in crate::hub_status::take_new_mentions() {
         // A full-screen subagent draws itself, with its own hub browser.
         let shown = app.active_agent().map(|agent| {
@@ -4669,22 +4918,19 @@ fn announce_hub_mentions(app: &mut AppView) {
         });
         let is_shown = shown
             .and_then(|view| view.hub_browser.as_ref())
-            .is_some_and(|browser| browser.hub.name() == new.hub);
+            .is_some_and(|browser| browser.hub_picker.is_none() && browser.hub.name() == new.hub);
         if is_shown {
             continue;
         }
         let mention = &new.mention;
         let preview = mention_preview(&mention.text);
-        let place = if mention.place == "DM" {
-            "a DM".to_string()
-        } else {
-            mention.place.clone()
-        };
-        app.show_toast(&format!("@{} in {place}: {preview}", mention.from));
+        let hub = display_hub_name(&new.hub);
+        let title = format!("@{} in {hub} · {}", mention.from, mention.place);
+        app.show_toast(&format!("{title}: {preview}"));
         app.notification_service
             .notify(crate::notifications::NotificationEvent {
                 kind: crate::notifications::NotificationEventKind::HubMention,
-                title: format!("@{} in {place}", mention.from),
+                title,
                 body: preview,
                 session_id: None,
             });
@@ -4835,6 +5081,7 @@ mod tests {
         use crate::app::actions::Effect;
         use crate::app::agent::AgentId;
         let worktree = Effect::CreateWorktreeSession {
+            source_cwd: "/tmp".into(),
             agent_id: AgentId(0),
             load_session_id: None,
             label: None,
@@ -4922,6 +5169,7 @@ mod tests {
         );
         assert_eq!(app.suppress_code_restore_once.as_deref(), Some("child"));
         let wt = Effect::CreateWorktreeSession {
+            source_cwd: "/tmp".into(),
             agent_id: AgentId(0),
             load_session_id: Some("child".into()),
             label: None,
@@ -4958,6 +5206,25 @@ mod tests {
             Some(true),
             "later loads must use app.restore_code, not sticky false"
         );
+    }
+
+    #[test]
+    fn ssh_portals_and_probes_keep_the_terminal() {
+        let mut app = crate::app::app_view::tests::test_app();
+        app.pending_ssh = Some(crate::ssh::Request {
+            host: "test".into(),
+            approved: None,
+            operation: crate::ssh::Operation::Portal(uuid::Uuid::new_v4()),
+            remote_dir: None,
+            local_dir: app.cwd.clone(),
+        });
+        assert!(!tty_suspend_armed(&app));
+        app.pending_ssh.as_mut().unwrap().operation = crate::ssh::Operation::Check;
+        assert!(!tty_suspend_armed(&app));
+        app.pending_ssh.as_mut().unwrap().operation = crate::ssh::Operation::Login;
+        assert!(!tty_suspend_armed(&app));
+        app.pending_ssh_login = Some(crate::ssh::Connection::new("test").unwrap());
+        assert!(tty_suspend_armed(&app));
     }
 
     #[test]

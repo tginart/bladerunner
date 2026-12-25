@@ -30,6 +30,7 @@ impl AgentView {
         if !self.pr_column_can_draw() {
             return None;
         }
+        let focus_viewer = self.tab_focuses_workspace(event);
         let viewer = self.pull_request.as_mut()?;
         let outcome = match event {
             Event::Key(key) if key.kind == KeyEventKind::Release => return None,
@@ -39,7 +40,7 @@ impl AgentView {
                 return None;
             }
             Event::Key(key) if viewer.column_focused => viewer.key(key),
-            Event::Key(key) if key.code == KeyCode::Tab && !self.prompt.any_dropdown_open() => {
+            Event::Key(_) if focus_viewer => {
                 viewer.focus_first_pane();
                 return Some(InputOutcome::Changed);
             }

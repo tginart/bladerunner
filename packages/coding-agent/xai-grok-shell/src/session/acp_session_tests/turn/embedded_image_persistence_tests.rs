@@ -28,7 +28,14 @@ fn png_data() -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-async fn query_image_survives_later_turn(with_upload: bool) {
+enum ImageCase {
+    Embedded,
+    Mixed,
+    RelocatedMixed,
+}
+
+async fn query_image_survives_later_turn(case: ImageCase) {
+    let with_upload = !matches!(case, ImageCase::Embedded);
     let home = tempfile::tempdir().unwrap();
     let _home =
         xai_grok_test_support::EnvGuard::set("BLADERUNNER_HOME", home.path().to_str().unwrap());
@@ -83,6 +90,15 @@ async fn query_image_survives_later_turn(with_upload: bool) {
     });
     let mut actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
     actor.session_info.id = acp::SessionId::new(format!("query-images-{}", uuid::Uuid::new_v4()));
+    let history = actor.session_info.clone();
+    if matches!(case, ImageCase::RelocatedMixed) {
+        let workspace = home.path().join("new-project");
+        std::fs::create_dir(&workspace).unwrap();
+        actor
+            .startup_hints
+            .set_workspace(&mut actor.session_info, workspace.to_str().unwrap());
+        assert_ne!(actor.session_info.cwd, history.cwd);
+    }
     actor.sampler_handle = sampler;
     let mut config = actor.chat_state_handle.get_sampling_config().await.unwrap();
     config.base_url = server.url();
@@ -175,14 +191,13 @@ async fn query_image_survives_later_turn(with_upload: bool) {
         expected_images,
         "ordinary and extracted images are persisted exactly once"
     );
-    let session_dir =
-        crate::session::persistence::ensure_owner_only_session_dir(&actor.session_info).unwrap();
+    let session_dir = crate::session::persistence::session_dir(&history);
     let assets = session_dir.join("assets");
-    assert_eq!(std::fs::read_dir(&assets).unwrap().count(), expected_images);
     for path in &paths {
         assert_eq!(std::path::Path::new(path).parent(), Some(assets.as_path()));
         assert!(std::fs::symlink_metadata(path).unwrap().is_file());
     }
+    assert_eq!(std::fs::read_dir(&assets).unwrap().count(), expected_images);
     let mut context = CompactionStateContext::build(&conversation, Default::default()).await;
     crate::session::helpers::session_compact::verify_compaction_images(
         &mut context.images,
@@ -218,7 +233,7 @@ async fn query_image_survives_later_turn(with_upload: bool) {
     std::fs::remove_dir_all(session_dir).unwrap();
 }
 
-fn run_image_turn_test(with_upload: bool) {
+fn run_image_turn_test(case: ImageCase) {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
@@ -226,8 +241,7 @@ fn run_image_turn_test(with_upload: bool) {
                 .enable_all()
                 .build()
                 .unwrap();
-            tokio::task::LocalSet::new()
-                .block_on(&runtime, query_image_survives_later_turn(with_upload));
+            tokio::task::LocalSet::new().block_on(&runtime, query_image_survives_later_turn(case));
         })
         .unwrap()
         .join()
@@ -237,11 +251,17 @@ fn run_image_turn_test(with_upload: bool) {
 #[test]
 #[serial_test::serial]
 fn embedded_query_image_persists_after_later_real_turn() {
-    run_image_turn_test(false);
+    run_image_turn_test(ImageCase::Embedded);
 }
 
 #[test]
 #[serial_test::serial]
 fn mixed_upload_and_embedded_query_images_persist_once() {
-    run_image_turn_test(true);
+    run_image_turn_test(ImageCase::Mixed);
+}
+
+#[test]
+#[serial_test::serial]
+fn relocated_assistant_images_survive_repeated_compaction() {
+    run_image_turn_test(ImageCase::RelocatedMixed);
 }

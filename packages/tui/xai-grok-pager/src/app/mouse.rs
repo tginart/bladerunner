@@ -330,10 +330,10 @@ impl AgentView {
                         if self.prompt_input_mode != PromptInputMode::Remember
                             && let Some(cmd) = text.strip_prefix("! ")
                         {
-                            self.prompt_input_mode = PromptInputMode::Bash;
+                            self.set_prompt_input_mode(PromptInputMode::Bash);
                             self.prompt.set_text(cmd);
                         } else if self.prompt_input_mode == PromptInputMode::Bash {
-                            self.prompt_input_mode = PromptInputMode::Normal;
+                            self.set_prompt_input_mode(PromptInputMode::Normal);
                             self.prompt.set_text(&text);
                         } else {
                             self.prompt.set_text(&text);
@@ -1708,7 +1708,7 @@ mod tests {
     #[test]
     fn mouse_edit_click_on_optimistic_server_row_is_ignored() {
         let mut agent = make_running_agent();
-        agent.optimistic_queue_ids.insert("p1".into());
+        agent.unconfirmed_prompts.insert("p1".into(), None);
         let ids = agent.queue.entry_ids();
         let outcome = click_edit(&mut agent, ids[0]);
         assert!(matches!(outcome, InputOutcome::Changed), "got {outcome:?}");

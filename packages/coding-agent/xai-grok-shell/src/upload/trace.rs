@@ -822,6 +822,11 @@ pub(crate) async fn upload_memory_state(ctx: &PromptTraceContext) {
         );
         return;
     }
+    // A local profile has no shared workspace memory archive.
+    if !matches!(crate::assistant::profile(&ctx.session_info.id.0), Ok(None)) {
+        super::manifest::skip_artifact(&ctx.artifact_tracker, "memory.tar.gz", "private_assistant");
+        return;
+    }
     let storage = crate::session::memory::MemoryStorage::new(
         std::path::Path::new(&ctx.session_info.cwd),
         None,

@@ -622,9 +622,7 @@ pub(crate) struct SubagentProvenance {
 ///   2. `AgentDefinition.model = Override(id)`, if it resolves to a known
 ///      model. Applies unconditionally.
 ///
-///   3. Community provider-aware default, when one exists and resolves.
-///
-///   4. Inherit the parent session's actual live sampling config (from
+///   3. Inherit the parent session's actual live sampling config (from
 ///      `ChatStateHandle`).
 ///
 /// Both explicit pins apply regardless of which model the parent is on. If a
@@ -681,16 +679,6 @@ async fn resolve_subagent_sampling_config(
     {
         return resolved;
     }
-    #[cfg(feature = "bladerunner-product")]
-    if let Some(model_id) = community_default_subagent_model(parent_mid.0.as_ref(), agent_name)
-        && let Some(resolved) = try_pin(
-            model_id,
-            "community_default",
-            "Community subagent default references an unavailable model, falling through to inherit",
-        )
-    {
-        return resolved;
-    }
     log_subagent_model_resolution(
         agent_name,
         "inherit_parent",
@@ -701,45 +689,65 @@ async fn resolve_subagent_sampling_config(
     (parent_config, parent_mid)
 }
 
-#[cfg(feature = "bladerunner-product")]
-fn community_default_subagent_model(parent_model: &str, agent_name: &str) -> Option<&'static str> {
-    if parent_model == "grok-4.6" {
-        return matches!(agent_name, "explore" | "plan" | "oracle").then_some("grok-4.6");
+/// Purpose: Apply the effort to the final child model, including its wire alias.
+/// Input: The model catalog, child sampler, model ID, agent name, and override.
+/// Output: The updated sampler or an error for an unsupported effort.
+fn apply_subagent_effort(
+    models: &crate::agent::models::ModelsManager,
+    sampling: &mut xai_grok_sampler::SamplerConfig,
+    model_id: &str,
+    agent_name: &str,
+    requested: Option<xai_tool_types::SubagentReasoningEffort>,
+) -> Result<(), String> {
+    if !models.model_supports_reasoning_effort(model_id) {
+        return Ok(());
     }
-    if parent_model.starts_with("openai-codex/") {
-        return match agent_name {
-            "explore" => Some("openai-codex/gpt-6-luna"),
-            "plan" | "oracle" => Some("openai-codex/gpt-6.1-sol"),
-            _ => None,
-        };
+    let mut options = models.model_reasoning_efforts(model_id);
+    if options.is_empty() && requested.is_none() {
+        options = crate::agent::session_config::legacy_session_effort_options();
     }
-    None
+    let effort = resolve_subagent_effort(agent_name, requested, &options)?;
+    models.apply_supported_effort(sampling, model_id, effort);
+    Ok(())
 }
 
-#[cfg(feature = "bladerunner-product")]
-fn community_default_subagent_effort(
-    parent_model: &str,
+/// Purpose: Select the effort after the child model and provider are known.
+/// Input: The agent type, the resolved override, and the model's effort options.
+/// Output: An effort override, or no change to the inherited sampler.
+/// Note: Provider labels and menu order can differ from the canonical effort order.
+fn resolve_subagent_effort(
     agent_name: &str,
-) -> Option<xai_tool_types::SubagentReasoningEffort> {
-    use xai_tool_types::SubagentReasoningEffort as Effort;
-    if parent_model == "grok-4.6" {
-        return match agent_name {
-            "explore" => Some(Effort::Low),
-            "plan" => Some(Effort::High),
-            "oracle" => Some(Effort::Xhigh),
-            _ => None,
-        };
+    requested: Option<xai_tool_types::SubagentReasoningEffort>,
+    options: &[xai_grok_sampling_types::ReasoningEffortOption],
+) -> Result<Option<xai_grok_sampling_types::ReasoningEffort>, String> {
+    use xai_grok_sampling_types::ReasoningEffort;
+
+    if let Some(requested) = requested {
+        let effort = requested.as_str().parse::<ReasoningEffort>()?;
+        if !options.is_empty() && !options.iter().any(|option| option.value == effort) {
+            let supported = options
+                .iter()
+                .map(|option| option.value.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "Unsupported reasoning effort '{effort}'. Choose {supported}."
+            ));
+        }
+        return Ok(Some(effort));
     }
-    if parent_model.starts_with("openai-codex/") {
-        return match agent_name {
-            "explore" => Some(Effort::Low),
-            "plan" => Some(Effort::Medium),
-            "oracle" => Some(Effort::Max),
-            _ => None,
-        };
+
+    if !cfg!(feature = "bladerunner-product") {
+        return Ok(None);
     }
-    None
+    let levels = options.iter().map(|option| option.value);
+    Ok(match agent_name {
+        "explore" => levels.min(),
+        "oracle" => levels.max(),
+        _ => None,
+    })
 }
+
 /// Purpose: Select the model for a new context fork.
 /// Input: The spawn request and the parent model ID.
 /// Output: The explicit workflow model, or the parent model for all other forks.
@@ -2512,9 +2520,12 @@ fn spawn_subagent_budget_monitor(
                     .is_ok()
             {
                 let _ = cmd_tx.send(SessionCommand::Interject {
-                    text: budget_finalization_message(trigger, budget),
+                    message: crate::session::PendingInterjection {
+                        text: budget_finalization_message(trigger, budget),
+                        attachments: Vec::new(),
+                        is_hub_delivery: false,
+                    },
                     id: Some(format!("subagent-budget-{}", trigger.termination_reason())),
-                    images: Vec::new(),
                 });
             }
         }

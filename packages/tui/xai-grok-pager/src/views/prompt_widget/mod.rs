@@ -510,6 +510,10 @@ pub struct PromptWidget {
     textarea_state: TextAreaState,
     /// Cached textarea render area from last draw (for mouse coordinate mapping).
     textarea_area: Rect,
+    /// Shell paths can start with `@` or `/`. Skip both chat menus in shell mode.
+    pub(crate) chat_completions_enabled: bool,
+    /// SSH prompts keep slash commands but cannot resolve file references locally.
+    pub(crate) local_files_enabled: bool,
     /// @-completion file search state.
     pub file_search: FileSearchState,
     /// Pending request to open the line viewer.
@@ -614,6 +618,8 @@ impl PromptWidget {
             textarea,
             textarea_state: TextAreaState::default(),
             textarea_area: Rect::default(),
+            chat_completions_enabled: true,
+            local_files_enabled: true,
             file_search: FileSearchState::new(cwd),
             pending_viewer_request: None,
             history_search: HistorySearchState::new(),
@@ -1080,6 +1086,9 @@ impl PromptWidget {
     /// never touches `slash_controller` or `slash_state` directly.
     ///
     pub fn refresh_slash(&mut self, models: &crate::acp::model_state::ModelState) {
+        if !self.chat_completions_enabled {
+            return;
+        }
         let was_in_args = {
             let snap = self.slash_state.snapshot();
             snap.open && !snap.cursor_in_command && !snap.matches.is_empty()
@@ -1425,6 +1434,9 @@ impl PromptWidget {
     /// Matches the same positions where `:` or Ctrl-L would trigger:
     /// at element start, at element end, but NOT after the trailing space.
     pub fn file_ref_near_cursor(&self) -> bool {
+        if !self.local_files_enabled {
+            return false;
+        }
         let cursor = self.textarea.cursor();
         self.textarea
             .elements()
@@ -1454,6 +1466,9 @@ impl PromptWidget {
     /// position right after element end (e.g., after the trailing space).
     /// Returns `(path, optional_line_range)`.
     pub fn file_ref_element_at_cursor(&self) -> Option<(String, Option<std::ops::Range<usize>>)> {
+        if !self.local_files_enabled {
+            return None;
+        }
         let cursor = self.textarea.cursor();
         for elem in self.textarea.elements() {
             if elem.kind != KIND_FILE_REF {
@@ -1473,6 +1488,9 @@ impl PromptWidget {
     /// (on the `@` char) or element.range.end (right after the element).
     /// Returns `(path, optional_line_range)`.
     fn file_ref_at_element_boundary(&self) -> Option<(String, Option<std::ops::Range<usize>>)> {
+        if !self.local_files_enabled {
+            return None;
+        }
         let cursor = self.textarea.cursor();
         for elem in self.textarea.elements() {
             if elem.kind != KIND_FILE_REF {
@@ -1492,6 +1510,9 @@ impl PromptWidget {
     /// file reference element — the `@` belongs to the atomic block and
     /// the dropdown can't edit it.
     fn update_file_search_context(&mut self) {
+        if !self.chat_completions_enabled || !self.local_files_enabled {
+            return;
+        }
         let cursor = self.textarea.cursor();
 
         // Check if cursor is adjacent to a file ref element (on it or right after it).

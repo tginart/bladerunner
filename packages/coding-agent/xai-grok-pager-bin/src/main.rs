@@ -25,7 +25,7 @@ mod jemalloc_malloc_conf {
     #[unsafe(export_name = "_rjem_malloc_conf")]
     static MALLOC_CONF: MallocConfPtr = MallocConfPtr(CONF.as_ptr());
 }
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::env;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
@@ -2161,6 +2161,80 @@ fn main() {
         std::process::exit(1);
     }
 }
+/// Purpose: Dispatch assistant management before the normal resume path.
+/// Input: The command arguments. Output: An optional saved session to attach.
+async fn assistant_command(
+    words: &[String],
+    args: &PagerArgs,
+) -> Result<Option<xai_grok_shell::assistant::Assistant>> {
+    use xai_grok_shell::assistant::{self, service};
+    let words: Vec<_> = words.iter().map(String::as_str).collect();
+    if !matches!(
+        words.as_slice(),
+        [] | ["list"] | ["chief", _] | ["demote", ..] | ["startup", _]
+    ) {
+        anyhow::ensure!(
+            args.sandbox.as_deref().is_none_or(|mode| mode == "off")
+                && args.allow_rules.is_empty()
+                && args.deny_rules.is_empty()
+                && !args.no_memory
+                && !args.disable_web_search
+                && !args.no_leader,
+            "The leader cannot preserve these launch flags"
+        );
+    }
+    match words.as_slice() {
+        [] | ["list"] => println!("{}", assistant::summary()?),
+        ["service"] => service::run().await?,
+        ["service", "detached"] => service::run_detached().await?,
+        ["start"] | ["retry"] => service::start()?,
+        ["chief", name] => assistant::designate(name)?,
+        ["demote", name, rest @ ..] => assistant::demote(
+            &assistant::named(name)?.id,
+            rest.first().copied().unwrap_or(""),
+        )?,
+        ["directory", name, path] => {
+            assistant::change_directory(name, std::path::Path::new(path))?;
+            service::start()?;
+        }
+        ["startup", mode] => println!("{}", assistant::startup::configure(mode)?),
+        ["promote", name, id] => {
+            let a = assistant::promote(
+                id,
+                name,
+                &std::env::current_dir()?,
+                args.yolo,
+                args.permission_mode_flag.as_deref() == Some("auto"),
+            )?;
+            let startup = service::activate(&a).await?;
+            println!(
+                "{} · {} · {}",
+                a.name,
+                if a.chief {
+                    "Chief of Staff"
+                } else {
+                    "Assistant"
+                },
+                a.status()
+            );
+            if let Some(notice) = startup {
+                println!("{notice}");
+            }
+        }
+        [name] | [name, "from-home", _] => {
+            let a = assistant::named(name)?;
+            if a.active {
+                a.check_launch_mode(args.yolo, args.permission_mode_flag.as_deref())?;
+                a.check_folder()?;
+                service::start()?;
+            }
+            return Ok(Some(a));
+        }
+        _ => anyhow::bail!("See bladerunner assistant --help"),
+    }
+    Ok(None)
+}
+
 async fn async_main(args: PagerArgs) -> Result<()> {
     // Record the main runtime handle so sync call sites with no runtime
     // context (e.g. the Kimi bearer resolver on a plain std thread) can run
@@ -2169,6 +2243,9 @@ async fn async_main(args: PagerArgs) -> Result<()> {
     xai_grok_shell::main_runtime::set_main_runtime_handle(&tokio::runtime::Handle::current());
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut args = args.apply_cwd()?;
+    if let Some(Command::SshPortal { command }) = &args.command {
+        return command.run().await;
+    }
     if let Some(ref mode) = args.compaction_mode {
         unsafe { std::env::set_var("GROK_COMPACTION_MODE", mode) };
     }
@@ -2205,7 +2282,39 @@ async fn async_main(args: PagerArgs) -> Result<()> {
     if let Some(Command::Wrap(ref wrap_args)) = args.command {
         return xai_grok_pager::wrap_cmd::run(wrap_args);
     }
+    if let Some(Command::Assistant { args: words }) = &args.command {
+        let Some(a) = assistant_command(words, &args).await? else {
+            return Ok(());
+        };
+        if let [_, source, token] = words.as_slice()
+            && source == "from-home"
+        {
+            args.prompt = Some(a.take_home_message(token)?);
+        }
+        args.command = None;
+        args.resume_session = Some(a.id);
+        args.cwd = Some(a.cwd.clone());
+        std::env::set_current_dir(&a.cwd)?;
+    }
     args.pin_local_resume_target()?;
+    if let Some(id) = args.session_to_resume()
+        && let Some(a) = xai_grok_shell::assistant::profile(id)?
+    {
+        if a.active {
+            a.check_launch_mode(args.yolo, args.permission_mode_flag.as_deref())?;
+            anyhow::ensure!(
+                !args.no_leader
+                    && !args.no_memory
+                    && !args.disable_web_search
+                    && args.sandbox.as_deref().is_none_or(|mode| mode == "off")
+                    && args.allow_rules.is_empty()
+                    && args.deny_rules.is_empty(),
+                "An active assistant requires its leader and saved permission mode"
+            );
+            // The leader restores the profile on session/load. Keep /new at launch defaults.
+            args.leader = true;
+        }
+    }
     let saved_profile = args.saved_resume_profile();
     let sandbox_profile_arg = match args.startup_sandbox_profile(saved_profile.as_deref()) {
         xai_grok_pager::app::cli::SandboxStartup::Apply(profile) => profile,
@@ -2318,6 +2427,9 @@ async fn async_main(args: PagerArgs) -> Result<()> {
                 let agent_config = AgentConfig::new_from_toml_cfg(&config)
                     .map_err(|e| anyhow::anyhow!("Failed to create agent config: {e}"))?;
                 return xai_grok_pager::models::list_available_models(&agent_config).await;
+            }
+            Command::SshPortal { .. } | Command::Assistant { .. } => {
+                unreachable!("handled before resume")
             }
             Command::Leader(leader_args) => {
                 init_tracing_simple("cli");

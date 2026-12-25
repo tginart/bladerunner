@@ -1013,6 +1013,7 @@ impl AgentView {
                     }
                 }
                 Event::Paste(text) => {
+                    self.permission_shortcuts.defer();
                     let front_focus = self.permission_queue.front().map(|p| p.focus);
                     match front_focus {
                         Some(crate::views::permission_view::PermissionFocus::FollowupInput) => {

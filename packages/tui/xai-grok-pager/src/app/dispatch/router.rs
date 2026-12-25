@@ -91,7 +91,8 @@ use super::settings::setters::{
     set_default_model, set_default_selected_permission, set_display_refresh_auto_cadence,
     set_fork_secondary_model, set_group_tool_verbs, set_hooks_muted, set_hunk_tracker_mode,
     set_invert_scroll, set_keep_text_selection, set_language, set_max_thoughts_width,
-    set_multiline_mode, set_page_flip_on_send, set_prompt_suggestions, set_remember_tool_approvals,
+    set_multiline_mode, set_page_flip_on_send, set_project_chat_worktrees,
+    set_project_thread_page_size, set_prompt_suggestions, set_remember_tool_approvals,
     set_render_mermaid, set_respect_manual_folds, set_screen_mode, set_scroll_lines,
     set_scroll_mode, set_scroll_speed, set_show_inference_speed, set_show_thinking_blocks,
     set_show_tips, set_simple_mode, set_subagent_max_depth, set_theme, set_timeline,
@@ -213,6 +214,10 @@ fn dispatch_cycle_scoped_model(app: &mut AppView, reverse: bool) -> Vec<Effect> 
 pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
     app.reconcile_foreign_resume_launch();
     let effects = match action {
+        Action::Ssh(args) => super::ssh::dispatch_ssh(app, &args),
+        Action::Assistant(command, name) => {
+            super::assistant::dispatch_assistant(app, command, &name)
+        }
         Action::Quit | Action::QuitConfirmed => {
             if let Some(tx) = &app.voice_cmd_tx {
                 let _ = tx.try_send(xai_grok_voice::VoiceCommand::Shutdown);
@@ -258,6 +263,9 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
                 crate::app::ScreenMode::Fullscreen
             });
             vec![]
+        }
+        Action::NewSession if app.active_agent().is_some_and(|a| a.ssh_link.is_some()) => {
+            super::ssh::dispatch_ssh(app, "new")
         }
         Action::NewSession => dispatch_new_session(app),
         #[cfg(feature = "local-workspace")]
@@ -1220,6 +1228,18 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::SetPlanMode(kind) => set_plan_mode(app, kind),
         Action::OpenFeedbackPane => dispatch_open_feedback_pane(app),
         Action::SendFeedback(text) => dispatch_send_feedback(app, text),
+        Action::EnterRememberMode
+        | Action::SendRememberNote(_)
+        | Action::SaveRememberNoteFromModal
+            if app.no_memory || app.active_agent().is_some_and(|a| a.ssh_link.is_some()) =>
+        {
+            app.show_toast(if app.no_memory {
+                "Memory is disabled by --no-memory for this run."
+            } else {
+                "Remember saves notes locally. Use /ssh local first."
+            });
+            vec![]
+        }
         Action::EnterRememberMode => dispatch_enter_remember_mode(app),
         Action::SendRememberNote(text) => dispatch_send_remember_note(app, text),
         Action::SaveRememberNoteFromModal => dispatch_save_remember_note_from_modal(app),
@@ -1310,6 +1330,8 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::SetForkSecondaryModel(v) => set_fork_secondary_model(app, v),
         Action::ClearForkSecondaryModel => clear_fork_secondary_model(app),
         Action::SetMaxThoughtsWidth(v) => set_max_thoughts_width(app, v),
+        Action::SetProjectThreadPageSize(v) => set_project_thread_page_size(app, v),
+        Action::SetProjectChatWorktrees(v) => set_project_chat_worktrees(app, v),
         Action::SetShowTips(v) => set_show_tips(app, v),
         Action::SetAutoUpdate(v) => set_auto_update(app, v),
         Action::SetSubagentMaxDepth(v) => set_subagent_max_depth(v),
@@ -1471,6 +1493,14 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
                 cwd,
                 after: crate::app::actions::AfterSessionDelete::Stay,
             }]
+        }
+        Action::Fork(_) | Action::ForkAnswered { .. }
+            if app
+                .active_agent()
+                .is_some_and(|agent| agent.ssh_link.is_some()) =>
+        {
+            app.show_toast("Use /ssh local before you fork this session");
+            vec![]
         }
         Action::Fork(args) => dispatch_fork(app, args),
         Action::ForkAnswered {
@@ -1750,6 +1780,26 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::PullRequestControl(control) => super::pull_request::control(app, control),
         Action::ToggleDesktop => {
             with_active_agent(app, |agent| agent.toggle_desktop());
+            vec![]
+        }
+        Action::ToggleProjects => {
+            app.projects.toggle();
+            app.projects.request_history(&app.agents)
+        }
+        Action::RefreshProjects => app.projects.request_history(&app.agents),
+        Action::EditProjectList(edit) => app.projects.save(edit),
+        Action::NewProjectChat(root) => {
+            super::session::lifecycle::dispatch_new_project_chat(app, root)
+        }
+        Action::FocusProjectThread(id) => {
+            let Some(agent) = app.agents.get_mut(&id) else {
+                return vec![];
+            };
+            agent.active_subagent = None;
+            if let Some(dashboard) = &mut app.dashboard {
+                dashboard.close_popup();
+            }
+            super::ctx::switch_to_agent(app, id, super::ctx::SwitchCause::Picker);
             vec![]
         }
         Action::OpenFileBrowser => {

@@ -1466,6 +1466,60 @@ fn set_max_thoughts_width_clamps_out_of_range() {
     assert_eq!(app.current_ui.max_thoughts_width, 200);
 }
 #[test]
+fn project_thread_page_size_persists_and_rolls_back() {
+    use crate::settings::SettingValue;
+    use xai_grok_shell::agent::config::UiConfig;
+
+    let mut app = test_app_with_agent();
+    assert_eq!(app.current_ui.project_thread_page_size(), 5);
+    let effects = dispatch(Action::SetProjectThreadPageSize(0), &mut app);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::PersistSetting {
+            key: "project_thread_page_size",
+            value: SettingValue::Int(0),
+            rollback_value: SettingValue::Int(5),
+        }]
+    ));
+    assert!(dispatch(Action::SetProjectThreadPageSize(0), &mut app).is_empty());
+    let saved = toml::to_string(&app.current_ui).unwrap();
+    let loaded: UiConfig = toml::from_str(&saved).unwrap();
+    assert_eq!(loaded.project_thread_page_size(), 0);
+    apply_setting_rollback(&mut app, "project_thread_page_size", &SettingValue::Int(5));
+    assert_eq!(app.current_ui.project_thread_page_size(), 5);
+    dispatch(Action::SetProjectThreadPageSize(101), &mut app);
+    assert_eq!(app.current_ui.project_thread_page_size(), 100);
+}
+
+#[test]
+fn project_chat_worktrees_default_on_and_support_save_and_rollback() {
+    use crate::settings::SettingValue;
+    use xai_grok_shell::agent::config::UiConfig;
+
+    let mut app = test_app_with_agent();
+    assert!(app.current_ui.project_chat_worktrees_enabled());
+    let effects = dispatch(Action::SetProjectChatWorktrees(false), &mut app);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::PersistSetting {
+            key: "project_chat_worktrees",
+            value: SettingValue::Bool(false),
+            rollback_value: SettingValue::Bool(true),
+        }]
+    ));
+    assert!(dispatch(Action::SetProjectChatWorktrees(false), &mut app).is_empty());
+    let saved = toml::to_string(&app.current_ui).unwrap();
+    let loaded: UiConfig = toml::from_str(&saved).unwrap();
+    assert!(!loaded.project_chat_worktrees_enabled());
+    apply_setting_rollback(
+        &mut app,
+        "project_chat_worktrees",
+        &SettingValue::Bool(true),
+    );
+    assert!(app.current_ui.project_chat_worktrees_enabled());
+}
+
+#[test]
 fn pr13_set_show_tips_emits_persist_with_rollback() {
     use crate::settings::SettingValue;
     let mut app = test_app_with_agent();
@@ -1680,6 +1734,12 @@ fn move_setting_away_from_default(app: &mut AppView, key: crate::settings::Setti
         }
         "max_thoughts_width" => {
             let _ = dispatch(Action::SetMaxThoughtsWidth(200), app);
+        }
+        "project_thread_page_size" => {
+            let _ = dispatch(Action::SetProjectThreadPageSize(0), app);
+        }
+        "project_chat_worktrees" => {
+            let _ = dispatch(Action::SetProjectChatWorktrees(false), app);
         }
         "coding_data_sharing" => {
             let _ = dispatch(Action::SetCodingDataSharing { opted_in: true }, app);

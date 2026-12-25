@@ -621,6 +621,42 @@ fn dispatch_fork_resolved_worktree_reuses_create_worktree_session() {
     }
 }
 
+/*
+Purpose: Keep each worktree lookup in the repository that owns the parent session.
+Input: A project switch after launch, then a /fork or /n-shot request.
+Output: Each child uses the parent folder and session ID for the lookup.
+*/
+#[test]
+fn worktree_forks_and_shots_use_the_parent_project_after_a_switch() {
+    let project = PathBuf::from("/other/project/src");
+    for (command, count) in [("/fork --worktree", 1), ("/n-shot 2 fix it", 2)] {
+        let mut app = fork_test_app();
+        let launch = app.cwd.clone();
+        let parent = app.agents.get_mut(&AgentId(0)).unwrap();
+        parent.session.cwd = project.clone();
+        parent.session.available_commands =
+            vec![acp::AvailableCommand::new("n-shot", "Parallel attempts")];
+
+        let effects = dispatch(Action::SendPrompt(command.into()), &mut app);
+        assert_eq!(effects.len(), count, "{command}: {effects:?}");
+        for effect in effects {
+            let Effect::CreateWorktreeSession {
+                agent_id,
+                source_cwd,
+                load_session_id,
+                ..
+            } = effect
+            else {
+                panic!("unexpected effect for {command}: {effect:?}");
+            };
+            assert_eq!(source_cwd, project, "{command}");
+            assert_eq!(load_session_id.as_deref(), Some("test-session"));
+            assert_eq!(app.agents[&agent_id].session.cwd, project);
+        }
+        assert_eq!(app.cwd, launch);
+    }
+}
+
 #[test]
 fn dispatch_fork_sets_forked_from_on_new_agent() {
     let mut app = fork_test_app();

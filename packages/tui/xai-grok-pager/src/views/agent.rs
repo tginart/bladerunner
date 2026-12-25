@@ -585,134 +585,72 @@ pub fn render_entry_hover(
         }
     }
 }
-/// Render a floating popup showing hook details when hovering over
-/// a collapsed tool call entry that has hooks.
+/// Purpose: Offer the hook output only on a visible, collapsed badge.
+/// Input: The transcript, the current entry, and the shared hover state.
+/// Output: The cells that the tooltip covers, if any.
 pub fn render_hook_hover_popup(
     buf: &mut Buffer,
     scrollback_area: Rect,
     scrollback: &ScrollbackState,
     hovered_entry: Option<usize>,
-    mouse_pos: (u16, u16),
     theme: &Theme,
-) {
-    let Some(hover_idx) = hovered_entry else {
-        return;
-    };
-    let Some(entry) = scrollback.get(hover_idx) else {
-        return;
-    };
-    let layout_info = scrollback
-        .get_cached_entry_layouts()
-        .and_then(|layouts| layouts.get(hover_idx));
-    if layout_info.is_some_and(|info| {
-        info.verb_group_header && !info.is_expanded_verb_header() && info.group_header_count > 1
-    }) {
-        return;
-    }
-    let is_expanded_verb_header =
-        layout_info.is_some_and(crate::scrollback::EntryLayoutInfo::is_expanded_verb_header);
-    if entry.display_mode != crate::scrollback::types::DisplayMode::Collapsed {
-        return;
-    }
-    let Some(ref hd) = entry.hook_data else {
-        return;
-    };
-    if !hd.has_content() {
-        return;
-    }
+    tooltips: &mut crate::render::tooltip::TooltipHover,
+) -> Option<Rect> {
     use crate::scrollback::blocks::tool::hook::render_hooks_for_mode;
-    let mode = crate::scrollback::types::DisplayMode::Expanded;
-    let mut lines = Vec::new();
-    let pre = render_hooks_for_mode("pre_tool_use", &hd.pre_hooks, mode);
-    let post = render_hooks_for_mode("post_tool_use", &hd.post_hooks, mode);
-    lines.extend(pre);
-    lines.extend(post);
-    for (event_name, runs) in &hd.lifecycle {
-        lines.extend(render_hooks_for_mode(event_name, runs, mode));
+    use crate::scrollback::types::DisplayMode;
+
+    let idx = hovered_entry?;
+    let entry = scrollback.get(idx)?;
+    let hooks = entry.hook_data.as_ref()?;
+    if entry.display_mode != DisplayMode::Collapsed || !hooks.has_content() {
+        return None;
     }
-    if lines.is_empty() {
-        return;
+    let layout = scrollback.get_cached_entry_layouts()?.get(idx)?;
+    let expanded = layout.is_expanded_verb_header();
+    if layout.verb_group_header && !expanded && layout.group_header_count > 1 {
+        return None;
     }
-    let Some((entry_area, top_clipped, _)) =
-        scrollback.entry_screen_area(hover_idx, scrollback_area)
-    else {
-        return;
-    };
-    let (mouse_col, mouse_row) = mouse_pos;
-    if mouse_row < entry_area.y || mouse_row >= entry_area.y + entry_area.height {
-        return;
+    let (area, top_clipped, _) = scrollback.entry_screen_area(idx, scrollback_area)?;
+    let row = area.y + u16::from(expanded && !top_clipped);
+    if row >= area.bottom() {
+        return None;
     }
-    let badge_row = entry_area.y + u16::from(is_expanded_verb_header && !top_clipped);
-    if badge_row >= entry_area.y + entry_area.height {
-        return;
-    }
-    let row_start = scrollback_area.x;
-    let row_end = scrollback_area.x + scrollback_area.width;
-    let row_text: String = (row_start..row_end)
-        .filter_map(|col| {
-            buf.cell(ratatui::layout::Position::new(col, badge_row))
-                .map(|c| c.symbol().to_string())
-        })
-        .collect();
-    let Some(badge_start_in_text) = row_text.find("[hooks:") else {
-        return;
-    };
-    let badge_end_in_text = row_text[badge_start_in_text..]
-        .find(']')
-        .map(|i| badge_start_in_text + i + 1)
-        .unwrap_or(row_text.len());
-    let badge_start_col = row_start + badge_start_in_text as u16;
-    let badge_end_col = row_start + badge_end_in_text as u16;
-    if mouse_row != badge_row || mouse_col < badge_start_col || mouse_col >= badge_end_col {
-        return;
-    }
-    let buf_height = buf.area.height;
-    let buf_width = buf.area.width;
-    let popup_height = (lines.len() as u16 + 2).min(15).min(buf_height);
-    let popup_width = scrollback_area
-        .width
-        .saturating_sub(8)
-        .max(40)
-        .min(buf_width);
-    let popup_y = if entry_area.y + entry_area.height + popup_height
-        <= scrollback_area.y + scrollback_area.height
-    {
-        entry_area.y + entry_area.height
-    } else {
-        entry_area.y.saturating_sub(popup_height)
-    };
-    let popup_x = entry_area.x + 4;
-    let popup_area = Rect::new(
-        popup_x.min(scrollback_area.x + scrollback_area.width.saturating_sub(popup_width)),
-        popup_y,
-        popup_width,
-        popup_height.min(buf_height.saturating_sub(popup_y)),
-    );
-    let bg = theme.bg_base;
-    let clear_style = ratatui::style::Style::default().bg(bg);
-    for y in popup_area.y..popup_area.y + popup_area.height {
-        for x in popup_area.x..popup_area.x + popup_area.width {
-            if let Some(cell) = buf.cell_mut(ratatui::layout::Position::new(x, y)) {
-                cell.reset();
-                cell.set_style(clear_style);
-            }
+    let badge = hook_badge(buf, scrollback_area, row)?;
+    let tip = tooltips.on_hover(badge, || {
+        let mode = DisplayMode::Expanded;
+        let mut lines = render_hooks_for_mode("pre_tool_use", &hooks.pre_hooks, mode);
+        lines.extend(render_hooks_for_mode(
+            "post_tool_use",
+            &hooks.post_hooks,
+            mode,
+        ));
+        for (event, runs) in &hooks.lifecycle {
+            lines.extend(render_hooks_for_mode(event, runs, mode));
         }
+        lines
+            .into_iter()
+            .map(|line| line.content)
+            .collect::<Vec<_>>()
+    })?;
+    tip.max_size(80, 13).render(buf, scrollback_area, theme)
+}
+
+/// Purpose: Use screen columns even if wide glyphs precede the badge.
+/// Input: The visible entry row in the terminal buffer.
+/// Output: The rectangle from the first bracket to the last bracket.
+fn hook_badge(buf: &Buffer, bounds: Rect, row: u16) -> Option<Rect> {
+    let area = bounds.intersection(buf.area);
+    if row < area.y || row >= area.bottom() {
+        return None;
     }
-    let border_style = ratatui::style::Style::default().fg(theme.gray);
-    let block = ratatui::widgets::Block::default()
-        .borders(ratatui::widgets::Borders::ALL)
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(border_style)
-        .style(ratatui::style::Style::default().bg(bg));
-    let inner = block.inner(popup_area);
-    ratatui::widgets::Widget::render(block, popup_area, buf);
-    for (i, line) in lines.iter().enumerate() {
-        let y = inner.y + i as u16;
-        if y >= inner.y + inner.height {
-            break;
-        }
-        buf.set_line_safe(inner.x, y, &line.content, inner.width);
-    }
+    let start = (area.x..area.right()).find(|&x| {
+        (x..area.right())
+            .take(7)
+            .map(|col| buf[(col, row)].symbol())
+            .eq(["[", "h", "o", "o", "k", "s", ":"])
+    })?;
+    let end = (start..area.right()).find(|&x| buf[(x, row)].symbol() == "]")?;
+    Some(Rect::new(start, row, end - start + 1, 1))
 }
 /// Selection/hover chrome for a side pane (todo / queue / tasks). Focused panes get a dismiss control.
 pub fn render_todo_chrome(
@@ -1473,18 +1411,24 @@ mod tests {
         buf
     }
     fn hover_hook_badge(buf: &mut Buffer, state: &ScrollbackState, viewport: Rect, row: u16) {
-        let row_text: String = (viewport.left()..viewport.right())
-            .map(|x| buf[(x, row)].symbol())
-            .collect();
-        let badge_col = viewport.x + row_text.find("[hooks:").expect("rendered hook badge") as u16;
-        render_hook_hover_popup(
-            buf,
-            viewport,
-            state,
-            Some(0),
-            (badge_col, row),
-            &Theme::current(),
-        );
+        let badge = hook_badge(buf, viewport, row).expect("rendered hook badge");
+        let mut hover = crate::render::tooltip::TooltipHover::default();
+        let now = std::time::Instant::now();
+        hover.update(Some((badge.x, row).into()), now);
+        let theme = Theme::current();
+        render_hook_hover_popup(buf, viewport, state, Some(0), &theme, &mut hover);
+        hover.end_frame(now);
+        if let Some(at) = hover.deadline() {
+            assert!(hover.reveal(at));
+            render_hook_hover_popup(buf, viewport, state, Some(0), &theme, &mut hover);
+        }
+    }
+    #[test]
+    fn hook_badge_uses_terminal_columns_after_wide_text() {
+        let area = Rect::new(8, 3, 36, 1);
+        let mut buf = Buffer::empty(area);
+        buf.set_string(8, 3, "文 ✓ [hooks: 1]", Style::default());
+        assert_eq!(hook_badge(&buf, area, 3), Some(Rect::new(13, 3, 10, 1)));
     }
     fn frame_text(buf: &Buffer) -> String {
         (buf.area.top()..buf.area.bottom())

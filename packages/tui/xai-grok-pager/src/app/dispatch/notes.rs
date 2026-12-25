@@ -103,7 +103,7 @@ pub(super) fn dispatch_open_feedback_pane(app: &mut AppView) -> Vec<Effect> {
 /// No side effects — the user types a memory note and presses Enter to send.
 pub(super) fn dispatch_enter_remember_mode(app: &mut AppView) -> Vec<Effect> {
     with_active_agent(app, |agent| {
-        agent.prompt_input_mode = PromptInputMode::Remember;
+        agent.set_prompt_input_mode(PromptInputMode::Remember);
         agent.prompt.set_text("");
     });
     vec![]
@@ -159,7 +159,7 @@ pub(super) fn dispatch_send_remember_note(app: &mut AppView, text: String) -> Ve
         return vec![];
     };
 
-    agent.prompt_input_mode = PromptInputMode::Normal;
+    agent.set_prompt_input_mode(PromptInputMode::Normal);
     agent.prompt.set_text("");
     // Submitting a memory note retires any edit-contextual ephemeral tip.
     agent.ephemeral_tip.clear_on_submit();
@@ -250,6 +250,7 @@ pub(super) fn dispatch_save_remember_note_from_modal(app: &mut AppView) -> Vec<E
         .push_block(RenderBlock::system("Saving memory note...".to_string()));
 
     vec![Effect::SaveMemoryNote {
+        session_id: agent.session.session_id.clone(),
         agent_id: id,
         text: content,
         cwd,

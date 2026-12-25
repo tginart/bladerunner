@@ -218,6 +218,7 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
         _ => None,
     };
     let mut plugins_changed_needs_skills_refetch = false;
+    let mut drain_after_wake = false;
     let mut terminal_outcome: Option<super::super::turn_completion::TerminalApply> = None;
     let root_session_id: &str = session_notif.session_id.0.as_ref();
 
@@ -306,6 +307,16 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
                 {
                     agent.task_progress.on_turn_end(Some(&stop_reason));
                     agent.running_wake_turn = None;
+                    // Older shells send no idle snapshot after a wake.
+                    if !agent.session.pending_prompts.is_empty() {
+                        agent.awaiting_wake_queue = session_notif
+                            .meta
+                            .as_ref()
+                            .and_then(|meta| meta.get("wakeQueueUpdateFollows"))
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        drain_after_wake = !agent.awaiting_wake_queue;
+                    }
                 }
                 agent.finished_wake_prompts.insert(prompt_id.to_string());
                 if agent.session.state.is_busy() {
@@ -423,10 +434,9 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
             let persona_display = persona.clone();
             let role_display = role.clone();
             let model_display = model.clone();
-            // Oracle upgrade (design-oracle.md Phase 1): an oracle that resolves
-            // to the SAME model as the parent session is no upgrade at all —
-            // the point is a *stronger* second opinion. Warn (non-fatal) so the
-            // user pins `[subagents.models] oracle` to something stronger.
+            // Bladerunner hides Oracle in /agents and can use the same model
+            // as the parent with a higher reasoning effort.
+            #[cfg(not(feature = "community-build"))]
             if subagent_type == "oracle"
                 && let Some(child_model) = model.as_deref()
                 && agent.session.models.current_model_id_str() == Some(child_model)
@@ -528,6 +538,8 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
             let mut child_scrollback = crate::scrollback::state::ScrollbackState::new();
             child_scrollback.set_appearance(agent.scrollback.appearance().clone());
             let mut child_view = AgentView::new(child_session, child_scrollback);
+            child_view.ssh_host.clone_from(&agent.ssh_host);
+            child_view.prompt.local_files_enabled = agent.prompt.local_files_enabled;
             child_view.set_input_mode(InputMode::Vim);
             child_view.active_pane = crate::views::agent::ActivePane::Scrollback;
             child_view.set_sharing_enabled(agent.sharing_enabled);
@@ -1255,6 +1267,10 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
             return false;
         }
     };
+    if drain_after_wake && !app.reconnect_pending {
+        let effects = super::super::dispatch::maybe_drain_queue_and_note_peek(app, parent_id);
+        app.pending_effects.extend(effects);
+    }
     if plugins_changed_needs_skills_refetch {
         if let Some(agent) = app.agents.get(&parent_id)
             && let Some(session_id) = agent.session.session_id.clone()

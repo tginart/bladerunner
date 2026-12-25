@@ -7,6 +7,11 @@ use std::path::PathBuf;
 /// Top-level commands for the pager binary.
 #[derive(Debug, Clone, Subcommand)]
 pub enum Command {
+    #[command(hide = true)]
+    SshPortal {
+        #[command(subcommand)]
+        command: crate::ssh::Helper,
+    },
     /// Browse files or control an open session desktop.
     #[cfg(unix)]
     Desktop(crate::views::desktop::DesktopArgs),
@@ -22,6 +27,12 @@ pub enum Command {
     },
     /// Check terminal, clipboard, color, and input support without starting Bladerunner
     Doctor(crate::doctor_cmd::DoctorArgs),
+    /// Open NAME, list assistants, or manage background operation.
+    Assistant {
+        /// NAME | list | chief NAME | directory NAME PATH | retry | startup login|boot|off
+        #[arg(value_name = "ARG",num_args = 0..=3)]
+        args: Vec<String>,
+    },
     /// Manage running leader processes
     Leader(LeaderMgmtArgs),
     /// Sign out and clear cached credentials

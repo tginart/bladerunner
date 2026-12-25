@@ -2236,6 +2236,63 @@ pub(in crate::app::dispatch) fn set_max_thoughts_width(app: &mut AppView, new: i
     }]
 }
 
+/*
+Purpose: Update the sidebar on the next frame and save the page size.
+Input: The current app and the requested number of threads per page.
+Output: A save request with the previous size for rollback, or no change.
+*/
+pub(in crate::app::dispatch) fn set_project_thread_page_size(
+    app: &mut AppView,
+    new: i64,
+) -> Vec<Effect> {
+    use crate::settings::SettingValue;
+    use crate::settings::defs::PROJECT_THREAD_PAGE_SIZE_KEY as KEY;
+    let prev = i64::from(app.current_ui.project_thread_page_size());
+    app.current_ui.set_project_thread_page_size(new);
+    let size = i64::from(app.current_ui.project_thread_page_size());
+    if prev == size {
+        return vec![];
+    }
+    refresh_open_settings_modals(app);
+    app.show_toast(&save_value_toast(
+        &setting_label_l10n(KEY, "Threads per project"),
+        &crate::settings::registry::display_int(KEY, size),
+    ));
+    vec![Effect::PersistSetting {
+        key: KEY,
+        value: SettingValue::Int(size),
+        rollback_value: SettingValue::Int(prev),
+    }]
+}
+
+/*
+Purpose: Set the worktree preference for new chats from the Projects sidebar.
+Input: The app and the new preference.
+Output: A save request with the previous value for rollback, or no change.
+*/
+pub(in crate::app::dispatch) fn set_project_chat_worktrees(
+    app: &mut AppView,
+    enabled: bool,
+) -> Vec<Effect> {
+    use crate::settings::SettingValue;
+    use crate::settings::defs::PROJECT_CHAT_WORKTREES_KEY as KEY;
+    let previous = app.current_ui.project_chat_worktrees_enabled();
+    if previous == enabled {
+        return vec![];
+    }
+    app.current_ui.project_chat_worktrees = Some(enabled);
+    refresh_open_settings_modals(app);
+    app.show_toast(&save_success_toast(
+        &setting_label_l10n(KEY, "Worktrees for project chats"),
+        enabled,
+    ));
+    vec![Effect::PersistSetting {
+        key: KEY,
+        value: SettingValue::Bool(enabled),
+        rollback_value: SettingValue::Bool(previous),
+    }]
+}
+
 // `auto_compact_threshold_percent` setter was removed alongside its
 // registry entry. Mirror field stays for compat.
 

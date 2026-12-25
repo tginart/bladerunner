@@ -253,25 +253,33 @@ async fn workflow_run_manifest_round_trips_and_clear_tombstone_wins() {
         );
     let run_dir = adapter.session_dir(&info).join("workflows/wf_restore");
     std::fs::create_dir_all(run_dir.join("scripts")).unwrap();
-    std::fs::write(script_revision_path(&run_dir, 0), "complete(\"ok\");").unwrap();
+    let language = xai_workflow::WorkflowLanguage::JavaScript;
+    let source = "export default async () => 'ok';";
+    std::fs::write(script_revision_path(&run_dir, 0, language), source).unwrap();
     std::fs::write(run_dir.join("args.json"), r#"{"objective":"ship"}"#).unwrap();
     let manifest = WorkflowRunManifest {
         version: WORKFLOW_RUN_MANIFEST_VERSION,
         state,
         script_revision: 0,
+        language,
         builtin: false,
     };
     adapter.write_workflow_run_state(&info, &manifest).await.unwrap();
     let loaded = adapter.load_session_without_updates(&info).await.unwrap();
     assert_eq!(loaded.workflow_runs.len(), 1);
-    assert_eq!(loaded.workflow_runs[0].script, "complete(\"ok\");");
+    assert_eq!(loaded.workflow_runs[0].script, source);
+    assert_eq!(loaded.workflow_runs[0].manifest.language, language);
     assert_eq!(loaded.workflow_runs[0].args, serde_json::json!({"objective": "ship"}));
     let mut legacy = manifest.clone();
     legacy.version = 2;
+    legacy.language = xai_workflow::WorkflowLanguage::Rhai;
+    let revision = script_revision_path(&run_dir, 0, legacy.language);
+    std::fs::write(revision, "complete(\"ok\");").unwrap();
     adapter.write_workflow_run_state(&info, &legacy).await.unwrap();
     let loaded_v2 = adapter.load_session_without_updates(&info).await.unwrap();
     assert_eq!(loaded_v2.workflow_runs.len(), 1);
     assert_eq!(loaded_v2.workflow_runs[0].manifest.version, 2);
+    assert_eq!(loaded_v2.workflow_runs[0].script, "complete(\"ok\");");
     adapter.delete_workflow_run_state(&info, "wf_restore").await.unwrap();
     adapter.write_workflow_run_state(&info, &manifest).await.unwrap();
     assert!(run_dir.join("cleared").is_file());
@@ -317,6 +325,7 @@ async fn workflow_restore_rejects_symlinks_and_caps_run_count() {
             version: WORKFLOW_RUN_MANIFEST_VERSION,
             state,
             script_revision: 0,
+            language: xai_workflow::WorkflowLanguage::Rhai,
             builtin: false,
         };
         std::fs::write(
@@ -324,7 +333,8 @@ async fn workflow_restore_rejects_symlinks_and_caps_run_count() {
                 serde_json::to_vec(&manifest).unwrap(),
             )
             .unwrap();
-        std::fs::write(script_revision_path(&run_dir, 0), "complete(\"ok\");").unwrap();
+        let revision = script_revision_path(&run_dir, 0, manifest.language);
+        std::fs::write(revision, "complete(\"ok\");").unwrap();
         std::fs::write(run_dir.join("args.json"), "{}").unwrap();
     }
     let attacker = temp_dir.path().join("attacker.json");

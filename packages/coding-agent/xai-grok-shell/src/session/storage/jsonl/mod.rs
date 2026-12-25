@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use xai_chat_state::StrictAppendAck;
 use xai_grok_workspace::session::file_state::RewindPoint;
 mod copy;
+pub mod portal;
 #[derive(Clone)]
 enum SessionDirMode {
     FromRoot(PathBuf),
@@ -882,6 +883,7 @@ impl JsonlStorageAdapter {
             let script_path = crate::session::workflow::store::script_revision_path(
                 &run_dir,
                 manifest.script_revision,
+                manifest.language,
             );
             let script = match read_bounded_nofollow(
                 &script_path,

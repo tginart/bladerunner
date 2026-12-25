@@ -53,68 +53,48 @@ The parent receives the child's output -- usually a summary -- when the child fi
 
 ---
 
-## Built-in Agent Types
+## Default subagents
 
-The `spawn_subagent` tool accepts a `subagent_type` parameter that selects the child's role:
+Bladerunner advertises three types for delegation. Each fresh child uses the
+parent's current model and provider unless you override them.
 
-| Type              | Description                                          |
-| ----------------- | ---------------------------------------------------- |
-| `general-purpose` | Default type. Full-capability agent for any task. Displayed as **Worker** in the terminal. |
-| `explore`         | Fast read-only research agent. Reads files, lists directories, and searches code; it has no shell or editing tools. |
-| `plan`            | Read-only planning agent. Inspects the codebase and maintains a planning todo list; it has no shell or editing tools. |
-| `oracle`          | Deep-analysis advisor. Read-only; the working agent consults it when stuck, debugging a complex issue, or weighing approaches, then acts on its recommendation. Pin it to a stronger model for best effect. |
+| Type | Role | Default reasoning effort |
+| --- | --- | --- |
+| `general-purpose` | Full tool access. Appears as **Worker** in the terminal. | Parent's current effort |
+| `explore` | Read-only code search and inspection. | Lowest supported level |
+| `plan` | Read-only implementation planning. | Parent's current effort |
 
-### Bundled specialist agents
+Bladerunner selects effort from the **child model's** supported levels. It ranks
+their standard values independently of display labels and menu order. Models
+that support effort without a published list use the session picker's fallback
+levels. Models without effort controls keep their normal behavior.
 
-Release packages also ship markdown agents under `bundled/agents/` (installed to
-`~/.bladerunner/bundled/agents/`). They appear as **bundled** subagent types (lower
-priority than project `.bladerunner/agents/` or `~/.bladerunner/agents/`):
+### Bundled specialists
+
+These specialists stay out of the default delegation list and `/agents`.
+Ask for one by name or pass its name as `subagent_type`.
 
 | Type | Description |
 | ---- | ----------- |
+| `oracle` | Read-only second opinion at the highest effort the selected model supports. |
 | `scout` | Fast read-only scout with a compressed handoff map (`Summary` / `Files` / `Architecture`). Prefer for “where is X?” mapping; overlaps `explore`. |
 | `reviewer` | Read-only pre-merge review; P0–P3 findings on the patch only. |
 | `security-reviewer` | Read-only security pass; source→sink evidence, no speculative issues. |
 | `librarian` | External library/API research from **installed or cloned source**, with citations. |
 | `designer` | UI/UX implementation and review; design-system first, read-write. |
 
-Spawn them with `spawn_subagent` / Task using `subagent_type` equal to the name
-above. Override or disable via project/user agents of the same name, or
-`[subagents.toggle]`.
+Oracle ships in the binary. The other specialists ship as Markdown files in
+`~/.bladerunner/bundled/agents/`. Disable any of them in `[subagents.toggle]`.
 
-Project- or user-defined agents can add new types or shadow these built-ins by name.
+### Consulting Oracle
 
-### Consulting the Oracle
+For a second opinion, ask “Use Oracle to diagnose why this test still fails.”
+You can also call `spawn_subagent` with `subagent_type` set to `oracle`.
+Oracle inspects the code and recommends a fix. The parent makes any edits.
 
-The oracle pattern pairs a **working model** with a **stronger analysis model**: the main agent keeps working on its own model, and when it hits a problem that needs deeper reasoning it spawns the `oracle` subagent, reads its recommendation, and continues. The oracle is read-only at the toolset level, so it can inspect the repo but never edits it.
-
-**Pin a stronger model or the pattern does nothing useful.** Without a pin, Oracle **inherits the session model**. If the main session is already on that model (for example Bladerunner), Oracle is the same model with a fancier prompt — not Amp-style deep think.
-
-Pin Oracle with `/agents` → select `oracle` → `m`, or in `config.toml`:
-
-```toml
-[subagents.models]
-oracle = "openai/gpt-5.6"   # example; use any stronger slug you have credentials for
-```
-
-Typical setup: cheap/fast model on the main session, frontier model on `oracle` only.
-
-**When the main agent should consult Oracle** (it decides via `spawn_subagent`; Bladerunner does not auto-run Oracle every turn like some cloud products):
-
-- Same test or error still failing after repeated edit attempts
-- Unclear root cause, architecture trade-off, or high-risk change
-- You ask it to rethink, review the approach, or get a second opinion
-
-If the working model keeps thrashing instead of calling Oracle, **say so in the chat** — there is no `/oracle` slash. For example: “用 oracle 看为什么测试还红”, “ask oracle why this still fails”, or “spawn oracle on the root cause”. Pin a stronger model first so the consult is worth the cost.
-
-**Observability.** Two guards keep the pin honest:
-
-- If an `oracle` subagent spawns and its resolved model is the **same** as the session's, a toast warns: *"Oracle is using the same model as this session — pin a stronger one via `/agents` → `oracle` → `m`."*
-- `/doctor` reports a recommendation when Oracle has no `[subagents.models]` pin at all — and, in the TUI, when the pin equals the session model.
-
-The built-in Oracle is bounded by default: 12 model/tool-use rounds, 40 tool calls, and 180 seconds total wall-clock time. Thirty seconds are reserved for finalization. Near a limit, Bladerunner tells Oracle to stop investigating and return its best structured recommendation; if it ignores the warning, the hard tool/time limit cancels it. The Oracle response contract includes findings, evidence, alternatives, risks, a verification handoff, confidence, and a final recommendation.
-
-Design notes (pin warnings, chat-trigger obedience): repository `docs/design-oracle.md`.
+Oracle can use up to 12 rounds, 40 tool calls and 180 seconds. It reserves the
+last 30 seconds for a recommendation. To choose another model, set `oracle`
+under `[subagents.models]` in `~/.bladerunner/config.toml`.
 
 Custom or shadowing agent definitions can use the same YAML frontmatter fields:
 
@@ -194,10 +174,11 @@ When a persona applies, Bladerunner resolves the effective model and reasoning e
 1. Explicit spawn-time override
 2. Role default
 3. Persona default
-4. Agent-definition default
-5. Parent session
+4. Per-agent configuration in `[subagents.models]` or `[subagents.effort]`
+5. Agent definition
+6. The defaults for the agent type and parent session
 
-Isolation follows the same first four layers but defaults to `none` (no worktree) rather than inheriting from the parent session. Capability mode is intentionally stricter: the explicit request, role, and agent-definition modes are intersected as security ceilings. A caller can narrow access, but cannot widen an `oracle`, `explore`, or `plan` agent beyond read-only. The clamp runs after default tool assembly, and built-in read-only agents do not inherit unclassified MCP tools; `explore` and `oracle` keep their exact curated toolsets.
+Isolation follows the spawn, role, persona and agent definition settings. It defaults to `none` (no worktree). Capability mode is intentionally stricter: the explicit request, role, and agent-definition modes are intersected as security ceilings. A caller can narrow access, but cannot widen an `oracle`, `explore`, or `plan` agent beyond read-only. The clamp runs after default tool assembly, and built-in read-only agents do not inherit unclassified MCP tools; `explore` and `oracle` keep their exact curated toolsets.
 
 If a persona is requested but cannot be resolved -- it is not found, has no instructions, or its `instructions_file` is unreadable -- the spawn fails. Reasoning-effort values are parsed into a fixed enum during configuration loading, so misspellings fail early instead of silently reaching a provider.
 
@@ -212,13 +193,15 @@ The main agent calls the `spawn_subagent` tool. Its parameters:
 | `prompt`          | The full task prompt for the subagent.                           |
 | `description`     | A short label for the task (3-5 words).                          |
 | `subagent_type`   | The agent type to launch. Defaults to `general-purpose`.         |
+| `model` | Optional catalog ID such as `openai-codex/gpt-6-luna`. It selects both provider and model. A resumed child keeps its source model. |
+| `reasoning_effort` | Optional effort for this call, e.g. `high`. Use a level supported by the selected model. |
 | `background`       | Run the subagent in the background and return immediately with a subagent ID. Defaults to `true`. |
 | `capability_mode` | Restrict the subagent's tools: `read-only`, `read-write`, `execute`, or `all`. |
 | `isolation`       | `none` (shared workspace, the default) or `worktree` (isolated git worktree). |
 | `resume_from`     | Continue a completed subagent's conversation. Pass its subagent ID. |
 | `cwd`             | Working directory for the subagent. Mutually exclusive with `isolation: worktree`; ignored when `resume_from` is set (the resumed child inherits its source's directory). |
 
-When you run a subagent in the background, retrieve its result later with `get_command_or_subagent_output`.
+When `get_command_or_subagent_output` is available, completion notices preview up to 512 bytes per result. A batch shares 4 KiB of preview text. Use the task ID to retrieve the full result. Without a retrieval tool, notices include the full result.
 
 ---
 
@@ -308,7 +291,7 @@ explore = true                       # default -- omit to keep enabled
 plan = false                         # disable the plan subagent
 
 [subagents.models]
-explore = "grok-build"               # route explore to a specific model
+explore = "openai-codex/gpt-6-luna"
 ```
 
 Per-type model overrides apply for any parent. Without an override, a subagent inherits the parent's model.
@@ -317,7 +300,7 @@ You can also manage model pins from the TUI: open `/agents`, select an agent, an
 
 ### Per-Type Reasoning Effort
 
-Pin an effort level per agent type — e.g. a cheap model for `explore`, a deep-thinking one for `oracle`:
+To override the default effort for an agent, set its level in `config.toml`.
 
 ```toml
 [subagents.effort]
@@ -325,7 +308,7 @@ oracle = "high"      # none, minimal, low, medium, high, xhigh, max, ultra
 explore = "low"
 ```
 
-Precedence (highest first): an explicit per-spawn override, then a role's `reasoning_effort`, then a persona's, then this `[subagents.effort]` pin, then the agent definition's own `effort:` field, and finally the parent session's effort. Pins that name an unknown level are ignored with a log warning. `/agents` shows pinned effort next to the model pin (`effort: <level>` in the row, and a `pinned — [subagents.effort]` note in the expanded detail); editing is via `config.toml` for now.
+Precedence (highest first): an explicit per-spawn override, then a role's `reasoning_effort`, then a persona's, then this `[subagents.effort]` pin, then the agent definition's own `effort:` field, and finally the [default for the agent type](#default-subagents). Pins that name an unknown level are ignored with a log warning. `/agents` shows pinned effort next to the model pin (`effort: <level>` in the row, and a `pinned — [subagents.effort]` note in the expanded detail); editing is via `config.toml` for now.
 
 ### Custom Roles and Personas
 
@@ -404,7 +387,7 @@ The `read_file` tool (and `grep` when given a virtual path) understands a few **
 | URL | Meaning |
 |-----|---------|
 | `agent://<subagent_id>` | Last successful subagent output (`output.json`) |
-| `history://` | Roster of subagents for this parent session |
+| `history://` | Active subagents first, then recent runs. `read_file` returns 20 rows by default. Use `offset` and `limit` for more. |
 | `history://<subagent_id>` | Concise transcript / final output for that subagent |
 | `conflict://` | List registered merge-conflict regions |
 | `conflict://N` | Full marker block for conflict N |
@@ -454,23 +437,28 @@ display_name = "alice"
 
 Within one parent session tree, **Main** and live depth-1 subagents share an in-process **agent hub** bus. Peers can message each other without routing every note through the parent’s switchboard.
 
-The model-facing tool is `message_agents` (internal id `agent_hub`, distinct from the workspace remote hub). Ops:
+Main and its workers share `@work`. Main can also join named projects and the `assistants` team. DMs and mentions from any joined hub can wake Main.
+
+Every `message_agents` call (internal id `agent_hub`) requires `hub`, even if you only belong to `@work`. Omit it only to list your memberships or reply to a message. For example, `{"op":"inbox","hub":"@work"}` checks your private inbox. Use `{"op":"send","replyTo":"<message_id>","text":"Tests passed"}` to reply in the original hub and conversation.
 
 | Op | Behavior |
 |----|----------|
-| `list` | Roster of peer ids, labels, and `running` / `gone` status |
-| `send` | Fire-and-forget prose message to `to` (from `list`); max 8 KiB |
-| `inbox` | Drain this peer’s mailbox (non-blocking) |
-| `wait` | Block until mail arrives or `timeout_ms` (capped at 30s) |
-| `read` | Read a `#channel` after the read cursor, your own DM (`@handle`), or a `thread` (any message id; returns the root and all replies) |
+| `list` | Without `hub`, show only your hubs and handles. With `hub`, show its active members and channels. Set `includeGone` to `true` with a hub to include departed members. |
+| `send` | Supply `hub` and `to` for a new message or `replyTo` for a reply. The `text` limit is 8 KiB. |
+| `inbox` | Read one page of unread DMs and mentions immediately. Call again if more remain. |
+| `wait` | Wait for one inbox page or `timeoutMs` (maximum 30 seconds). |
+| `read` | Read a `#channel` after the read cursor, your own DM (`@handle`), or a `thread` by message ID. |
 | `search` | Find messages by text or `@sender` in channels and your own DMs, newest first; moves no read cursor |
 
 Rules of thumb:
 
-- Call `list` before `send`; never invent peer ids.
+- Call `list` with the destination hub to find handles before a new `send`.
 - Prefer plain prose; do not use the hub for questions tools can answer (`grep`, `read_file`, build).
-- Mailbox depth is 32 (oldest dropped); soft rate limit is 20 sends per minute per sender.
-- Delivery may wake a live peer via interjection; finished peers show as `gone` and reject new sends.
+- Inbox and wait pages hold up to 20 messages and four images. Set `limit` for fewer messages. Large messages can fill a page sooner. The next page stays unread until delivery.
+- Channel reads show new pins once. Set `includePins` to `true` to repeat all pins or `false` to skip them. Reads with `since` skip pins unless explicitly requested.
+- In new hubs, mention agents to wake them. Use `@here` for everyone or `/hub here api on` to broadcast your channel posts in `api`.
+- Hub-bot's `hub_read` lists active members and channels. Set `includeGone` or `includeDms` to show past members or historical DM keys. Use `includePins` on a channel read for older pins.
+- Delivery can wake an idle peer. Peers marked `gone` reject new messages.
 - Subagents can use `agent_hub` with the main agent and sibling peers.
 
 Specialists that ship read-only toolsets (`explore`, `oracle`, bundled scout/reviewer-style agents) include `agent_hub` so coordination stays available without shell or edit tools.

@@ -349,18 +349,9 @@ impl Desktop {
                 ensure!(self.window(id).is_some(), "Window has closed");
                 match action {
                     Arrangement::Focus => self.focus(id),
-                    Arrangement::Minimize => {
-                        self.window_mut(id).unwrap().record.minimized = true;
-                        if self.focused == Some(id) {
-                            self.focused = self
-                                .windows
-                                .iter()
-                                .rev()
-                                .find(|w| !w.record.minimized)
-                                .map(|w| w.record.id);
-                        }
-                    }
+                    Arrangement::Minimize => self.minimize(id),
                     _ => {
+                        self.dock_animation = None;
                         let w = self.window_mut(id).unwrap();
                         w.record.minimized = false;
                         let g = &mut w.record.geometry;
