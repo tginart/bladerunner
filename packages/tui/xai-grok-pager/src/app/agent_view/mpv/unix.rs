@@ -1,4 +1,4 @@
-//! Purpose: Transfer mpv frames through Kitty shared memory and control mpv over IPC.
+//! Purpose: Transfer complete Kitty frames from mpv and control mpv over IPC.
 //! Input: A local clip and playback commands. Output: Ordered, scoped image updates.
 
 use std::io;
@@ -8,14 +8,16 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
 use super::{HEIGHT, Output, Status, WIDTH};
 use crate::render::draw::EscapeWriter;
+
+const CHUNK_SIZE: usize = 4096;
+const PACKET_LIMIT: usize = CHUNK_SIZE + 256;
 
 /// Purpose: Let mpv control the audio clock independently of the TUI tick rate.
 /// Input: A video file, a placement and a private command channel.
@@ -31,7 +33,8 @@ pub(super) async fn play(
     socket.set_nonblocking(true)?;
     let socket = tokio::net::UnixStream::from_std(socket)?;
     let mut child = spawn(path, client)?;
-    let mut frames = BufReader::new(child.stdout.take().expect("mpv stdout pipe"));
+    let frames =
+        BufReader::with_capacity(128 * 1024, child.stdout.take().expect("mpv stdout pipe"));
     let (read, mut write) = socket.into_split();
     let mut events = BufReader::new(read).lines();
     for (index, name) in ["time-pos", "duration", "pause", "mute"].iter().enumerate() {
@@ -39,28 +42,11 @@ pub(super) async fn play(
         write.write_all(format!("{request}\n").as_bytes()).await?;
     }
 
-    let deadline = tokio::time::sleep(Duration::from_secs(5));
-    tokio::pin!(deadline);
-    let mut packet = Vec::new();
-    let mut started = false;
+    let video = forward_frames(frames, id, output, writer);
+    tokio::pin!(video);
     loop {
         tokio::select! {
-            n = frames.read_until(b'\\', &mut packet) => {
-                if n? == 0 {
-                    break;
-                }
-                if let Some(name) = shared_frame(&packet) {
-                    let mut target = output.lock();
-                    if target.closed {
-                        break;
-                    }
-                    let bytes = frame_bytes(id, name, &target.placement);
-                    writer.emit(bytes)?;
-                    target.has_frame = true;
-                    started = true;
-                }
-                packet.clear();
-            }
+            result = &mut video => return result,
             event = events.next_line() => {
                 let Some(line) = event? else { break };
                 let event = serde_json::from_str(&line)?;
@@ -70,9 +56,6 @@ pub(super) async fn play(
                 let Some(command) = command else { break };
                 let request = json!({"command": command});
                 write.write_all(format!("{request}\n").as_bytes()).await?;
-            }
-            _ = &mut deadline, if !started => {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "no Kitty frames"));
             }
         }
     }
@@ -96,10 +79,8 @@ fn spawn(path: &Path, client: UnixStream) -> io::Result<tokio::process::Child> {
         "--input-ipc-client=fd://0",
         "--profile=sw-fast",
         "--vo=kitty",
-        // mpv reuses the shared memory name. Give Kitty time to unlink the
-        // previous frame before mpv prepares the next one on macOS.
-        "--video-timing-offset=0.005",
-        "--vo-kitty-use-shm=yes",
+        // A queued upload must own its pixels. mpv reuses a single shared memory name.
+        "--vo-kitty-use-shm=no",
         "--vo-kitty-alt-screen=no",
         "--vo-kitty-config-clear=no",
     ])
@@ -115,32 +96,118 @@ fn spawn(path: &Path, client: UnixStream) -> io::Result<tokio::process::Child> {
     cmd.spawn()
 }
 
-/// Purpose: Ignore mpv cursor, mouse and global delete commands.
-/// Input: One graphics packet. Output: Only a valid mpv shared memory name.
-pub(super) fn shared_frame(packet: &[u8]) -> Option<&str> {
-    let text = std::str::from_utf8(packet).ok()?.strip_suffix("\x1b\\")?;
-    let (_, cmd) = text.rsplit_once("\x1b_G")?;
-    let (header, name) = cmd.split_once(';')?;
-    if !header.split(',').any(|field| field == "t=s") || name.len() > 128 {
-        return None;
+/// Purpose: Keep at most one frame in the terminal queue while IPC stays responsive.
+/// Input: The mpv output pipe, image ID, current placement and terminal writer.
+/// Output: One atomic upload and placement per complete frame.
+pub(super) async fn forward_frames(
+    mut frames: impl AsyncBufRead + Unpin,
+    id: u32,
+    output: &Mutex<Output>,
+    writer: EscapeWriter,
+) -> io::Result<()> {
+    let mut frame = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut frames, id))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no Kitty frames"))??;
+    while let Some(mut bytes) = frame {
+        let receipt = {
+            let mut target = output.lock();
+            if target.closed {
+                break;
+            }
+            bytes.extend_from_slice(target.placement.as_bytes());
+            bytes.extend_from_slice(b"\x1b8\x1b[?2026l");
+            let receipt = writer.emit_frame(bytes)?;
+            target.has_frame = true;
+            receipt
+        };
+        receipt
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "terminal writer stopped"))?;
+        frame = read_frame(&mut frames, id).await?;
     }
-    let decoded = STANDARD.decode(name).ok()?;
-    let suffix = decoded.strip_prefix(b"/mpv-kitty-")?;
-    if suffix.is_empty()
-        || !suffix
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
-    {
-        return None;
-    }
-    Some(name)
+    Ok(())
 }
 
-pub(super) fn frame_bytes(id: u32, name: &str, placement: &str) -> Vec<u8> {
-    // Save the prompt cursor and present the upload and crop as one update.
-    format!(
-        "\x1b[?2026h\x1b7\x1b_Ga=t,t=s,f=24,s={WIDTH},v={HEIGHT},i={id},q=2;{name}\x1b\\{placement}\x1b8\x1b[?2026l"
-    ).into_bytes()
+/// Purpose: Accept only RGB data from mpv. Discard cursor and global image commands.
+/// Input: Direct Kitty packets and the image ID for this player.
+/// Output: An owned upload with a fixed upper bound of four base64 bytes per pixel.
+pub(super) async fn read_frame(
+    frames: &mut (impl AsyncBufRead + Unpin),
+    id: u32,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut packet = Vec::with_capacity(PACKET_LIMIT);
+    let mut bytes = Vec::new();
+    let mut remaining = 0;
+    while let Some((header, data)) = read_packet(frames, &mut packet).await? {
+        if remaining == 0 {
+            let Some((width, height)) = frame_size(header) else {
+                continue;
+            };
+            remaining = 4 * width * height;
+            bytes.reserve(remaining + 12 * remaining.div_ceil(CHUNK_SIZE) + 128);
+            bytes.extend_from_slice(
+                format!("\x1b[?2026h\x1b7\x1b_Ga=t,f=24,s={width},v={height},i={id},q=2,")
+                    .as_bytes(),
+            );
+        } else if !matches!(header, "m=1" | "m=0") {
+            return Err(io::ErrorKind::InvalidData.into());
+        } else {
+            bytes.extend_from_slice(b"\x1b_G");
+        }
+        // Older mpv versions include the base64 buffer's final NUL.
+        let data = data.strip_suffix('\0').unwrap_or(data);
+        if data.len() != remaining.min(CHUNK_SIZE)
+            || (header == "m=0" && data.len() != remaining)
+            || !data
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        remaining -= data.len();
+        bytes.extend_from_slice(if remaining == 0 { b"m=0;" } else { b"m=1;" });
+        bytes.extend_from_slice(data.as_bytes());
+        bytes.extend_from_slice(b"\x1b\\");
+        if remaining == 0 {
+            return Ok(Some(bytes));
+        }
+    }
+    if remaining != 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(None)
+}
+
+/// Purpose: Bound each read and ignore terminal controls before the graphics command.
+/// Input: The mpv output pipe and a reusable packet buffer.
+/// Output: The last header and payload, or None at end of stream.
+async fn read_packet<'a>(
+    frames: &mut (impl AsyncBufRead + Unpin),
+    packet: &'a mut Vec<u8>,
+) -> io::Result<Option<(&'a str, &'a str)>> {
+    packet.clear();
+    let mut reader = frames.take(PACKET_LIMIT as u64);
+    if reader.read_until(b'\\', packet).await? == 0 {
+        return Ok(None);
+    }
+    let command = std::str::from_utf8(packet)
+        .ok()
+        .and_then(|s| s.strip_suffix("\x1b\\"))
+        .and_then(|s| s.rsplit_once("\x1b_G"))
+        .and_then(|(_, cmd)| cmd.split_once(';'))
+        .ok_or(io::ErrorKind::InvalidData)?;
+    Ok(Some(command))
+}
+
+fn frame_size(header: &str) -> Option<(usize, usize)> {
+    let (width, height) = header
+        .strip_prefix("a=T,f=24,s=")?
+        .strip_suffix(",C=1,q=2,m=1")?
+        .split_once(",v=")?;
+    let width = width.parse().ok()?;
+    let height = height.parse().ok()?;
+    ((1..=WIDTH as usize).contains(&width) && (1..=HEIGHT as usize).contains(&height))
+        .then_some((width, height))
 }
 
 /// Purpose: Track the media clock even after a seek or pause.

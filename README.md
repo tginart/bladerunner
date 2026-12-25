@@ -146,7 +146,7 @@ If macOS cannot open it, Bladerunner falls back to the terminal.
 Run a fullscreen chat in a local [Kitty](https://sw.kovidgoyal.net/kitty/)
 window with [mpv](https://mpv.io/) on your PATH. On Apple Silicon, install
 them with `brew install --cask kitty` and `brew install mpv`. Use an mpv build
-with the Kitty video output and shared memory support.
+with the Kitty video output.
 
 Drag the timeline to seek. **Space** pauses or resumes, **←** and **→** seek
 five seconds, **M** toggles mute, and **Esc** returns to the previous view.

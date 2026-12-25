@@ -154,6 +154,57 @@ impl AgentView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actions::ActionRegistry;
+    use crate::app::agent_view::AgentPane;
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+    #[test]
+    fn close_key_dismisses_preview_before_dashboard_overlay() {
+        use crate::app::actions::Action;
+        use crate::app::app_view::{InputOutcome, tests::test_app_with_agent};
+        use crate::views::dashboard::DashboardState;
+
+        for code in [KeyCode::Esc, KeyCode::Char('q')] {
+            let mut app = test_app_with_agent();
+            let id = app.visible_agent_id().unwrap();
+            let mut dashboard = DashboardState::new();
+            dashboard.attached_agent = Some(id);
+            app.dashboard = Some(dashboard);
+            let (_tx, rx) = mpsc::channel();
+            app.agents.get_mut(&id).unwrap().video_request = Some(VideoRequest::Preview(rx));
+
+            let key = Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+            assert!(matches!(app.handle_input(&key), InputOutcome::Changed));
+            assert!(!app.agents[&id].video_popup_active());
+            assert!(matches!(
+                app.handle_input(&key),
+                InputOutcome::Action(Action::DashboardOverlayExit)
+            ));
+        }
+    }
+
+    #[test]
+    fn close_key_dismisses_preview_before_subagent() {
+        let registry = ActionRegistry::defaults();
+        for code in [KeyCode::Esc, KeyCode::Char('q')] {
+            let mut parent = crate::test_util::make_agent_view(None, "/tmp");
+            let mut child = crate::test_util::make_agent_view(None, "/tmp");
+            child.set_active_pane(AgentPane::Scrollback, true);
+            let (_tx, rx) = mpsc::channel();
+            child.video_request = Some(VideoRequest::Preview(rx));
+            parent
+                .subagent_views
+                .insert("child".into(), Box::new(child));
+            parent.active_subagent = Some("child".into());
+
+            let key = Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+            parent.handle_input(&key, &registry);
+            assert_eq!(parent.active_subagent.as_deref(), Some("child"));
+            assert!(!parent.subagent_views["child"].video_popup_active());
+            parent.handle_input(&key, &registry);
+            assert!(parent.active_subagent.is_none());
+        }
+    }
 
     #[test]
     fn failed_video_handoff_falls_back_and_success_stays_native() {

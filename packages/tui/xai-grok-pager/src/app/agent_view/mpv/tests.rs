@@ -45,22 +45,84 @@ fn scrubbing_clamps_both_edges_and_hits_the_middle() {
 }
 
 #[cfg(unix)]
-#[test]
-fn only_mpv_shared_memory_reaches_the_terminal() {
-    let packet = b"\x1b[0;0f\x1b_Ga=T,t=s,f=24,s=1920,v=1080,C=1,q=2,m=1;L21wdi1raXR0eS0weDdmNTBkNWU1MA==\x1b\\";
-    let name = unix::shared_frame(packet).unwrap();
-    let bytes = unix::frame_bytes(17, name, "PLACE");
-    let payload = std::str::from_utf8(&bytes).unwrap();
-    assert!(payload.contains("s=1920,v=1080,i=17,q=2"));
-    assert!(payload.contains("PLACE"));
-    assert!(!payload.contains("0;0f"));
-    for invalid in [
-        &b"\x1b_Ga=d;\x1b\\"[..],
-        b"\x1b_Ga=T,t=s;L3RtcC9zZWNyZXQ=\x1b\\",
-        b"\x1b_Ga=T,t=s;\x1b[2J\x1b\\",
-        b"\x1b_Ga=T,t=s;L21wdi1raXR0eS0weDdmNTBkNWU1MA==",
-    ] {
-        assert!(unix::shared_frame(invalid).is_none());
+#[tokio::test]
+async fn complete_frames_keep_their_pixels_until_the_writer_consumes_them() {
+    let first = "A".repeat(4096);
+    let second = "B".repeat(4096);
+    let stream = format!(
+        "\x1b_Ga=d;\x1b\\\x1b[0;0f\x1b_Ga=T,f=24,s=32,v=64,C=1,q=2,m=1;{first}\x1b\\\
+         \x1b_Gm=0;{second}\x1b\\\
+         \x1b_Ga=T,f=24,s=1,v=1,C=1,q=2,m=1;/wAA\0\x1b\\"
+    );
+    let mut pipe = stream.as_bytes();
+    let upload = unix::read_frame(&mut pipe, 17).await.unwrap().unwrap();
+    let next = unix::read_frame(&mut pipe, 17).await.unwrap().unwrap();
+    assert!(unix::read_frame(&mut pipe, 17).await.unwrap().is_none());
+    drop(stream);
+    assert_eq!(
+        upload,
+        format!(
+            "\x1b[?2026h\x1b7\x1b_Ga=t,f=24,s=32,v=64,i=17,q=2,m=1;{first}\x1b\\\
+             \x1b_Gm=0;{second}\x1b\\"
+        )
+        .as_bytes()
+    );
+    assert!(next.ends_with(b"i=17,q=2,m=0;/wAA\x1b\\"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slow_terminal_keeps_only_one_full_hd_frame_in_the_queue() {
+    use crate::render::draw::{TermWriter, WriterSync};
+    use std::task::{Context, Waker};
+
+    let chunk = "A".repeat(4096);
+    let mut stream = format!("\x1b_Ga=T,f=24,s=1920,v=1080,C=1,q=2,m=1;{chunk}\x1b\\");
+    for _ in 1..2024 {
+        stream.push_str("\x1b_Gm=1;");
+        stream.push_str(&chunk);
+        stream.push_str("\x1b\\");
+    }
+    stream.push_str(&format!("\x1b_Gm=0;{chunk}\x1b\\"));
+    stream.push_str("\x1b_Ga=T,f=24,s=1,v=1,C=1,q=2,m=1;AAAA\x1b\\");
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sync = WriterSync::new();
+    let writer = TermWriter::new(tx, sync.clone()).unwrap().escape_writer();
+    let output = Mutex::new(Output::default());
+    let task = unix::forward_frames(stream.as_bytes(), 17, &output, writer);
+    tokio::pin!(task);
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(task.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(sync.queued(), 1);
+    let pending = rx.try_recv().unwrap();
+    assert!(task.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(sync.queued(), 1);
+    drop(pending);
+    assert_eq!(
+        task.await.unwrap_err().kind(),
+        std::io::ErrorKind::BrokenPipe
+    );
+    assert_eq!(sync.queued(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reject_truncated_or_untrusted_kitty_uploads() {
+    let mut shared = &b"\x1b_Ga=T,t=s,f=24,s=1,v=1,C=1,q=2,m=1;L21wdi1raXR0eS0x\x1b\\"[..];
+    assert!(unix::read_frame(&mut shared, 1).await.unwrap().is_none());
+    let mut oversized = &b"\x1b_Ga=T,f=24,s=99999,v=1080,C=1,q=2,m=1;AAAA\x1b\\"[..];
+    assert!(unix::read_frame(&mut oversized, 1).await.unwrap().is_none());
+    for data in ["\x1b[2J", "AAA", "AAAABBBB"] {
+        let packet = format!("\x1b_Ga=T,f=24,s=1,v=1,C=1,q=2,m=1;{data}\x1b\\");
+        assert!(unix::read_frame(&mut packet.as_bytes(), 1).await.is_err());
+    }
+    for suffix in ["", "\x1b_Ga=d;\x1b\\", "\x1b_Gm=0;AAAA\x1b\\"] {
+        let packet = format!(
+            "\x1b_Ga=T,f=24,s=32,v=64,C=1,q=2,m=1;{}\x1b\\{suffix}",
+            "A".repeat(4096)
+        );
+        assert!(unix::read_frame(&mut packet.as_bytes(), 1).await.is_err());
     }
 }
 

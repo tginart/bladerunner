@@ -49,6 +49,7 @@ impl AgentView {
             || self.line_viewer.is_some()
             || self.image_viewer.is_some()
             || self.video_viewer.is_some()
+            || self.video_popup_active()
             || self.block_viewer.is_some()
             || self.gboom.is_some()
             || self.show_goal_detail
@@ -86,6 +87,7 @@ impl AgentView {
             && self.active_modal.is_none()
             && self.image_viewer.is_none()
             && self.video_viewer.is_none()
+            && !self.video_popup_active()
             && self.gboom.is_none()
             && self.extensions_modal.is_none()
             && self.btw_state.is_none()
@@ -115,6 +117,7 @@ impl AgentView {
             || self.line_viewer.is_some()
             || self.image_viewer.is_some()
             || self.video_viewer.is_some()
+            || self.video_popup_active()
             || self.gboom.is_some()
             || self.inline_edit.is_some()
             || self.rewind_state.is_some()
@@ -155,6 +158,7 @@ impl AgentView {
             || self.active_modal.is_some()
             || self.gboom.is_some()
             || self.video_viewer.is_some()
+            || self.video_popup_active()
             || self.image_viewer.is_some()
     }
     /// Prompt pane focused with an empty draft and no overlay or prompt-local
