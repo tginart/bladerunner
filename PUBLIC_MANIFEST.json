@@ -20836,8 +20836,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/tests/settings_e2e.rs",
-      "bytes": 309088,
-      "sha256": "07c0ea496cdb5186c698f18d93a7e4fd480d1364b68c68f38002c18bde4dbd6c",
+      "bytes": 309160,
+      "sha256": "afc5090ec97e35fd0b911037cfc5d4f24c7038b5e89b1577d3ff5fc71249ff6c",
       "mode": "0644"
     },
     {
