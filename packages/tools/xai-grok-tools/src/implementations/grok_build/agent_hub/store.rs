@@ -116,24 +116,12 @@ impl Channel {
     }
 }
 
-/// The service keeps the task until the leader confirms a completed turn.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Assignment {
-    pub id: uuid::Uuid,
-    pub text: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubMeta {
     #[serde(default)]
     pub root_session_id: Option<String>,
     #[serde(default)]
     pub assistants: bool,
-    /// Only the assistants hub accepts explicit tasks from its root.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub assignments: BTreeMap<String, Vec<String>>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub assignments_in_flight: BTreeMap<String, Assignment>,
     pub name: String,
     pub created_ms: u64,
     #[serde(default)]
@@ -418,7 +406,7 @@ impl Hub {
         if hub.dir.join(META_FILE).exists() {
             bail!("hub {name:?} already exists");
         }
-        hub.init(creator, false)?;
+        hub.init(creator)?;
         Ok(hub)
     }
 
@@ -456,7 +444,7 @@ impl Hub {
             name,
         };
         if !hub.dir.join(META_FILE).exists() {
-            hub.init(Some(root_session_id), false)?;
+            hub.init(Some(root_session_id))?;
         }
         Ok(hub)
     }
@@ -489,6 +477,10 @@ impl Hub {
 
     pub fn meta(&self) -> Result<HubMeta> {
         let mut meta: HubMeta = read_json(&self.dir.join(META_FILE))?;
+        // Leave the old service queue intact for export and rollback.
+        if meta.assistants {
+            bail!("Legacy Assistants hub is retired");
+        }
         if !meta.archived && meta.root_session_id.is_none() {
             meta.root_session_id = self
                 .name
@@ -908,26 +900,14 @@ impl Hub {
         })
     }
 
-    /// Create the reserved hub without adopting an unrelated project.
-    pub fn assistants(root: &Path, chief: &str) -> Result<Self> {
-        let hub = Self::at(root, "assistants")?;
-        hub.init(Some(chief), true)?;
-        if !hub.meta()?.assistants {
-            bail!("the name assistants is already in use by a project hub");
-        }
-        Ok(hub)
-    }
-
-    fn init(&self, root: Option<&str>, assistants: bool) -> Result<()> {
+    fn init(&self, root: Option<&str>) -> Result<()> {
         for sub in ["channels", "dms", "cursors"] {
             create_private_dir(&self.dir.join(sub))?;
         }
         let now = now_ms();
         let meta = HubMeta {
             root_session_id: root.map(str::to_owned),
-            assistants,
-            assignments: BTreeMap::new(),
-            assignments_in_flight: BTreeMap::new(),
+            assistants: false,
             name: self.name.clone(),
             created_ms: now,
             archived: false,
@@ -1247,6 +1227,9 @@ pub fn list_hubs(hubs_root: &Path, include_archived: bool) -> Result<Vec<HubMeta
         let Ok(hub) = Hub::open(hubs_root, &name) else {
             continue;
         };
+        if name == "assistants" && read_json::<HubMeta>(&hub.dir.join(META_FILE))?.assistants {
+            continue;
+        }
         let meta = hub.meta()?;
         if include_archived || !meta.archived {
             out.push(meta);
@@ -2304,8 +2287,6 @@ mod tests {
         let meta = HubMeta {
             root_session_id: None,
             assistants: false,
-            assignments: BTreeMap::new(),
-            assignments_in_flight: BTreeMap::new(),
             name: "h".into(),
             created_ms: 0,
             archived: false,
@@ -2509,8 +2490,6 @@ mod tests {
         let meta = HubMeta {
             root_session_id: None,
             assistants: false,
-            assignments: BTreeMap::new(),
-            assignments_in_flight: BTreeMap::new(),
             name: "h".into(),
             created_ms: 0,
             archived: false,

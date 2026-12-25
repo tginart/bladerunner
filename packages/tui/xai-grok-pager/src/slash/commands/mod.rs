@@ -119,26 +119,6 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(docs::DocsCommand),
         Arc::new(home::HomeCommand),
         Arc::new(ssh::SshCommand::default()),
-        Arc::new(home::AssistantCommand(
-            "promote",
-            "Make this session a named assistant",
-            "/promote [name]",
-        )),
-        Arc::new(home::AssistantCommand(
-            "demote",
-            "Return to regular chat",
-            "/demote [successor]",
-        )),
-        Arc::new(home::AssistantCommand(
-            "chief",
-            "Designate the Chief of Staff",
-            "/chief [name]",
-        )),
-        Arc::new(home::AssistantCommand(
-            "assistants",
-            "View assistants and choose a Chief of Staff",
-            "/assistants [name]",
-        )),
         Arc::new(delete::DeleteCommand),
         Arc::new(new::NewCommand),
         Arc::new(fork::ForkCommand),

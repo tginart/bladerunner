@@ -549,7 +549,7 @@ impl SessionActor {
     /// than dangling.
     pub(crate) fn get_transcript_path(&self) -> Option<String> {
         let path =
-            crate::session::persistence::session_dir(self.history_info()).join("updates.jsonl");
+            crate::session::persistence::session_dir(&self.session_info).join("updates.jsonl");
         if path.exists() {
             Some(path.to_string_lossy().into_owned())
         } else {
@@ -1648,158 +1648,163 @@ impl SessionActor {
         let generate_session_compact = compact_output.content.clone();
         let user_message_prefix = self.build_user_message_prefix().await;
         let conversation = self.chat_state_handle.get_conversation().await;
-        let (discovered_agents_md, all_skills_for_compaction, _agent_edited_paths, mut state_context) =
-            if use_short_prompt {
-                let empty_edited: std::collections::BTreeSet<String> = Default::default();
-                let ctx =
-                    CompactionStateContext::build(&conversation, CompactionInputs::default()).await;
-                (Vec::<std::path::PathBuf>::new(), vec![], empty_edited, ctx)
-            } else {
-                let agents_md: Vec<std::path::PathBuf> = self
+        let (
+            discovered_agents_md,
+            all_skills_for_compaction,
+            _agent_edited_paths,
+            mut state_context,
+        ) = if use_short_prompt {
+            let empty_edited: std::collections::BTreeSet<String> = Default::default();
+            let ctx =
+                CompactionStateContext::build(&conversation, CompactionInputs::default()).await;
+            (Vec::<std::path::PathBuf>::new(), vec![], empty_edited, ctx)
+        } else {
+            let agents_md: Vec<std::path::PathBuf> = self
+                .agent
+                .borrow()
+                .tool_bridge()
+                .agents_md_reminded_paths()
+                .await
+                .into_iter()
+                .collect();
+            let skills = self.slash_skills_for_resolve().await;
+            let edited_paths = self.chat_state_handle.get_agent_edited_paths().await;
+            let ctx = {
+                let bridge_tasks = self
                     .agent
                     .borrow()
                     .tool_bridge()
-                    .agents_md_reminded_paths()
-                    .await
+                    .list_background_tasks()
+                    .await;
+                let pending_tasks: Vec<_> =
+                    bridge_tasks.into_iter().filter(|t| !t.completed).collect();
+                let (execute_tool_name, monitor_tool_name) = if pending_tasks.is_empty() {
+                    (None, None)
+                } else {
+                    let agent_ref = self.agent.borrow();
+                    let bridge = agent_ref.tool_bridge();
+                    let empty = serde_json::json!({});
+                    let execute = bridge
+                        .render_prompt("${{ tools.by_kind.execute }}", &empty)
+                        .await
+                        .filter(|s| !s.is_empty() && !s.contains("by_kind"));
+                    let monitor = bridge
+                        .render_prompt("${{ tools.by_kind.monitor }}", &empty)
+                        .await
+                        .filter(|s| !s.is_empty() && !s.contains("by_kind"));
+                    (execute, monitor)
+                };
+                let running_tasks: Vec<_> = pending_tasks
                     .into_iter()
-                    .collect();
-                let skills = self.slash_skills_for_resolve().await;
-                let edited_paths = self.chat_state_handle.get_agent_edited_paths().await;
-                let ctx = {
-                    let bridge_tasks = self
-                        .agent
-                        .borrow()
-                        .tool_bridge()
-                        .list_background_tasks()
-                        .await;
-                    let pending_tasks: Vec<_> =
-                        bridge_tasks.into_iter().filter(|t| !t.completed).collect();
-                    let (execute_tool_name, monitor_tool_name) = if pending_tasks.is_empty() {
-                        (None, None)
-                    } else {
-                        let agent_ref = self.agent.borrow();
-                        let bridge = agent_ref.tool_bridge();
-                        let empty = serde_json::json!({});
-                        let execute = bridge
-                            .render_prompt("${{ tools.by_kind.execute }}", &empty)
-                            .await
-                            .filter(|s| !s.is_empty() && !s.contains("by_kind"));
-                        let monitor = bridge
-                            .render_prompt("${{ tools.by_kind.monitor }}", &empty)
-                            .await
-                            .filter(|s| !s.is_empty() && !s.contains("by_kind"));
-                        (execute, monitor)
-                    };
-                    let running_tasks: Vec<_> = pending_tasks
-                        .into_iter()
-                        .map(|t| {
-                            let tool_name = match t.kind {
-                                xai_grok_tools::computer::types::TaskKind::Monitor => {
-                                    monitor_tool_name.clone()
-                                }
-                                xai_grok_tools::computer::types::TaskKind::Bash => {
-                                    execute_tool_name.clone()
-                                }
-                            };
-                            CompactionStateContext::task_summary(
-                                t.task_id, t.command, "running", tool_name,
-                            )
-                        })
-                        .collect();
-                    let running_subagents = if let Some(ref event_tx) =
-                        self.tool_context.subagent_event_tx
-                    {
-                        let (tx, rx) = tokio::sync::oneshot::channel();
-                        use xai_grok_tools::implementations::grok_build::task::types::{
-                            SubagentEvent, SubagentListActiveRequest,
+                    .map(|t| {
+                        let tool_name = match t.kind {
+                            xai_grok_tools::computer::types::TaskKind::Monitor => {
+                                monitor_tool_name.clone()
+                            }
+                            xai_grok_tools::computer::types::TaskKind::Bash => {
+                                execute_tool_name.clone()
+                            }
                         };
-                        let _ =
-                            event_tx.send(SubagentEvent::ListActive(SubagentListActiveRequest {
-                                parent_session_id: self.session_id_string(),
-                                respond_to: tx,
-                            }));
-                        rx.await
+                        CompactionStateContext::task_summary(
+                            t.task_id, t.command, "running", tool_name,
+                        )
+                    })
+                    .collect();
+                let running_subagents = if let Some(ref event_tx) =
+                    self.tool_context.subagent_event_tx
+                {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    use xai_grok_tools::implementations::grok_build::task::types::{
+                        SubagentEvent, SubagentListActiveRequest,
+                    };
+                    let _ = event_tx.send(SubagentEvent::ListActive(SubagentListActiveRequest {
+                        parent_session_id: self.session_id_string(),
+                        respond_to: tx,
+                    }));
+                    rx.await
                         .unwrap_or_default()
                         .into_iter()
-                        .map(|s| crate::session::helpers::compaction_context::RunningSubagentSummary {
-                            subagent_id: s.subagent_id,
-                            subagent_type: s.subagent_type,
-                            description: s.description,
-                            elapsed_ms: s.elapsed_ms,
+                        .map(|s| {
+                            crate::session::helpers::compaction_context::RunningSubagentSummary {
+                                subagent_id: s.subagent_id,
+                                subagent_type: s.subagent_type,
+                                description: s.description,
+                                elapsed_ms: s.elapsed_ms,
+                            }
                         })
                         .collect()
-                    } else {
-                        vec![]
-                    };
-                    let connected_mcp_servers = {
-                        use crate::session::helpers::compaction_context::CompactionServerSummary;
-                        use xai_grok_tools::implementations::search_tool::{
-                            sanitize_description, truncate_description,
-                        };
-                        self.connected_server_summaries()
-                            .into_iter()
-                            .map(|s| {
-                                let desc = s
-                                    .description
-                                    .map(|d| truncate_description(&sanitize_description(&d)))
-                                    .filter(|d| !d.is_empty());
-                                CompactionServerSummary {
-                                    name: s.name,
-                                    tool_count: s.tool_count,
-                                    description: desc,
-                                }
-                            })
-                            .collect()
-                    };
-                    let todos = {
-                        use crate::session::helpers::compaction_context::{
-                            TodoSummary, TodoSummaryStatus,
-                        };
-                        use crate::tools::todo::{TodoState, TodoStatus};
-                        use xai_grok_tools::types::resources::State;
-                        let bridge = self.agent.borrow().tool_bridge().clone();
-                        bridge
-                            .read_resource::<State<TodoState>>()
-                            .await
-                            .map(|s| {
-                                s.0.todo_items_with_ids()
-                                    .map(|(id, item)| TodoSummary {
-                                        id: id.clone(),
-                                        content: item.content.clone(),
-                                        status: match item.status {
-                                            TodoStatus::Pending => TodoSummaryStatus::Pending,
-                                            TodoStatus::InProgress => TodoSummaryStatus::InProgress,
-                                            TodoStatus::Completed => TodoSummaryStatus::Completed,
-                                            TodoStatus::Cancelled => TodoSummaryStatus::Cancelled,
-                                        },
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default()
-                    };
-                    let work = self.snapshot_scheduled_compaction_work().await;
-                    CompactionStateContext::build(
-                        &conversation,
-                        CompactionInputs {
-                            running_tasks,
-                            running_subagents,
-                            agent_edited_paths: edited_paths.clone(),
-                            connected_mcp_servers,
-                            todos,
-                            scheduled_loops: work.scheduled_loops,
-                            workflows: work.workflows,
-                            workflow_tool_name: work.workflow_tool_name,
-                            ..Default::default()
-                        },
-                    )
-                    .await
+                } else {
+                    vec![]
                 };
-                (agents_md, skills, edited_paths, ctx)
+                let connected_mcp_servers = {
+                    use crate::session::helpers::compaction_context::CompactionServerSummary;
+                    use xai_grok_tools::implementations::search_tool::{
+                        sanitize_description, truncate_description,
+                    };
+                    self.connected_server_summaries()
+                        .into_iter()
+                        .map(|s| {
+                            let desc = s
+                                .description
+                                .map(|d| truncate_description(&sanitize_description(&d)))
+                                .filter(|d| !d.is_empty());
+                            CompactionServerSummary {
+                                name: s.name,
+                                tool_count: s.tool_count,
+                                description: desc,
+                            }
+                        })
+                        .collect()
+                };
+                let todos = {
+                    use crate::session::helpers::compaction_context::{
+                        TodoSummary, TodoSummaryStatus,
+                    };
+                    use crate::tools::todo::{TodoState, TodoStatus};
+                    use xai_grok_tools::types::resources::State;
+                    let bridge = self.agent.borrow().tool_bridge().clone();
+                    bridge
+                        .read_resource::<State<TodoState>>()
+                        .await
+                        .map(|s| {
+                            s.0.todo_items_with_ids()
+                                .map(|(id, item)| TodoSummary {
+                                    id: id.clone(),
+                                    content: item.content.clone(),
+                                    status: match item.status {
+                                        TodoStatus::Pending => TodoSummaryStatus::Pending,
+                                        TodoStatus::InProgress => TodoSummaryStatus::InProgress,
+                                        TodoStatus::Completed => TodoSummaryStatus::Completed,
+                                        TodoStatus::Cancelled => TodoSummaryStatus::Cancelled,
+                                    },
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let work = self.snapshot_scheduled_compaction_work().await;
+                CompactionStateContext::build(
+                    &conversation,
+                    CompactionInputs {
+                        running_tasks,
+                        running_subagents,
+                        agent_edited_paths: edited_paths.clone(),
+                        connected_mcp_servers,
+                        todos,
+                        scheduled_loops: work.scheduled_loops,
+                        workflows: work.workflows,
+                        workflow_tool_name: work.workflow_tool_name,
+                        ..Default::default()
+                    },
+                )
+                .await
             };
+            (agents_md, skills, edited_paths, ctx)
+        };
         let has_image_paths = state_context.images.last_turn_image_files.is_some()
             || !state_context.images.attached_paths.is_empty();
         if has_image_paths {
-            match crate::session::persistence::ensure_owner_only_session_dir(self.history_info()) {
+            match crate::session::persistence::ensure_owner_only_session_dir(&self.session_info) {
                 Ok(session_dir) => {
                     let dropped = verify_compaction_images(
                         &mut state_context.images,
@@ -2068,10 +2073,8 @@ impl SessionActor {
             .await
         };
         let new_len = compacted_history.len();
-        self.chat_state_handle.replace_conversation_for_compaction(
-            compacted_history,
-            Some(&system_prompt_at_start),
-        );
+        self.chat_state_handle
+            .replace_conversation_for_compaction(compacted_history, Some(&system_prompt_at_start));
         if self.startup_hints.inherited_prefix_len.is_some() {
             let post_replace_tokens = self.chat_state_handle.get_total_tokens().await;
             if xai_token_estimation::exceeds_threshold(

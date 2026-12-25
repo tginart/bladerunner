@@ -1173,25 +1173,8 @@ pub(crate) async fn run_shell_child(
     );
     let attribution_callback: Option<xai_grok_sampler::SharedAttributionCallback> =
         effective_sampling_config.attribution_callback.clone();
-    let no_memory = ctx
-        .agent_config
-        .as_ref()
-        .is_some_and(|cfg| cfg.cli_no_memory);
-    let agent_memory_scope = definition.memory.filter(|_| !no_memory);
+    let agent_memory_scope = definition.memory;
     let agent_name_for_memory = definition.name.clone();
-    let assistant = match crate::assistant::profile(&ctx.parent_session_id) {
-        Ok(profile) => profile,
-        Err(e) => {
-            return child_run_output(
-                failure_result(&request, &e.to_string()),
-                completion_data,
-                None,
-            );
-        }
-    };
-    let worker_memory = assistant
-        .as_ref()
-        .map(|a| a.memory().join("workers").join(&agent_name_for_memory));
     let is_plugin_agent = definition.plugin_name.is_some();
     let yolo_policy_block = xai_grok_workspace::permission::resolution::yolo_disabled_by_policy();
     let agent_permission_mode = resolve_subagent_permission_mode(
@@ -1237,7 +1220,7 @@ pub(crate) async fn run_shell_child(
             );
         } else {
             let resolved_mem = scope.resolve_dir(&agent_name_for_memory, &ctx.parent_cwd);
-            let memory_dir = worker_memory.as_ref().unwrap_or(&resolved_mem.path);
+            let memory_dir = &resolved_mem.path;
             let memory_md = memory_dir.join("MEMORY.md");
             if memory_md.is_file()
                 && let Ok(content) = std::fs::read_to_string(&memory_md)
@@ -1422,7 +1405,6 @@ pub(crate) async fn run_shell_child(
         None,
         initial_child_tokens,
         crate::session::StartupHints {
-            no_memory,
             inherited_prefix_len: Some(inherited_prefix_len),
             is_subagent: true,
             non_interactive: ctx.parent_non_interactive,
@@ -1473,19 +1455,6 @@ pub(crate) async fn run_shell_child(
         None,
         if verbatim_mirror_fork {
             None
-        } else if assistant.is_some() {
-            if agent_memory_scope.is_some()
-                && xai_tool_types::is_safe_path_segment(&agent_name_for_memory)
-            {
-                Some(crate::config::MemoryConfig {
-                    enabled: true,
-                    root_dir_override: worker_memory,
-                    flat_memory_root: true,
-                    ..ctx.memory_config.clone().unwrap_or_default()
-                })
-            } else {
-                None
-            }
         } else if let Some(scope) = agent_memory_scope {
             ctx.memory_config.as_ref().map(|mc| {
                 let mut c = mc.clone();

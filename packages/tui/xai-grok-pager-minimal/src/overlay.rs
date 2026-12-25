@@ -229,9 +229,6 @@ fn compute_target_without_status(app: &mut AppView, term_h: u16, width: u16) -> 
     if let Some(setup) = &app.ssh_setup {
         return setup.height().clamp(base, ceiling);
     }
-    if let Some(picker) = &app.assistant_picker {
-        return picker.height().clamp(base, ceiling);
-    }
     // Ctrl+T "force-show" pin; effective visibility (auto-hide) is computed per
     // agent by `todo_panel_height`.
     let force_todos = minimal_api::minimal_show_todos(app);

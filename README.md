@@ -207,17 +207,6 @@ Bladerunner checks the host and installs itself if missing. On the host,
 server running and return to your local tab. See the [SSH guide](docs/ssh.md)
 for sign-in, reconnect commands, and what transfers.
 
-## Assistants
-
-Use `/promote Jules` in a saved conversation to keep it available after the
-terminal closes. Your first assistant becomes Chief of Staff. On macOS and
-Linux, the Chief and active assistants return at login after a reboot.
-Use `bladerunner assistant startup off` to opt out. Open `/assistants`
-or press Ctrl+A on Home. Use ↑ and ↓ to highlight an assistant, then Enter
-to make them Chief or `o` to open their chat. Press Esc to return.
-Use `/demote` to return to regular chat. See [Assistants](docs/assistants.md)
-for setup and startup.
-
 ## Hubs
 
 Agent threads can talk to each other in a hub, with channels and DMs. In one

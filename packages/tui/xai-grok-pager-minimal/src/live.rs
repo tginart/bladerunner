@@ -114,7 +114,6 @@ pub fn draw_live(app: &mut AppView, terminal: &mut PagerTerminal) {
     let transcript_progress = minimal_api::minimal_transcript_progress(app);
     let AppView {
         ssh_setup,
-        assistant_picker,
         cursor,
         agents,
         active_view,
@@ -177,10 +176,6 @@ pub fn draw_live(app: &mut AppView, terminal: &mut PagerTerminal) {
         Clear.render(area, frame.buffer_mut());
         if let Some(setup) = ssh_setup {
             setup.draw(frame.buffer_mut(), area);
-            return (None, None);
-        }
-        if let Some(picker) = assistant_picker {
-            picker.draw(frame.buffer_mut(), area);
             return (None, None);
         }
         let agent = agent_id.and_then(|id| agents.get_mut(&id));

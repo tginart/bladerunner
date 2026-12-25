@@ -71,7 +71,6 @@ pub enum Action {
     ChooseNewSessionMode,
     /// Exit the current session and return to the welcome screen.
     ExitSession,
-    Assistant(&'static str, String),
     Ssh(String),
     /// Exit session without double-press confirmation (e.g., from command palette).
     ExitSessionConfirmed,
@@ -1187,19 +1186,20 @@ pub enum Action {
 }
 /// Persist-and-notify semantics for [`Effect::PersistPermissionMode`].
 ///
-/// Both variants save the preference and request a change for one session.
-/// WithRollback requires a successful disk write before the actor request.
+/// Both variants write to `~/.grok/config.toml` and route ACP
+/// `x.ai/yolo_mode_changed` notifications. The ACP notification is
+/// gated on disk-write success when `WithRollback` is used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionModePersist {
     /// Typed-setter path: on disk-write failure, revert in-memory state
-    /// to the prior canonical (`&'static str`). The request is
+    /// to the prior canonical (`&'static str`). ACP notification is
     /// suppressed on failure so the agent never sees the optimistic value.
     /// The soft-default latch is NOT restored — a failed persist leaves the
     /// mode user-claimed until restart, matching the cycle path.
     WithRollback(&'static str),
     /// Cycle-mode path: no clean single-field rollback. On disk failure,
     /// logs a warning and leaves in-memory state at the optimistic value.
-    /// The selected session receives the request even on disk failure.
+    /// ACP notification fires unconditionally.
     BestEffort,
 }
 /// Canonical permission-mode state for the `permission_mode` setting.
@@ -1638,7 +1638,9 @@ pub enum Effect {
         chat_kind: bool,
     },
     /// Change the process working directory (dashboard location picker, `/cd`).
-    SetWorkingDir { path: std::path::PathBuf },
+    SetWorkingDir {
+        path: std::path::PathBuf,
+    },
     /// Create a git worktree and then create or load an ACP session in it.
     /// When `load_session_id` is `Some`, loads that session in the new worktree
     /// instead of creating a fresh one (`--resume` + `--worktree` combination).
@@ -1721,7 +1723,10 @@ pub enum Effect {
     /// [`TaskResult::SessionSearchDebounceExpired`] after a short sleep; the
     /// expiry acts only if `seq` is still current (Build: FTS5 deep search
     /// against the deep-search seq; chat: server refetch against the list seq).
-    DebounceSessionSearch { query: String, seq: u64 },
+    DebounceSessionSearch {
+        query: String,
+        seq: u64,
+    },
     /// Fetch the leader session roster (FleetView dashboard) via
     /// `x.ai/sessions/list`. Only issued in leader mode while the
     /// dashboard is open.
@@ -1805,7 +1810,9 @@ pub enum Effect {
     WebSearchSettings(WebSearchSettingsRequest),
     /// Reload live subagent model pins from the just-committed config file and
     /// wait for the shell acknowledgement before releasing modal input.
-    ReloadSubagentModels { agent_id: AgentId },
+    ReloadSubagentModels {
+        agent_id: AgentId,
+    },
     /// Kill a background task.
     KillBgTask {
         session_id: acp::SessionId,
@@ -1822,7 +1829,9 @@ pub enum Effect {
     },
     /// Move the session's foreground subagents to the background
     /// (`x.ai/subagent/background`). The turn keeps running.
-    BackgroundSubagents { session_id: acp::SessionId },
+    BackgroundSubagents {
+        session_id: acp::SessionId,
+    },
     /// Demote a foreground execute tool to background.
     DemoteToBackground {
         session_id: acp::SessionId,
@@ -1850,9 +1859,13 @@ pub enum Effect {
         hidden_ids: std::collections::BTreeSet<String>,
     },
     /// Persist `[privacy].privacy_banner_acked` (RFC 3339 dismiss time).
-    PersistPrivacyBannerAcked { acked_at: String },
+    PersistPrivacyBannerAcked {
+        acked_at: String,
+    },
     /// Persist memory modal fullscreen preference to `[hints]` in config.toml.
-    PersistMemoryFullscreen { fullscreen: bool },
+    PersistMemoryFullscreen {
+        fullscreen: bool,
+    },
     /// Persist the dashboard's `[dashboard]` configuration to `~/.grok/config.toml`.
     /// Edge case 15: multi-pager safe via `config_toml_edit::read_config_document_for_edit`,
     /// which loads → modifies → writes the whole document. Concurrent
@@ -1915,7 +1928,9 @@ pub enum Effect {
         prompt_id: String,
     },
     /// Toggle plan mode — fire-and-forget signal to the shell.
-    TogglePlanMode { session_id: acp::SessionId },
+    TogglePlanMode {
+        session_id: acp::SessionId,
+    },
     /// Remove a server-owned queued prompt: fire-and-forget
     /// `x.ai/queue/remove`. The agent re-broadcasts the authoritative queue.
     QueueRemove {
@@ -1930,7 +1945,9 @@ pub enum Effect {
     },
     /// Clear the caller's server-owned queued prompts: fire-and-forget
     /// `x.ai/queue/clear`.
-    QueueClear { session_id: acp::SessionId },
+    QueueClear {
+        session_id: acp::SessionId,
+    },
     /// Replace the text of a server-owned queued prompt in place: fire-and-forget
     /// `x.ai/queue/edit`. The session actor's serialized mailbox makes this
     /// last-writer-wins for concurrent edits; the rebroadcast of
@@ -2016,9 +2033,14 @@ pub enum Effect {
         extra_meta: Option<serde_json::Map<String, serde_json::Value>>,
     },
     /// Poll for auth URL from the agent (ext request).
-    PollAuthUrl { request_seq: u64 },
+    PollAuthUrl {
+        request_seq: u64,
+    },
     /// Submit a manually-pasted auth code (ext request).
-    SubmitAuthCode { request_seq: u64, code: String },
+    SubmitAuthCode {
+        request_seq: u64,
+        code: String,
+    },
     /// Fetch MCP server list from the shell (x.ai/mcp/list).
     FetchMcpsList {
         agent_id: AgentId,
@@ -2187,7 +2209,10 @@ pub enum Effect {
     /// Fetch current bundle cache status via `x.ai/bundle/status`.
     FetchBundleStatus,
     /// Fetch a bundled entry's raw content via `x.ai/bundle/entry/get`.
-    FetchCatalogEntry { kind: String, name: String },
+    FetchCatalogEntry {
+        kind: String,
+        name: String,
+    },
     /// Send feedback about the current session (fire-and-forget POST).
     SendFeedback {
         agent_id: AgentId,
@@ -2196,7 +2221,6 @@ pub enum Effect {
     },
     /// Save a remember note to global MEMORY.md (async file write).
     SaveMemoryNote {
-        session_id: Option<acp::SessionId>,
         agent_id: AgentId,
         text: String,
         cwd: std::path::PathBuf,
@@ -2267,20 +2291,28 @@ pub enum Effect {
     /// Used when the user abandons mid-session `/login` so the device-code
     /// poll stops instead of running until the code expires. `request_seq`
     /// scopes the cancel so a delayed RPC cannot tear down a successor login.
-    CancelAuth { request_seq: u64 },
+    CancelAuth {
+        request_seq: u64,
+    },
     /// Re-check subscription status via `x.ai/auth/check_subscription`.
     /// `verify` scopes the result to a deferred-gate verification (see
     /// [`crate::app::subscription`]); `None` for generic checks.
-    CheckSubscription { verify: Option<u64> },
+    CheckSubscription {
+        verify: Option<u64>,
+    },
     /// One-shot subscription re-check triggered by a credit-limit 403.
     /// If the tier changed, the stashed prompt is retried instead of
     /// showing the upsell modal.
-    CreditLimitRecheck { agent_id: AgentId },
+    CreditLimitRecheck {
+        agent_id: AgentId,
+    },
     /// Schedule a 5s timer that fires `TaskResult::PaywallCheckTick`.
     SchedulePaywallCheck,
     /// Schedule `TaskResult::GateVerifyTimeout { generation }` after
     /// [`crate::app::subscription::GATE_VERIFY_TIMEOUT`].
-    ScheduleGateVerifyTimeout { generation: u64 },
+    ScheduleGateVerifyTimeout {
+        generation: u64,
+    },
     /// Log out then authenticate sequentially in one task.
     SwitchAccount {
         request_seq: u64,
@@ -2288,7 +2320,9 @@ pub enum Effect {
         use_oauth: bool,
     },
     /// Clear the auth copy feedback after a delay if its generation is still current.
-    ScheduleClearAuthCopyFeedback { generation: u64 },
+    ScheduleClearAuthCopyFeedback {
+        generation: u64,
+    },
     /// Register the current session in the active-sessions crash-recovery
     /// registry (`~/.grok/active_sessions.json`).
     RegisterActiveSession {
@@ -2296,7 +2330,9 @@ pub enum Effect {
         cwd: String,
     },
     /// Unregister a session from the active-sessions registry (clean exit).
-    UnregisterActiveSession { session_id: acp::SessionId },
+    UnregisterActiveSession {
+        session_id: acp::SessionId,
+    },
     /// Quit the application.
     Quit,
     /// Toggle coding data sharing via ACP.
@@ -2338,7 +2374,10 @@ pub enum Effect {
         after: AfterSessionDelete,
     },
     /// Deep-search sessions by content (FTS via ACP).
-    DeepSearchSessions { query: String, seq: u64 },
+    DeepSearchSessions {
+        query: String,
+        seq: u64,
+    },
     /// Call `x.ai/session/fork` to create a peer session that resumes
     /// from `parent_session_id` in the same cwd (no worktree). Mirror of
     /// the worktree branch of [`Effect::CreateWorktreeSession`]; the
@@ -2402,9 +2441,15 @@ pub enum Effect {
     /// Spawn a debounce sleep task for shell suggestions. `agent_id` rides
     /// to the expiry so the fetch is built from the arming agent, not
     /// whatever view is active when the timer fires.
-    DebounceSuggestions { agent_id: AgentId, generation: u64 },
+    DebounceSuggestions {
+        agent_id: AgentId,
+        generation: u64,
+    },
     /// Spawn a debounce sleep task for plugin-CTA keyword matching.
-    DebouncePluginCta { agent_id: AgentId, generation: u64 },
+    DebouncePluginCta {
+        agent_id: AgentId,
+        generation: u64,
+    },
     /// Send an ACP `x.ai/suggest` request to the shell. `agent_id` is echoed
     /// on the result so the response routes to the agent that fetched, not
     /// whatever view is active when it lands.
@@ -2544,11 +2589,6 @@ impl TaskResult {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum TaskResult {
-    AssistantStartup(Option<String>),
-    AssistantAttached {
-        agent_id: AgentId,
-        result: Result<String, String>,
-    },
     SetContextWindowComplete {
         agent_id: AgentId,
         model_id: acp::ModelId,
