@@ -545,10 +545,34 @@ impl HubBrowserState {
     /// Input: The hub, the person name, and an optional `#channel` to select.
     /// Output: The state, or an error when the hub files cannot be read.
     pub fn open(hub: store::Hub, person_name: &str, channel: Option<&str>) -> Result<Self> {
+        let mut state = Self::from_hub(hub, person_name)?;
+        state.show_initial_channel(channel);
+        Ok(state)
+    }
+
+    /// Purpose: Offer all hubs before the person reads a conversation.
+    /// Input: The private hub, the person name and an optional channel.
+    /// Output: A browser with the hub picker above the private feed.
+    pub(crate) fn open_with_picker(
+        hub: store::Hub,
+        person_name: &str,
+        channel: Option<&str>,
+    ) -> Result<Self> {
+        let mut state = Self::from_hub(hub, person_name)?;
+        state.session_hub = Some(state.hub.name().to_string());
+        state.open_hub_picker();
+        state.show_initial_channel(channel);
+        Ok(state)
+    }
+
+    /// Purpose: Load a browser snapshot without a read receipt.
+    /// Input: A hub and the person name.
+    /// Output: A browser before its first channel has a selection.
+    fn from_hub(hub: store::Hub, person_name: &str) -> Result<Self> {
         let person = agent_hub::person_handle_in(&hub.meta()?, person_name);
         let mut cache = HubReadCache::default();
         let snapshot = load_snapshot(&hub, &person, &person, &BTreeMap::new(), &mut cache)?;
-        let mut state = Self {
+        Ok(Self {
             hub,
             person_name: person_name.to_string(),
             perspective: person.clone(),
@@ -592,14 +616,16 @@ impl HubBrowserState {
             refresh_generation: next_refresh_generation(),
             refresh_in_flight: None,
             deferred_marks: None,
-        };
-        let rows = state.rows();
+        })
+    }
+
+    fn show_initial_channel(&mut self, channel: Option<&str>) {
+        let rows = self.rows();
         let target = channel.and_then(store::normalize_channel).map(Row::Channel);
         let idx = target
             .and_then(|target| rows.iter().position(|row| *row == target))
             .unwrap_or_else(|| clamp_selection(&rows, 1));
-        state.select(rows.get(idx).cloned());
-        Ok(state)
+        self.select(rows.get(idx).cloned());
     }
 
     pub fn rows(&self) -> Vec<Row> {
@@ -2045,10 +2071,12 @@ impl HubBrowserState {
                 .find(|(_, message)| message.from != self.perspective)
                 .map(|(idx, _)| idx);
         }
-        // A thread shows only some messages, so the conversation stays unread.
-        // A thread or a search shows only part or none of the conversation,
-        // so the conversation stays unread.
-        if self.is_person_view() && self.thread.is_none() && self.search.is_none() {
+        // The person must see the conversation before we mark it as read.
+        if self.is_person_view()
+            && self.thread.is_none()
+            && self.search.is_none()
+            && self.hub_picker.is_none()
+        {
             let count = total;
             if is_person_member(&self.snapshot.meta, &self.person) {
                 self.save_read(conv, count, Some(loaded.tail.offset()))?;
@@ -4388,7 +4416,7 @@ fn render_help(buf: &mut Buffer, area: Rect, theme: &Theme) {
         ("p", "view the hub as another member"),
         ("H", "show another hub"),
         ("c", "create a channel"),
-        ("h", "/hub here on or off"),
+        ("h", "Toggle broadcast to all"),
         ("a", "all or active DMs"),
         ("P", "pinned messages of the channel"),
         ("click 📌 pin", "pin or unpin a channel message"),

@@ -23,3 +23,7 @@ Prebuilt beta releases support Apple Silicon macOS and x86_64 Linux (glibc 2.17+
 
 Explain the problem, your change, and how you tested it. Run the tests for the
 packages you change and include the results in your pull request.
+
+The full terminal and command sandbox checks run on demand. In GitHub Actions,
+select **Terminal regression checks** or **Command sandbox regression checks**,
+choose **Run workflow**, and select your branch. Each runs on macOS and Linux.

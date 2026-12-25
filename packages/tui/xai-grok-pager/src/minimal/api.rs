@@ -406,6 +406,11 @@ pub fn hovered_question_item(v: &AgentView) -> Option<usize> {
     v.hovered_question_item
 }
 
+/// Record the visible permission area for keyboard and mouse input.
+pub fn set_permission_area(v: &mut AgentView, area: ratatui::layout::Rect) {
+    v.set_permission_area(area);
+}
+
 /// `AgentView::hovered_permission_item`.
 pub fn hovered_permission_item(v: &AgentView) -> Option<usize> {
     v.hovered_permission_item

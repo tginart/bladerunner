@@ -858,7 +858,7 @@ impl SessionActor {
         self.inject_synthetic_user_message(
             message,
             ConversationItem::user(message.to_string()),
-            true,
+            super::interjection::MessageSource::PermissionFollowup,
             &[],
         )
         .await;

@@ -2520,9 +2520,12 @@ fn spawn_subagent_budget_monitor(
                     .is_ok()
             {
                 let _ = cmd_tx.send(SessionCommand::Interject {
-                    text: budget_finalization_message(trigger, budget),
+                    message: crate::session::PendingInterjection {
+                        text: budget_finalization_message(trigger, budget),
+                        attachments: Vec::new(),
+                        is_hub_delivery: false,
+                    },
                     id: Some(format!("subagent-budget-{}", trigger.termination_reason())),
-                    images: Vec::new(),
                 });
             }
         }

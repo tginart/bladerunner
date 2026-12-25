@@ -15,10 +15,7 @@ use crate::views::hub_browser::{
 };
 
 impl AgentView {
-    /// Open the browser on a hub: the named hub, or this session's hub when
-    /// `hub` is `None`. This session's hub is the named hub it is in, or else
-    /// the private hub of main and its subagents. On failure, say why in the
-    /// scrollback instead.
+    /// Open the requested view. Browser navigation never changes agent routing.
     pub(crate) fn open_hub_browser(&mut self, hub: Option<&str>, channel: Option<&str>) {
         if self.ssh_host.is_some() {
             self.show_toast("Use /ssh local to open the Hub browser");
@@ -28,7 +25,6 @@ impl AgentView {
             Ok(mut browser) => {
                 browser.composer.set_history(self.hub_post_history.clone());
                 browser.is_bot_thinking = self.is_bot_thinking_in(&browser.hub);
-                browser.session_hub = self.private_hub_name(&browser.hubs_root());
                 self.hub_browser = Some(browser);
                 self.show_goal_detail = false;
                 self.show_workflows = false;
@@ -369,20 +365,28 @@ impl AgentView {
         channel: Option<&str>,
     ) -> anyhow::Result<HubBrowserState> {
         let root = xai_grok_shell::session::hub::hubs_root();
-        let hub = match hub {
-            Some(name) => open_named_hub(&root, name)?,
-            None => self.open_session_hub(&root)?,
+        let (hub, show_picker) = match hub {
+            Some(name) if name != "@work" => (open_named_hub(&root, name)?, false),
+            _ => {
+                let session_id = self
+                    .session
+                    .session_id
+                    .as_ref()
+                    .context("the session has not started yet")?;
+                if hub == Some("@work") {
+                    (open_private_hub(&root, &session_id.0)?, false)
+                } else {
+                    open_hub_of_session(&root, &session_id.0)?
+                }
+            }
         };
-        HubBrowserState::open(hub, &store::person_handle(), channel)
-    }
-
-    fn open_session_hub(&self, root: &std::path::Path) -> anyhow::Result<store::Hub> {
-        let session_id = self
-            .session
-            .session_id
-            .as_ref()
-            .context("the session has not started yet")?;
-        open_hub_of_session(root, &session_id.0)
+        let person = store::person_handle();
+        if show_picker {
+            return HubBrowserState::open_with_picker(hub, &person, channel);
+        }
+        let mut browser = HubBrowserState::open(hub, &person, channel)?;
+        browser.session_hub = self.private_hub_name(&root);
+        Ok(browser)
     }
 }
 
@@ -408,17 +412,22 @@ fn finish_hub_pin_change(browser: &mut HubBrowserState, notice: String) {
     browser.notice = Some(notice);
 }
 
-/// Purpose: Open the hub of a session for the browser.
-/// Input: The hubs root and the session id.
-/// Output: The named hub where the session is a member, or else the private
-///     session hub of main and its subagents.
-/// Note: The person becomes a member of a session hub that holds messages.
-///     The browser saves the read positions of members only, so without this
-///     the unread count of the status-bar label never goes down.
-fn open_hub_of_session(root: &std::path::Path, session_id: &str) -> anyhow::Result<store::Hub> {
-    if let Some((name, _handle)) = store::find_membership(root, session_id) {
-        return open_named_hub(root, &name);
+/// Purpose: Open the sole project or offer a choice for several projects.
+/// Input: The hubs root and session ID.
+/// Output: A view and a flag that requests the hub picker.
+fn open_hub_of_session(
+    root: &std::path::Path,
+    session_id: &str,
+) -> anyhow::Result<(store::Hub, bool)> {
+    let projects = store::memberships(root, session_id)?;
+    if let [(name, _)] = projects.as_slice() {
+        return Ok((open_named_hub(root, name)?, false));
     }
+    Ok((open_private_hub(root, session_id)?, !projects.is_empty()))
+}
+
+/// Add the person only when there are messages to mark as read.
+fn open_private_hub(root: &std::path::Path, session_id: &str) -> anyhow::Result<store::Hub> {
     let hub = store::Hub::open_existing_session_hub(root, session_id).context(
         "this session has no hub yet. Use /hub open <name>, /hub join <name>, or /hub new <name>.",
     )?;
@@ -543,7 +552,8 @@ mod tests {
         assert!(error.to_string().contains("no hub yet"), "{error}");
         let bus = AgentBus::new(root.path().to_path_buf(), "root").unwrap();
         bus.register(MAIN_PEER_ID, "main", None);
-        let hub = open_hub_of_session(root.path(), "root").unwrap();
+        let (hub, picker) = open_hub_of_session(root.path(), "root").unwrap();
+        assert!(!picker);
         let meta = hub.meta().unwrap();
         assert!(meta.is_session_hub());
         assert!(
@@ -551,11 +561,48 @@ mod tests {
                 .iter()
                 .all(|m| m.kind != agent_hub::MemberKind::Person)
         );
-        bus.join("team", Some("worker"), "unused", true).unwrap();
-        assert_eq!(
-            open_hub_of_session(root.path(), "root").unwrap().name(),
-            "team"
-        );
+        for name in ["team", "api"] {
+            store::Hub::create(root.path(), name).unwrap();
+            bus.add_membership(name, None, "worker").unwrap();
+            let (hub, picker) = open_hub_of_session(root.path(), "root").unwrap();
+            if name == "team" {
+                assert_eq!(hub.name(), "team");
+                assert!(!picker);
+            } else {
+                assert!(hub.meta().unwrap().is_session_hub());
+                assert!(picker);
+            }
+        }
+    }
+
+    /// Purpose: Keep private messages unread while the picker covers the feed.
+    /// Input: One private message and two project memberships.
+    /// Output: The person reads the message only after the picker closes.
+    #[test]
+    fn hub_picker_preserves_private_unread_messages() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let bus = AgentBus::new(root.path().into(), "root")?;
+        bus.register(MAIN_PEER_ID, "main", None);
+        for name in ["api", "web"] {
+            store::Hub::create(root.path(), name)?;
+            bus.add_membership(name, None, "worker")?;
+        }
+        bus.send(MAIN_PEER_ID, "#general", "status", None, &[])
+            .into_result()
+            .unwrap();
+        let (hub, picker) = open_hub_of_session(root.path(), "root")?;
+        assert!(picker);
+        let person = store::person_handle();
+        let mut browser =
+            HubBrowserState::open_with_picker(hub.clone(), &person, Some("#general"))?;
+        assert!(browser.hub_picker.is_some());
+        browser.reload()?;
+        let handle = agent_hub::person_handle_in(&hub.meta()?, &person);
+        assert!(hub.cursors(&handle)?.read.is_empty());
+        browser.hub_picker = None;
+        browser.reload()?;
+        assert_eq!(hub.cursors(&handle)?.read.get("#general"), Some(&1));
+        Ok(())
     }
 
     #[test]
@@ -566,7 +613,8 @@ mod tests {
         bus.send(MAIN_PEER_ID, "#general", "status", None, &[])
             .into_result()
             .unwrap();
-        let hub = open_hub_of_session(root.path(), "root").unwrap();
+        let (hub, picker) = open_hub_of_session(root.path(), "root").unwrap();
+        assert!(!picker);
         let person = store::person_handle();
         let browser = HubBrowserState::open(hub.clone(), &person, Some("#general")).unwrap();
         assert!(browser.feed.iter().any(|m| m.text == "status"));
@@ -719,7 +767,7 @@ mod tests {
         view.handle_hub_browser_input(&key_event(KeyCode::Char('h')));
         assert!(bus.hub().meta().unwrap().person_posts_alert_all);
         let notice = view.hub_browser.as_ref().unwrap().notice.clone();
-        assert!(notice.is_some_and(|n| n.starts_with("/hub here on")));
+        assert!(notice.is_some_and(|n| n.contains("wake every member")));
     }
 
     #[test]

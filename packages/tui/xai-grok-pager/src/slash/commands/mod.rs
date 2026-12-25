@@ -187,7 +187,6 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(view_plan::ViewPlanCommand),
         Arc::new(resume::ResumeCommand),
         Arc::new(mcps::McpsCommand),
-        #[cfg(not(feature = "community-build"))]
         Arc::new(workflows::WorkflowsCommand),
         Arc::new(shots::ShotsCommand),
         Arc::new(hub::HubCommand),
@@ -697,11 +696,11 @@ mod tests {
     }
     #[cfg(feature = "community-build")]
     #[test]
-    fn community_build_hides_workflows_command() {
+    fn community_build_registers_workflows_command() {
         assert!(
             CommandRegistry::new(builtin_commands())
                 .get("workflows")
-                .is_none()
+                .is_some()
         );
     }
     #[test]

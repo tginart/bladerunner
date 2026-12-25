@@ -1431,6 +1431,7 @@ pub struct AgentView {
     /// Hovered permission option index (visual highlight only, like question view).
     pub(crate) hovered_permission_item: Option<usize>,
     pub(crate) last_permission_click: Option<(Instant, usize)>,
+    pub(crate) permission_shortcuts: crate::views::permission_view::PermissionShortcuts,
     /// Queue of pending permission requests. Only the front request is rendered
     /// and interactive. Subsequent requests wait until the front is resolved.
     /// Matches the TUI's `VecDeque<PermissionRequest>` semantics.

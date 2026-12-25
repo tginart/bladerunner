@@ -15,7 +15,10 @@
 //!
 //! No rendering or input handling here — this is pure data and helpers.
 
+use std::time::{Duration, Instant};
+
 use agent_client_protocol as acp;
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -482,6 +485,67 @@ pub use crate::app::subagent::SubagentInfo;
 
 // ── Height calculation ─────────────────────────────────────────────────
 
+pub(crate) const MIN_PERMISSION_WIDTH: u16 = 25;
+
+/// Purpose: Prevent a burst of text from answering a newly visible permission request.
+/// Input: Card visibility and key or paste events for one request.
+/// Output: A shortcut is available after a quiet interval on a visible card.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct PermissionShortcuts {
+    ready_at: Option<Instant>,
+}
+
+impl PermissionShortcuts {
+    const QUIET: Duration = Duration::from_millis(300);
+
+    pub(crate) fn set_visible(&mut self, visible: bool) {
+        if !visible {
+            self.ready_at = None;
+        } else if self.ready_at.is_none() {
+            self.ready_at = Some(Instant::now() + Self::QUIET);
+        }
+    }
+
+    pub(crate) fn visible(&self) -> bool {
+        self.ready_at.is_some()
+    }
+
+    pub(crate) fn defer(&mut self) {
+        if self.visible() {
+            self.ready_at = Some(Instant::now() + Self::QUIET);
+        }
+    }
+
+    pub(crate) fn accept_key(&mut self, key: &KeyEvent) -> bool {
+        let ready = self.ready_at.is_some_and(|at| Instant::now() >= at);
+        if matches!(key.code, KeyCode::Char(_) | KeyCode::Enter) {
+            self.defer();
+        }
+        ready && key.kind == KeyEventKind::Press
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ready_for_test(&mut self) {
+        self.ready_at = Some(Instant::now());
+    }
+}
+
+/// Purpose: Keep a clipped permission card inert for both keys and clicks.
+/// Input: The request and the space that the layout assigned to its card.
+/// Output: True if the header, controls and every option can appear together.
+pub(crate) fn permission_options_fit(state: &PermissionViewState, area: Rect) -> bool {
+    // Reserve five columns for margins, eight for the prefix and twelve for text.
+    let controls = if state.focus == PermissionFocus::PatternEdit {
+        2
+    } else {
+        usize::from(state.has_adjustable_scope() || state.has_editable_bash_pattern())
+    };
+    let header = 3 + usize::from(state.subagent_label.is_some()) + controls;
+    let details = usize::from(state.bash_command_raw.is_some() || !state.description.is_empty());
+    area.width >= MIN_PERMISSION_WIDTH
+        && usize::from(area.height) >= header + details + state.options.len() + 1
+}
+
 /// Chrome height for the permission view as actually rendered.
 ///
 /// Public version for mouse hit-testing in agent_view. Takes `area_h`
@@ -697,6 +761,20 @@ pub fn render_permission_view(
     focused: bool,
 ) -> PermissionRenderResult {
     if area.height == 0 || area.width == 0 {
+        return PermissionRenderResult {
+            inline_prompt: None,
+        };
+    }
+
+    if !permission_options_fit(state, area) {
+        buf.set_style(area, Style::default().bg(theme.bg_light));
+        buf.set_stringn(
+            area.x,
+            area.y,
+            "Resize to review permissions",
+            area.width as usize,
+            Style::default().fg(theme.text_primary),
+        );
         return PermissionRenderResult {
             inline_prompt: None,
         };

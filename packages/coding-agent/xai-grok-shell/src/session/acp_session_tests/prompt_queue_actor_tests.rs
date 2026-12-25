@@ -2063,12 +2063,13 @@ async fn agent_rebuild_preserves_hub_membership_notices() {
             let join = crate::session::hub::run_command(&bus, "new api as backend", "main")
                 .agent_notice
                 .expect("join notice");
-            let leave = crate::session::hub::run_command(&bus, "leave", "main")
+            let reminder = crate::session::hub::membership_reminder(&bus, MAIN_PEER_ID).unwrap();
+            let leave = crate::session::hub::run_command(&bus, "leave api", "main")
                 .agent_notice
                 .expect("leave notice");
             let (actor, _rx) = build_actor().await;
             let mut expected = Vec::new();
-            for notice in [join, leave] {
+            for notice in [join, reminder, leave] {
                 expected.push(notice.clone());
                 actor.push_or_queue_reminder(ConversationItem::system_reminder(notice));
                 actor.push_or_queue_reminder(ConversationItem::system_reminder(
@@ -2083,8 +2084,11 @@ async fn agent_rebuild_preserves_hub_membership_notices() {
                 let conversation = actor.chat_state_handle.get_conversation().await;
                 let notices: Vec<_> = conversation
                     .iter()
+                    .filter(|item| {
+                        crate::session::hub::is_membership_reminder(item)
+                            || parse_membership_notice(&item.text_content()).is_some()
+                    })
                     .map(ConversationItem::text_content)
-                    .filter(|text| parse_membership_notice(text).is_some())
                     .collect();
                 assert_eq!(notices, expected);
                 assert!(
@@ -2251,6 +2255,7 @@ async fn send_now_cancel_flushes_buffered_interjections_as_prompts() {
                 .lock()
                 .expect("current_prompt_id mutex poisoned") = Some("wait-turn".into());
             actor.pending_interjections.push(PendingInterjection {
+                is_hub_delivery: false,
                 text: "buffered steer".to_string(),
                 attachments: vec![],
             });

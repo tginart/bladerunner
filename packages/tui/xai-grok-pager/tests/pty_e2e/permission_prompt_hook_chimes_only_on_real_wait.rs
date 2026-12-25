@@ -7,7 +7,7 @@ const EDIT_DONE: &str = "HOOK_EDIT_AFTER_ALLOW";
 const CHIME: &str = "permission_prompt_chime";
 
 fn seed_permission_prompt_hook(content: &ContentController, log: &Path) {
-    let hooks_dir = content.home().join(".grok").join("hooks");
+    let hooks_dir = content.sandbox().grok_home().join("hooks");
     std::fs::create_dir_all(&hooks_dir).expect("create ~/.grok/hooks");
     let command = format!("printf '{CHIME}\\n' >> {}", log.display());
     let spec = json!({
@@ -34,7 +34,7 @@ fn hook_log_chimed(log: &Path) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored (see Cargo.toml)"]
 async fn permission_prompt_hook_chimes_only_on_real_wait() {
-    let content = ContentController::start().await.expect("start content");
+    let content = start_mock_model().await;
     let hook_log = content.home().join("permission_prompt_hook.log");
     seed_permission_prompt_hook(&content, &hook_log);
 
@@ -115,7 +115,9 @@ async fn permission_prompt_hook_chimes_only_on_real_wait() {
         harness.update(Duration::from_millis(100));
     }
 
-    harness.inject_keys(b"1").expect("allow once");
+    check_permission_typeahead(&mut harness);
+    assert_eq!(std::fs::read_to_string(&edit_target).unwrap(), "old line\n");
+    harness.inject_keys(b"1").expect("confirm the edit");
     harness
         .wait_for_text(EDIT_DONE, Duration::from_secs(90))
         .expect("turn settles after allow");
@@ -138,8 +140,8 @@ Output: The permission card shows the hook reason. A manual answer resumes the o
 async fn hook_ask_under_yolo_requires_manual_confirmation() {
     const REASON: &str = "HOOK_FORCE_CONFIRM";
     const DONE: &str = "HOOK_CONFIRMED_READ_DONE";
-    let content = ContentController::start().await.expect("start content");
-    let hooks_dir = content.home().join(".grok").join("hooks");
+    let content = start_mock_model().await;
+    let hooks_dir = content.sandbox().grok_home().join("hooks");
     std::fs::create_dir_all(&hooks_dir).unwrap();
     let spec = json!({"hooks":{"PreToolUse":[{"matcher":"read_file","hooks":[{
         "type":"command", "command":format!("printf '%s' '{{\"decision\":\"ask\",\"reason\":\"{REASON}\"}}'"), "timeout":5
@@ -182,6 +184,7 @@ async fn hook_ask_under_yolo_requires_manual_confirmation() {
         !harness.contains_full_text(DONE),
         "the tool must wait for explicit confirmation"
     );
+    check_permission_typeahead(&mut harness);
     harness.inject_keys(b"1").expect("manual confirmation");
     harness
         .wait_for_text(DONE, Duration::from_secs(45))

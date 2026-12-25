@@ -4903,6 +4903,8 @@ fn process_effects(
 ///     message there, so its mentions are not announced again. A browser in
 ///     a hidden tab does not count, because the person cannot see it.
 fn announce_hub_mentions(app: &mut AppView) {
+    use xai_grok_tools::implementations::grok_build::agent_hub::store::display_hub_name;
+
     for new in crate::hub_status::take_new_mentions() {
         // A full-screen subagent draws itself, with its own hub browser.
         let shown = app.active_agent().map(|agent| {
@@ -4914,22 +4916,19 @@ fn announce_hub_mentions(app: &mut AppView) {
         });
         let is_shown = shown
             .and_then(|view| view.hub_browser.as_ref())
-            .is_some_and(|browser| browser.hub.name() == new.hub);
+            .is_some_and(|browser| browser.hub_picker.is_none() && browser.hub.name() == new.hub);
         if is_shown {
             continue;
         }
         let mention = &new.mention;
         let preview = mention_preview(&mention.text);
-        let place = if mention.place == "DM" {
-            "a DM".to_string()
-        } else {
-            mention.place.clone()
-        };
-        app.show_toast(&format!("@{} in {place}: {preview}", mention.from));
+        let hub = display_hub_name(&new.hub);
+        let title = format!("@{} in {hub} · {}", mention.from, mention.place);
+        app.show_toast(&format!("{title}: {preview}"));
         app.notification_service
             .notify(crate::notifications::NotificationEvent {
                 kind: crate::notifications::NotificationEventKind::HubMention,
-                title: format!("@{} in {place}", mention.from),
+                title,
                 body: preview,
                 session_id: None,
             });

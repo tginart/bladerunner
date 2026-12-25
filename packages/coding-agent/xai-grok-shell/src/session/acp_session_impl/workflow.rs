@@ -24,11 +24,15 @@ impl SessionActor {
             Ok(r) => r,
             Err(e) => return format!("Workflow '{name}' unavailable: {e}"),
         };
-        let (args, objective) = parse_named_workflow_args(input, &resolved.meta.description);
+        let (payload, agent_budget) = match parse_launch_budget(input) {
+            Ok(args) => args,
+            Err(message) => return message,
+        };
+        let (args, objective) = parse_named_workflow_args(payload, &resolved.meta.description);
         let spec = crate::session::workflow::manager::LaunchSpec {
             objective,
             args,
-            agent_budget: None,
+            agent_budget,
             resume_run_id: None,
         };
         let launched = self
@@ -126,13 +130,24 @@ impl SessionActor {
     pub(crate) async fn manage_workflow_run(self: &Arc<Self>, run_id: &str, op: &str) -> String {
         use crate::session::workflow::tracker::WorkflowRunStatus;
 
-        const USAGE: &str = "Usage: /workflow <name> [args] to launch a saved workflow, or \
+        const USAGE: &str = "Usage: /workflow list, /workflow runs, /workflow <name> [args] to launch, or \
                              /workflow <op> [name] (also `/workflow <name> <op>`) to manage \
                              a run — ops: pause, resume, stop, save.";
         if op.is_empty() {
             return USAGE.to_string();
         }
 
+        if op == "list" {
+            return self.named_workflow_snapshot().0.describe();
+        }
+        let (run_id, requested_budget) = if op == "resume" {
+            match parse_resume_args(run_id) {
+                Ok(args) => args,
+                Err(message) => return message,
+            }
+        } else {
+            (run_id, None)
+        };
         let matches: Vec<(String, WorkflowRunStatus, String)> = {
             let tracker = self.workflow_tracker().await;
             let tracker = tracker.lock();
@@ -142,6 +157,13 @@ impl SessionActor {
                 .filter(|r| r.run_id.starts_with(run_id) || r.name.starts_with(run_id))
                 .map(|r| (r.run_id.clone(), r.status, r.name.clone()))
                 .collect();
+            if op == "runs" && !all.is_empty() {
+                return all
+                    .iter()
+                    .map(|(_, status, name)| format!("{name} ({})", status.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
             narrow_run_matches(all, run_id, op)
         };
         let (full_id, status, name) = match matches.as_slice() {
@@ -191,7 +213,7 @@ impl SessionActor {
                         status.as_str()
                     );
                 }
-                if status == WorkflowRunStatus::BudgetLimited {
+                if status == WorkflowRunStatus::BudgetLimited && requested_budget.is_none() {
                     let (used, limit) = {
                         let tracker = self.workflow_tracker().await;
                         let tracker = tracker.lock();
@@ -201,19 +223,20 @@ impl SessionActor {
                             run.as_ref().and_then(|r| r.agent_budget),
                         )
                     };
+                    let previous_cap = limit.unwrap_or_default().max(used);
                     let limit = limit.map_or_else(String::new, |l| format!("/{l}"));
-                    if used >= xai_workflow::MAX_AGENT_BUDGET {
+                    if previous_cap >= xai_workflow::MAX_AGENT_BUDGET {
                         return format!(
                             "Run '{name}' exhausted the maximum agent budget ({used}{limit} agents) \
                              and cannot be resumed. Start a new run instead."
                         );
                     }
-                    let suggested = used.saturating_add(64).min(xai_workflow::MAX_AGENT_BUDGET);
+                    let suggested = previous_cap
+                        .saturating_add(64)
+                        .min(xai_workflow::MAX_AGENT_BUDGET);
                     return format!(
                         "Run '{name}' exhausted its agent budget ({used}{limit} agents). \
-                         Resuming keeps all finished work but needs a higher absolute cap — \
-                         ask the agent to resume it with an agent budget above {used}, e.g. \
-                         \"resume {name} with an agent budget of {suggested}\"."
+                         Continue with a higher cap via /workflow resume {name} --agent-budget {suggested}."
                     );
                 }
                 let (script, args) = {
@@ -238,18 +261,11 @@ impl SessionActor {
                         .map(|r| r.objective.clone())
                         .unwrap_or_default()
                 };
-                let agent_budget = {
-                    let tracker = self.workflow_tracker().await;
-                    tracker
-                        .lock()
-                        .get(&full_id)
-                        .and_then(|run| run.agent_budget)
-                };
                 let objective_echo = objective.clone();
                 let spec = crate::session::workflow::manager::LaunchSpec {
                     objective,
                     args,
-                    agent_budget,
+                    agent_budget: requested_budget,
                     resume_run_id: Some(full_id.clone()),
                 };
                 match self
@@ -321,6 +337,48 @@ impl SessionActor {
     }
 }
 
+fn parse_agent_budget(value: &str) -> Result<u64, String> {
+    let max = xai_workflow::MAX_AGENT_BUDGET;
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|count| (1..=max).contains(count))
+        .ok_or_else(|| format!("--agent-budget requires an integer from 1 to {max}"))
+}
+
+/// Purpose: Strip a leading budget option and preserve the original text or JSON.
+/// Input: The user input after the workflow name.
+/// Output: The remaining input and an optional cumulative agent limit.
+fn parse_launch_budget(input: &str) -> Result<(&str, Option<u64>), String> {
+    let Some(tail) = input.trim_start().strip_prefix("--agent-budget") else {
+        return Ok((input, None));
+    };
+    if !tail.starts_with(char::is_whitespace) {
+        return Err("Usage: /workflow <name> --agent-budget N [args]".into());
+    }
+    let mut parts = tail.trim_start().splitn(2, char::is_whitespace);
+    let budget = parse_agent_budget(parts.next().unwrap_or_default())?;
+    Ok((parts.next().unwrap_or_default().trim_start(), Some(budget)))
+}
+
+/// Purpose: Accept an explicit increase to the cumulative agent budget.
+/// Input: The selector and optional trailing flag from the resume command.
+/// Output: A selector and a bounded agent count. The tracker checks the prior cap.
+fn parse_resume_args(input: &str) -> Result<(&str, Option<u64>), String> {
+    let Some((name, value)) = input.split_once("--agent-budget") else {
+        return Ok((input, None));
+    };
+    let max = xai_workflow::MAX_AGENT_BUDGET;
+    if (name.is_empty() || name.ends_with(char::is_whitespace))
+        && value.starts_with(char::is_whitespace)
+    {
+        return Ok((name.trim(), Some(parse_agent_budget(value.trim())?)));
+    }
+    Err(format!(
+        "Usage: /workflow resume [name] --agent-budget <1-{max}>"
+    ))
+}
+
 pub(crate) fn parse_named_workflow_args(
     input: &str,
     description: &str,
@@ -387,6 +445,36 @@ mod run_match_tests {
 
     fn run(id: &str, name: &str, status: WorkflowRunStatus) -> super::RunMatch {
         (id.to_string(), status, name.to_string())
+    }
+
+    #[test]
+    fn workflow_budget_only_consumes_a_leading_flag() {
+        use super::parse_launch_budget;
+        let json = r#"{"query": "two  words"}"#;
+        let input = format!("--agent-budget 8 {json}");
+        assert_eq!(parse_launch_budget(&input).unwrap(), (json, Some(8)));
+        assert_eq!(
+            parse_launch_budget("--agent-budget 1").unwrap(),
+            ("", Some(1))
+        );
+        let text = "explain --agent-budget 5";
+        assert_eq!(parse_launch_budget(text).unwrap(), (text, None));
+        for invalid in ["--agent-budget 0", "--agent-budget 1025", "--agent-budget"] {
+            assert!(parse_launch_budget(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn workflow_resume_parses_only_bounded_explicit_budgets() {
+        use super::parse_resume_args;
+        assert_eq!(parse_resume_args("survey").unwrap(), ("survey", None));
+        assert_eq!(
+            parse_resume_args("survey --agent-budget 512").unwrap(),
+            ("survey", Some(512))
+        );
+        for invalid in ["0", "1025", "", "3 extra", "-1"] {
+            assert!(parse_resume_args(&format!("survey --agent-budget {invalid}")).is_err());
+        }
     }
 
     #[test]

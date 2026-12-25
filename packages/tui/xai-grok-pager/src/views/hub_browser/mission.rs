@@ -258,9 +258,9 @@ impl HubBrowserState {
             tracing::warn!(%error, "hub browser: reload failed");
         }
         self.notice = Some(match result {
-            Ok(true) => "/hub here on: your channel posts wake every member.".to_string(),
+            Ok(true) => "Your channel posts in this hub wake every member.".to_string(),
             Ok(false) => {
-                "/hub here off: your channel posts wake only the @handles they name.".to_string()
+                "Your channel posts in this hub wake only the members you mention.".to_string()
             }
             Err(error) => format!("Could not change /hub here: {error}"),
         });
@@ -395,7 +395,7 @@ impl HubBrowserState {
     /// Input: The hub to show.
     /// Output: Ok, or the read error. The person name and the post history
     ///     stay. A nonempty draft blocks the switch, so it is never lost.
-    /// Note: The switch only views the hub. The session stays in its own hub.
+    /// Note: The switch only changes the view. Memberships stay the same.
     pub fn switch_hub(&mut self, hub: store::Hub) -> Result<()> {
         if !self.composer.is_empty() {
             bail!("{DRAFT_BLOCKS_SWITCH}");
@@ -1183,7 +1183,7 @@ mod tests {
         let result = toggle_person_alerts(&state.hub);
         state.finish_toggle_here(result);
         assert!(state.hub.meta().unwrap().person_posts_alert_all);
-        assert!(state.notice.as_ref().unwrap().starts_with("/hub here on"));
+        assert!(state.notice.as_ref().unwrap().contains("wake every member"));
         assert!(top_line(&render_text(&mut state, 160)).contains("[here: on]"));
         let result = toggle_person_alerts(&state.hub);
         state.finish_toggle_here(result);

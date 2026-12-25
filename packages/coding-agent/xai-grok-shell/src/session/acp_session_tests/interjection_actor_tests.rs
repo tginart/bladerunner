@@ -116,6 +116,7 @@ async fn drain_interjection_with_images_attaches_image_parts() {
         .run_until(async {
             let (actor, _gateway_rx) = build_actor().await;
             actor.pending_interjections.push(PendingInterjection {
+                is_hub_delivery: false,
                 text: "look at [Image #1]".to_string(),
                 attachments: vec![test_image_content()],
             });
@@ -164,6 +165,7 @@ async fn drain_interjection_strips_placeholder_paths_from_text() {
         .run_until(async {
             let (actor, _gateway_rx) = build_actor().await;
             actor.pending_interjections.push(PendingInterjection {
+                is_hub_delivery: false,
                 text: "look at [Image #1: /tmp/secret/x.png] please".to_string(),
                 attachments: vec![test_image_content()],
             });
@@ -194,6 +196,7 @@ async fn drain_interjection_expands_only_leading_subtask() {
             let (actor, _rx) = build_actor().await;
             for text in ["/subtask inspect logs", "explain /subtask inspect logs"] {
                 actor.pending_interjections.push(PendingInterjection {
+                    is_hub_delivery: false,
                     text: text.into(),
                     attachments: vec![],
                 });
@@ -246,6 +249,7 @@ async fn drain_interjection_expands_skill_slash_reference() {
                 .await;
 
             actor.pending_interjections.push(PendingInterjection {
+                is_hub_delivery: false,
                 text: "/find-session foo".to_string(),
                 attachments: vec![],
             });
@@ -274,6 +278,7 @@ async fn drain_interjection_expands_skill_slash_reference() {
             // (no leading slash) stays untouched — mirrors turn-start
             // gating, where "don't run /commit yet" is not an invocation.
             actor.pending_interjections.push(PendingInterjection {
+                is_hub_delivery: false,
                 text: "don't run /find-session yet".to_string(),
                 attachments: vec![],
             });
@@ -300,6 +305,7 @@ async fn drain_interjection_truncation_never_touches_image_data() {
             // Way over LARGE_PROMPT_THRESHOLD so the text path truncates.
             let huge_text = "x".repeat(3_000_000);
             actor.pending_interjections.push(PendingInterjection {
+                is_hub_delivery: false,
                 text: huge_text,
                 attachments: vec![original_image.clone()],
             });
@@ -346,11 +352,11 @@ async fn interjection_fallback_prompt_queues_front_with_prefix() {
             }
 
             actor
-                .queue_interjection_fallback_prompt(
-                    "steer now".to_string(),
-                    vec![test_image_content()],
-                    true,
-                )
+                .queue_interjection_fallback_prompt(PendingInterjection {
+                    text: "steer now".to_string(),
+                    attachments: vec![test_image_content()],
+                    is_hub_delivery: false,
+                })
                 .await;
 
             let state = actor.state.lock().await;
@@ -401,10 +407,12 @@ async fn flush_stranded_interjections_converts_to_front_prompts_in_order() {
                     .push_back(user_item("queued-later", "A"));
             }
             actor.pending_interjections.push(PendingInterjection {
+                is_hub_delivery: false,
                 text: "first steer".to_string(),
                 attachments: vec![],
             });
             actor.pending_interjections.push(PendingInterjection {
+                is_hub_delivery: false,
                 text: "second steer".to_string(),
                 attachments: vec![],
             });
@@ -470,7 +478,11 @@ async fn fallback_prompt_lands_behind_running_front() {
                 .expect("current_prompt_id mutex poisoned") = Some("running".into());
 
             actor
-                .queue_interjection_fallback_prompt("urgent".to_string(), vec![], true)
+                .queue_interjection_fallback_prompt(PendingInterjection {
+                    text: "urgent".to_string(),
+                    attachments: vec![],
+                    is_hub_delivery: false,
+                })
                 .await;
 
             let state = actor.state.lock().await;
@@ -504,7 +516,11 @@ async fn fallback_prompt_respects_active_plan_mode() {
             }
 
             actor
-                .queue_interjection_fallback_prompt("plan steer".to_string(), vec![], true)
+                .queue_interjection_fallback_prompt(PendingInterjection {
+                    text: "plan steer".to_string(),
+                    attachments: vec![],
+                    is_hub_delivery: false,
+                })
                 .await;
 
             let state = actor.state.lock().await;
