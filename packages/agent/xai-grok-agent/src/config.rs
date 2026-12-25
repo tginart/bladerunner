@@ -297,7 +297,6 @@ fn default_grok_build_toolset() -> ToolServerConfig {
             (&search_tool::SearchTool).into(),
             (&use_tool::UseTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            #[cfg(not(feature = "bladerunner-product"))]
             (&grok_build::WorkflowTool).into(),
             (&grok_build::NShotTool).into(),
         ],
@@ -323,7 +322,6 @@ fn grok_build_concise_toolset() -> ToolServerConfig {
             (&grok_build::SchedulerListTool).into(),
             (&grok_build::MonitorTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            #[cfg(not(feature = "bladerunner-product"))]
             (&grok_build::WorkflowTool).into(),
             (&grok_build::NShotTool).into(),
         ],
@@ -356,7 +354,6 @@ pub fn grok_build_hashline_toolset(
         (&search_tool::SearchTool).into(),
         (&use_tool::UseTool).into(),
         (&grok_build::UpdateGoalTool).into(),
-        #[cfg(not(feature = "bladerunner-product"))]
         (&grok_build::WorkflowTool).into(),
         (&grok_build::NShotTool).into(),
     ]);
@@ -453,7 +450,6 @@ fn grok_build_plan_toolset() -> ToolServerConfig {
             (&search_tool::SearchTool).into(),
             (&use_tool::UseTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            #[cfg(not(feature = "bladerunner-product"))]
             (&grok_build::WorkflowTool).into(),
             (&grok_build::NShotTool).into(),
             // Plan mode tools
@@ -495,7 +491,6 @@ fn orchestrator_toolset() -> ToolServerConfig {
         (&grok_build::ExitPlanModeTool).into(),
         (&grok_build::AskUserQuestionTool).into(),
         (&grok_build::UpdateGoalTool).into(),
-        #[cfg(not(feature = "bladerunner-product"))]
         (&grok_build::WorkflowTool).into(),
         (&grok_build::NShotTool).into(),
         // Scheduling and monitoring
@@ -552,7 +547,6 @@ fn grok_build_plan_no_subagents_toolset() -> ToolServerConfig {
             (&search_tool::SearchTool).into(),
             (&use_tool::UseTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            #[cfg(not(feature = "bladerunner-product"))]
             (&grok_build::WorkflowTool).into(),
             (&grok_build::NShotTool).into(),
             // Plan mode tools
@@ -591,7 +585,6 @@ fn grok_build_ask_user_toolset() -> ToolServerConfig {
             (&search_tool::SearchTool).into(),
             (&use_tool::UseTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            #[cfg(not(feature = "bladerunner-product"))]
             (&grok_build::WorkflowTool).into(),
             (&grok_build::NShotTool).into(),
             // Ask user tool (without plan mode)
@@ -1899,12 +1892,13 @@ mod tests {
             ToolConfig::from(&grok_build::ImageToVideoTool).id,
             ToolConfig::from(&grok_build::ReferenceToVideoTool).id,
             ToolConfig::from(&grok_build::LspTool).id,
-            ToolConfig::from(&grok_build::WorkflowTool).id,
         ];
         for (registry_name, registry) in [
             ("workspace", workspace_grok_build_toolset()),
             ("orchestrator", orchestrator_toolset()),
         ] {
+            let workflow = ToolConfig::from(&grok_build::WorkflowTool);
+            assert!(registry.tools.iter().any(|tool| tool.id == workflow.id));
             for hidden_id in &hidden_ids {
                 assert!(
                     !registry.tools.iter().any(|tool| tool.id == *hidden_id),

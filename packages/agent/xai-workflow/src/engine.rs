@@ -1,3 +1,5 @@
+pub(crate) mod javascript;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -115,6 +117,10 @@ pub fn run_workflow(params: WorkflowRunParams) -> WorkflowOutcome {
         journal,
         seq: 0,
     }));
+
+    if javascript::has_header(&script) {
+        return javascript::run(&script, args, &ctx, cancel, max_ops);
+    }
 
     let mut engine = rhai::Engine::new();
     engine.set_max_operations(max_ops);
@@ -456,6 +462,165 @@ fn agent_opts_from_map(prompt: Option<&str>, map: rhai::Map) -> ScriptResult<Age
     Ok(opts)
 }
 
+/// Purpose: Run a group of agents with the same quota and replay rules for both languages.
+/// Input: The host context and the requests in script order.
+/// Output: One JSON result per request in the same order, or a workflow error.
+/// Method: Reserve live calls, start all agents, then commit replies in order.
+fn run_parallel(
+    c: &Rc<RefCell<Ctx>>,
+    opts_list: Vec<AgentOpts>,
+) -> ScriptResult<Vec<serde_json::Value>> {
+    let requests = opts_list
+        .into_iter()
+        .map(|opts| {
+            let payload = serde_json::to_value(&opts)
+                .map_err(|e| runtime_error(format!("invalid agent options: {e}")))?;
+            Ok((opts, request_hash("spawn_agent", &payload)))
+        })
+        .collect::<ScriptResult<Vec<_>>>()?;
+    let live_count = {
+        let ctx = c.borrow();
+        let mut seq = ctx.seq;
+        let mut live = 0usize;
+        for (_, hash) in &requests {
+            match ctx.journal.replay(seq, "spawn_agent", hash) {
+                Ok(Some(_)) => {}
+                Ok(None) => live += 1,
+                Err(error) => return Err(journal_fatal(error)),
+            }
+            seq = seq.checked_add(1).ok_or_else(|| {
+                terminated(ControlToken::Fatal(
+                    "workflow host-call count overflowed".into(),
+                ))
+            })?;
+        }
+        live
+    };
+    reserve_agent_calls(c, live_count)?;
+    let mut pending = Vec::with_capacity(requests.len());
+    for (opts, hash) in requests {
+        let seq = c.borrow_mut().next_seq().inspect_err(|_| {
+            drain_parallel_replies(std::mem::take(&mut pending));
+        })?;
+        match c.borrow().journal.replay(seq, "spawn_agent", &hash) {
+            Ok(Some(value)) => pending.push(PendingAgent::Replayed(value)),
+            Ok(None) => {
+                let (reply_tx, reply_rx) = oneshot::channel();
+                if c.borrow()
+                    .host_tx
+                    .send(WorkflowHostRequest::SpawnAgent {
+                        opts,
+                        reply: reply_tx,
+                    })
+                    .is_err()
+                {
+                    drain_parallel_replies(pending);
+                    return Err(terminated(ControlToken::Fatal(
+                        "workflow host channel closed".into(),
+                    )));
+                }
+                pending.push(PendingAgent::Live {
+                    seq,
+                    hash,
+                    reply_rx,
+                });
+            }
+            Err(error) => {
+                drain_parallel_replies(pending);
+                return Err(journal_fatal(error));
+            }
+        }
+    }
+
+    let mut resolved: Vec<(Option<(u64, String)>, serde_json::Value)> =
+        Vec::with_capacity(pending.len());
+    let mut terminal_kind: Option<String> = None;
+    let mut terminal_error = None;
+    let mut resumable_terminal = false;
+    for entry in pending {
+        match entry {
+            PendingAgent::Replayed(value) => {
+                if is_host_terminal_sentinel(&value) {
+                    let kind = value
+                        .get(HOST_TERMINAL_KEY)
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string();
+                    if kind == TERMINAL_BUDGET || kind == TERMINAL_CANCELLED {
+                        terminal_kind.get_or_insert(kind);
+                        resumable_terminal = true;
+                    } else {
+                        terminal_kind.get_or_insert(kind);
+                    }
+                    continue;
+                }
+                if let Some(error) = replay_host_error(&value) {
+                    terminal_error.get_or_insert(error);
+                    continue;
+                }
+                resolved.push((None, value));
+            }
+            PendingAgent::Live {
+                seq,
+                hash,
+                reply_rx,
+            } => {
+                let value = match reply_rx.blocking_recv() {
+                    Ok(Ok(result)) => {
+                        serde_json::to_value(result).unwrap_or(serde_json::Value::Null)
+                    }
+                    Ok(Err(HostError::BudgetExceeded)) => {
+                        terminal_kind.get_or_insert_with(|| TERMINAL_BUDGET.to_string());
+                        resumable_terminal = true;
+                        host_terminal_sentinel(TERMINAL_BUDGET)
+                    }
+                    Ok(Err(HostError::Cancelled)) => {
+                        terminal_kind.get_or_insert_with(|| TERMINAL_CANCELLED.to_string());
+                        resumable_terminal = true;
+                        host_terminal_sentinel(TERMINAL_CANCELLED)
+                    }
+                    Err(_) => {
+                        terminal_kind.get_or_insert_with(|| TERMINAL_DROPPED_REPLY.to_string());
+                        host_terminal_sentinel(TERMINAL_DROPPED_REPLY)
+                    }
+                    Ok(Err(
+                        HostError::AgentCallQuotaExceeded { .. }
+                        | HostError::Unsupported(_)
+                        | HostError::Failed(_),
+                    )) => serde_json::Value::Null,
+                };
+                resolved.push((Some((seq, hash)), value));
+            }
+        }
+    }
+
+    if resumable_terminal {
+        release_agent_calls(c, live_count);
+    } else {
+        for (live, value) in &resolved {
+            let Some((seq, hash)) = live else {
+                continue;
+            };
+            if let Err(error) =
+                c.borrow_mut()
+                    .record(*seq, "spawn_agent", hash.clone(), value.clone())
+            {
+                terminal_error.get_or_insert(error);
+                break;
+            }
+        }
+    }
+
+    if let Some(kind) = terminal_kind {
+        return Err(host_terminal_error(&kind));
+    }
+    if let Some(error) = terminal_error {
+        return Err(error);
+    }
+
+    Ok(resolved.into_iter().map(|(_, value)| value).collect())
+}
+
 fn register_host_fns(engine: &mut rhai::Engine, ctx: &Rc<RefCell<Ctx>>) {
     let c = ctx.clone();
     engine.register_fn("agent", move |prompt: &str| -> ScriptResult<Dynamic> {
@@ -494,157 +659,9 @@ fn register_host_fns(engine: &mut rhai::Engine, ctx: &Rc<RefCell<Ctx>>) {
                 opts_list.push(agent_opts_from_map(None, map)?);
             }
 
-            let requests = opts_list
-                .into_iter()
-                .map(|opts| {
-                    let payload = serde_json::to_value(&opts)
-                        .map_err(|e| runtime_error(format!("invalid agent options: {e}")))?;
-                    Ok((opts, request_hash("spawn_agent", &payload)))
-                })
-                .collect::<ScriptResult<Vec<_>>>()?;
-            let live_count = {
-                let ctx = c.borrow();
-                let mut seq = ctx.seq;
-                let mut live = 0usize;
-                for (_, hash) in &requests {
-                    match ctx.journal.replay(seq, "spawn_agent", hash) {
-                        Ok(Some(_)) => {}
-                        Ok(None) => live += 1,
-                        Err(error) => return Err(journal_fatal(error)),
-                    }
-                    seq = seq.checked_add(1).ok_or_else(|| {
-                        terminated(ControlToken::Fatal(
-                            "workflow host-call count overflowed".into(),
-                        ))
-                    })?;
-                }
-                live
-            };
-            reserve_agent_calls(&c, live_count)?;
-            let mut pending = Vec::with_capacity(requests.len());
-            for (opts, hash) in requests {
-                let seq = c.borrow_mut().next_seq().inspect_err(|_| {
-                    drain_parallel_replies(std::mem::take(&mut pending));
-                })?;
-                match c.borrow().journal.replay(seq, "spawn_agent", &hash) {
-                    Ok(Some(value)) => pending.push(PendingAgent::Replayed(value)),
-                    Ok(None) => {
-                        let (reply_tx, reply_rx) = oneshot::channel();
-                        if c.borrow()
-                            .host_tx
-                            .send(WorkflowHostRequest::SpawnAgent {
-                                opts,
-                                reply: reply_tx,
-                            })
-                            .is_err()
-                        {
-                            drain_parallel_replies(pending);
-                            return Err(terminated(ControlToken::Fatal(
-                                "workflow host channel closed".into(),
-                            )));
-                        }
-                        pending.push(PendingAgent::Live {
-                            seq,
-                            hash,
-                            reply_rx,
-                        });
-                    }
-                    Err(error) => {
-                        drain_parallel_replies(pending);
-                        return Err(journal_fatal(error));
-                    }
-                }
-            }
-
-            let mut resolved: Vec<(Option<(u64, String)>, serde_json::Value)> =
-                Vec::with_capacity(pending.len());
-            let mut terminal_kind: Option<String> = None;
-            let mut terminal_error = None;
-            let mut resumable_terminal = false;
-            for entry in pending {
-                match entry {
-                    PendingAgent::Replayed(value) => {
-                        if is_host_terminal_sentinel(&value) {
-                            let kind = value
-                                .get(HOST_TERMINAL_KEY)
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap_or("unknown")
-                                .to_string();
-                            if kind == TERMINAL_BUDGET || kind == TERMINAL_CANCELLED {
-                                terminal_kind.get_or_insert(kind);
-                                resumable_terminal = true;
-                            } else {
-                                terminal_kind.get_or_insert(kind);
-                            }
-                            continue;
-                        }
-                        if let Some(error) = replay_host_error(&value) {
-                            terminal_error.get_or_insert(error);
-                            continue;
-                        }
-                        resolved.push((None, value));
-                    }
-                    PendingAgent::Live {
-                        seq,
-                        hash,
-                        reply_rx,
-                    } => {
-                        let value = match reply_rx.blocking_recv() {
-                            Ok(Ok(result)) => {
-                                serde_json::to_value(result).unwrap_or(serde_json::Value::Null)
-                            }
-                            Ok(Err(HostError::BudgetExceeded)) => {
-                                terminal_kind.get_or_insert_with(|| TERMINAL_BUDGET.to_string());
-                                resumable_terminal = true;
-                                host_terminal_sentinel(TERMINAL_BUDGET)
-                            }
-                            Ok(Err(HostError::Cancelled)) => {
-                                terminal_kind.get_or_insert_with(|| TERMINAL_CANCELLED.to_string());
-                                resumable_terminal = true;
-                                host_terminal_sentinel(TERMINAL_CANCELLED)
-                            }
-                            Err(_) => {
-                                terminal_kind
-                                    .get_or_insert_with(|| TERMINAL_DROPPED_REPLY.to_string());
-                                host_terminal_sentinel(TERMINAL_DROPPED_REPLY)
-                            }
-                            Ok(Err(
-                                HostError::AgentCallQuotaExceeded { .. }
-                                | HostError::Unsupported(_)
-                                | HostError::Failed(_),
-                            )) => serde_json::Value::Null,
-                        };
-                        resolved.push((Some((seq, hash)), value));
-                    }
-                }
-            }
-
-            if resumable_terminal {
-                release_agent_calls(&c, live_count);
-            } else {
-                for (live, value) in &resolved {
-                    let Some((seq, hash)) = live else {
-                        continue;
-                    };
-                    if let Err(error) =
-                        c.borrow_mut()
-                            .record(*seq, "spawn_agent", hash.clone(), value.clone())
-                    {
-                        terminal_error.get_or_insert(error);
-                        break;
-                    }
-                }
-            }
-
-            if let Some(kind) = terminal_kind {
-                return Err(host_terminal_error(&kind));
-            }
-            if let Some(error) = terminal_error {
-                return Err(error);
-            }
-
+            let resolved = run_parallel(&c, opts_list)?;
             let mut results = rhai::Array::with_capacity(resolved.len());
-            for (_, value) in resolved {
+            for value in resolved {
                 match value_to_dynamic(&value) {
                     Ok(value) => results.push(value),
                     Err(error) => return Err(error),
@@ -909,6 +926,129 @@ mod tests {
             cancel: CancellationToken::new(),
             max_ops: WorkflowRunParams::DEFAULT_MAX_OPS,
         }
+    }
+
+    const JS_HEADER: &str = r#"/**
+ * ---
+ * name: survey
+ * description: Inspect a topic
+ * phase: Explore -- Gather sources
+ * phase: Report
+ * ---
+ */
+"#;
+
+    #[test]
+    fn javascript_discovery_only_compiles_and_checks_metadata() {
+        let source = format!("{JS_HEADER}throw new Error('must not run');");
+        let meta = crate::extract_meta(&source).unwrap();
+        assert_eq!(meta.name, "survey");
+        assert_eq!(meta.phases[0].detail.as_deref(), Some("Gather sources"));
+        assert_eq!(meta.phases[1].detail, None);
+        for invalid in ["name: duplicate", "model: unknown", "phase: Explore"] {
+            let duplicate = source.replace("phase: Report", invalid);
+            assert!(crate::extract_meta(&duplicate).is_err());
+        }
+        assert!(crate::extract_meta(&format!("{JS_HEADER}export default ]")).is_err());
+        assert!(crate::extract_meta(&format!("'use strict';\n{source}")).is_err());
+        let shebang = format!("\n#!/usr/bin/env grok\n{JS_HEADER}export default async () => 1;");
+        crate::validate_script(&shebang, None).unwrap();
+    }
+
+    #[test]
+    fn javascript_passes_structured_results_and_agent_status() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let host = spawn_mock_host(rx, |request| {
+            let WorkflowHostRequest::SpawnAgent { opts, reply } = request else {
+                panic!("unexpected request");
+            };
+            assert_eq!(opts.phase.as_deref(), Some("Explore"));
+            assert_eq!(opts.label.as_deref(), Some("scan"));
+            assert_eq!(opts.prompt, "test");
+            assert_eq!(opts.output_schema.unwrap()["type"], "object");
+            let mut result = agent_result("");
+            result.output = serde_json::json!({"files": 3});
+            reply.send(Ok(result)).unwrap();
+        });
+        let body = r#"export default async function(args) {
+            const task = host.agent(args.objective, {
+                label: "Explore/scan", readonly: true, schema: { type: "object" }
+            });
+            const first = await task.wait();
+            const second = await task.wait();
+            return [first.status, second.structured.files, JSON.parse(first.text).files];
+        }"#;
+        let result = run_workflow(params(
+            &format!("{JS_HEADER}{body}"),
+            Journal::new(None),
+            tx,
+        ));
+        host.join().unwrap();
+        assert!(
+            matches!(&result, WorkflowOutcome::Completed { result }
+            if *result == serde_json::json!(["completed", 3, 3])),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn javascript_uses_no_ambient_io_and_enforces_runtime_limits() {
+        for body in [
+            "return process.env;",
+            "return require('fs');",
+            "return await import('os');",
+            "return Math.random();",
+            "return new Promise(() => {});",
+            "while (true) {}",
+            "return await host.agent('test', { fork_context: true }).wait();",
+        ] {
+            let source = format!("{JS_HEADER}export default async function() {{ {body} }}");
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let mut run = params(&source, Journal::new(None), tx);
+            run.max_ops = 100_000;
+            assert!(
+                matches!(run_workflow(run), WorkflowOutcome::Failed { .. }),
+                "{body}"
+            );
+            assert!(rx.try_recv().is_err());
+        }
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let run = params(
+            &format!("{JS_HEADER}export default async () => 1"),
+            Journal::new(None),
+            tx,
+        );
+        run.cancel.cancel();
+        assert!(matches!(run_workflow(run), WorkflowOutcome::Cancelled));
+    }
+
+    #[test]
+    fn javascript_validation_matches_no_input_and_reports_rejections() {
+        let body = r#"export default async function(args) {
+            if (args !== null) throw new Error("unexpected arguments");
+            const reply = await host.agent("read").wait();
+            if ("structured" in reply) throw new Error("unexpected structured result");
+        }"#;
+        crate::validate_script(&format!("{JS_HEADER}{body}"), None).unwrap();
+        let error =
+            crate::validate_script(&format!("{JS_HEADER}{body}"), Some(serde_json::json!({})))
+                .unwrap_err();
+        assert!(
+            error.to_string().contains("unexpected arguments"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn javascript_validation_checks_the_whole_batch_against_budget() {
+        let body = r#"export default async function(args) {
+            return await Promise.all(args.list.map(x => host.agent(x).wait()));
+        }"#;
+        let source = format!("{JS_HEADER}{body}");
+        let args = Some(serde_json::json!({"list": ["one", "two"]}));
+        let err = crate::validate_script_with_agent_budget(&source, args.clone(), 1).unwrap_err();
+        assert!(err.to_string().contains("budget"), "{err}");
+        crate::validate_script_with_agent_budget(&source, args, 2).unwrap();
     }
 
     #[test]

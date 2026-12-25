@@ -1053,6 +1053,68 @@ mod tests {
         });
     }
 
+    /// Purpose: Verify the JavaScript bridge with the session host and the run store.
+    /// Input: Two concurrent readers and one dependent agent, with a two-call budget.
+    /// Output: A budget stop, then one new call after replay with a higher budget.
+    #[tokio::test]
+    async fn javascript_agents_run_in_parallel_and_resume_from_the_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut manager, mut events) = test_manager(Some(dir.path().to_path_buf()));
+        let source = r#"/**
+         * ---
+         * name: review
+         * description: Review both parts
+         * phase: Read -- Gather notes
+         * ---
+         */
+        export default async function review(args) {
+            const notes = await Promise.all(["left", "right"].map(part =>
+                host.agent(part, { label: "Read/" + part, readonly: true, model: "test" }).wait()
+            ));
+            return (await host.agent(notes.map(n => n.text).join(" ")).wait()).text;
+        }"#;
+        let mut launch = spec();
+        launch.agent_budget = Some(2);
+        let (id, outcome) = manager
+            .launch(resolve_inline(source.into()).unwrap(), launch)
+            .unwrap();
+        let left = recv_spawn(&mut events).await;
+        let right = recv_spawn(&mut events).await;
+        for child in [&left, &right] {
+            assert_eq!(
+                child.runtime_overrides.capability_mode,
+                Some(xai_tool_types::SubagentCapabilityMode::ReadOnly)
+            );
+            assert_eq!(child.runtime_overrides.model.as_deref(), Some("test"));
+        }
+        complete_spawn(right);
+        complete_spawn(left);
+        assert!(matches!(
+            outcome.await.unwrap(),
+            WorkflowOutcome::BudgetExceeded { .. }
+        ));
+        let copy = manager.script_copy_path(&id).unwrap();
+        assert!(copy.ends_with("script.js"));
+        let revision = copy.parent().unwrap().join("scripts/0000.js");
+        assert_eq!(std::fs::read_to_string(revision).unwrap(), source);
+        std::fs::write(copy, "edited").unwrap();
+        let mut resume = spec();
+        resume.agent_budget = Some(3);
+        resume.resume_run_id = Some(id.clone());
+        let (_, outcome) = manager
+            .launch(resolve_inline(source.into()).unwrap(), resume)
+            .unwrap();
+        let report = recv_spawn(&mut events).await;
+        assert_eq!(report.prompt, "ok ok");
+        complete_spawn(report);
+        assert!(
+            matches!(outcome.await.unwrap(), WorkflowOutcome::Completed { result } if result == "ok")
+        );
+        let state = manager.tracker.lock().get(&id).unwrap();
+        assert_eq!(state.agents_used, 3);
+        assert_eq!(state.agents[0].phase.as_deref(), Some("Read"));
+    }
+
     #[tokio::test]
     async fn launch_completes_and_updates_tracker() {
         let dir = tempfile::tempdir().unwrap();

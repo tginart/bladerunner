@@ -156,6 +156,12 @@ Hover or click **Layout** to choose Left, Right, Top, Bottom, or Full. Press
 pane. **Refresh** reloads the snapshot, **[-]** minimizes it to a chip, and
 **Close** or Esc closes the pane. Click the chip or type `/pr` to reopen it.
 
+## JavaScript workflows
+
+Use `/create-workflow` to turn a repeatable task into a JavaScript module.
+Save it in `.bladerunner/workflows/`, launch it with `/workflow <name>`, and
+watch the agents in `/workflows`. See the [workflow example](packages/tui/xai-grok-pager/docs/user-guide/04-slash-commands.md#javascript-workflows).
+
 ## SSH sessions
 
 Use `/ssh dev ~/project` to start a session on an SSH host or

@@ -4,6 +4,27 @@ PART 0 — ADAPTED SOURCE PORTS
 ================================================================================
 
 --------------------------------------------------------------------------------
+QuickJS-NG and Rust bindings for JavaScript workflows
+--------------------------------------------------------------------------------
+Sources: https://github.com/quickjs-ng/quickjs (bundled in rquickjs-sys)
+         https://github.com/DelSkayn/rquickjs (rquickjs, rquickjs-core, rquickjs-sys 0.15.0)
+         https://github.com/udoprog/relative-path (relative-path 2.1.0)
+License: MIT (text in Part II)
+
+QuickJS-NG:
+  Copyright (c) 2017-2026 Fabrice Bellard
+  Copyright (c) 2017-2024 Charlie Gordon
+  Copyright (c) 2023-2026 Ben Noordhuis
+  Copyright (c) 2023-2026 Saúl Ibarra Corretgé
+
+rquickjs:
+  Copyright (c) 2020 Mees Delzenne
+  Copyright (c) 2025 Rquickjs Contributors
+
+relative-path:
+  Copyright (c) 2014 The Rust Project Developers
+
+--------------------------------------------------------------------------------
 oh-my-pi (OMP) — Codex Live native media + protocol
 --------------------------------------------------------------------------------
 Source:  https://github.com/can1357/oh-my-pi

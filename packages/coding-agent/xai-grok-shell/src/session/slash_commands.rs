@@ -45,7 +45,7 @@ pub(crate) enum BuiltinGate {
     WorkflowLaunches,
     WorkflowManagement,
     /// The background workflow engine runs, even when the model-facing
-    /// `workflow` tool is not registered (as in Bladerunner).
+    /// `workflow` tool is not registered for the current agent.
     BackgroundWorkflows,
 }
 /// All built-in slash commands. Order here = display order in autocomplete.
@@ -291,13 +291,19 @@ pub(super) const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
     },
     BuiltinCommand {
         name: "workflow",
-        description: "Launch a saved workflow, or manage a run (pause, resume, stop, save)",
-        argument_hint: Some("<name> [args] | pause|resume|stop|save [name]"),
+        description: "List or launch workflows and manage runs",
+        argument_hint: Some("<name> [args] | list | runs | pause|resume|stop|save [name]"),
         aliases: &[],
         gate: BuiltinGate::WorkflowManagement,
         resolve: |args| {
             const OPS: [&str; 4] = ["pause", "resume", "stop", "save"];
             let trimmed = args.trim();
+            if matches!(trimmed, "list" | "runs") {
+                return BuiltinAction::WorkflowManage {
+                    run_id: String::new(),
+                    op: trimmed.to_owned(),
+                };
+            }
             let mut parts = trimmed.split_whitespace();
             let first = parts.next().unwrap_or_default();
             let second = parts.next().unwrap_or_default();
@@ -3864,6 +3870,13 @@ mod tests {
             }
         };
         for (args, want_id, want_op) in [
+            ("list", "", "list"),
+            ("runs", "", "runs"),
+            (
+                "resume example --agent-budget 256",
+                "example --agent-budget 256",
+                "resume",
+            ),
             ("resume", "", "resume"),
             ("pause", "", "pause"),
             ("wf_12ab pause", "wf_12ab", "pause"),

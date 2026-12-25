@@ -16,6 +16,34 @@ pub const DEFAULT_AGENT_BUDGET: u64 = 128;
 pub const MAX_AGENT_BUDGET: u64 = 1_024;
 pub const MAX_HOST_CALLS: u64 = 10_000;
 
+/// Purpose: Keep the source, the editable copy and the immutable revision in sync.
+/// Input: The workflow header, or a persisted language tag.
+/// Output: A safe extension. Older manifests contain only Rhai scripts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkflowLanguage {
+    #[default]
+    Rhai,
+    JavaScript,
+}
+
+impl WorkflowLanguage {
+    pub fn detect(script: &str) -> Self {
+        if engine::javascript::has_header(script) {
+            Self::JavaScript
+        } else {
+            Self::Rhai
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::JavaScript => "js",
+            Self::Rhai => "rhai",
+        }
+    }
+}
+
 pub(crate) fn with_rhai_hint(msg: String) -> String {
     let hint = if msg.contains("Expression exceeds maximum complexity") {
         "a single expression nests too deep — usually one long chained `+` string \

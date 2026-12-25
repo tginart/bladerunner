@@ -10,7 +10,7 @@ pub struct WorkflowToolInput {
     #[serde(default)]
     #[schemars(
         range(min = 1, max = 1024),
-        description = "Absolute cumulative cap on logical child-agent calls for this run. Every agent() and every parallel() item consumes one slot; schema retries do not. Defaults to 128 and may be set from 1 through 1,024. A panel that would exceed the remaining budget is rejected before any of its children launch."
+        description = "Absolute cumulative cap on logical child-agent calls for this run. Each host.agent(), Rhai agent() or parallel() item uses one slot. Schema retries share the slot. Defaults to 128 and may be set from 1 through 1,024. A panel that would exceed the remaining budget is rejected before any of its children launch."
     )]
     pub agent_budget: Option<u64>,
 
@@ -22,17 +22,17 @@ pub struct WorkflowToolInput {
 
     #[serde(default)]
     #[schemars(
-        description = "Inline Rhai workflow script. It must start with a pure-literal `let meta = #{ name: ..., description: ... };` map. Before authoring, read the `create-workflow` skill's SKILL.md. Run the path-specific `validate_only` smoke check with representative args."
+        description = "Inline JavaScript module with a /** --- front matter block (name, description, optional phase lines) and export default async function(args). Use await host.agent(prompt, {label, readonly, model, schema}).wait(). Legacy Rhai scripts start with let meta = #{ ... };. Before authoring, read the `create-workflow` skill's SKILL.md. Run the path-specific `validate_only` smoke check with representative args."
     )]
     pub script: Option<String>,
 
     #[serde(default)]
-    #[schemars(description = "Path to a .rhai workflow script on disk.")]
+    #[schemars(description = "Path to a trusted .js or .rhai workflow file on disk.")]
     pub script_path: Option<String>,
 
     #[serde(default)]
     #[schemars(
-        description = "JSON value bound to the script's `args` global. Use an object for named arguments."
+        description = "JSON input for the default JavaScript function or the Rhai args global. Use an object for named arguments."
     )]
     pub args: Option<serde_json::Value>,
 
@@ -178,17 +178,17 @@ impl crate::types::tool_metadata::ToolMetadata for WorkflowTool {
 
     fn description_template(&self) -> &str {
         if cfg!(feature = "bladerunner-product") {
-            return r##"Launch a workflow: a Rhai script that orchestrates subagents as one background run. Provide exactly one source: `name` (a registered workflow from the built-ins, project `.bladerunner/workflows/`, or `$BLADERUNNER_HOME/workflows/`), an inline `script`, or a `script_path`. Optionally pass `args` and `agent_budget`. The call returns immediately; progress appears in `/workflows`${%- if system_reminders_enabled %} and completion is reported automatically — do not poll or sleep-wait${%- endif %}.
+            return r##"Launch a workflow: a JavaScript module or Rhai script that orchestrates subagents as one background run. Provide exactly one source: `name` (a registered workflow from the built-ins, project `.bladerunner/workflows/`, or `$BLADERUNNER_HOME/workflows/`), an inline `script`, or a `script_path`. Optionally pass `args` and `agent_budget`. The call returns immediately; progress appears in `/workflows`${%- if system_reminders_enabled %} and completion is reported automatically — do not poll or sleep-wait${%- endif %}.
 
 Prefer a registered workflow when one fits. The built-in `n-shot` workflow forks this conversation into parallel attempts, each in its own git worktree, and wakes you with a comparison report when all finish. Pass `args: {"prompt": "...", "n": 3}` for identical shots, or `args: {"shots": [{"prompt": "...", "model": "..."}]}` to vary the prompt or model per shot (at most 10 shots). Use it when the user asks for several independent attempts. Before authoring a reusable script, read the `create-workflow` skill instructions. `validate_only: true` checks metadata, compilation, and one path selected by representative arguments; it does not prove every branch or live integration.
 
-A run gets a session-unique display name for `/workflow pause|resume|stop <name>`. Keep internal run IDs out of user-facing updates. Save reusable project scripts to `.bladerunner/workflows/<name>.rhai`."##;
+A run gets a session-unique display name for `/workflow pause|resume|stop <name>`. Keep internal run IDs out of user-facing updates. Save reusable project scripts to `.bladerunner/workflows/<name>.js`."##;
         }
-        r##"Launch a workflow: a Rhai script that orchestrates subagents as one background run. Provide exactly one source: `name` (a registered workflow — built-in, or from the project `.grok/workflows/` or user `~/.grok/workflows/`), an inline `script`, or a `script_path`. Optionally pass `args` (bound to the script's `args`) and `agent_budget`, an absolute cap on cumulative child-agent calls: every agent() and parallel() item consumes one slot (schema retries do not); default 128. The host also caps live children per run (32 by default, host-configured) — larger parallel() panels are queued and still act as a barrier. The call returns immediately; progress appears in `/workflows`${%- if system_reminders_enabled %} and completion is reported automatically — do not poll or sleep-wait${%- endif %}.
+        r##"Launch a workflow: a JavaScript module or Rhai script that orchestrates subagents as one background run. Provide exactly one source: `name` (a registered workflow — built-in, or from the project `.grok/workflows/` or user `~/.grok/workflows/`), an inline `script`, or a `script_path`. Optionally pass `args` (bound to the script's `args`) and `agent_budget`, an absolute cap on cumulative child-agent calls: each host.agent(), Rhai agent() and parallel() item consumes one slot (schema retries do not); default 128. The host also caps live children per run (32 by default, host-configured) — larger parallel() panels are queued and still act as a barrier. The call returns immediately; progress appears in `/workflows`${%- if system_reminders_enabled %} and completion is reported automatically — do not poll or sleep-wait${%- endif %}.
 
 Prefer a registered workflow when one fits; author a script for bounded fan-out over a known work list, staged research and verification, or several independent perspectives. Before writing or editing a script, read the `create-workflow` skill's SKILL.md. `validate_only: true` runs a path-specific smoke check (metadata, compile, one canned-host path) — not proof that every branch or live tool works.
 
-A started run gets a session-unique display name (e.g. `review-changes`, `review-changes-2`) — the handle to show the user and use with `/workflow pause|resume|stop <name>`; keep run IDs internal. Each launch persists an editable `script_path`; edit it and launch as a new run to iterate. Use `resume_from_run_id` only for a same-process paused run (process restarts are terminal); a budget-limited run resumes only with a higher `agent_budget`. Save reusable scripts to `.grok/workflows/<name>.rhai`."##
+A started run gets a session-unique display name (e.g. `review-changes`, `review-changes-2`) — the handle to show the user and use with `/workflow pause|resume|stop <name>`; keep run IDs internal. Each launch persists an editable `script_path`; edit it and launch as a new run to iterate. Use `resume_from_run_id` only for a same-process paused run (process restarts are terminal); a budget-limited run resumes only with a higher `agent_budget`. Save reusable scripts to `.grok/workflows/<name>.js`."##
     }
 
     fn requires_expr(&self) -> Expr<ToolRequirement> {

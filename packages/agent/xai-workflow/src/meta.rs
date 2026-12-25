@@ -28,7 +28,7 @@ pub struct PhaseMeta {
 pub enum MetaError {
     #[error("script failed to parse: {0}")]
     Parse(String),
-    #[error("first statement must be `let meta = #{{ ... }};`")]
+    #[error("expected JavaScript workflow front matter or Rhai `let meta = #{{ ... }};`")]
     MetaNotFirst,
     #[error("meta is not a valid map: {0}")]
     InvalidShape(String),
@@ -49,6 +49,12 @@ pub enum MetaError {
 const META_PROBE_MAX_OPS: u64 = 100_000;
 
 pub fn extract_meta(script: &str) -> Result<WorkflowMeta, MetaError> {
+    if crate::engine::javascript::has_header(script) {
+        let meta = crate::engine::javascript::parse_meta(script)?;
+        validate_meta(&meta)?;
+        crate::engine::javascript::compile(script).map_err(MetaError::Parse)?;
+        return Ok(meta);
+    }
     if !first_statement_is_meta(script) {
         return Err(MetaError::MetaNotFirst);
     }
