@@ -20,6 +20,7 @@ def main() -> None:
     Output: A normal Hermes CLI invocation or a migration command.
     """
     sys.path.insert(0, str(APP))
+    os.environ["HERMES_WEBAPP_DIST"] = str(APP / "browser-ui")
     requirements = json.loads((ROOT / "requirements.json").read_text())
     if requirements:
         glibc = os.confstr("CS_GNU_LIBC_VERSION").split()[-1]

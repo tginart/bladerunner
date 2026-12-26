@@ -406,6 +406,7 @@ Complete personal-tool authorization within the MCP deadline or deny.
 | `skills_list`, `skill_view` | Return only skills permitted for the profile, surface and job. |
 | `cron_list`, `cron_create` | Use Hermes's job API. Restrict creation to approved agent prompts and destinations. Reject shell scripts, executable overrides and permission changes. |
 | `send_message` | Explicit additional delivery through Hermes. Require a permitted destination. The normal final reply stays with the gateway. |
+| `a2a_call` | Send one approved task to a named remote Hermes gateway. Return the untrusted result to the same turn. |
 | `delegate_task` | Enqueue a bounded task in the target profile under §7. Never change the current child's working directory to impersonate another profile. |
 
 These are adapter names. Map them explicitly to handlers. Intersect the
@@ -621,8 +622,11 @@ delivery. A local receipt cannot certify external delivery after a crash.
 The importer archives legacy conversations and attachments as files.
 Search does not index them. Monitors use fresh conversations. The owner
 must approve watch commands as explicit argument lists. The Chief receives
-a queue receipt and the recipient retains its completion status. Full
+a queue receipt and the recipient retains its completion status. Local queue
 result forwarding and same-profile personal delegation remain open.
+Remote A2A workers return results directly to the Chief. See the
+[browser and worker setup](../hermes/README.md#browser-and-remote-workers)
+for credentials, the Webapp listener, and per-turn model selection.
 Before cutover, test a real sender and its approval route, restart during
 delivery, audit each disabled duty and rehearse rollback on a frozen copy.
 

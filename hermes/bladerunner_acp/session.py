@@ -133,6 +133,7 @@ class Turn:
         self.cancelled = threading.Event()
         self.cancel_at = 0.0
         self.cards = set()
+        self.approved_handoffs = set()
         self.completed_tools = set()
         self.final_text = ""
         self.projected_messages = []

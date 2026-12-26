@@ -18,13 +18,18 @@ TOOLS = {
     "cron_list": ("cronjob", (), "List scheduled work."),
     "cron_create": ("cronjob", ("schedule", "prompt"), "Schedule an agent prompt."),
     "send_message": ("send_message", ("target", "message"), "Send an extra message."),
+    "a2a_call": (
+        "delegate_task",
+        ("agent", "message"),
+        "Send a task to one named Hermes worker and wait for its reply.",
+    ),
     "delegate_task": (
         "delegate_task",
         ("target", "task"),
         "Queue a task for a profile.",
     ),
 }
-WRITES = {"memory_save", "cron_create", "send_message", "delegate_task"}
+WRITES = {"a2a_call", "memory_save", "cron_create", "send_message", "delegate_task"}
 
 
 def decide(turn: Any, params: dict) -> dict:
@@ -47,6 +52,17 @@ def decide(turn: Any, params: dict) -> dict:
     key = "allow_once" if allowed else "reject_once"
     if key not in options:
         return denied
+    # Bladerunner can ask before the MCP call. Consume that exact approval
+    # once in execute(). A different task still needs its own approval.
+    raw = tool.get("rawInput")
+    if (
+        allowed
+        and isinstance(raw, dict)
+        and raw.get("variant") == "UseTool"
+        and raw.get("tool_name") == "hermes__a2a_call"
+        and isinstance(raw.get("tool_input"), dict)
+    ):
+        turn.approved_handoffs.add(json.dumps(raw["tool_input"], sort_keys=True))
     return {"outcome": {"outcome": "selected", "optionId": options[key]}}
 
 
@@ -112,8 +128,12 @@ def enabled(turn: Any) -> dict:
             continue
         if native == "memory" and not getattr(turn.agent, "_memory_store", None):
             continue
+        if name == "a2a_call" and (
+            not turn.cfg.peers or turn.agent.platform in ("cron", "a2a")
+        ):
+            continue
         if name == "delegate_task" and (
-            not turn.cfg.delegates or turn.agent.platform == "cron"
+            not turn.cfg.delegates or turn.agent.platform in ("cron", "a2a")
         ):
             continue
         if name == "send_message" and not turn.cfg.destinations:
@@ -128,6 +148,10 @@ def enabled(turn: Any) -> dict:
                 "required": list(fields),
             },
         }
+    if "a2a_call" in out:
+        out["a2a_call"]["inputSchema"]["properties"]["agent"]["enum"] = list(
+            turn.cfg.peers
+        )
     return out
 
 
@@ -207,15 +231,27 @@ def execute(turn: Any, name: str, args: dict) -> str:
         return json.dumps(
             [{k: j.get(k) for k in ("id", "name", "schedule")} for j in list_jobs()]
         )
-    if name in {"cron_create", "send_message", "delegate_task"}:
+    if name in {"cron_create", "send_message", "delegate_task", "a2a_call"}:
+        if name == "a2a_call" and args["agent"] not in turn.cfg.peers:
+            return "Worker denied"
         if name == "send_message" and args["target"] not in turn.cfg.destinations:
             return "Destination denied"
+        approved = False
+        if name == "a2a_call":
+            request = json.dumps(args, sort_keys=True)
+            if request in turn.approved_handoffs:
+                turn.approved_handoffs.remove(request)
+                approved = True
         if (
-            not ask(turn, json.dumps(args), name)
+            not (approved or ask(turn, json.dumps(args), name))
             or not turn.active
             or turn.cancelled.is_set()
         ):
             return "Approval denied"
+        if name == "a2a_call":
+            from .peers import call_worker
+
+            return call_worker(turn.cfg.home, **args)
         if name == "cron_create":
             from cron.jobs import create_job
 

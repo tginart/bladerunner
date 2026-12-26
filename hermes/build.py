@@ -35,6 +35,7 @@ EXTRAS = (
     "acp",
 )
 SKIP = {
+    ".build",
     ".git",
     ".venv",
     ".github",
@@ -141,7 +142,7 @@ def build(output: Path, cache: Path, work: Path) -> None:
         or (src / "LICENSE").read_bytes() != (HERE / "LICENSE.hermes").read_bytes()
     ):
         raise ValueError("Unexpected upstream source or license")
-    for patch in ("upstream.patch", "local.patch", "network.patch"):
+    for patch in ("upstream.patch", "local.patch", "network.patch", "webapp.patch"):
         subprocess.run(["git", "apply", str(HERE / patch)], cwd=src, check=True)
     for name in EXCLUDED_FILES:
         (src / name).unlink()
@@ -197,6 +198,8 @@ def build(output: Path, cache: Path, work: Path) -> None:
     )
     stamp = checksum(bridge / "package.json")[:16]
     (bridge / "node_modules/.hermes-pkg-hash").write_text(stamp)
+    pnpm = unpack(cache, work, "pnpm", packages["pnpm"]["artifacts"][target][0])
+    build_webapp(src, node, pnpm)
     for name in SKIP:
         if (src / name).is_dir():
             shutil.rmtree(src / name)
@@ -232,6 +235,61 @@ def build(output: Path, cache: Path, work: Path) -> None:
     print(
         f"Bundled {len(original)} adapters, {archive.stat().st_size} bytes, glibc {floors}"
     )
+
+
+def build_webapp(src: Path, node: Path, pnpm: Path) -> None:
+    """Purpose: Compile the pinned browser app with only local services.
+    Input: The patched source tree and the locked Node and pnpm binaries.
+    Output: Static assets, fonts, and licenses. No browser install step.
+    """
+    desktop = src / "apps/desktop"
+    shutil.copytree(HERE / "webapp", desktop / "src", dirs_exist_ok=True)
+    # Remove legacy links from help, translations and error pages before Vite
+    # hashes the chunks. The upstream license files remain intact.
+    domains = "|".join(re.escape(host) for host in HOSTED_DOMAINS)
+    links = re.compile(
+        r"https?://(?:[a-z0-9_-]+\.)*(?:"
+        + domains
+        + r"|github\.com/NousResearch)\b[\w./#?=&%~-]*",
+        re.IGNORECASE | re.ASCII,
+    )
+    for folder in (desktop / "src", src / "apps/shared"):
+        for path in folder.rglob("*"):
+            if path.suffix not in {".ts", ".tsx", ".js", ".json", ".css", ".html"}:
+                continue
+            original = path.read_text()
+            cleaned = links.sub("#", original)
+            if original != cleaned:
+                path.write_text(cleaned)
+    # The internal design guide is also an importable raw chunk.
+    (desktop / "DESIGN.md").write_text("Bladerunner Hermes Webapp\n")
+    for image in (desktop / "public").glob("nous-*.png"):
+        image.unlink()
+    subprocess.run(
+        [node, "apps/desktop/scripts/build-webapp.mjs"],
+        cwd=src,
+        env={
+            **os.environ,
+            "PATH": os.pathsep.join([str(pnpm), str(node.parent), os.environ["PATH"]]),
+        },
+        check=True,
+    )
+    dest = src / "browser-ui"
+    (desktop / "dist-webapp").rename(dest)
+    if not (dest / "index.html").is_file():
+        raise ValueError("Missing Hermes Webapp entry point")
+    for path in dest.rglob("*"):
+        if path.suffix in {".js", ".html", ".css", ".json", ".svg"}:
+            data = path.read_text().lower()
+            if any(host in data for host in HOSTED_DOMAINS) or any(
+                op in data
+                for op in (
+                    "shared_metrics.",
+                    "diagnostics.share_nous",
+                    "free_tier.status",
+                )
+            ):
+                raise ValueError(f"Hosted Webapp operation in {path.name}")
 
 
 def check_destinations(src: Path) -> None:

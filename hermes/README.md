@@ -38,6 +38,92 @@ The Bladerunner sandbox and tool policy govern the coding tools. Run
 only jobs that can use that policy. A narrower job-specific tool allowlist
 or a different working directory stops the job.
 
+## Browser and remote workers
+
+The release includes the gateway Webapp, local fonts, and password provider.
+Use `bladerunner hermes webapp` to open a one-use local link. On a headless
+host use `--no-open`. A background gateway reads the listener settings at
+startup. To reach it through a private HTTPS proxy, first run
+`bladerunner hermes webapp password --username chief`. Set the exact external
+origin under `webapp.public_url` and keep the gateway bound to loopback.
+
+```yaml
+webapp:
+    enabled: true
+    host: 127.0.0.1
+    port: 9120
+    public_url: https://your-mini.your-tailnet.ts.net:8443
+```
+
+Start the gateway with `bladerunner hermes gateway run`. Under launchd or
+systemd add `--external-supervisor`. For Tailscale Serve use a free port and
+`tailscale serve --bg --https=8443 http://127.0.0.1:9120`. Verify the URL
+with `tailscale serve status` and check that an anonymous request to
+`/api/config` returns 401. To remove just this route use
+`tailscale serve --https=8443 off`.
+
+The Machines page connects to other Webapps for a human operator. To let the
+Chief assign work to another agent, configure A2A separately. On each worker
+set these values in its private `.env` before gateway startup. Replace the
+example IP with the worker's tailnet IP. Use a distinct random secret of at
+least 32 characters per worker.
+
+```dotenv
+A2A_HOST=100.64.0.2
+A2A_PORT=9900
+A2A_AGENT_NAME=studio
+A2A_PEER_TOKENS=chief:REPLACE_WITH_PRIVATE_RANDOM_TOKEN
+A2A_TRUSTED_PEERS=chief
+A2A_ALLOWED_USERS=chief
+```
+
+Enable the worker's A2A adapter in `gateway setup`. Give each worker a local
+profile, workspace, model and credentials. Install the matching token alone
+in `$HERMES_HOME/peers/studio` on the Chief with mode 0600. Keep this file
+outside the agent workspace. Merge these settings into the Chief's
+`config.yaml`. The model picker uses Bladerunner IDs from the profile's
+`bladerunner/config.toml`.
+
+```yaml
+model:
+    provider: bladerunner
+    default: local-auto
+bladerunner:
+    peers:
+        studio:
+            url: http://100.64.0.2:9900
+    models: [studio/mistral, spark/qwen, openai-codex/gpt-6.2-sol]
+    model_pools:
+        local-auto: [spark/qwen, studio/mistral]
+        local-or-codex: [spark/qwen, studio/mistral, openai-codex/gpt-6.2-sol]
+```
+
+Ask the Chief to delegate to `studio`. The `a2a_call` tool needs the delegation
+toolset and approval of the exact task. It accepts a configured peer name.
+Numeric loopback or Tailscale addresses keep DNS out of the route. The
+worker returns text to the originating turn. Inbound A2A and cron turns
+cannot delegate. Check the worker's audit log after an interrupted handoff
+before you repeat a task.
+
+## Model selection
+
+Each pool entry references one `[model."…"]` in the private child catalog.
+For a local model set its exact served `model` ID, `base_url` ending in
+`/v1`, and `api_backend = "chat_completions"`. Include each concrete ID in
+`models.allowed_models`. Use the numeric tailnet IP for a private server
+or forward a loopback-only server with SSH. Probes support an inline
+`api_key` or a named `auth_provider` with `command = "/bin/cat"` and one
+absolute key-file path in `args`.
+
+At each turn the profile probes the local catalogs in parallel. The first
+entry in priority order whose ID appears in `GET /v1/models` wins.
+`local-auto` stops if no local server qualifies. The optional
+`local-or-codex` pool explicitly permits the final Codex choice, including
+the conversation context. Authenticate with
+`bladerunner hermes login --openai --device-auth` on the Chief.
+A direct choice pins that model. If a server dies after dispatch, Hermes
+does not replay the turn on another model.
+
 ## Channels
 
 Use the Hermes gateway commands, starting with
@@ -153,7 +239,7 @@ local standard I/O.
 
 The integration follows the [whole-turn design](../docs/hermes-acp-runtime.md).
 `build.py` verifies the [pinned upstream source](https://github.com/NousResearch/hermes-agent/tree/b75a06d8ae6be0285858e741ccbdb9eb6242167e),
-applies `upstream.patch`, `local.patch` and `network.patch`, then adds
+applies `upstream.patch`, `local.patch`, `network.patch` and `webapp.patch`, then adds
 `bladerunner_acp/` and resolves host artifacts from the upstream lock files.
 See [the upstream license](LICENSE.hermes).
 Build on Apple Silicon macOS or x86_64 Linux with Python 3.14, uv, curl,
@@ -170,6 +256,10 @@ runtime=$(echo "$BLADERUNNER_HOME"/runtimes/*)
 "$runtime/python/bin/python3.14" -B -m unittest discover -s hermes/tests
 "$runtime/python/bin/python3.14" -B hermes/tests/smoke.py
 ```
+
+The build compiles the browser renderer using the upstream Node and pnpm
+pins, a frozen lockfile and the local sources in `webapp/`. Its output
+scan rejects hosted domains and shared metrics calls.
 
 The smoke test uses temporary credentials and a loopback model. It exercises
 the actual CLI agent, Hermes persistence, a one-time approval, a reverse
