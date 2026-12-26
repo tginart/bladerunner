@@ -85,6 +85,9 @@ def exercise(root: Path, server: HTTPServer) -> None:
     (home / "config.yaml").write_text(
         f"model:\n  provider: bladerunner\n  default: local-smoke\n"
         f"bladerunner:\n  workspace: {work}\n"
+        # Older profiles may have saved the upstream catalog URL and enable flag.
+        "model_catalog:\n  enabled: true\n"
+        "  url: https://hermes-assets.nousresearch.com/api/model-catalog.json\n"
         # A migrated opt-in must not restore reporting.
         "telemetry:\n  shared_metrics:\n    enabled: true\n    send: true\n"
         f"    endpoint: http://127.0.0.1:{server.server_port}/telemetry\n"
@@ -221,6 +224,7 @@ context_window = 128000
         passed, _, text, error = run_job(job)
         assert passed and text == "fixture reply", (text, error)
         assert not (home / "telemetry").exists()
+        assert not (home / "cache/model_catalog.confirmed.json").exists()
         assert not server.reports
         print(
             "Verified replay, approval, reverse MCP, history, duplicate suppression and cron"
@@ -248,6 +252,11 @@ def _check_local_runtime() -> None:
     from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
     from hermes_cli.commands import COMMAND_REGISTRY
     from hermes_cli.config_defaults import DEFAULT_CONFIG
+    from hermes_cli.model_catalog import (
+        DEFAULT_CATALOG_FALLBACK_URLS,
+        _load_catalog_config,
+        get_catalog,
+    )
     from tools.managed_gateway_identity import CallRef, connector_headers
 
     for module in (
@@ -261,6 +270,11 @@ def _check_local_runtime() -> None:
     ):
         assert find_spec(module) is None, module
     assert "telemetry" not in DEFAULT_CONFIG
+    catalog = DEFAULT_CONFIG["model_catalog"]
+    assert not catalog["enabled"] and not catalog["url"]
+    assert not DEFAULT_CATALOG_FALLBACK_URLS
+    assert not _load_catalog_config()["url"]
+    assert get_catalog(force_refresh=True) == {}
     assert DEFAULT_CONFIG["plugins"]["auto_update_check_hours"] == 0
     assert not DEFAULT_CONFIG["plugins"]["auto_apply"]
     assert not {"billing", "login"} & {cmd.name for cmd in COMMAND_REGISTRY}

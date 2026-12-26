@@ -2037,7 +2037,7 @@ index f6c0b3b..52a2738 100644
              # Quiet mode: suppress banner, spinner, tool previews.
              cli.tool_progress_mode = "off"
 diff --git a/hermes_cli/cli_tui_runtime_mixin.py b/hermes_cli/cli_tui_runtime_mixin.py
-index f41ab7d..ba0720f 100644
+index f41ab7d..9a11d0e 100644
 --- a/hermes_cli/cli_tui_runtime_mixin.py
 +++ b/hermes_cli/cli_tui_runtime_mixin.py
 @@ -405,8 +405,6 @@ class CLITuiRuntimeMixin:
@@ -2049,6 +2049,20 @@ index f41ab7d..ba0720f 100644
 
          self._tui_startup_background_maintenance()
          # Before the background preload is folded in (at agent init), show the REQUESTED names.
+@@ -418,12 +416,7 @@ class CLITuiRuntimeMixin:
+         self._console_print()
+
+     def _tui_startup_prewarm_and_warnings(self, _welcome_skin):
+-        """Idle-window prewarms (picker cache, agent runtime imports) plus the redaction-off and OpenClaw-residue banners."""
+-        # Warm the /model picker cache off-thread (else its first open blocks ~1-2s).
+-        with suppress(Exception):
+-            from hermes_cli.model_switch_providers import prewarm_picker_cache_async
+-            prewarm_picker_cache_async()
+-
++        """Idle-window prewarms (agent runtime imports) plus the redaction-off and OpenClaw-residue banners."""
+         # Pre-import the agent runtime (~1.5s: run_agent + OpenAI SDK) off-thread; the import
+         # lock makes an early submit block on the remaining work rather than redo it.
+         # Skipped when Termux defers agent startup on purpose.
 diff --git a/hermes_cli/commands.py b/hermes_cli/commands.py
 index f792ac3..0fc49f5 100644
 --- a/hermes_cli/commands.py
@@ -2139,7 +2153,7 @@ index 0110237..43e5fd2 100644
 
  def _print_unknown_key_notice(key: str, suggestion: Optional[str]) -> None:
 diff --git a/hermes_cli/config_defaults.py b/hermes_cli/config_defaults.py
-index 57454b0..2255f79 100644
+index 57454b0..96f85ad 100644
 --- a/hermes_cli/config_defaults.py
 +++ b/hermes_cli/config_defaults.py
 @@ -1645,10 +1645,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
@@ -2155,7 +2169,26 @@ index 57454b0..2255f79 100644
          # Characters all plugin system-prompt sections share. 0 = what a file such as AGENTS.md gets.
          "system_prompt_sections_max_chars": 0,
          # Where third-party Python plugins run. in_process: imported into Hermes (default).
-@@ -2250,21 +2248,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
+@@ -1958,15 +1956,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
+         "max_size_mb": 5,      # max size per log file before rotation
+         "backup_count": 3,     # rotated backups to keep
+     },
+-    # Remote model-catalog manifest: curated OpenRouter / Nous Portal model lists fetched from this
+-    # URL (falls back to the in-repo snapshot on network failure), so picker lists update without a
+-    # release. The default URL mirrors the docs-site deploy; the docs and raw GitHub copies follow it.
++    # The bundled picker uses its local model lists unless the operator opts into a mirror.
+     "model_catalog": {
+-        "enabled": True,
+-        "url": "https://hermes-assets.nousresearch.com/api/model-catalog.json",
+-        # Disk cache TTL in minutes. A /model open on an older cache sends one conditional request
+-        # (If-None-Match); nothing refreshes on a timer. Network failures silently use the stale
+-        # cache. Legacy `ttl_hours` is honoured if set.
++        "enabled": False,
++        "url": "",
+         "ttl_minutes": 20,
+         # Per-provider override URLs for self-hosted curation lists using the same schema, e.g.
+         # providers: {openrouter: {url: https://example.com/my-curation.json}}.
+@@ -2250,21 +2243,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
          "run": None,
          "step": None,  # preferences | model after explicit guide start; None preserves remote eligibility
      },
@@ -2177,7 +2210,7 @@ index 57454b0..2255f79 100644
      "doctor": {
          # Per-probe timeout (seconds) for `hermes doctor --live` real-call probes.
          "live_probe_timeout": 10,
-@@ -2272,7 +2255,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
+@@ -2272,7 +2250,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
      "updates": {
          # Passive version/banner checks only; explicit `hermes update --check` remains enabled.
@@ -3149,6 +3182,94 @@ index 862dfbb..6159159 100644
          finally:
              reset_hermes_home_override(token)
      return _install
+diff --git a/hermes_cli/model_catalog.py b/hermes_cli/model_catalog.py
+index 53bae85..8ebab39 100644
+--- a/hermes_cli/model_catalog.py
++++ b/hermes_cli/model_catalog.py
+@@ -16,6 +16,7 @@ import logging
+ import threading
+ import time
+ import urllib.error
++import urllib.parse
+ import urllib.request
+ from dataclasses import dataclass
+ from pathlib import Path
+@@ -26,19 +27,7 @@ from utils import atomic_json_write
+
+ logger = logging.getLogger(__name__)
+
+-# deploy-site.yml mirrors the docs feed here (CDN77 over R2) after every Pages deploy.
+-DEFAULT_CATALOG_URL = "https://hermes-assets.nousresearch.com/api/model-catalog.json"
+-# The docs URL is the same bytes; the docs site sits behind Vercel, which occasionally 403s
+-# non-browser clients (bot challenge), and the raw GitHub copies are not bot-gated.
+-# Order matters: the manifest lives in the docs app's public tree, so its raw
+-# path is preferred; the legacy website/static path stays last because
+-# released clients fetch it and a web redirect cannot repair a raw path.
+-# scripts/build_model_catalog.py keeps the two byte-identical.
+-DEFAULT_CATALOG_FALLBACK_URLS: tuple[str, ...] = (
+-    "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json",
+-    "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/apps/docs/public/api/model-catalog.json",
+-    "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/website/static/api/model-catalog.json",
+-)
++DEFAULT_CATALOG_FALLBACK_URLS: tuple[str, ...] = ()
+ DEFAULT_TTL_MINUTES = 20
+ # Legacy key, honoured only when the user set it explicitly; ``ttl_minutes`` is the shipped default.
+ DEFAULT_TTL_HOURS = DEFAULT_TTL_MINUTES / 60.0
+@@ -119,13 +108,25 @@ def _load_catalog_config() -> dict[str, Any]:
+     if ttl_minutes <= 0:
+         ttl_minutes = DEFAULT_TTL_MINUTES
+
++    url = str(raw.get("url") or "").strip()
+     return {
+-        "enabled": bool(raw.get("enabled", True)),
+-        "url": str(raw.get("url") or DEFAULT_CATALOG_URL),
++        "enabled": raw.get("enabled") is True,
++        "url": url if _custom_catalog_url(url) else "",
+         "ttl_hours": ttl_minutes / 60.0,
+         "providers": raw.get("providers") if isinstance(raw.get("providers"), dict) else {}}
+
+
++def _custom_catalog_url(url: str) -> bool:
++    """Old profiles can contain the upstream default URL and an enabled flag."""
++    try:
++        parsed = urllib.parse.urlsplit(url)
++        host = (parsed.hostname or "").rstrip(".").lower()
++    except ValueError:
++        return False
++    return (parsed.scheme in {"http", "https"} and bool(host)
++            and host != "nousresearch.com" and not host.endswith(".nousresearch.com"))
++
++
+ def _cache_path() -> Path:
+     """Disk cache path; imported lazily so tests can monkeypatch home."""
+     from hermes_constants import get_hermes_home
+@@ -371,7 +372,7 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
+     """Parsed model catalog manifest, or ``{}`` on failure — never raises, so the CLI works offline
+     (callers treat a missing provider/model as "use the in-repo fallback")."""
+     cfg = _load_catalog_config()
+-    if not cfg["enabled"]:
++    if not cfg["enabled"] or not cfg["url"]:
+         return {}
+     ttl_seconds = max(0.0, cfg["ttl_hours"] * 3600.0)
+     copy = _read_disk_cache()
+@@ -403,7 +404,7 @@ def revalidate_if_stale(wait: float) -> None:
+     conditional request up to ``wait`` seconds before the picker draws. A slower answer still lands on
+     disk for the next open. A cold or fresh cache is left to :func:`get_catalog`."""
+     cfg = _load_catalog_config()
+-    if not cfg["enabled"]:
++    if not cfg["enabled"] or not cfg["url"]:
+         return
+     copy = _read_disk_cache()
+     if copy is None or _is_fresh(cfg["url"], max(0.0, cfg["ttl_hours"] * 3600.0), copy):
+@@ -440,7 +441,7 @@ def _fetch_provider_override(provider: str) -> dict[str, Any] | None:
+     # Overrides are usually third-party self-hosted: skip the disk cache, re-request every call
+     # (except during a failure backoff; the caller then falls back to the main manifest).
+     override_url = override_url.strip()
+-    if _backing_off("override", override_url):
++    if not _custom_catalog_url(override_url) or _backing_off("override", override_url):
+         return None
+     outcome = _fetch_manifest(override_url, DEFAULT_FETCH_TIMEOUT)
+     _note_fetch_result("override", override_url, isinstance(outcome, Changed))
 diff --git a/hermes_cli/model_setup_flows_common.py b/hermes_cli/model_setup_flows_common.py
 index e4147ae..ed849fe 100644
 --- a/hermes_cli/model_setup_flows_common.py
@@ -3189,6 +3310,66 @@ index e4147ae..ed849fe 100644
      ``portal.nousresearch.com``. Helpers that print their own copy raise ``SystemExit(1)`` with no
      message, which stays silent; a SystemExit that carries a message (or a non-cancel code from a
      helper that printed nothing) gets a one-line explanation so the user is never left with no
+diff --git a/hermes_cli/model_switch_providers.py b/hermes_cli/model_switch_providers.py
+index 42da1e1..54c4965 100644
+--- a/hermes_cli/model_switch_providers.py
++++ b/hermes_cli/model_switch_providers.py
+@@ -10,7 +10,6 @@ import logging
+ import http.client
+ import os
+ import time
+-import threading as _threading
+ from dataclasses import dataclass, field
+ from typing import Any, List, Optional
+ from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
+@@ -159,11 +158,6 @@ def _fetch_picker_live_models(
+     return generic_models if generic_models or use_native else None
+
+
+-# Process-level guard: the prewarm thread is spawned at most once per process, otherwise a
+-# long-lived process (or repeated triggers) would leak one OS thread per call.
+-_picker_prewarm_done = _threading.Event()
+-
+-
+ @dataclass(frozen=True)
+ class OAuthExpiry:
+     email: str | None
+@@ -275,35 +269,6 @@ def _credential_pool_is_usable(provider: str, *, raw_pool_present: bool = False,
+     return raw_pool_present
+
+
+-def prewarm_picker_cache_async() -> Optional[_threading.Thread]:
+-    """Warm ``provider_models_cache.json`` in a daemon thread by running the picker path once.
+-
+-    The first ``/model`` open (or the first after the 1h TTL) otherwise blocks ~1-2s on serial
+-    live ``/v1/models`` fetches. Fire-and-forget, at most once per process, fully
+-    exception-isolated. Returns the thread (for tests) or None if already warmed."""
+-    from hermes_cli.model_switch import list_authenticated_providers
+-    if _picker_prewarm_done.is_set():
+-        return None
+-    _picker_prewarm_done.set()
+-
+-    def _warm() -> None:
+-        try:
+-            from hermes_cli.inventory import load_picker_context
+-            ctx = load_picker_context()
+-            # The result is discarded; the warm disk cache is the point.
+-            list_authenticated_providers(
+-                current_provider=ctx.current_provider, current_base_url=ctx.current_base_url,
+-                current_model=ctx.current_model, user_providers=ctx.user_providers,
+-                custom_providers=ctx.custom_providers,
+-                excluded_providers=ctx.excluded_providers or [])
+-        except Exception:
+-            logger.debug("picker cache prewarm failed", exc_info=True)
+-
+-    t = _threading.Thread(target=_warm, daemon=True, name="picker-cache-prewarm")
+-    t.start()
+-    return t
+-
+-
+ def _prefetch_provider_models_parallel(provider_slugs: list[str]) -> None:
+     """Fetch the provider catalogs the serial picker loop would block on, in parallel.
+
 diff --git a/hermes_cli/nous_billing.py b/hermes_cli/nous_billing.py
 index 153a19b..bb294b8 100644
 --- a/hermes_cli/nous_billing.py
@@ -5248,7 +5429,7 @@ index 4cdf6bd..3f80585 100644
  # ── model.options ─────────────────────────────────────────────────────────────────────────────
 
 diff --git a/tui_gateway/entry.py b/tui_gateway/entry.py
-index f0a07de..836cdae 100644
+index f0a07de..1884969 100644
 --- a/tui_gateway/entry.py
 +++ b/tui_gateway/entry.py
 @@ -134,9 +134,6 @@ def _hard_exit() -> None:
@@ -5273,6 +5454,20 @@ index f0a07de..836cdae 100644
 
      # One TLS authority: trust the OS store process-wide before any
      # outbound call resolves a CA bundle (see agent/ssl_verify.py).
+@@ -378,13 +371,6 @@ def _serve():
+     # Live-apply skins Hermes activates mid-conversation.
+     server._ensure_skin_watcher()
+
+-    # Warm the /model picker's provider-models cache in this idle window (fire-and-forget).
+-    try:
+-        from hermes_cli.model_switch_providers import prewarm_picker_cache_async
+-        prewarm_picker_cache_async()
+-    except Exception:
+-        logger.debug("picker cache prewarm (tui) failed to start", exc_info=True)
+-
+     while True:
+         raw = sys.stdin.readline()
+         if not raw:
 diff --git a/tui_gateway/methods_complete.py b/tui_gateway/methods_complete.py
 index a810bd9..a1e6542 100644
 --- a/tui_gateway/methods_complete.py

@@ -130,7 +130,9 @@ services handling the same account.
 The package excludes Hermes shared metrics, consent prompts, experiment
 assignment, diagnostic uploads, Portal onboarding, its token refresher
 and the chat commands for billing and account sign-in. Plugin updates and
-automatic catalog downloads default to off.
+automatic catalog downloads default to off. Startup skips provider discovery
+for the model picker. It uses local model lists without a default remote
+catalog or fallback mirrors. Saved Nous catalog URLs are ignored.
 Old sharing preferences have no effect. `bladerunner hermes debug` prints a
 redacted report locally. The selected model, tools, and messaging adapters
 can still connect to their configured services. ACP uses local standard I/O.
