@@ -160,6 +160,12 @@ fn mode_specific_builtin_refusals_are_pinned() {
                  Run /fullscreen to switch this session.".to_string()
             ),
             (
+                "progress",
+                "/progress isn't available in minimal mode (the progress window needs fullscreen). \
+                 Run /fullscreen to switch this session."
+                    .to_string()
+            ),
+            (
                 "projects",
                 "/projects isn't available in minimal mode (the project sidebar needs the fullscreen TUI). \
                  Run /fullscreen to switch this session."

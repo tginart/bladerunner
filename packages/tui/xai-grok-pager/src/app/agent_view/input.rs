@@ -52,6 +52,7 @@ impl AgentView {
             || self.video_popup_active()
             || self.block_viewer.is_some()
             || self.gboom.is_some()
+            || self.task_progress.expanded()
             || self.show_goal_detail
             || self.hub_browser.is_some()
             || self.file_browser_is_open()
@@ -107,6 +108,7 @@ impl AgentView {
     #[cfg(feature = "codex-live")]
     pub(crate) fn live_key_intercept_blocked(&self) -> bool {
         !self.no_input_overlay_pending()
+            || self.task_progress.expanded()
             || self.file_browser_is_open()
             || self.pr_column_focused()
             || self.active_modal.is_some()
@@ -152,7 +154,8 @@ impl AgentView {
     /// on an empty prompt would exit the overlay instead of reaching `/gboom`
     /// (turn/close), video (seek/close), or image (close).
     pub(super) fn modal_owns_input(&self) -> bool {
-        self.extensions_modal.is_some()
+        self.task_progress.expanded()
+            || self.extensions_modal.is_some()
             || self.file_browser_is_open()
             || self.pr_column_is_open()
             || self.active_modal.is_some()
@@ -196,6 +199,7 @@ impl AgentView {
     pub(crate) fn no_esc_consumer_pending(&self) -> bool {
         self.persistent_text_selection.is_none()
             && self.highlighted_link_idx.is_none()
+            && !self.task_progress.expanded()
             && !self.show_goal_detail
             && !self.show_workflows
             && self.hub_browser.is_none()
@@ -552,6 +556,13 @@ impl AgentView {
                 };
             }
             return InputOutcome::Unchanged;
+        }
+        if self.browser_area_available()
+            && !self.prompt.any_dropdown_open()
+            && self.task_progress.handle(ev)
+        {
+            self.esc_pressed_at = None;
+            return InputOutcome::Changed;
         }
         if self.active_modal.is_none()
             && self.no_input_overlay_pending()

@@ -70,6 +70,7 @@ pub enum ToolInput {
     ListDir(ListDirInput),
     GitRead(crate::implementations::grok_build::git_read::GitReadInput),
     TodoWrite(TodoWriteInput),
+    ReportProgress(crate::implementations::grok_build::task_progress::ProgressInput),
     Skill(SkillInput),
     MCPTool(MCPToolInput),
     TaskOutput(TaskOutputToolInput),

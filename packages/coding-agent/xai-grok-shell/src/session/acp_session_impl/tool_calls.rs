@@ -2032,6 +2032,12 @@ impl SessionActor {
                     Vec::new(),
                 )
             }
+            ToolInput::ReportProgress(_) => (
+                "Reporting progress".to_string(),
+                acp::ToolKind::Think,
+                vec![],
+                vec![],
+            ),
             ToolInput::TodoWrite(_) => (
                 "Updating plan".to_string(),
                 acp::ToolKind::Think,

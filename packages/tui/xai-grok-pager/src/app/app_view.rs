@@ -5604,6 +5604,10 @@ impl AppView {
                                     &self.active_announcements,
                                     &self.hidden_announcement_ids,
                                 );
+                            let hide_task_progress = self.screen_mode
+                                != super::ScreenMode::Fullscreen
+                                || crate::settings::progress_mode(&self.current_ui)
+                                    == crate::settings::ProgressMode::Off;
                             let privacy_banner = privacy_banner_agent;
                             let show_session_tip =
                                 !privacy_banner && self.tip.is_some() && agent.should_show_tip();
@@ -5643,6 +5647,7 @@ impl AppView {
                                 overlay_can_cycle,
                                 link_spans,
                                 AppRenderParams {
+                                    hide_task_progress,
                                     tooltips: allow_tooltips.then_some(&mut self.tooltips),
                                     voice_available,
                                     voice_listening,
@@ -6327,6 +6332,7 @@ impl AppView {
             needs_redraw |= agent.prompt.poll_file_search();
             needs_redraw |= agent.prompt.history_search.poll();
             needs_redraw |= agent.poll_scrollback_search();
+            needs_redraw |= agent.task_progress.needs_redraw(std::time::Instant::now());
             needs_redraw |= agent.tick_toast();
             needs_redraw |= agent.tick_extensions_result_notice();
             needs_redraw |= agent.tick_ephemeral_tip();
@@ -6688,7 +6694,8 @@ impl AppView {
                 {
                     return TickDemand::Slow;
                 }
-                if self.visible_copilot()
+                if agent.task_progress.needs_tick()
+                    || self.visible_copilot()
                     || agent.mpv.is_some()
                     || agent
                         .subagent_views

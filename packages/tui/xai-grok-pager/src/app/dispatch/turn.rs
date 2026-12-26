@@ -371,6 +371,7 @@ pub(super) fn do_cancel_turn(app: &mut AppView, cancel_subagents: bool) -> Vec<E
         agent.activity_started_at = None;
         agent.last_activity = None;
     } else {
+        agent.task_progress.stop();
         agent.session.cancel_turn(&mut agent.scrollback);
     }
     agent.cancel_turn_view = None;
@@ -850,6 +851,7 @@ fn cancel_turn_in_place(
     } else if agent.running_wake_turn.is_some() {
         agent.mark_wake_cancel_sent();
     } else if agent.session.state.is_turn_running() {
+        agent.task_progress.stop();
         agent.session.cancel_turn(&mut agent.scrollback);
         if let Some(mut pav) = agent.plan_approval_view.take() {
             pav.send_stale_cancel();

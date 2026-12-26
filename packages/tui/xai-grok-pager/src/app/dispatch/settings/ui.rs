@@ -989,6 +989,9 @@ pub(in crate::app::dispatch) fn action_for_reset(
         ("display_refresh_auto_cadence", SettingValue::Bool(b)) => {
             Some(Action::SetDisplayRefreshAutoCadence(*b))
         }
+        ("intelligent_progress_bars", SettingValue::Enum(s)) => Some(Action::SetProgressBars(
+            crate::settings::ProgressMode::from_setting(s),
+        )),
         // hunk_tracker_mode: canonical enum string round-trip.
         ("hunk_tracker_mode", SettingValue::Enum(s)) => {
             Some(Action::SetHunkTrackerMode((*s).to_string()))
@@ -1272,6 +1275,9 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
             if let Some(kind) = crate::appearance::RenderMermaid::from_canonical(s) {
                 set_render_mermaid_inner(kind);
             }
+        }
+        ("intelligent_progress_bars", SettingValue::Enum(s)) => {
+            app.current_ui.intelligent_progress_bars = Some(s.to_string());
         }
         // hunk_tracker_mode: restore the in-memory ui mirror.
         ("hunk_tracker_mode", SettingValue::Enum(s)) => {

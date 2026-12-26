@@ -406,3 +406,120 @@ async fn rollover_reminder_fires_when_fallback_stamps_a_date_free_template() {
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn hypercore_task_progress_reminds_after_tools_once_per_estimate() {
+    use super::support::{build_actor, test_agent_with_tools};
+    use std::time::{Duration, Instant};
+    use xai_grok_tools::implementations::grok_build::ReportProgressTool;
+    use xai_grok_tools::implementations::grok_build::task_progress::TOOL_NAME;
+    use xai_grok_tools::registry::types::ToolConfig;
+    use xai_hyper_host::{ChatMessage, ModelStreamRequest, ToolDefinition};
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _rx) = build_actor().await;
+            *actor.agent.borrow_mut() =
+                test_agent_with_tools(vec![ToolConfig::for_tool::<ReportProgressTool>()]).await;
+            let host = actor.shell_hypercore_host().await;
+            let mut req = ModelStreamRequest {
+                session_id: "s".into(),
+                turn_id: "turn".into(),
+                model: "test".into(),
+                messages: vec![ChatMessage::text("user", "Import")],
+                tools: vec![],
+                json_schema: None,
+            };
+            let report = serde_json::json!({"title":"Import", "percent":30, "etaSeconds":20});
+            actor
+                .tool_bridge_handle()
+                .call(TOOL_NAME, report, "start")
+                .await
+                .unwrap();
+            let later = Instant::now() + Duration::from_secs(21);
+            host.inject_progress_reminder(&mut req, later).await;
+            assert_eq!(req.messages.len(), 1);
+            req.tools.push(ToolDefinition {
+                name: TOOL_NAME.into(),
+                description: String::new(),
+                input_schema: serde_json::json!({}),
+            });
+            req.messages.push(ChatMessage::tool_result("start", "ok"));
+            host.inject_progress_reminder(&mut req, later).await;
+            host.inject_progress_reminder(&mut req, later).await;
+            assert_eq!(req.messages.len(), 3);
+            let reminder = &req.messages[2];
+            assert_eq!(reminder.role, "user");
+            assert!(reminder.content.starts_with("<system-reminder>"));
+            assert!(reminder.content.contains("30% overall"));
+            assert!(reminder.content.contains(TOOL_NAME));
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn task_progress_reminds_only_the_next_eligible_request() {
+    use super::support::test_agent_with_tools;
+    use std::time::{Duration, Instant};
+    use xai_grok_sampling_types::{ConversationItem, SyntheticReason};
+    use xai_grok_tools::implementations::grok_build::ReportProgressTool;
+    use xai_grok_tools::implementations::grok_build::task_progress::{ProgressMode, TOOL_NAME};
+    use xai_grok_tools::registry::types::ToolConfig;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway, _) = tokio::sync::mpsc::unbounded_channel();
+            let (persistence, _) = tokio::sync::mpsc::unbounded_channel();
+            let actor = create_test_actor(0, 256_000, 85, gateway, persistence).await;
+            *actor.agent.borrow_mut() =
+                test_agent_with_tools(vec![ToolConfig::for_tool::<ReportProgressTool>()]).await;
+            let bridge = actor.tool_bridge_handle();
+            let defs = bridge.tool_definitions_builtins_only().await;
+            let report = |percent, stopped| {
+                serde_json::json!({
+                    "title": "Import", "percent": percent, "etaSeconds": 20, "stopped": stopped
+                })
+            };
+            bridge
+                .call(TOOL_NAME, report(30, false), "start")
+                .await
+                .unwrap();
+            let later = Instant::now() + Duration::from_secs(21);
+            let off = actor.turn_base_tool_specs(&defs).await;
+            actor.maybe_inject_progress_reminder(&off, later).await;
+            assert_eq!(actor.chat_state_handle.get_conversation_len().await, 0);
+
+            bridge.update_resource(ProgressMode::Auto).await;
+            let tools = actor.turn_base_tool_specs(&defs).await;
+            actor.maybe_inject_progress_reminder(&tools, later).await;
+            actor.maybe_inject_progress_reminder(&tools, later).await;
+            let items = actor.chat_state_handle.get_conversation().await;
+            assert_eq!(items.len(), 1);
+            let ConversationItem::User(message) = &items[0] else {
+                panic!("expected a system reminder");
+            };
+            assert_eq!(
+                message.synthetic_reason,
+                Some(SyntheticReason::SystemReminder)
+            );
+            let text = items[0].text_content();
+            assert!(text.starts_with("<system-reminder>"));
+            assert!(text.contains("30% overall") && text.contains(TOOL_NAME));
+
+            for (percent, stopped) in [(30, true), (100, false)] {
+                bridge
+                    .call(TOOL_NAME, report(10, false), "next")
+                    .await
+                    .unwrap();
+                bridge
+                    .call(TOOL_NAME, report(percent, stopped), "end")
+                    .await
+                    .unwrap();
+                actor
+                    .maybe_inject_progress_reminder(&tools, later + Duration::from_secs(120))
+                    .await;
+            }
+            assert_eq!(actor.chat_state_handle.get_conversation_len().await, 1);
+        })
+        .await;
+}

@@ -2996,3 +2996,20 @@ async fn model_switch_effects_preserve_incompatible_agent_recovery() {
         }
     }
 }
+
+#[test]
+fn task_progress_preference_preserves_text_and_skill_metadata() {
+    use xai_grok_tools::implementations::grok_build::task_progress::MODE_KEY;
+    let mut blocks = [plain_prompt_content_block(
+        "hello".into(),
+        std::slice::from_ref(&(0..5)),
+    )];
+    stamp_progress_mode(&mut blocks, crate::settings::ProgressMode::OnRequest);
+    let acp::ContentBlock::Text(text) = &blocks[0] else {
+        panic!("expected a text block");
+    };
+    let meta = text.meta.as_ref().unwrap();
+    assert_eq!(text.text, "hello");
+    assert_eq!(meta[MODE_KEY], "on_request");
+    assert_eq!(meta["skillTokenRanges"], serde_json::json!([[0, 5]]));
+}

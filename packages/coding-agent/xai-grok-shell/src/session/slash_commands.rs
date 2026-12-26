@@ -577,6 +577,7 @@ pub const PAGER_COMMAND_KEYS: &[&str] = &[
     "preferences",
     "prefs",
     "privacy",
+    "progress",
     "projects",
     "provider",
     "providers",

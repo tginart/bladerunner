@@ -4849,6 +4849,11 @@ pub(crate) fn session_flags_for_effects(
                 crate::app::session_startup::active_local_workspace().unwrap_or(None)
             }
         },
+        progress_mode: if app.screen_mode == super::ScreenMode::Fullscreen {
+            crate::settings::progress_mode(&app.current_ui)
+        } else {
+            crate::settings::ProgressMode::Off
+        },
         screen_mode_label: Some(app.screen_mode.meta_label()),
         is_api_key_auth: app.is_api_key_auth,
         resume_local_miss: app.resume_local_miss.clone(),

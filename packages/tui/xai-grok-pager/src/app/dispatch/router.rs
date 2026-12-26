@@ -1267,6 +1267,7 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::SetShowThinkingBlocks(v) => set_show_thinking_blocks(app, v),
         Action::SetGroupToolVerbs(v) => set_group_tool_verbs(app, v),
         Action::SetCollapsedEditBlocks(v) => set_collapsed_edit_blocks(app, v),
+        Action::SetProgressBars(mode) => super::settings::setters::set_progress_bars(app, mode),
         Action::SetPromptSuggestions(v) => set_prompt_suggestions(app, v),
         Action::SetRespectManualFolds(v) => set_respect_manual_folds(app, v),
         Action::SetDefaultSelectedPermission(s) => set_default_selected_permission(app, s),
@@ -1752,6 +1753,21 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             with_active_agent(app, |agent| {
                 agent.open_hub_browser(hub.as_deref(), channel.as_deref());
             });
+            vec![]
+        }
+        Action::ShowTaskProgress => {
+            let disabled = crate::settings::progress_mode(&app.current_ui)
+                == crate::settings::ProgressMode::Off;
+            if let Some(agent) = app
+                .visible_agent_id()
+                .and_then(|id| app.agents.get_mut(&id))
+            {
+                if disabled {
+                    agent.show_toast("Enable Intelligent progress bars in /settings.");
+                } else if !agent.task_progress.open() {
+                    agent.show_toast("No progress yet. Ask the agent for a progress bar.");
+                }
+            }
             vec![]
         }
         Action::OpenPullRequest(target) => super::pull_request::open(app, target),

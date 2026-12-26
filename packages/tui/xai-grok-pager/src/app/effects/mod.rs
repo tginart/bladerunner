@@ -87,6 +87,7 @@ pub(crate) fn execute(
     progress_tx: &tokio::sync::mpsc::UnboundedSender<RestoreProgressMsg>,
 ) -> (bool, EffectMeta) {
     let mut meta = EffectMeta::default();
+    let progress_mode = session_flags.progress_mode;
     let effect_is_send_now = matches!(effect, Effect::SendPromptNow { .. });
     match effect {
         Effect::RegisterActiveSession { session_id, cwd } => {
@@ -1282,7 +1283,8 @@ pub(crate) fn execute(
                         ),
                     );
                     let send_start = std::time::Instant::now();
-                    let prompt = vec![plain_prompt_content_block(text, &skill_token_ranges)];
+                    let mut prompt = vec![plain_prompt_content_block(text, &skill_token_ranges)];
+                    stamp_progress_mode(&mut prompt, progress_mode);
                     let req = acp::PromptRequest::new(session_id.clone(), prompt)
                         .meta(
                             prompt_request_meta(&prompt_id, screen_mode)
@@ -1342,6 +1344,8 @@ pub(crate) fn execute(
                         map.insert("sendNow".into(), serde_json::Value::Bool(true));
                     }
                     let requeue_blocks = send_now.then(|| blocks.clone());
+                    let mut blocks = blocks;
+                    stamp_progress_mode(&mut blocks, progress_mode);
                     let req = acp::PromptRequest::new(session_id.clone(), blocks)
                         .meta(meta.as_object().cloned());
                     let result = acp_send(req, &tx).await;
@@ -1699,7 +1703,8 @@ pub(crate) fn execute(
                         Some(&session_id.0),
                         Some(serde_json::json!({"len": text.len()})),
                     );
-                    let prompt = vec![plain_prompt_content_block(text, &skill_token_ranges)];
+                    let mut prompt = vec![plain_prompt_content_block(text, &skill_token_ranges)];
+                    stamp_progress_mode(&mut prompt, progress_mode);
                     let req = acp::PromptRequest::new(session_id.clone(), prompt)
                         .meta(
                             prompt_request_meta(&prompt_id, screen_mode)
@@ -5036,6 +5041,20 @@ fn prompt_request_meta(
     }
     serde_json::Value::Object(map)
 }
+/// Purpose: Keep the preference with this prompt through the harness queue.
+/// Input: The prompt blocks and the current terminal mode.
+/// Output: Metadata on the first text block. The visible text stays unchanged.
+fn stamp_progress_mode(blocks: &mut [acp::ContentBlock], mode: crate::settings::ProgressMode) {
+    use xai_grok_tools::implementations::grok_build::task_progress::MODE_KEY;
+    for block in blocks {
+        if let acp::ContentBlock::Text(text) = block {
+            let meta = text.meta.get_or_insert_with(acp::Meta::new);
+            meta.insert(MODE_KEY.into(), mode.as_str().into());
+            break;
+        }
+    }
+}
+
 pub(crate) const REWIND_MODE_WIRE: &str = "conversation_only";
 pub(crate) fn rewind_execute_params(
     session_id: &str,

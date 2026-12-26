@@ -283,6 +283,7 @@ fn default_grok_build_toolset() -> ToolServerConfig {
             (&grok_build::GrepTool).into(),
             kill_task_tool_config(),
             (&grok_build::TodoWriteTool).into(),
+            (&grok_build::ReportProgressTool).into(),
             agent_hub_tool_config(),
             // DAP adapter stub (inert until a real adapter is wired).
             #[cfg(not(feature = "bladerunner-product"))]
@@ -313,6 +314,7 @@ fn grok_build_concise_toolset() -> ToolServerConfig {
             (&grok_build::GrepTool).into(),
             kill_task_tool_config(),
             (&grok_build::TodoWriteTool).into(),
+            (&grok_build::ReportProgressTool).into(),
             agent_hub_tool_config(),
             #[cfg(not(feature = "bladerunner-product"))]
             (&grok_build::DapDebugTool).into(),
@@ -342,6 +344,7 @@ pub fn grok_build_hashline_toolset(
         (&grok_build::ListDirTool).into(),
         kill_task_tool_config(),
         (&grok_build::TodoWriteTool).into(),
+        (&grok_build::ReportProgressTool).into(),
         agent_hub_tool_config(),
         task_output_tool_config(),
         wait_tasks_tool_config(),
@@ -372,6 +375,7 @@ fn codex_toolset() -> ToolServerConfig {
             (&codex::CodexGrepFilesTool).into(),
             kill_task_tool_config(),
             (&grok_build::TodoWriteTool).into(),
+            (&grok_build::ReportProgressTool).into(),
             task_output_tool_config(),
             (&search_tool::SearchTool).into(),
             (&use_tool::UseTool).into(),
@@ -414,6 +418,7 @@ fn plan_toolset() -> ToolServerConfig {
             (&grok_build::GrepTool).into(),
             // (&grok_build::SkillTool).into(),
             (&grok_build::TodoWriteTool).into(),
+            (&grok_build::ReportProgressTool).into(),
             agent_hub_tool_config(),
             // search_replace + run_terminal_command intentionally omitted (read-only)
         ],
@@ -440,6 +445,7 @@ fn grok_build_plan_toolset() -> ToolServerConfig {
             (&grok_build::GrepTool).into(),
             kill_task_tool_config(),
             (&grok_build::TodoWriteTool).into(),
+            (&grok_build::ReportProgressTool).into(),
             agent_hub_tool_config(),
             task_output_tool_config(),
             task_tool_config(),
@@ -486,6 +492,7 @@ fn orchestrator_toolset() -> ToolServerConfig {
         (&use_tool::UseTool).into(),
         // Planning and user interaction
         (&grok_build::TodoWriteTool).into(),
+        (&grok_build::ReportProgressTool).into(),
         agent_hub_tool_config(),
         (&grok_build::EnterPlanModeTool).into(),
         (&grok_build::ExitPlanModeTool).into(),
@@ -538,6 +545,7 @@ fn grok_build_plan_no_subagents_toolset() -> ToolServerConfig {
             (&grok_build::GrepTool).into(),
             kill_task_tool_config(),
             (&grok_build::TodoWriteTool).into(),
+            (&grok_build::ReportProgressTool).into(),
             agent_hub_tool_config(),
             task_output_tool_config(),
             (&grok_build::SchedulerCreateTool).into(),
@@ -574,6 +582,7 @@ fn grok_build_ask_user_toolset() -> ToolServerConfig {
             (&grok_build::GrepTool).into(),
             kill_task_tool_config(),
             (&grok_build::TodoWriteTool).into(),
+            (&grok_build::ReportProgressTool).into(),
             agent_hub_tool_config(),
             task_output_tool_config(),
             wait_tasks_tool_config(),

@@ -305,6 +305,7 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
                     .as_ref()
                     .is_some_and(|wake| wake.prompt_id == prompt_id)
                 {
+                    agent.task_progress.on_turn_end(Some(&stop_reason));
                     agent.running_wake_turn = None;
                     // Older shells send no idle snapshot after a wake.
                     if !agent.session.pending_prompts.is_empty() {
