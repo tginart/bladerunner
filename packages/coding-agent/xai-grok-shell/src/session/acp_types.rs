@@ -592,6 +592,8 @@ pub struct FeedbackContext {
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartupHints {
+    #[serde(skip)]
+    pub client_managed_context: bool,
     #[serde(default)]
     pub non_interactive: bool,
     #[serde(default)]

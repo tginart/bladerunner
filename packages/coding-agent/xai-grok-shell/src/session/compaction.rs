@@ -2790,6 +2790,7 @@ mod inline_auto_compact_flow_tests {
             delivery_tools: std::cell::RefCell::new(Vec::new()),
             attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
             chat_state_handle,
+            client_references: Default::default(),
             current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
             deadline: crate::session::acp_session::deadline::SessionDeadline::new(
                 crate::agent::config::DeadlineConfig::default(),

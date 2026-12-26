@@ -957,11 +957,12 @@ pub(crate) async fn spawn_session_actor(
     let context_window_tokens = context_window_override
         .map(|c| c.get())
         .unwrap_or(sampling_config.context_window);
-    let scheduler_background_loops = crate::util::config::resolve_scheduler_background_loops(
-        remote_settings
-            .as_ref()
-            .and_then(|r| r.scheduler_background_loops),
-    );
+    let scheduler_background_loops = !startup_hints.client_managed_context
+        && crate::util::config::resolve_scheduler_background_loops(
+            remote_settings
+                .as_ref()
+                .and_then(|r| r.scheduler_background_loops),
+        );
     let managed_gateway_tool_client = auth_manager.as_ref().map(|am| {
         xai_grok_tools::types::resources::ManagedGatewayToolClient(Arc::new(
             ShellManagedGatewayToolClient {
@@ -1055,6 +1056,7 @@ pub(crate) async fn spawn_session_actor(
         models_manager: models_manager.clone(),
         compaction_policy,
         reminder_policy,
+        client_managed_context: startup_hints.client_managed_context,
         memory_enabled: memory_config.as_ref().is_some_and(|mc| mc.enabled),
         memory_global_path: memory_storage_for_session
             .as_ref()
@@ -1351,6 +1353,7 @@ pub(crate) async fn spawn_session_actor(
     .ok()
     .map(|p| p.to_string_lossy().to_string())
     .unwrap_or_else(|| session_info.cwd.clone());
+    let client_references = crate::session::client_context::References::default();
     let current_prompt_id = std::sync::Arc::new(std::sync::Mutex::new(None));
     let pending_interactions: crate::session::pending_interaction::PendingInteractions =
         std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
@@ -1756,6 +1759,7 @@ pub(crate) async fn spawn_session_actor(
         initial_client_mcp_servers: std::cell::RefCell::new(initial_client_mcp_servers.clone()),
         chat_state_handle,
         unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
+        client_references: client_references.clone(),
         current_prompt_id: current_prompt_id.clone(),
         pending_interactions: pending_interactions.clone(),
         telemetry_enabled,
@@ -2313,6 +2317,7 @@ pub(crate) async fn spawn_session_actor(
             )),
             cmd_tx,
             persistence_tx: persistence.tx.clone(),
+            client_references,
             current_prompt_id,
             pending_interactions,
             info: session_info,

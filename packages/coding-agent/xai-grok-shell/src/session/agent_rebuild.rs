@@ -88,6 +88,7 @@ pub(crate) struct AgentRebuildSpec {
     pub models_manager: crate::agent::models::ModelsManager,
     pub compaction_policy: CompactionPolicy,
     pub reminder_policy: ReminderPolicy,
+    pub client_managed_context: bool,
     pub memory_enabled: bool,
     pub memory_global_path: Option<String>,
     pub memory_workspace_path: Option<String>,
@@ -198,6 +199,7 @@ impl AgentRebuildSpec {
             models_manager,
             compaction_policy,
             reminder_policy,
+            client_managed_context,
             memory_enabled,
             memory_global_path,
             memory_workspace_path,
@@ -258,6 +260,7 @@ impl AgentRebuildSpec {
         .from_definition(definition)
         .with_compaction_policy(compaction_policy.clone())
         .with_reminder_policy(reminder_policy.clone())
+        .with_client_managed_context(*client_managed_context)
         .with_memory_enabled(*memory_enabled)
         .with_memory_paths(memory_global_path.clone(), memory_workspace_path.clone())
         .with_is_non_interactive(*is_non_interactive)
@@ -324,10 +327,10 @@ impl AgentRebuildSpec {
         if let Some(prompt_working_directory) = prompt_working_directory.clone() {
             builder = builder.with_prompt_working_directory(prompt_working_directory);
         }
-        if let Some(names) = persisted_skill_names {
+        if !client_managed_context && let Some(names) = persisted_skill_names {
             builder = builder.with_persisted_announced_skill_names(names);
         }
-        if let Some(skills) = preloaded_skills {
+        if !client_managed_context && let Some(skills) = preloaded_skills {
             builder = builder.with_preloaded_skills(skills);
         }
         let agent = builder.build().await?;
@@ -445,6 +448,7 @@ pub(crate) fn test_rebuild_spec_default() -> Arc<AgentRebuildSpec> {
         models_manager: crate::agent::models::ModelsManager::default(),
         compaction_policy: CompactionPolicy::default(),
         reminder_policy: ReminderPolicy::default(),
+        client_managed_context: false,
         memory_enabled: false,
         memory_global_path: None,
         memory_workspace_path: None,

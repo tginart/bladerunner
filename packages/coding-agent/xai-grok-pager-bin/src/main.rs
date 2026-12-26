@@ -1169,6 +1169,13 @@ async fn run_agent_command(
         .map_err(|e| anyhow::anyhow!("Failed to load config: {}", e))?;
     let mut agent_config = AgentConfig::new_from_toml_cfg(&raw_config)
         .map_err(|e| anyhow::anyhow!("Failed to create agent config: {}", e))?;
+    if agent_args.client_managed_context {
+        anyhow::ensure!(
+            agent_args.no_leader && matches!(agent_args.mode, Some(AgentCmd::Stdio)),
+            "--client-managed-context requires --no-leader and stdio"
+        );
+        agent_config.client_managed_context = true;
+    }
     agent_config.default_model_override = agent_args.model.clone();
     agent_config.reasoning_effort_override = agent_args
         .reasoning_effort
@@ -1208,7 +1215,7 @@ async fn run_agent_command(
         cli_web_search_provider: web_search,
         cli_session_summary_model: None,
         cli_experimental_memory: false,
-        cli_no_memory: false,
+        cli_no_memory: agent_args.client_managed_context,
         disable_web_search,
         todo_gate: false,
         laziness_debug_log: None,
@@ -2047,7 +2054,14 @@ fn run_auth_helper(helper: &xai_grok_pager::app::cli::AuthHelperCommand) -> i32 
     }
 }
 
+#[cfg(unix)]
+mod hermes;
 fn main() {
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("hermes")) {
+        eprintln!("bladerunner hermes: {:#}", hermes::launch().unwrap_err());
+        std::process::exit(1);
+    }
     #[cfg(unix)]
     if let Some(code) = xai_grok_pager::views::desktop::maybe_run_host() {
         std::process::exit(code);

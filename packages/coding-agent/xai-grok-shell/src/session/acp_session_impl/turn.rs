@@ -2606,6 +2606,9 @@ impl SessionActor {
             // Box request/response: ConversationRequest holds the full item
             // history + tool specs and is live across the sampler await.
             let mut request = Box::new(request);
+            if let Some(text) = self.client_references.for_prompt(req_id) {
+                request.items.push(ConversationItem::system_reminder(text));
+            }
             request.x_grok_session_id = Some(self.session_info.id.to_string());
             request.x_grok_turn_idx =
                 Some(self.chat_state_handle.get_prompt_index().await.to_string());

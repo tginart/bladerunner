@@ -95,6 +95,7 @@ pub struct SessionHandle {
     /// Shared with the session actor so external cancellation paths can target
     /// subagents launched by the active turn only.
     pub current_prompt_id: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    pub(crate) client_references: crate::session::client_context::References,
     /// Open blocking reverse-requests (permission / question / plan-approval),
     /// keyed by `tool_call_id`. Mirrors `current_prompt_id`: the same `Arc` is
     /// shared with the session actor, which inserts on issue and removes on

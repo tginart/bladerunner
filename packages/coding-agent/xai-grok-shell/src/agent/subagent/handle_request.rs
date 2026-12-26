@@ -1405,6 +1405,10 @@ pub(crate) async fn run_shell_child(
         None,
         initial_child_tokens,
         crate::session::StartupHints {
+            client_managed_context: ctx
+                .agent_config
+                .as_ref()
+                .is_some_and(|c| c.client_managed_context),
             inherited_prefix_len: Some(inherited_prefix_len),
             is_subagent: true,
             non_interactive: ctx.parent_non_interactive,

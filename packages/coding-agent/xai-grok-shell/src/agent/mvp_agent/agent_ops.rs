@@ -3443,6 +3443,22 @@ impl MvpAgent {
             serde_json::json!({ "options": config_options }),
         );
         meta.insert("x.ai/sessionDetail".to_string(), serde_json::json!(detail));
+        if self.cfg.borrow().client_managed_context
+            && let Some(handle) = self.resident_handle(session_id)
+        {
+            let permissions = &handle.permission_handle;
+            let mode = if permissions.is_yolo_mode() {
+                "always-approve"
+            } else if permissions.is_auto_mode() {
+                "auto"
+            } else {
+                "ask"
+            };
+            meta.insert("x.ai/clientContext".into(), serde_json::json!({
+                "version": 1, "memory": false, "skillDiscovery": false,
+                "scheduler": false, "permissionMode": mode
+            }));
+        }
         if let Some(background_loops) = self
             .resident_handle(session_id)
             .map(|handle| handle.scheduler_background_loops)
@@ -4061,7 +4077,8 @@ impl MvpAgent {
             let runner = if let Some((_, router)) = &command_boundary { runner.with_sandbox_launch(xai_grok_tools::sandbox_launch::SandboxLaunchHook::new(router.clone())) } else { runner };
             std::sync::Arc::new(runner)
         };
-        let startup_hints = startup_hints_from_meta(session_meta, init.meta.as_ref());
+        let mut startup_hints = startup_hints_from_meta(session_meta, init.meta.as_ref());
+        startup_hints.client_managed_context = self.cfg.borrow().client_managed_context;
         let hunk_plan = plan_hunk_tracking(
             init
                 .client_capabilities
@@ -4293,6 +4310,9 @@ impl MvpAgent {
         let skills = self.cfg.borrow().skills.clone();
         let compat = self.cfg.borrow().compat_resolved;
         let acp_agent_profile = parse_agent_profile_from_meta(session_meta);
+        if startup_hints.client_managed_context && acp_agent_profile.is_none() {
+            return Err(acp::Error::invalid_params().data("A valid client agentProfile is required"));
+        }
         let session_default_agent_profile = acp_agent_profile
             .as_ref()
             .map(|d| d.name.clone());
