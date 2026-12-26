@@ -8,6 +8,8 @@ Move the pointer to the bottom edge to reveal the centered dock. **Terminal** op
 
 Click anywhere on a desktop tile to select it. Double-click the tile for a folder to browse it or click the path to enter a location. In a **Files** window, **Show on desktop** changes the background folder. Open windows keep their working directories. Double-click an executable to run it or another regular file to preview it. Drag a file to the avatar or chat rail to add its path to your draft. The standalone file browser is also available as `bladerunner desktop files [path]`.
 
+Double-click a video on the desktop background or select it and press Enter to play it in the terminal. Press Esc to return to the desktop. Videos opened in a Files window use the default macOS app when available and fall back to terminal playback. See [video playback](../README.md#video-playback) for setup and controls.
+
 Hold the title bar to move a window, a side to resize one dimension, or the striped lower-right grip to resize both. The window follows the pointer cell by cell. During a resize the frame shows the content size in columns × rows, and the running terminal app receives its new dimensions. Release the button to finish. If a release is lost, Esc ends the gesture at its current position.
 
 Drag the left edge of the session chat to change its width. Drag its title into the desktop to float it, then click **Dock ⇥** to return it to the side. The title-bar buttons minimize, maximize, and close. Moving the pointer to the top of a maximized window reveals its controls. Terminal apps receive ordinary keys, mouse events, and paste in their own coordinates. Shift-drag across terminal text, then drag the selection to chat to add it to the draft.

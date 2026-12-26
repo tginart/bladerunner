@@ -1380,15 +1380,14 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         }
         Action::OpenUrl(url) => {
             if url.starts_with("file://") {
-                let opened = url::Url::parse(&url)
+                if let Some(path) = url::Url::parse(&url)
                     .ok()
                     .and_then(|u| u.to_file_path().ok())
-                    .is_some_and(|path| crate::app::link_opener::open_path(&path));
-                app.show_toast(if opened {
-                    "Opening in default app\u{2026}"
+                {
+                    open_local_file(app, &path);
                 } else {
-                    "Could not open file"
-                });
+                    app.show_toast("Could not open file");
+                }
             } else {
                 open_url_or_show(app, &url);
             }
@@ -1398,12 +1397,7 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             use crate::render::osc8::LinkTarget;
             match crate::render::osc8::resolve_link_open_target(&target) {
                 Some(LinkTarget::File(path)) => {
-                    let opened = crate::app::link_opener::open_path(&path);
-                    app.show_toast(if opened {
-                        "Opening in default app\u{2026}"
-                    } else {
-                        "Could not open file"
-                    });
+                    open_local_file(app, &path);
                 }
                 Some(LinkTarget::Url(url)) => {
                     crate::app::link_opener::open_url(&url);
@@ -1782,6 +1776,10 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             with_active_agent(app, |agent| agent.toggle_desktop());
             vec![]
         }
+        Action::PlayVideo(path) => {
+            with_active_agent(app, |agent| agent.play_terminal_video(&path));
+            vec![]
+        }
         Action::ToggleProjects => {
             app.projects.toggle();
             app.projects.request_history(&app.agents)
@@ -1959,4 +1957,20 @@ pub(super) fn dispatch_action_result(
             }
         },
     }
+}
+
+/// Purpose: Give local video links the same fallback as video posters.
+/// Input: A resolved file link. Output: A video request or a native file open.
+fn open_local_file(app: &mut AppView, path: &std::path::Path) {
+    if crate::prompt_images::is_video_path(path)
+        && let Some(agent) = get_active_agent_mut(app)
+    {
+        agent.open_video(path);
+        return;
+    }
+    app.show_toast(if crate::app::link_opener::open_path(path) {
+        "Opening in default app…"
+    } else {
+        "Could not open file"
+    });
 }

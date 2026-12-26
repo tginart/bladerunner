@@ -144,6 +144,30 @@ pin for when you restore it. These local preferences leave chat history and
 retention unchanged. Live chats show ● for work in progress, ! for a request
 and ✓ for an unseen completed turn.
 
+## Video playback
+
+In a fullscreen chat, type `/play ` to browse videos and folders. Use **Tab**
+to complete a path and **Enter** to open a folder or play a video. Paths can
+be relative to the session, absolute or start with `~/`. Spaces work without
+quotes, as in `/play ~/Movies/Lake Tahoe.mov`.
+
+Double-click a video on the **Desktop** background to play it in the terminal.
+In **Files** or chat, opening a local video tries the default macOS app first.
+If macOS cannot open it, Bladerunner falls back to the terminal.
+
+Run a fullscreen chat in a local [Kitty](https://sw.kovidgoyal.net/kitty/)
+window with [mpv](https://mpv.io/) on your PATH. On Apple Silicon, install
+them with `brew install --cask kitty` and `brew install mpv`. Use an mpv build
+with the Kitty video output.
+
+Drag the timeline to seek. **Space** pauses or resumes, **←** and **→** seek
+five seconds, **M** toggles mute, and **Esc** returns to the previous view.
+
+The player sends 1920×1080 frames and fits them to the available cells. Use a
+large window for full resolution. SSH and terminal multiplexers disable this
+playback mode. If mpv is unavailable, FFmpeg can show a silent preview of
+the first 30 seconds on terminals with graphics support.
+
 ## Terminal desktop
 
 Type `/desktop` in a fullscreen session to open floating terminal apps, browse

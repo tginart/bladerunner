@@ -111,6 +111,8 @@ pub(crate) enum Response {
     Consumed,
     Unchanged,
     Chat,
+    PlayVideo(PathBuf),
+    OpenVideo(PathBuf),
     Draft(String),
     Investigate(String),
 }
@@ -156,7 +158,7 @@ pub(crate) struct Desktop {
     menu_index: Option<usize>,
     instances: Option<usize>,
     approval_poll: Option<std::time::Instant>,
-    message: Option<String>,
+    pub(crate) message: Option<String>,
     dirty: bool,
 }
 

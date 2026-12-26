@@ -357,6 +357,8 @@ impl AgentView {
             inline_media_iterm_emitted: std::collections::HashMap::new(),
             next_inline_media_id: 2,
             inline_video: None,
+            mpv: None,
+            video_request: None,
             video_load_rx: None,
             mermaid: None,
             edit_hl: None,

@@ -704,7 +704,7 @@ pub(crate) fn render_scrolled_entries_with_selection_boundaries(
         }
 
         // Collect inline media placements for visible media. Each media block
-        // (tool media only) yields one trailing placement anchored at its own
+        // yields one trailing placement anchored at its own
         // `row_offset`. Partial visibility crops top/bottom so the image slides
         // into/out of view during scrolling.
         // Member 0's content starts one virtual row below the slot's header
@@ -713,7 +713,9 @@ pub(crate) fn render_scrolled_entries_with_selection_boundaries(
         let media_placements = if is_group_header && !verb_expanded_slot {
             Vec::new()
         } else {
-            entry.block.inline_media_placements(&ctx)
+            entry
+                .block
+                .inline_media_placements(&ctx, cached_output.lines.len() as u16)
         };
         for placement in media_placements {
             let image_offset = placement.row_offset as usize;
@@ -745,7 +747,8 @@ pub(crate) fn render_scrolled_entries_with_selection_boundaries(
                     // Tool media exposes its second output line as the
                     // click-to-copy filepath and reserves a button row.
                     let filepath_virtual_y = content_y_start + 1;
-                    let filepath_screen_rect = if filepath_virtual_y >= viewport_start
+                    let filepath_screen_rect = if matches!(entry.block, RenderBlock::ToolCall(_))
+                        && filepath_virtual_y >= viewport_start
                         && filepath_virtual_y < viewport_bottom
                     {
                         Some(ratatui::layout::Rect {

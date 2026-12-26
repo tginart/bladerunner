@@ -2225,13 +2225,19 @@ impl AppView {
         }
     }
 
-    fn visible_files(&self) -> Option<&crate::views::file_browser::FileBrowserState> {
+    fn visible_agent_view(&self) -> Option<&AgentView> {
         let agent = self.agents.get(&self.visible_agent_id()?)?;
-        let view = agent
-            .active_subagent
-            .as_ref()
-            .and_then(|id| agent.subagent_views.get(id))
-            .map_or(agent, |child| child.as_ref());
+        Some(
+            agent
+                .active_subagent
+                .as_ref()
+                .and_then(|id| agent.subagent_views.get(id))
+                .map_or(agent, |child| child.as_ref()),
+        )
+    }
+
+    fn visible_files(&self) -> Option<&crate::views::file_browser::FileBrowserState> {
+        let view = self.visible_agent_view()?;
         view.file_browser_can_draw().then_some(())?;
         view.file_browser.as_ref()
     }
@@ -5005,8 +5011,27 @@ impl AppView {
     /// synchronized output, cursor blink preservation). See that module's
     /// docs for the full rationale.
     pub fn draw(&mut self, terminal: &mut PagerTerminal) {
+        self.stop_mpv_except(self.visible_agent_id());
         self.draw_inner(terminal);
         crate::memory_release::run_deferred_release();
+    }
+
+    /// Purpose: Stop audio and frame updates before the terminal changes owners.
+    /// Input: The visible agent, or None for a terminal handoff.
+    /// Output: Only the visible conversation can still play video.
+    pub(super) fn stop_mpv_except(&mut self, visible: Option<AgentId>) {
+        for (id, agent) in &mut self.agents {
+            if Some(*id) != visible || agent.active_subagent.is_some() {
+                agent.stop_mpv();
+                agent.video_request = None;
+            }
+            for (sid, child) in &mut agent.subagent_views {
+                if Some(*id) != visible || agent.active_subagent.as_ref() != Some(sid) {
+                    child.stop_mpv();
+                    child.video_request = None;
+                }
+            }
+        }
     }
     fn draw_inner(&mut self, terminal: &mut PagerTerminal) {
         super::mode_switch::restore_suspended_surfaces(self);
@@ -6228,12 +6253,18 @@ impl AppView {
         for agent in self.agents.values_mut() {
             let foreground = visible_agent == Some(agent.session.id);
             needs_redraw |= agent.edit_hl_tick();
+            if foreground && agent.active_subagent.is_none() {
+                needs_redraw |= agent.tick_video();
+            }
             needs_redraw |= agent.poll_file_browser();
             needs_redraw |= agent.poll_copilot(foreground && agent.active_subagent.is_none());
             for (id, child) in &mut agent.subagent_views {
                 needs_redraw |=
                     child.poll_copilot(foreground && agent.active_subagent.as_ref() == Some(id));
                 needs_redraw |= child.edit_hl_tick();
+                if foreground && agent.active_subagent.as_ref() == Some(id) {
+                    needs_redraw |= child.tick_video();
+                }
                 needs_redraw |= child.poll_file_browser();
             }
         }
@@ -6316,45 +6347,11 @@ impl AppView {
             needs_redraw |= agent.poll_link_modifier();
             needs_redraw |= Self::tick_agent_image_load(agent);
             needs_redraw |= Self::tick_agent_block_viewer(agent);
-            if let Some(ref mut viewer) = agent.video_viewer {
-                needs_redraw |= viewer.tick();
-            }
             if let Some(ref mut gboom) = agent.gboom {
                 gboom.tick();
                 needs_redraw = true;
             }
-            if let Some(ref rx) = agent.video_load_rx
-                && let Ok(result) = rx.try_recv()
-            {
-                agent.video_load_rx = None;
-                match result {
-                    Some(video) => {
-                        agent.replace_inline_video(video);
-                        agent.toast = None;
-                    }
-                    None => {
-                        agent.show_toast("Video playback requires ffmpeg");
-                    }
-                }
-                needs_redraw = true;
-            }
             needs_redraw |= agent.mermaid_tick();
-            if let Some(ref mut video) = agent.inline_video
-                && !video.finished
-                && !video.frames.is_empty()
-            {
-                let elapsed = video.last_frame_time.elapsed();
-                let frame_dur = std::time::Duration::from_secs_f64(1.0 / video.fps);
-                if elapsed >= frame_dur {
-                    if video.current_frame + 1 >= video.frames.len() {
-                        video.finished = true;
-                    } else {
-                        video.current_frame += 1;
-                        video.last_frame_time = std::time::Instant::now();
-                    }
-                    needs_redraw = true;
-                }
-            }
         }
         if let Some(commands) = bootstrap_commands_update {
             self.welcome_prompt
@@ -6618,10 +6615,7 @@ impl AppView {
                     || agent.block_viewer.is_some()
                     || agent.image_viewer.as_ref().is_some_and(|v| v.loading)
                     || agent.image_load_rx.is_some()
-                    || agent.video_viewer.as_ref().is_some_and(|v| v.playing)
                     || agent.gboom.is_some()
-                    || agent.inline_video.as_ref().is_some_and(|v| !v.finished)
-                    || agent.video_load_rx.is_some()
                     || agent.mermaid_needs_tick()
                     || !agent.permission_queue.is_empty()
                     || matches!(
@@ -6656,16 +6650,13 @@ impl AppView {
                 if fast {
                     return TickDemand::Fast;
                 }
-                if cfg!(target_os = "macos")
+                let poll_links = cfg!(target_os = "macos")
                     && (agent.needs_link_modifier_poll()
                         || agent
                             .subagent_views
                             .values()
-                            .any(|child| child.needs_link_modifier_poll()))
-                {
-                    return TickDemand::Slow;
-                }
-                if agent.task_progress.needs_tick() || self.visible_copilot() {
+                            .any(|child| child.needs_link_modifier_poll()));
+                if poll_links || agent.task_progress.needs_tick() || self.visible_copilot() {
                     TickDemand::Slow
                 } else {
                     TickDemand::None
@@ -6696,7 +6687,10 @@ impl AppView {
             }
             ActiveView::Welcome => TickDemand::Slow,
         };
-        view_demand.max(idle)
+        let video = self
+            .visible_agent_view()
+            .map_or(TickDemand::None, AgentView::video_tick_demand);
+        view_demand.max(idle).max(video)
     }
     /// Update the terminal tab title and OSC 9;4 progress bar.
     ///

@@ -412,6 +412,12 @@ impl FileBrowserState {
             }
         }
         match self.focus {
+            Focus::Tree
+                if matches!(key.code, KeyCode::Enter | KeyCode::Char(' '))
+                    && key.modifiers.is_empty() =>
+            {
+                return self.activate_selected();
+            }
             Focus::Tree => self.handle_tree_key(key),
             Focus::Preview => {
                 if let Some(preview) = &mut self.preview {
@@ -552,7 +558,7 @@ impl FileBrowserState {
                 let index = self.tree_scroll + (row - self.hits.tree.y) as usize;
                 if index < self.rows.len() {
                     self.selected = index;
-                    self.activate_selected();
+                    return self.activate_selected();
                 }
             } else if self.hits.preview.contains(point) {
                 self.focus = Focus::Preview;
@@ -926,7 +932,6 @@ impl FileBrowserState {
                 self.selected
                     .saturating_sub(self.hits.tree.height.max(1) as usize),
             ),
-            KeyCode::Enter | KeyCode::Char(' ') => self.activate_selected(),
             KeyCode::Right | KeyCode::Char('l') => {
                 if let Some(row) = self.rows.get(self.selected).cloned() {
                     if row.entry.is_directory {
@@ -979,9 +984,9 @@ impl FileBrowserState {
     Input: The selected tree row and the current pane width.
     Output: The new tree state or a text preview request.
     */
-    fn activate_selected(&mut self) {
+    fn activate_selected(&mut self) -> BrowserAction {
         let Some(row) = self.rows.get(self.selected).cloned() else {
-            return;
+            return BrowserAction::Changed;
         };
         if row.entry.is_directory {
             if !self.expanded.remove(&row.entry.path) {
@@ -989,12 +994,15 @@ impl FileBrowserState {
                 self.load_directory(&row.entry.path);
             }
             self.rebuild_rows();
+        } else if crate::prompt_images::is_video_path(&row.entry.path) {
+            return BrowserAction::OpenDefault(row.entry.path);
         } else {
             self.open_preview(&row.entry.path);
             if self.hits.area.width < render::SPLIT_MIN_WIDTH {
                 self.focus = Focus::Preview;
             }
         }
+        BrowserAction::Changed
     }
 
     fn collapse_or_parent(&mut self) {

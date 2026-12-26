@@ -741,6 +741,7 @@ fn run_pending_suspends(
         return Ok(None);
     }
     *suspend_retry_after = None;
+    app.stop_mpv_except(None);
 
     if let Some(connection) = app.pending_ssh_login.take() {
         let mut result = None;
@@ -947,6 +948,7 @@ fn run_pending_mode_switch(
     }
     let capture_before_switch =
         super::MOUSE_CAPTURE_ENABLED.load(std::sync::atomic::Ordering::Acquire);
+    app.stop_mpv_except(None);
     match crate::app::mode_switch::transition_terminal(
         terminal,
         from,
@@ -3775,6 +3777,7 @@ pub(crate) async fn run(
     // active flag, and releases microphone/speaker resources deterministically.
     #[cfg(feature = "codex-live")]
     crate::live::acp_bridge::on_session_disconnect(&mut app);
+    app.stop_mpv_except(None);
     app.notification_service.shutdown();
 
     Ok(finish_run(&mut app))

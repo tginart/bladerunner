@@ -1623,6 +1623,10 @@ pub fn scan_inline_slash_tokens(text: &str, cursor: usize) -> Vec<InlineSlashTok
             name,
             has_cursor,
         });
+        // A leading /play owns the rest of the line, including an absolute path.
+        if idx == 0 && text[name_start..name_end].eq_ignore_ascii_case("play") {
+            break;
+        }
     }
     tokens
 }

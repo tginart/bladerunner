@@ -237,6 +237,35 @@ pub fn open_path(path: &std::path::Path) -> bool {
     }
 }
 
+/// An SSH session must not open a window on the remote host.
+pub fn prefers_native_video() -> bool {
+    cfg!(target_os = "macos") && !crate::terminal::terminal_context().is_ssh
+}
+
+/// Purpose: Ask Launch Services to open a local video with its default application.
+/// Input: A file path. Output: Whether macOS accepted the open request.
+/// Note: Only the launcher exits here. The video application stays open.
+pub fn open_video_on_mac(path: &std::path::Path) -> bool {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        use std::process::{Command, Stdio};
+        let mut command = Command::new("/usr/bin/open");
+        command
+            .arg("--")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        xai_tty_utils::detach_std_command(&mut command);
+        command.status().is_ok_and(|status| status.success())
+    }
+    #[cfg(any(not(target_os = "macos"), test))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// Open a file through its OS association. On Windows this opens the file itself.
 pub fn open_file_in_default_app(path: &std::path::Path) -> bool {
     #[cfg(any(not(target_os = "windows"), test))]

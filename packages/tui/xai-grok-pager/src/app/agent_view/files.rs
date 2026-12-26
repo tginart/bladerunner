@@ -70,6 +70,14 @@ impl AgentView {
             Response::Chat => None,
             Response::Consumed => Some(InputOutcome::Changed),
             Response::Unchanged => Some(InputOutcome::Unchanged),
+            Response::PlayVideo(path) => {
+                self.play_terminal_video(&path);
+                Some(InputOutcome::Changed)
+            }
+            Response::OpenVideo(path) => {
+                self.open_video(&path);
+                Some(InputOutcome::Changed)
+            }
             Response::Draft(text) => {
                 self.prompt.insert_replacing_selection(&text);
                 self.set_active_pane(AgentPane::Prompt, true);
@@ -146,6 +154,7 @@ impl AgentView {
             && self.block_viewer.is_none()
             && self.image_viewer.is_none()
             && self.video_viewer.is_none()
+            && !self.video_popup_active()
             && self.gboom.is_none()
             && self.inline_edit.is_none()
             && self.jump_state.is_none()
@@ -303,6 +312,9 @@ impl AgentView {
                 {
                     browser.focused = false;
                 }
+            }
+            BrowserAction::OpenDefault(path) if crate::prompt_images::is_video_path(&path) => {
+                self.open_video(&path);
             }
             BrowserAction::OpenDefault(path) => {
                 let opened = crate::link_opener::open_file_in_default_app(&path);

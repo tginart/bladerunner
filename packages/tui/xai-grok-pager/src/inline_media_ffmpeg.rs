@@ -4,6 +4,31 @@ use crate::prompt_images::InlineMediaInfo;
 
 pub const FFMPEG_HINT_TEXT: &str = "Install ffmpeg to view inline";
 
+/// Shared memory is local to the terminal host. Other emulators can support
+/// Kitty images without support for this particular transport.
+pub(crate) fn local_kitty() -> bool {
+    use crate::terminal::{MultiplexerKind, TerminalName, terminal_context};
+    let ctx = terminal_context();
+    cfg!(unix)
+        && ctx.brand == TerminalName::Kitty
+        && !ctx.is_ssh
+        && ctx.multiplexer == MultiplexerKind::Undetected
+        && crate::terminal::image::scrollback_inline_overlay_active()
+}
+
+pub(crate) fn can_play_with_mpv() -> bool {
+    #[cfg(test)]
+    if TEST_FFMPEG_OVERRIDE.with(|c| c.get().is_some()) {
+        // The FFmpeg layout tests must be independent of the host's mpv.
+        return false;
+    }
+    local_kitty() && xai_grok_config::shell::is_command_available("mpv")
+}
+
+pub(crate) fn inline_video_available() -> bool {
+    ffmpeg_available() || can_play_with_mpv()
+}
+
 /// Latches positives; re-probes negatives so mid-session install recovers posters.
 pub fn ffmpeg_available() -> bool {
     #[cfg(test)]
@@ -123,12 +148,18 @@ fn ffmpeg_hint_banner_rows() -> u16 {
 pub fn inline_media_reserved_rows(info: &InlineMediaInfo, content_width: u16) -> (u16, u16) {
     use crate::terminal::image::fit_image_to_cells;
 
-    if info.is_video && !ffmpeg_available() {
+    if info.is_video && !inline_video_available() {
         let banner_rows = ffmpeg_hint_banner_rows();
         return (banner_rows, banner_rows + 1);
     }
     let max_cols = content_width.saturating_sub(2);
-    let max_rows = (content_width / 2).clamp(4, 20);
+    // At 30 physical pixels per row, 36 rows fit a 1080p video.
+    let limit = if info.is_video && local_kitty() {
+        36
+    } else {
+        20
+    };
+    let max_rows = (content_width / 2).clamp(4, limit);
     let (_cols, rows) = fit_image_to_cells(info.width, info.height, max_cols, max_rows);
     (rows, rows + 3)
 }

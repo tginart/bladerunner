@@ -20,6 +20,11 @@ impl AgentView {
         if let Some(outcome) = self.handle_scrollback_search_key(key) {
             return outcome;
         }
+        if self.block_viewer.is_none()
+            && let Some(outcome) = self.mpv_key(key)
+        {
+            return outcome;
+        }
         let viewer_has_input = self
             .block_viewer
             .as_ref()

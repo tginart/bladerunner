@@ -232,6 +232,9 @@ pub fn load_image_data(path: &std::path::Path) -> ImageLoadResult {
 /// Target frames per second for terminal video playback.
 const VIDEO_FPS: f64 = 10.0;
 
+// The silent preview holds every frame in memory. mpv streams the full file.
+const VIDEO_PREVIEW_SECS: u32 = 30;
+
 /// Maximum pixel width for extracted frames.
 const VIDEO_MAX_WIDTH: u32 = 640;
 
@@ -281,8 +284,7 @@ impl VideoViewerState {
     /// Open a video file for playback. Returns `None` if ffmpeg is
     /// unavailable or the video cannot be decoded.
     ///
-    /// Extracts all frames upfront — for short videos (5–15s at 10fps)
-    /// this is 50–150 frames and takes ~1–3 seconds.
+    /// Limit the preview to the first 30 seconds for long local files.
     pub fn open_from_path(path: &std::path::Path) -> Option<Self> {
         use crate::terminal::image::{GraphicsProtocol, detect_graphics_protocol};
 
@@ -314,6 +316,7 @@ impl VideoViewerState {
         ffmpeg_cmd
             .args(["-hide_banner", "-loglevel", "error", "-i"])
             .arg(path)
+            .args(["-t", &VIDEO_PREVIEW_SECS.to_string()])
             .args(["-vf", &vf, "-q:v", "5"])
             .arg(tmp_dir.join(format!("%06d.{ext}")))
             .stdin(std::process::Stdio::null())
@@ -346,8 +349,10 @@ impl VideoViewerState {
             last_frame_time: Instant::now(),
             video_width: width,
             video_height: height,
-            duration_secs: duration,
-            title: path.file_name().map(|n| n.to_string_lossy().into_owned()),
+            duration_secs: duration.min(f64::from(VIDEO_PREVIEW_SECS)),
+            title: path
+                .file_name()
+                .map(|name| format!("Silent preview — {}", name.to_string_lossy())),
             frames,
         })
     }
@@ -1855,7 +1860,7 @@ pub fn extract_image_refs(text: &str) -> Vec<ScrollbackImageRef> {
         // Unix absolute paths (/...) and Windows absolute paths (C:\..., C:/...,
         // or \\... UNC). Drive letters accept either separator.
         regex::Regex::new(&format!(
-            r"(?:^|[\s,])((?:/|[A-Za-z]:[\\/]|\\\\)[^\s,]+\.(?:{exts}))(?:[\s,.(]|$)"
+            r"(?:^|[\s,])((?:/|[A-Za-z]:[\\/]|\\\\)[^\s,]+\.(?i:{exts}))(?:[\s,.(]|$)"
         ))
         .unwrap()
     });
@@ -1896,7 +1901,20 @@ pub fn extract_image_refs(text: &str) -> Vec<ScrollbackImageRef> {
 // Scrollback video references
 // -------------------------------------------------------------------------
 
-const VIDEO_EXTENSIONS: &[&str] = &["mp4", "webm", "mov", "avi", "mkv"];
+const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "webm", "mov", "avi", "mkv", "m4v", "mpg", "mpeg", "wmv", "flv", "ogv", "m2ts",
+];
+
+/// Check the extension without opening a file during path completion.
+pub fn is_video_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            VIDEO_EXTENSIONS
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
 
 /// A video file referenced in scrollback content via `![alt](path.mp4)` markdown
 /// or a bare absolute path. Validated on construction: path must exist and have a
@@ -1907,9 +1925,21 @@ pub struct ScrollbackVideoRef {
     pub path: PathBuf,
     /// Alt text from the `![alt](path)` markdown syntax (empty for bare paths).
     pub alt_text: String,
+    /// Only explicit Markdown embeds reserve a player in assistant messages.
+    pub embedded: bool,
 }
 
 impl ScrollbackVideoRef {
+    pub fn inline_media(&self) -> InlineMediaInfo {
+        InlineMediaInfo {
+            path: self.path.clone(),
+            width: 1280,
+            height: 720,
+            is_video: true,
+            alt_text: self.alt_text.clone(),
+        }
+    }
+
     /// Validate that `path` exists and has a recognized video extension.
     pub fn from_path(path: impl Into<PathBuf>) -> Option<Self> {
         Self::from_path_with_alt(path, String::new())
@@ -1918,11 +1948,14 @@ impl ScrollbackVideoRef {
     /// Construct with alt text from the markdown `![alt](path)` syntax.
     pub fn from_path_with_alt(path: impl Into<PathBuf>, alt_text: String) -> Option<Self> {
         let path = strip_verbatim_prefix(&path.into());
-        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        if !VIDEO_EXTENSIONS.contains(&ext.as_str()) || !path.is_file() {
+        if !is_video_path(&path) || !path.is_file() {
             return None;
         }
-        Some(Self { path, alt_text })
+        Some(Self {
+            path,
+            alt_text,
+            embedded: false,
+        })
     }
 }
 
@@ -1956,8 +1989,9 @@ pub fn extract_video_refs(text: &str) -> Vec<ScrollbackVideoRef> {
                 .map(|a| a.as_str().to_owned())
                 .unwrap_or_default();
             if seen.insert(path_str.to_owned())
-                && let Some(r) = ScrollbackVideoRef::from_path_with_alt(path_str, alt_text)
+                && let Some(mut r) = ScrollbackVideoRef::from_path_with_alt(path_str, alt_text)
             {
+                r.embedded = true;
                 refs.push(r);
             }
         }

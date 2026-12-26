@@ -379,6 +379,20 @@ impl AgentView {
     /// Single source of truth for the two former duplicated blocks in
     /// `current_shortcut_hints` and `draw`.
     fn normal_pane_hints(&self, registry: &ActionRegistry) -> Vec<HintItem> {
+        if self.mpv.is_some()
+            && self.active_pane == ActivePane::Scrollback
+            && self.scrollback_search.is_none()
+        {
+            return vec![
+                HintItem {
+                    custom_display: Some("Space"),
+                    ..HintItem::new(key!(' '), "play/pause")
+                },
+                HintItem::paired(key!(Left), key!(Right), "seek 5s"),
+                HintItem::new(key!('m'), "mute"),
+                HintItem::new(key!(Esc), "stop"),
+            ];
+        }
         let fold_label = self.selected_fold_label();
         let is_editing = matches!(self.prompt_mode, PromptMode::EditingQueued { .. });
         let selected_entry = self
@@ -1004,7 +1018,13 @@ impl AgentView {
         Option<(u16, u16)>,
         Option<crate::terminal::overlay::PostFlush>,
     ) {
-        if self.active_subagent.is_none()
+        if self.video_popup_active() {
+            return (None, self.draw_video_popup(area, buf));
+        }
+        if let Some(player) = &mut self.mpv {
+            player.visible = false;
+        }
+        let output = if self.active_subagent.is_none()
             && self.browser_area_available()
             && self.desktop.as_ref().is_some_and(|desktop| desktop.visible)
         {
@@ -1031,6 +1051,7 @@ impl AgentView {
                 output.0 = None;
             }
             if desktop.chat_overlapped() {
+                self.stop_mpv();
                 output.1 = None;
                 let mut offset = 0;
                 link_spans_out.retain(|link| {
@@ -1041,22 +1062,27 @@ impl AgentView {
                 });
             }
             self.desktop = Some(desktop);
-            return output;
+            output
+        } else {
+            self.draw_conversation(
+                area,
+                buf,
+                registry,
+                scratch,
+                pending_hint,
+                overlay_focused,
+                banner,
+                bundle_state,
+                in_dashboard_overlay,
+                overlay_can_cycle,
+                link_spans_out,
+                app_params,
+            )
+        };
+        if self.mpv.as_ref().is_some_and(|p| !p.visible) {
+            self.stop_mpv();
         }
-        self.draw_conversation(
-            area,
-            buf,
-            registry,
-            scratch,
-            pending_hint,
-            overlay_focused,
-            banner,
-            bundle_state,
-            in_dashboard_overlay,
-            overlay_can_cycle,
-            link_spans_out,
-            app_params,
-        )
+        output
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4621,11 +4647,37 @@ impl AgentView {
                 if !crate::terminal::image::scrollback_inline_overlay_active() {
                     continue;
                 }
-                if !self.inline_media_cache.contains_key(path) && placement.screen_rect.height >= 1
-                {
+                let mut escapes = self.build_inline_media_escapes(placement);
+                if escapes.is_none() && placement.screen_rect.height >= 1 {
                     let rect = placement.screen_rect;
                     let center_x = |len: usize| rect.x + rect.width.saturating_sub(len as u16) / 2;
-                    if placement.info.is_video && !crate::inline_media_ffmpeg::ffmpeg_available() {
+                    if placement.info.is_video && crate::link_opener::prefers_native_video() {
+                        buf.set_string_safe(
+                            center_x(12),
+                            rect.y + rect.height / 2,
+                            "[Open video]",
+                            Style::default().fg(theme.gray),
+                        );
+                        self.inline_media_hits
+                            .open_buttons
+                            .push((rect, path.clone()));
+                        continue;
+                    } else if placement.info.is_video
+                        && crate::inline_media_ffmpeg::can_play_with_mpv()
+                        && path.is_file()
+                    {
+                        // mpv can still play a local file without a poster.
+                        self.get_or_alloc_media_id(path);
+                        escapes = Some(String::new());
+                        buf.set_string_safe(
+                            center_x(6),
+                            rect.y + rect.height / 2,
+                            "[Play]",
+                            Style::default().fg(theme.gray),
+                        );
+                    } else if placement.info.is_video
+                        && !crate::inline_media_ffmpeg::ffmpeg_available()
+                    {
                         use crate::inline_media_ffmpeg::{FFMPEG_HINT_TEXT, ffmpeg_install_cmd};
                         let warn = Style::default().fg(theme.warning);
                         buf.set_string_safe(
@@ -4652,7 +4704,7 @@ impl AgentView {
                         );
                     }
                 }
-                if let Some(esc) = self.build_inline_media_escapes(placement) {
+                if let Some(esc) = escapes {
                     all_escapes.push_str(&esc);
                     if let Some(&id) = self.inline_media_ids.get(path) {
                         this_frame_ids.insert(id);
@@ -4662,7 +4714,7 @@ impl AgentView {
                         continue;
                     }
                     let button_y = rect.y + rect.height + 1;
-                    let sb_area = self.pane_areas.scrollback;
+                    let sb_area = layout.scrollback_content;
                     let button_visible =
                         button_y >= sb_area.y && button_y < sb_area.y + sb_area.height;
                     if placement.info.is_video {
@@ -4670,6 +4722,17 @@ impl AgentView {
                             .video_play_areas
                             .push((rect, path.clone()));
                         if button_visible {
+                            if let Some(player) = self.mpv.as_mut().filter(|p| p.path == *path) {
+                                let row = Rect::new(rect.x, button_y, rect.width, 1);
+                                let (pause, open) = player.draw_controls(buf, row, &theme);
+                                self.inline_media_hits
+                                    .play_buttons
+                                    .push((pause, path.clone()));
+                                self.inline_media_hits
+                                    .open_buttons
+                                    .push((open, path.clone()));
+                                continue;
+                            }
                             let is_playing = matches!(
                                 self.inline_video,
                                 Some(ref vid) if vid.path == *path && !vid.finished
@@ -4685,13 +4748,13 @@ impl AgentView {
                                     dur_s as u32 / 60,
                                     dur_s as u32 % 60,
                                 )
+                            } else if crate::link_opener::prefers_native_video() {
+                                "[Open video]".to_string()
                             } else {
                                 "[Play]".to_string()
                             };
-                            let open_label = "[Open]";
-                            let gap = 3u16;
-                            let total = play_label.len() as u16 + gap + open_label.len() as u16;
-                            let start_x = rect.x + rect.width.saturating_sub(total) / 2;
+                            let start_x =
+                                rect.x + rect.width.saturating_sub(play_label.len() as u16) / 2;
                             buf.set_string_safe(
                                 start_x,
                                 button_y,
@@ -4709,22 +4772,6 @@ impl AgentView {
                                     path.clone(),
                                 ));
                             }
-                            let open_x = start_x + play_label.len() as u16 + gap;
-                            buf.set_string_safe(
-                                open_x,
-                                button_y,
-                                open_label,
-                                Style::default().fg(theme.gray),
-                            );
-                            self.inline_media_hits.open_buttons.push((
-                                Rect {
-                                    x: open_x,
-                                    y: button_y,
-                                    width: open_label.len() as u16,
-                                    height: 1,
-                                },
-                                path.clone(),
-                            ));
                         }
                     } else {
                         self.inline_media_hits
@@ -4780,7 +4827,7 @@ impl AgentView {
                 }
             }
             self.last_placed_ids = this_frame_ids;
-            if !all_escapes.is_empty() {
+            if !all_escapes.is_empty() || !self.last_placed_ids.is_empty() {
                 self.inline_media_active = true;
                 match prompt_post_flush.as_mut() {
                     Some(existing) => existing.append_plain(&all_escapes),

@@ -34,6 +34,13 @@ impl AgentView {
     ///
     /// Scroll events are handled at app level (not here).
     pub(super) fn handle_mouse(&mut self, mouse: &MouseEvent) -> InputOutcome {
+        if self.mpv.is_some()
+            && (!matches!(mouse.kind, MouseEventKind::Down(_))
+                || !self.pos_occluded(mouse.column, mouse.row))
+            && self.mpv_mouse(mouse)
+        {
+            return InputOutcome::Changed;
+        }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.left_mouse_down = true;

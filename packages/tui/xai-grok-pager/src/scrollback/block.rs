@@ -203,32 +203,21 @@ pub trait BlockContent {
         None
     }
 
-    /// The block's trailing inline media, if any (tool media).
-    ///
-    /// Wraps a block's single [`inline_media`](Self::inline_media) into one
-    /// trailing placement: the image sits one padding row below the block's
-    /// text, with `rows + 3` rows reserved beneath the text (padding + image +
-    /// padding + button) and the second text line exposed as the click-to-copy
-    /// filepath. Blocks without `inline_media()` return empty.
-    ///
-    /// The `inline_media()`-is-`None` early return is the load-bearing fast path:
-    /// every non-media block (all agent messages, all non-media tool calls)
-    /// returns here without building `output()`. The `output()` rebuild below
-    /// runs only for an actual media block (today only `OtherToolCallBlock`),
-    /// whose `output()` is a cheap 2–3 line build.
-    fn inline_media_placements(&self, ctx: &BlockContext) -> Vec<AnchoredMedia> {
+    /// Purpose: Place media one row below the text without a second Markdown render.
+    /// Input: The layout context and the line count from the cached output.
+    /// Output: One placement for a media block, or an empty list.
+    fn inline_media_placements(
+        &self,
+        ctx: &BlockContext,
+        content_lines: u16,
+    ) -> Vec<AnchoredMedia> {
         let Some(info) = self.inline_media() else {
             return Vec::new();
         };
-        // Trailing geometry: image starts one row below the block's text
-        // (`content_lines + 1`), fitted to the same cell budget
-        // `EntryRenderer::inline_media_rows` reserves. The line count needs the
-        // laid-out output; the generic wrapper can't know it otherwise.
-        let content_lines = self.output(ctx).lines.len() as u16;
         let (rows, _total_rows) = inline_media_reserved_rows(&info, ctx.width);
         vec![AnchoredMedia {
             info,
-            row_offset: content_lines + 1,
+            row_offset: content_lines.saturating_add(1),
             rows,
         }]
     }
@@ -555,10 +544,6 @@ impl BlockContent for RenderBlock {
 
     fn inline_media(&self) -> Option<InlineMediaInfo> {
         delegate_block!(self, inline_media())
-    }
-
-    fn inline_media_placements(&self, ctx: &BlockContext) -> Vec<AnchoredMedia> {
-        delegate_block!(self, inline_media_placements(ctx))
     }
 
     fn diagram_affordances(&self, ctx: &BlockContext) -> Vec<DiagramAffordance> {
@@ -1300,7 +1285,7 @@ mod tests {
         // exposed — i.e. the historical tool-media geometry is preserved.
         let block = TrailingMediaBlock { lines: 2 };
         let c = ctx(DisplayMode::Expanded, false);
-        let placements = block.inline_media_placements(&c);
+        let placements = block.inline_media_placements(&c, block.output(&c).lines.len() as u16);
         assert_eq!(placements.len(), 1);
         let p = &placements[0];
         assert_eq!(
@@ -1318,7 +1303,7 @@ mod tests {
         let block = StubBlock::new("hi", ratatui::style::Color::Blue);
         assert!(
             block
-                .inline_media_placements(&ctx(DisplayMode::Expanded, false))
+                .inline_media_placements(&ctx(DisplayMode::Expanded, false), 1)
                 .is_empty()
         );
     }

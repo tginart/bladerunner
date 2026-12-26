@@ -355,6 +355,13 @@ impl Desktop {
         };
         if entry.directory {
             self.navigate(id, entry.path)?;
+        } else if crate::prompt_images::is_video_path(&entry.path) {
+            // The desktop canvas owns playback. A Files window uses the OS association.
+            return Ok(if id.is_none() {
+                Response::PlayVideo(entry.path)
+            } else {
+                Response::OpenVideo(entry.path)
+            });
         } else {
             let path = entry.path;
             let name = path

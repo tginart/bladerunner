@@ -181,6 +181,7 @@ impl WriterSync {
 pub struct WriterPayload {
     pub(crate) sequence: u64,
     pub(crate) data: Vec<u8>,
+    flushed: Option<tokio::sync::oneshot::Sender<()>>,
 }
 pub type WriterSender = mpsc::Sender<WriterPayload>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,7 +234,7 @@ impl Write for TermWriter {
         if self.buf.is_empty() {
             return Ok(());
         }
-        send_payload(&self.tx, &self.sync, std::mem::take(&mut self.buf))
+        send_payload(&self.tx, &self.sync, std::mem::take(&mut self.buf), None)
     }
 }
 impl Drop for TermWriter {
@@ -253,7 +254,18 @@ impl EscapeWriter {
         if bytes.is_empty() {
             return Ok(());
         }
-        send_payload(&self.tx, &self.sync, bytes)
+        send_payload(&self.tx, &self.sync, bytes, None)
+    }
+
+    /// Purpose: Limit a video producer to one outstanding frame.
+    /// Input: One complete frame. Output: A receipt for a successful flush.
+    pub fn emit_frame(
+        &self,
+        bytes: Vec<u8>,
+    ) -> std::io::Result<tokio::sync::oneshot::Receiver<()>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        send_payload(&self.tx, &self.sync, bytes, Some(tx))?;
+        Ok(rx)
     }
 }
 
@@ -296,11 +308,15 @@ pub fn with_queued_stderr(write: impl FnOnce(&mut Vec<u8>)) {
     let _ = emit_terminal_bytes(bytes);
 }
 
+/// Clone the event loop's ordered writer for a background producer.
+pub fn current_escape_writer() -> Option<EscapeWriter> {
+    ESCAPE_QUEUE.with(|slot| slot.borrow().clone())
+}
+
 /// Purpose: This function sends complete terminal bytes through the active queue.
 /// Input: Trusted command bytes. Output: Queue acceptance or a direct I/O error.
 pub fn emit_terminal_bytes(bytes: Vec<u8>) -> std::io::Result<()> {
-    let writer = ESCAPE_QUEUE.with(|slot| slot.borrow().clone());
-    if let Some(writer) = writer {
+    if let Some(writer) = current_escape_writer() {
         writer.emit(bytes)
     } else {
         xai_grok_shared::stderr::with_locked_stderr(|out| {
@@ -310,10 +326,20 @@ pub fn emit_terminal_bytes(bytes: Vec<u8>) -> std::io::Result<()> {
     }
 }
 
-fn send_payload(tx: &WriterSender, sync: &WriterSync, data: Vec<u8>) -> std::io::Result<()> {
+fn send_payload(
+    tx: &WriterSender,
+    sync: &WriterSync,
+    data: Vec<u8>,
+    flushed: Option<tokio::sync::oneshot::Sender<()>>,
+) -> std::io::Result<()> {
     let _order = sync.send_order.lock().expect("terminal send lock poisoned");
     let sequence = sync.reserve_sequence();
-    tx.send(WriterPayload { sequence, data }).map_err(|_| {
+    tx.send(WriterPayload {
+        sequence,
+        data,
+        flushed,
+    })
+    .map_err(|_| {
         let error = std::io::Error::new(
             std::io::ErrorKind::BrokenPipe,
             "terminal writer thread exited",
@@ -384,7 +410,7 @@ impl Drop for WriterThread {
 }
 fn write_payload(
     writer: &mut impl Write,
-    payload: &WriterPayload,
+    payload: WriterPayload,
     sync: &WriterSync,
 ) -> std::io::Result<()> {
     match writer
@@ -393,6 +419,10 @@ fn write_payload(
     {
         Ok(()) => {
             sync.mark_written(payload.sequence);
+            if let Some(flushed) = payload.flushed {
+                // The player can close before the terminal accepts the frame.
+                let _ = flushed.send(());
+            }
             Ok(())
         }
         Err(error) => {
@@ -443,7 +473,7 @@ pub fn spawn_writer_thread() -> (
                 }
                 let result = {
                     let _guard = xai_grok_shared::stderr::stderr_lock();
-                    write_payload(&mut writer, &payload, &thread_sync)
+                    write_payload(&mut writer, payload, &thread_sync)
                 };
                 if let Err(error) = result {
                     tracing::error!(%error, "terminal output failed");
@@ -740,15 +770,36 @@ mod tests {
         }
     }
     #[test]
+    fn video_frame_receipt_waits_for_the_queued_bytes_to_flush() {
+        let (tx, rx) = mpsc::channel();
+        let sync = WriterSync::new();
+        let writer = TermWriter::new(tx, sync.clone()).unwrap().escape_writer();
+        let mut receipt = writer.emit_frame(b"first".to_vec()).unwrap();
+        writer.emit(b"second".to_vec()).unwrap();
+        let first = rx.recv().unwrap();
+        assert_eq!(
+            receipt.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+        let mut sink = Vec::new();
+        write_payload(&mut sink, first, &sync).unwrap();
+        assert_eq!(sink, b"first");
+        assert_eq!(receipt.try_recv(), Ok(()));
+        write_payload(&mut sink, rx.recv().unwrap(), &sync).unwrap();
+        assert_eq!(sink, b"firstsecond");
+    }
+
+    #[test]
     fn writer_success_is_acknowledged_after_flush() {
         let (sync, mut events) = WriterSync::new_for_test();
         let sequence = sync.reserve_sequence();
         let payload = WriterPayload {
             sequence,
             data: b"frame bytes".to_vec(),
+            flushed: None,
         };
         let mut sink = Vec::new();
-        write_payload(&mut sink, &payload, &sync).expect("write payload");
+        write_payload(&mut sink, payload, &sync).expect("write payload");
         assert_eq!(sink, b"frame bytes");
         assert_eq!(sync.written(), sequence);
         assert!(matches!(
@@ -776,12 +827,18 @@ mod tests {
         }
         let (sync, mut events) = WriterSync::new_for_test();
         let sequence = sync.reserve_sequence();
+        let (tx, mut receipt) = tokio::sync::oneshot::channel();
         let payload = WriterPayload {
             sequence,
             data: b"frame bytes".to_vec(),
+            flushed: Some(tx),
         };
         let mut sink = FlushFailWriter { data: Vec::new() };
-        assert!(write_payload(&mut sink, &payload, &sync).is_err());
+        assert!(write_payload(&mut sink, payload, &sync).is_err());
+        assert_eq!(
+            receipt.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
         assert_eq!(sink.data, b"frame bytes");
         assert_eq!(sync.written(), 0);
         assert!(sync.failed());
@@ -803,8 +860,9 @@ mod tests {
         let payload = WriterPayload {
             sequence,
             data: b"frame bytes".to_vec(),
+            flushed: None,
         };
-        assert!(write_payload(&mut FailingWriter, &payload, &sync).is_err());
+        assert!(write_payload(&mut FailingWriter, payload, &sync).is_err());
         assert_eq!(sync.written(), 0);
         assert!(sync.failed());
         assert!(matches!(events.try_recv(), Ok(WriterEvent::Failed(_))));

@@ -228,6 +228,11 @@ impl BlockContent for AgentMessageBlock {
     fn video_references(&self) -> &[crate::prompt_images::ScrollbackVideoRef] {
         &self.video_refs
     }
+
+    fn inline_media(&self) -> Option<crate::prompt_images::InlineMediaInfo> {
+        let video = self.video_refs.iter().find(|video| video.embedded)?;
+        crate::inline_media_ffmpeg::local_kitty().then(|| video.inline_media())
+    }
 }
 
 #[cfg(test)]
