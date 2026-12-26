@@ -1231,6 +1231,7 @@ impl SessionActor {
         let mut cfg = self.reconstruct_full_config().await;
         self.apply_third_party_step_output_budget(&mut cfg).await;
         crate::hypercore_host::ShellHyperHost::under_grok_home(cfg, xai_grok_config::grok_home())
+            .with_progress_resources(self.tool_bridge_handle().shared_resources().await)
     }
 
     pub(crate) async fn prepare_sampler_for_turn(&self) {

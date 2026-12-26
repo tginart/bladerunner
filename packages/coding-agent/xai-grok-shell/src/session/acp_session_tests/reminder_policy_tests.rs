@@ -408,6 +408,56 @@ async fn rollover_reminder_fires_when_fallback_stamps_a_date_free_template() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn hypercore_task_progress_reminds_after_tools_once_per_estimate() {
+    use super::support::{build_actor, test_agent_with_tools};
+    use std::time::{Duration, Instant};
+    use xai_grok_tools::implementations::grok_build::ReportProgressTool;
+    use xai_grok_tools::implementations::grok_build::task_progress::TOOL_NAME;
+    use xai_grok_tools::registry::types::ToolConfig;
+    use xai_hyper_host::{ChatMessage, ModelStreamRequest, ToolDefinition};
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _rx) = build_actor().await;
+            *actor.agent.borrow_mut() =
+                test_agent_with_tools(vec![ToolConfig::for_tool::<ReportProgressTool>()]).await;
+            let host = actor.shell_hypercore_host().await;
+            let mut req = ModelStreamRequest {
+                session_id: "s".into(),
+                turn_id: "turn".into(),
+                model: "test".into(),
+                messages: vec![ChatMessage::text("user", "Import")],
+                tools: vec![],
+                json_schema: None,
+            };
+            let report = serde_json::json!({"title":"Import", "percent":30, "etaSeconds":20});
+            actor
+                .tool_bridge_handle()
+                .call(TOOL_NAME, report, "start")
+                .await
+                .unwrap();
+            let later = Instant::now() + Duration::from_secs(21);
+            host.inject_progress_reminder(&mut req, later).await;
+            assert_eq!(req.messages.len(), 1);
+            req.tools.push(ToolDefinition {
+                name: TOOL_NAME.into(),
+                description: String::new(),
+                input_schema: serde_json::json!({}),
+            });
+            req.messages.push(ChatMessage::tool_result("start", "ok"));
+            host.inject_progress_reminder(&mut req, later).await;
+            host.inject_progress_reminder(&mut req, later).await;
+            assert_eq!(req.messages.len(), 3);
+            let reminder = &req.messages[2];
+            assert_eq!(reminder.role, "user");
+            assert!(reminder.content.starts_with("<system-reminder>"));
+            assert!(reminder.content.contains("30% overall"));
+            assert!(reminder.content.contains(TOOL_NAME));
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn task_progress_reminds_only_the_next_eligible_request() {
     use super::support::test_agent_with_tools;
     use std::time::{Duration, Instant};
