@@ -7,3 +7,8 @@ Version 2.0.
 
 Hyper is an independent community build and is not affiliated with, endorsed
 by, or sponsored by xAI / SpaceXAI or Moonshot AI.
+
+The bundled Hermes Agent includes modifications for Bladerunner.
+Copyright (c) 2025 Nous Research. See bundled/hermes/LICENSE.hermes (MIT).
+The runtime includes Python, Node.js and dependencies with their own licenses.
+See the extracted runtime under runtimes/<digest> for third-party notices.

@@ -195,6 +195,13 @@ jobs:
             --output "$RUNNER_TEMP/release-check" \
             --binary "$GITHUB_WORKSPACE/target/${{ matrix.target }}/release-dist/bladerunner"
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install the Hermes build tool
+        run: python3 -m pip install uv==0.12.10
+
       - name: Package archive (tar.gz)
         if: runner.os != 'Windows'
         shell: bash
@@ -208,6 +215,24 @@ jobs:
           chmod 0755 "$staging/bladerunner"
           cp LICENSE "$staging/"
           cp -R bundled "$staging/"
+          python3 hermes/build.py "$staging/bundled/hermes"
+          (
+            export HOME="$(mktemp -d)"
+            export BLADERUNNER_HOME="$HOME/install"
+            mkdir "$BLADERUNNER_HOME"
+            ln -s "$staging/bundled" "$BLADERUNNER_HOME/bundled"
+            export HERMES_HOME="$HOME/profile"
+            export BLADERUNNER_BIN="$staging/bladerunner"
+            "$BLADERUNNER_BIN" hermes adapters > "$HOME/actual"
+            python3 -c 'import json, sys; print(*json.load(sys.stdin), sep="\n")' \
+              < "$staging/bundled/hermes/adapters.json" | diff - "$HOME/actual"
+            "$BLADERUNNER_BIN" hermes check
+            "$BLADERUNNER_BIN" hermes --help >/dev/null
+            runtime=$(echo "$BLADERUNNER_HOME"/runtimes/*)
+            unset PYTHONPATH
+            "$runtime/python/bin/python3.14" -B -m unittest discover -s hermes/tests
+            "$runtime/python/bin/python3.14" -B hermes/tests/smoke.py
+          )
           # Remove local Python caches from bundled skills and agents.
           find "$staging/bundled" -type d -name __pycache__ -prune -exec rm -rf {} +
           find "$staging/bundled" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
@@ -275,6 +300,8 @@ jobs:
         with:
           key: installer-contract-${{ matrix.os }}
       - name: Run updater and installer contract tests
+        env:
+          COPYFILE_DISABLE: "1"
         run: cargo test -p xai-grok-update --features community-build,community-update-test-hooks --test test_community_update --locked -- --nocapture
 
   verify:

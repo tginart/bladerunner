@@ -54,6 +54,17 @@ At the prompt, **Ctrl+C** quits immediately. **Esc** clears the draft and saves
 its text in prompt history. Press **Esc twice** within 800 ms to interrupt a
 turn and stay in the session. An open menu or selection takes Esc first.
 
+## Hermes personal agent
+
+Releases include [Hermes](hermes/README.md) with its Python runtime and
+messaging adapters. Run `bladerunner hermes check`, sign in to the isolated
+profile with `bladerunner hermes login --openai`, then run
+`bladerunner hermes --cli`. Channels need separate configuration.
+Hermes can require a newer glibc than the coding CLI.
+
+Before switching from Assistants, keep a frozen copy of the old installation
+and follow the [migration guide](hermes/README.md#move-from-assistants).
+
 ## Configuration and data
 
 Edit `~/.bladerunner/config.toml` to change your settings. Saved sign-ins and
