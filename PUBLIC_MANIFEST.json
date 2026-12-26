@@ -1252,8 +1252,8 @@
     },
     {
       "path": "hermes/README.md",
-      "bytes": 7272,
-      "sha256": "676d56ac70b5edafed08452ce9b742ad4afb27ae345a1e6b1006fc778954c6b1",
+      "bytes": 7798,
+      "sha256": "438570258e05cda13cac960012bc142b869477f3eaaf225b8cf58b688c176f01",
       "mode": "0644"
     },
     {
@@ -1306,14 +1306,20 @@
     },
     {
       "path": "hermes/build.py",
-      "bytes": 7768,
-      "sha256": "25a220ed67b3508ecc39c0d7909b10e822c22064bbe9ff8757bfeaa94ced7974",
+      "bytes": 8935,
+      "sha256": "79e74d3ed4f92173b31ce993482f34d29f2c6f56e1cecfaa217396d9de4a5b82",
+      "mode": "0644"
+    },
+    {
+      "path": "hermes/local.patch",
+      "bytes": 291633,
+      "sha256": "4d7994b0273c9436355f7b25b0a26dd640cf128261e0fad5bdb0e64da13dde22",
       "mode": "0644"
     },
     {
       "path": "hermes/tests/smoke.py",
-      "bytes": 8730,
-      "sha256": "0390ac570b38652e3caef252afb2df78b138b49b727bf5289f75c3324559c8b0",
+      "bytes": 11502,
+      "sha256": "16ceaa6687c1e071e851dfdf042657bdb6659f6ccb702a8a92ad6fe94c492962",
       "mode": "0644"
     },
     {
