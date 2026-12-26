@@ -73,6 +73,18 @@ fn assert_chip(app: &mut AppView, expected: &str) {
 }
 
 #[test]
+fn visible_eta_keeps_the_idle_agent_clock_active_without_a_video() {
+    use crate::app::app_view::{TickDemand, tests::test_app_with_agent};
+
+    let mut app = test_app_with_agent();
+    assert_eq!(app.tick_demand(), TickDemand::None);
+    let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+    agent.task_progress.observe(&report(42));
+    assert_chip(&mut app, "42%  ETA");
+    assert_eq!(app.tick_demand(), TickDemand::Slow);
+}
+
+#[test]
 fn only_the_running_prompts_error_stops_the_bar() {
     let mut app = running_job(42);
     for (pid, expected) in [("queued", "42%  ETA"), ("p1", "42%  Stopped")] {

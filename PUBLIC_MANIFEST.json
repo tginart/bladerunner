@@ -15604,8 +15604,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/acp_handler/tests/task_progress.rs",
-      "bytes": 6336,
-      "sha256": "9bb209811d1ecf16c3da50a899aa7857918f7db41c31574c70e73bec6f309d64",
+      "bytes": 6779,
+      "sha256": "91c3dcefe540c29ae59b005f23d3d13ef70ece09c026d10ba721db307c600bd9",
       "mode": "0644"
     },
     {
