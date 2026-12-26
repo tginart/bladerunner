@@ -1,4 +1,5 @@
 use super::*;
+use xai_grok_tools::implementations::grok_build::task_progress::{MODE_KEY, ProgressMode};
 
 /// Running-turn display fields for `x.ai/queue/changed` (clients paint turn-start UI).
 pub(super) struct RunningPromptDisplay {
@@ -932,12 +933,17 @@ impl SessionActor {
         pending: &mut std::collections::VecDeque<InputItem>,
         skip_ids: &[&str],
     ) {
-        use xai_prompt_queue::{CombineGate, combine_prefix_len};
+        use xai_prompt_queue::combine_prefix_len;
 
         if pending.len() < 2 {
             return;
         }
-        let gates: Vec<CombineGate<'_>> = pending.iter().map(Self::combine_gate).collect();
+        // The combined prompt keeps only the first item's progress preference.
+        let mode = Self::prompt_progress_mode(&pending[0].prompt_blocks);
+        let gates = pending
+            .iter()
+            .take_while(|item| Self::prompt_progress_mode(&item.prompt_blocks) == mode)
+            .map(Self::combine_gate);
         let n = combine_prefix_len(gates, skip_ids);
         if n < 2 {
             return;
@@ -1089,6 +1095,16 @@ impl SessionActor {
         stamp_combined_display_texts(map, &segs);
     }
 
+    pub(super) fn prompt_progress_mode(blocks: &[acp::ContentBlock]) -> Option<ProgressMode> {
+        blocks.iter().find_map(|block| {
+            let acp::ContentBlock::Text(text) = block else {
+                return None;
+            };
+            let setting = text.meta.as_ref()?.get(MODE_KEY)?.as_str()?;
+            Some(ProgressMode::from_setting(setting))
+        })
+    }
+
     /// Replace a queued item's prompt body with `new_text` and bump its LWW
     /// version metadata. Shared by `handle_edit_queued_prompt` and the
     /// turn-ended fallback in `handle_interject_queued_prompt`.
@@ -1105,7 +1121,7 @@ impl SessionActor {
         // A bash row executes `extract_bash_command`'s meta value, not the
         // block text — rebuild the meta with the edited text or the edit
         // demotes the row to a plain model prompt.
-        let meta = Self::extract_bash_command(&item.prompt_blocks)
+        let mut meta = Self::extract_bash_command(&item.prompt_blocks)
             .is_some()
             .then(|| {
                 let value = serde_json::to_value(
@@ -1117,6 +1133,11 @@ impl SessionActor {
                     .cloned()
                     .expect("PromptBlockMeta serializes to object")
             });
+        // The display preference belongs to the queued request, even after a text edit.
+        if let Some(mode) = Self::prompt_progress_mode(&item.prompt_blocks) {
+            meta.get_or_insert_with(acp::Meta::new)
+                .insert(MODE_KEY.into(), mode.as_str().into());
+        }
         let mut blocks = vec![acp::ContentBlock::Text(
             acp::TextContent::new(new_text.clone()).meta(meta),
         )];

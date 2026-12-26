@@ -648,6 +648,7 @@ pub fn consumed_completion_ids(output: &ToolOutput) -> Vec<&str> {
         | ToolOutput::SchedulerCreate(_)
         | ToolOutput::SchedulerDelete(_)
         | ToolOutput::SchedulerList(_)
+        | ToolOutput::TaskProgress(_)
         | ToolOutput::UpdateGoal(_)
         | ToolOutput::Workflow(_)
         | ToolOutput::NShot(_)

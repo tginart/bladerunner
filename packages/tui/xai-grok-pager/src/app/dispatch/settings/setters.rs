@@ -68,6 +68,26 @@ pub(super) fn set_render_mermaid_inner(kind: crate::appearance::RenderMermaid) {
     crate::appearance::cache::set_render_mermaid(kind);
 }
 
+/// Purpose: Apply the agent progress preference to the next prompt.
+/// Input: The terminal state and the selected mode.
+/// Output: A write request with the prior value for rollback.
+pub(in crate::app::dispatch) fn set_progress_bars(
+    app: &mut AppView,
+    mode: crate::settings::ProgressMode,
+) -> Vec<Effect> {
+    let previous = crate::settings::progress_mode(&app.current_ui);
+    if mode == previous {
+        return vec![];
+    }
+    app.current_ui.intelligent_progress_bars = Some(mode.as_str().into());
+    refresh_open_settings_modals(app);
+    vec![Effect::PersistSetting {
+        key: "intelligent_progress_bars",
+        value: crate::settings::SettingValue::Enum(mode.as_str()),
+        rollback_value: crate::settings::SettingValue::Enum(previous.as_str()),
+    }]
+}
+
 /// Set how ` ```mermaid ` code blocks render (auto/on/off).
 ///
 /// SHELL-OWNED: persisted to `[ui].render_mermaid` via `Effect::PersistSetting`

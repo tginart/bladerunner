@@ -26,6 +26,12 @@
 pub mod defs;
 pub mod registry;
 
+pub(crate) use xai_grok_tools::implementations::grok_build::task_progress::ProgressMode;
+
+pub(crate) fn progress_mode(ui: &xai_grok_shell::agent::config::UiConfig) -> ProgressMode {
+    ProgressMode::from_setting(ui.intelligent_progress_bars.as_deref().unwrap_or("auto"))
+}
+
 pub use registry::{
     CodingDataSharingLock, DynamicEnumSource, EnumChoice, OwnedEnumChoice, PagerLocalSnapshot,
     SettingCategory, SettingKey, SettingKind, SettingMeta, SettingOwner, SettingValue,

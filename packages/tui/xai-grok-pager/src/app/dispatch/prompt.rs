@@ -1349,6 +1349,10 @@ pub(super) fn handle_prompt_response(
                 &result,
                 Ok(pr) if pr.stop_reason == acp::StopReason::Cancelled
             );
+        // Only the running prompt owns the bar. Stop it before queue adoption.
+        if !agent.bash_turn && (was_cancelling || result.is_err()) {
+            agent.task_progress.stop();
+        }
         // Send-now cancel: suppress the "Turn cancelled by user" marker (the new
         // prompt follows right under the partial). Wire `cancelTrigger` wins, else
         // the client-side expectation; consumed at every turn end (no stale flag).

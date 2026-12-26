@@ -978,6 +978,9 @@ pub(super) fn action_for_enum_commit(key: SettingKey, choice: &'static str) -> O
             "off" => Some(Action::SetPlanMode(crate::app::actions::PlanModeKind::Off)),
             _ => None,
         },
+        "intelligent_progress_bars" => Some(Action::SetProgressBars(
+            crate::settings::ProgressMode::from_setting(choice),
+        )),
         "hunk_tracker_mode" => Some(Action::SetHunkTrackerMode(choice.to_string())),
         "screen_mode" => Some(Action::SetScreenMode(choice.to_string())),
         "language" => Some(Action::SetLanguage(choice.to_string())),

@@ -56,6 +56,7 @@ pub mod plan;
 pub mod plugin;
 pub mod pr;
 pub mod privacy;
+pub mod progress;
 pub mod projects;
 pub mod providers;
 pub mod queue;
@@ -147,6 +148,7 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(files::FilesCommand),
         Arc::new(projects::ProjectsCommand),
         Arc::new(pr::PullRequestCommand),
+        Arc::new(progress::ProgressCommand),
         Arc::new(history::HistoryCommand),
         Arc::new(export::ExportCommand),
         Arc::new(transcript::TranscriptCommand),

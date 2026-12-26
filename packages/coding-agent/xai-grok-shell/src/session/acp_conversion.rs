@@ -620,7 +620,8 @@ pub(crate) fn acp_tool_update(
                     .raw_output(raw_output_json(output, rewriter)),
             ))
         }
-        ToolOutput::UpdateGoal(_)
+        ToolOutput::TaskProgress(_)
+        | ToolOutput::UpdateGoal(_)
         | ToolOutput::Workflow(_)
         | ToolOutput::NShot(_)
         | ToolOutput::Monitor(_)

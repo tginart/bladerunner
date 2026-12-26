@@ -1054,6 +1054,8 @@ impl AcpUpdateTracker {
         self.finish_thinking(scrollback);
         self.current_agent_msg = None;
         if is_todo_tool(&tc)
+            || tc.title == "report_progress"
+            || extract_variant(&tc) == Some("ReportProgress")
             || is_bg_plumbing_tool(&tc)
             || is_task_tool(&tc)
             || is_goal_tool(&tc)

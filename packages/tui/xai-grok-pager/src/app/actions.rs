@@ -585,6 +585,8 @@ pub enum Action {
     /// cache mirror and persists to `[ui].prompt_suggestions` via
     /// `Effect::PersistSetting`.
     SetPromptSuggestions(bool),
+    SetProgressBars(crate::settings::ProgressMode),
+    ShowTaskProgress,
     /// Set `[scrollback.scroll].respect_manual_folds`. PAGER-owned:
     /// live-applied via `AppView::set_appearance` and persisted to
     /// pager.toml via `Effect::PersistSetting`.

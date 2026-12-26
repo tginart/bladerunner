@@ -85,6 +85,7 @@ impl AgentView {
             self.desktop = None;
             self.file_browser = None;
             self.pull_request = None;
+            self.task_progress = Default::default();
             self.session_binding_epoch = self.session_binding_epoch.wrapping_add(1);
             self.mode_replay_in_flight = false;
             self.mode_replay_generation = self.mode_replay_generation.wrapping_add(1);
@@ -112,6 +113,7 @@ impl AgentView {
             self.desktop = None;
             self.file_browser = None;
             self.pull_request = None;
+            self.task_progress = Default::default();
             self.session_binding_epoch = self.session_binding_epoch.wrapping_add(1);
             self.mode_replay_in_flight = false;
             self.mode_replay_generation = self.mode_replay_generation.wrapping_add(1);
@@ -438,6 +440,7 @@ impl AgentView {
             subagent_sessions: HashMap::new(),
             review_chat: None,
             pull_request: None,
+            task_progress: Default::default(),
             subagent_views: HashMap::new(),
             active_subagent: None,
             is_subagent_view: false,

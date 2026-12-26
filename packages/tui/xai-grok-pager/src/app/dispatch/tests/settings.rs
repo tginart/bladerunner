@@ -1871,6 +1871,12 @@ fn move_setting_away_from_default(app: &mut AppView, key: crate::settings::Setti
                 app,
             );
         }
+        "intelligent_progress_bars" => {
+            let _ = dispatch(
+                Action::SetProgressBars(crate::settings::ProgressMode::Off),
+                app,
+            );
+        }
         "hunk_tracker_mode" => {
             let _ = dispatch(Action::SetHunkTrackerMode("all_dirty".to_string()), app);
         }

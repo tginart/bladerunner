@@ -15,18 +15,21 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use xai_grok_sampler::SamplerConfig;
 use xai_grok_sampling_types::{
     AssistantItem, ConversationItem, RequestEvidence, RequestEvidenceSink,
 };
+use xai_grok_tools::implementations::grok_build::task_progress::{ProgressTiming, TOOL_NAME};
+use xai_grok_tools::reminders::wrap_reminder;
+use xai_grok_tools::types::resources::SharedResources;
 use xai_hyper_core::disk_store::HypercoreSessionStore;
 use xai_hyper_core::native::open_model_stream_with_recording;
 use xai_hyper_host::{
-    HostError, HostToolCall, HostToolResult, HyperHost, ModelStream, ModelStreamRequest,
-    TerminalTurnRecord,
+    ChatMessage, HostError, HostToolCall, HostToolResult, HyperHost, ModelStream,
+    ModelStreamRequest, TerminalTurnRecord,
 };
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -57,6 +60,7 @@ impl RequestEvidenceSink for CapturingEvidenceSink {
 #[derive(Clone)]
 pub struct ShellHyperHost {
     sampling: Arc<RwLock<SamplerConfig>>,
+    progress_resources: Option<SharedResources>,
     store: HypercoreSessionStore,
     stream_opens: Arc<AtomicU64>,
     evidence_sink: Option<Arc<dyn RequestEvidenceSink>>,
@@ -80,11 +84,42 @@ impl ShellHyperHost {
     pub fn new(sampling: SamplerConfig, storage_root: impl Into<PathBuf>) -> Self {
         Self {
             sampling: Arc::new(RwLock::new(sampling)),
+            progress_resources: None,
             store: HypercoreSessionStore::new(storage_root.into()),
             stream_opens: Arc::new(AtomicU64::new(0)),
             evidence_sink: None,
             accepted_assistant: Arc::new(Mutex::new(None)),
             request_evidence: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub(crate) fn with_progress_resources(mut self, resources: SharedResources) -> Self {
+        self.progress_resources = Some(resources);
+        self
+    }
+
+    /// Purpose: Ask for an ETA correction on the next eligible Hypercore step.
+    /// Input: The current request and the monotonic clock.
+    /// Output: At most one reminder after the tool results in this request.
+    pub(crate) async fn inject_progress_reminder(
+        &self,
+        req: &mut ModelStreamRequest,
+        now: Instant,
+    ) {
+        let Some(resources) = &self.progress_resources else {
+            return;
+        };
+        if !req.tools.iter().any(|tool| tool.name == TOOL_NAME) {
+            return;
+        }
+        let reminder = resources
+            .lock()
+            .await
+            .get_mut::<ProgressTiming>()
+            .and_then(|timing| timing.take_reminder(now));
+        if let Some(text) = reminder {
+            req.messages
+                .push(ChatMessage::text("user", wrap_reminder(&text)));
         }
     }
 
@@ -149,7 +184,7 @@ impl ShellHyperHost {
 impl HyperHost for ShellHyperHost {
     async fn open_model_stream(
         &self,
-        req: ModelStreamRequest,
+        mut req: ModelStreamRequest,
     ) -> Result<Box<dyn ModelStream>, HostError> {
         let cfg = self.sampling_config();
         if cfg.api_key.is_none()
@@ -164,6 +199,8 @@ impl HyperHost for ShellHyperHost {
                     .into(),
             ));
         }
+        self.inject_progress_reminder(&mut req, Instant::now())
+            .await;
         self.stream_opens.fetch_add(1, Ordering::SeqCst);
         *self.accepted_assistant.lock().expect("response lock") = None;
         *self.request_evidence.lock().expect("evidence lock") = None;
