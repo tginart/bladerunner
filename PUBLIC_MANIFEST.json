@@ -1252,8 +1252,8 @@
     },
     {
       "path": "hermes/README.md",
-      "bytes": 7970,
-      "sha256": "f56143f6c69ba5a1e525e9f93b32f4f988d8e2deab97b126483a8de08620bc0e",
+      "bytes": 8480,
+      "sha256": "c9103fbd75ff727524a651baa379c79a3e95cb6548e79d328280dac5dce65ede",
       "mode": "0644"
     },
     {
@@ -1299,6 +1299,12 @@
       "mode": "0644"
     },
     {
+      "path": "hermes/bladerunner_network.py",
+      "bytes": 1759,
+      "sha256": "fe3e6c4cf027f6fb0f20dadb65eb52418beea60c3ce7d52dc249737fa57a3af1",
+      "mode": "0644"
+    },
+    {
       "path": "hermes/bootstrap.py",
       "bytes": 3428,
       "sha256": "bc9e7a226418f0841e6807883fdcc554b6ecb85449df773ab15c8d0ab953f4ee",
@@ -1306,8 +1312,8 @@
     },
     {
       "path": "hermes/build.py",
-      "bytes": 8935,
-      "sha256": "79e74d3ed4f92173b31ce993482f34d29f2c6f56e1cecfaa217396d9de4a5b82",
+      "bytes": 11897,
+      "sha256": "a077d7a34222834298c3565ed8fb7981d977f21acf6da139737914184d1d0284",
       "mode": "0644"
     },
     {
@@ -1317,9 +1323,21 @@
       "mode": "0644"
     },
     {
+      "path": "hermes/network.patch",
+      "bytes": 399511,
+      "sha256": "71dee79a656a4c9302f634b8bc93e21d05741ca6a6fbb9ea0ddff8b5ce002b4e",
+      "mode": "0644"
+    },
+    {
       "path": "hermes/tests/smoke.py",
       "bytes": 12164,
       "sha256": "1d0ec91d7ef0ea8f9ce29ade35a40fa4b01f973ec304309c4eeab3de7a559dff",
+      "mode": "0644"
+    },
+    {
+      "path": "hermes/tests/test_network.py",
+      "bytes": 8350,
+      "sha256": "595aff8e36832d2985956771ee22b4df84f4936049fd2ed207372de0263ac951",
       "mode": "0644"
     },
     {

@@ -16,6 +16,8 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+from bladerunner_network import HOSTED_DOMAINS
+
 HERE = Path(__file__).resolve().parent
 REVISION = "b75a06d8ae6be0285858e741ccbdb9eb6242167e"
 SHA256 = "c13eba519525366fec9a97f6ac89b23895b6c4aa92b27908467a46cdc5e5de6c"
@@ -50,10 +52,25 @@ SKIP = {
     "scripts/desktop_rig",
     "hermes_cli/observability",
     "optional-skills",
+    "plugins/config_backends/remote",
+    "plugins/cron_providers/chronos",
+    "plugins/dashboard_auth/nous",
+    "plugins/model-providers/nous",
+    "scripts/releases",
+    "scripts/sandbox",
+    "scripts/termux",
+    "skills/autonomous-ai-agents/hermes-agent",
 }
-# Keep the upstream license and providers. Exclude all sharing and signup code
-# that the local patch disconnected from the CLI, gateway, and agent.
+# Remove hosted services after the patches disconnect their callers.
 EXCLUDED_FILES = (
+    "gateway/nous_grant_notice.py",
+    "hermes_cli/proxy/adapters/nous_portal.py",
+    "hermes_cli/telegram_managed_bot.py",
+    "pm/artifact-mirror.json",
+    "scripts/build_model_catalog.py",
+    "scripts/docker_rebootstrap_nous_session.py",
+    "scripts/gen-bootstrap-pins.py",
+    "scripts/release.py",
     "hermes_cli/web_routers/shared_metrics.py",
     "hermes_cli/experiments.py",
     "hermes_cli/diagnostics_upload.py",
@@ -70,7 +87,29 @@ EXCLUDED_FILES = (
     "scripts/install.ps1",
     "scripts/install.sh",
     "scripts/install.cmd",
+    # These optional plugins advertise hosted API, account or catalog requests.
+    # Keep the local removed.yaml list for checks on previously installed plugins.
+    "plugin-catalog/billing.yaml",
+    "plugin-catalog/catalogo-it.yaml",
+    "plugin-catalog/catalogo-zh.yaml",
+    "plugin-catalog/creature-workshop.yaml",
+    "plugin-catalog/hermes-catalog-redesign.yaml",
+    "plugin-catalog/hermes-nous-prices.yaml",
+    "plugin-catalog/hermes-resetwatch.yaml",
     "plugin-catalog/hermes-telemetry-dashboard.yaml",
+    "plugin-catalog/hermes-usage-tracker.yaml",
+    "plugin-catalog/hermetic.yaml",
+    "plugin-catalog/hyatlas.yaml",
+    "plugin-catalog/imagegen.yaml",
+    "plugin-catalog/model-fallback-heuristic.yaml",
+    "plugin-catalog/openrouter-provider-picker.yaml",
+    "plugin-catalog/plan-usage.yaml",
+    "plugin-catalog/plugin-scout.yaml",
+    "plugin-catalog/popquiz.yaml",
+    "plugin-catalog/provider-usage.yaml",
+    "plugin-catalog/quota-watch.yaml",
+    "plugin-catalog/strategic-arena.yaml",
+    "plugin-catalog/test-drive.yaml",
 )
 
 
@@ -102,7 +141,7 @@ def build(output: Path, cache: Path, work: Path) -> None:
         or (src / "LICENSE").read_bytes() != (HERE / "LICENSE.hermes").read_bytes()
     ):
         raise ValueError("Unexpected upstream source or license")
-    for patch in ("upstream.patch", "local.patch"):
+    for patch in ("upstream.patch", "local.patch", "network.patch"):
         subprocess.run(["git", "apply", str(HERE / patch)], cwd=src, check=True)
     for name in EXCLUDED_FILES:
         (src / name).unlink()
@@ -132,7 +171,13 @@ def build(output: Path, cache: Path, work: Path) -> None:
     site = Path("lib/python3.14/site-packages")
     shutil.copytree(work / "env" / site, dist / "python" / site, dirs_exist_ok=True)
     # Hermes starts Python workers with -m. They must find the same patched app.
-    (dist / "python" / site / "hermes.pth").write_text("../../../../app\n")
+    packages_dir = dist / "python" / site
+    shutil.copyfile(
+        HERE / "bladerunner_network.py", packages_dir / "bladerunner_network.py"
+    )
+    (packages_dir / "hermes.pth").write_text(
+        "../../../../app\nimport bladerunner_network; bladerunner_network.install()\n"
+    )
     bridge = src / "scripts/whatsapp-bridge"
     node = dist / "node/bin/node"
     npm = dist / "node/lib/node_modules/npm/bin/npm-cli.js"
@@ -155,10 +200,7 @@ def build(output: Path, cache: Path, work: Path) -> None:
     for name in SKIP:
         if (src / name).is_dir():
             shutil.rmtree(src / name)
-    for path in src.rglob("*.py"):
-        data = path.read_bytes()
-        if b"hermes_cli.observability" in data or b"telemetry.nousresearch.com" in data:
-            raise ValueError(f"Upstream reporting reference in {path.relative_to(src)}")
+    check_destinations(src)
     for name in (
         "include",
         "share",
@@ -190,6 +232,36 @@ def build(output: Path, cache: Path, work: Path) -> None:
     print(
         f"Bundled {len(original)} adapters, {archive.stat().st_size} bytes, glibc {floors}"
     )
+
+
+def check_destinations(src: Path) -> None:
+    """Purpose: Detect hosted services if the pinned source changes.
+    Input: The final app tree, inclusive of the Node bridge and plugin assets.
+    Output: A build error for a hosted URL or upstream metrics import.
+    """
+    domains = b"|".join(re.escape(name.encode()) for name in HOSTED_DOMAINS)
+    endpoint = re.compile(
+        rb"//(?:[a-z0-9_-]+\.)*(?:" + domains + rb")\b", re.IGNORECASE
+    )
+    code = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".ps1", ".json", ".html"}
+    for path in src.rglob("*"):
+        if path.suffix not in code and "skills" not in path.relative_to(src).parts:
+            continue
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        if b"hermes_cli.observability" in data or b"telemetry.nousresearch.com" in data:
+            raise ValueError(f"Reporting import in {path.relative_to(src)}")
+        for match in endpoint.finditer(data):
+            # Static documentation links are help text. The API below /docs is live.
+            url = data[match.start() :]
+            if url.startswith(
+                b"//hermes-agent.nousresearch.com/docs/"
+            ) and not url.startswith(b"//hermes-agent.nousresearch.com/docs/api/"):
+                continue
+            raise ValueError(
+                f"Hosted endpoint in {path.relative_to(src)}: {match[0]!r}"
+            )
 
 
 def checksum(path: Path) -> str:

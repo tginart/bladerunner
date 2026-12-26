@@ -47,6 +47,8 @@ The gateway owns the normal reply. To permit extra outbound messages, add a
 list of exact platform targets under `bladerunner.destinations`. Each extra
 send requires a one-time approval. Missing approval routes deny requests.
 
+For Telegram, create a bot with BotFather and enter its token in gateway setup.
+
 The release carries all upstream platform plugins and the SDKs available
 for each host. WhatsApp uses the included Node.js bridge and needs pairing.
 Signal requires a separate signal-cli service. The pinned upstream release
@@ -127,22 +129,33 @@ services handling the same account.
 
 ## Local runtime
 
-The package excludes Hermes shared metrics, consent prompts, experiment
-assignment, diagnostic uploads, Portal onboarding, its token refresher
-and the chat commands for billing and account sign-in. Plugin updates and
-automatic catalog downloads default to off. Startup skips provider discovery
-for the model picker. It uses local model lists without a default remote
-catalog or fallback mirrors. Saved Nous catalog URLs are ignored.
-Old sharing preferences have no effect. `bladerunner hermes debug` prints a
-redacted report locally. The selected model, tools, and messaging adapters
-can still connect to their configured services. ACP uses local standard I/O.
+This build removes Nous reporting, diagnostic uploads, account access,
+model inference, remote configuration, managed connectors and hosted
+Telegram pairing.
+It skips upstream updates, live plugin and skill feeds, and the upstream
+artifact mirror. Old settings cannot re-enable these services. Profiles
+that select Chronos use the local cron scheduler. The gateway must stay
+online to run those jobs.
+
+The runtime checks installed skills against the bundled and previously
+saved revocation lists. New revocations arrive with Bladerunner releases.
+The picker starts with local model lists. You can configure a separate catalog.
+Use `bladerunner hermes debug` for a local redacted report.
+
+The packaged Python interpreter rejects known Nous hostnames on resolver
+and HTTP audit events, including in gateway workers. This check covers
+Python calls that emit those events. It cannot police arbitrary subprocesses,
+native network clients, or third-party plugins. Direct messaging, selected
+models and tools can connect to their configured services. ACP uses
+local standard I/O.
 
 ## Build and test
 
 The integration follows the [whole-turn design](../docs/hermes-acp-runtime.md).
 `build.py` verifies the [pinned upstream source](https://github.com/NousResearch/hermes-agent/tree/b75a06d8ae6be0285858e741ccbdb9eb6242167e),
-applies `upstream.patch` and `local.patch`, adds `bladerunner_acp/`, and resolves the host
-artifacts from the upstream lock files. See [the upstream license](LICENSE.hermes).
+applies `upstream.patch`, `local.patch` and `network.patch`, then adds
+`bladerunner_acp/` and resolves host artifacts from the upstream lock files.
+See [the upstream license](LICENSE.hermes).
 Build on Apple Silicon macOS or x86_64 Linux with Python 3.14, uv, curl,
 Git and the normal Bladerunner Rust toolchain.
 
