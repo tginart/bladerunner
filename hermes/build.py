@@ -45,8 +45,33 @@ SKIP = {
     "evals",
     "nix",
     "ui-tui",
+    "web",
+    "scripts/ci",
+    "scripts/desktop_rig",
+    "hermes_cli/observability",
     "optional-skills",
 }
+# Keep the upstream license and providers. Exclude all sharing and signup code
+# that the local patch disconnected from the CLI, gateway, and agent.
+EXCLUDED_FILES = (
+    "hermes_cli/web_routers/shared_metrics.py",
+    "hermes_cli/experiments.py",
+    "hermes_cli/diagnostics_upload.py",
+    "hermes_cli/debug_summary.py",
+    "hermes_cli/nous_auth_keepalive.py",
+    "hermes_cli/portal_cli.py",
+    "hermes_cli/cli_billing_mixin.py",
+    "gateway/slash_commands_login.py",
+    "tui_gateway/methods_shared_metrics.py",
+    "scripts/e2e_shared_metrics_staging.py",
+    "scripts/smoke_nemo_relay_shared_metrics.py",
+    "scripts/boundary_lint_baseline.json",
+    "scripts/gen_former_config_defaults.py",
+    "scripts/install.ps1",
+    "scripts/install.sh",
+    "scripts/install.cmd",
+    "plugin-catalog/hermes-telemetry-dashboard.yaml",
+)
 
 
 def build(output: Path, cache: Path, work: Path) -> None:
@@ -77,10 +102,10 @@ def build(output: Path, cache: Path, work: Path) -> None:
         or (src / "LICENSE").read_bytes() != (HERE / "LICENSE.hermes").read_bytes()
     ):
         raise ValueError("Unexpected upstream source or license")
-    subprocess.run(
-        ["git", "apply", "--check", str(HERE / "upstream.patch")], cwd=src, check=True
-    )
-    subprocess.run(["git", "apply", str(HERE / "upstream.patch")], cwd=src, check=True)
+    for patch in ("upstream.patch", "local.patch"):
+        subprocess.run(["git", "apply", str(HERE / patch)], cwd=src, check=True)
+    for name in EXCLUDED_FILES:
+        (src / name).unlink()
     shutil.copytree(HERE / "bladerunner_acp", src / "bladerunner_acp")
     shutil.copyfile(HERE / "bootstrap.py", dist / "bootstrap.py")
     packages = json.loads((src / "pm/lock.json").read_text())["packages"]
@@ -130,6 +155,10 @@ def build(output: Path, cache: Path, work: Path) -> None:
     for name in SKIP:
         if (src / name).is_dir():
             shutil.rmtree(src / name)
+    for path in src.rglob("*.py"):
+        data = path.read_bytes()
+        if b"hermes_cli.observability" in data or b"telemetry.nousresearch.com" in data:
+            raise ValueError(f"Upstream reporting reference in {path.relative_to(src)}")
     for name in (
         "include",
         "share",

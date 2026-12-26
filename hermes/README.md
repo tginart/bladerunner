@@ -125,11 +125,21 @@ tasks and any changes made since the snapshot. Restore the previous
 binary and frozen home together, then restart the old service. Avoid two
 services handling the same account.
 
+## Local runtime
+
+The package excludes Hermes shared metrics, consent prompts, experiment
+assignment, diagnostic uploads, Portal onboarding, its token refresher
+and the chat commands for billing and account sign-in. Plugin updates and
+automatic catalog downloads default to off.
+Old sharing preferences have no effect. `bladerunner hermes debug` prints a
+redacted report locally. The selected model, tools, and messaging adapters
+can still connect to their configured services. ACP uses local standard I/O.
+
 ## Build and test
 
 The integration follows the [whole-turn design](../docs/hermes-acp-runtime.md).
 `build.py` verifies the [pinned upstream source](https://github.com/NousResearch/hermes-agent/tree/b75a06d8ae6be0285858e741ccbdb9eb6242167e),
-applies `upstream.patch`, adds `bladerunner_acp/`, and resolves the host
+applies `upstream.patch` and `local.patch`, adds `bladerunner_acp/`, and resolves the host
 artifacts from the upstream lock files. See [the upstream license](LICENSE.hermes).
 Build on Apple Silicon macOS or x86_64 Linux with Python 3.14, uv, curl,
 Git and the normal Bladerunner Rust toolchain.

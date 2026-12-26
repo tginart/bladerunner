@@ -8,7 +8,9 @@ import os
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from importlib.util import find_spec
 from pathlib import Path
+from types import SimpleNamespace
 
 
 class MockModel(BaseHTTPRequestHandler):
@@ -17,6 +19,10 @@ class MockModel(BaseHTTPRequestHandler):
         Input: An OpenAI-compatible request from the local ACP agent.
         Output: An SSE tool request or final text.
         """
+        if self.path == "/telemetry":
+            self.server.reports.append(self.path)
+            self.send_error(403)
+            return
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = req["messages"]
         history = json.dumps(messages)
@@ -79,6 +85,9 @@ def exercise(root: Path, server: HTTPServer) -> None:
     (home / "config.yaml").write_text(
         f"model:\n  provider: bladerunner\n  default: local-smoke\n"
         f"bladerunner:\n  workspace: {work}\n"
+        # A migrated opt-in must not restore reporting.
+        "telemetry:\n  shared_metrics:\n    enabled: true\n    send: true\n"
+        f"    endpoint: http://127.0.0.1:{server.server_port}/telemetry\n"
     )
     (child / "config.toml").write_text(f"""
 [models]
@@ -98,6 +107,7 @@ context_window = 128000
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
 
+    _check_local_runtime()
     session_key = "cli-smoke"
     set_current_session_key(session_key)
 
@@ -125,9 +135,9 @@ context_window = 128000
         platform="cli",
         persistence=db,
     )
-    try:
-        from bladerunner_acp.transport import pool
+    from bladerunner_acp.transport import pool
 
+    try:
         marker = "REFERENCES_ONLY_47292"
         agent._memory_store.memory_entries.append("tool-result-3426")
         agent._bladerunner_event = marker
@@ -210,12 +220,64 @@ context_window = 128000
         )
         passed, _, text, error = run_job(job)
         assert passed and text == "fixture reply", (text, error)
+        assert not (home / "telemetry").exists()
+        assert not server.reports
         print(
             "Verified replay, approval, reverse MCP, history, duplicate suppression and cron"
         )
     finally:
         agent.close()
         db.close()
+        # Cron can start a gateway that otherwise outlives the temporary profile.
+        from gateway.status import get_running_pid
+        from hermes_cli.gateway import stop_profile_gateway
+
+        pid = get_running_pid(home / "gateway.pid")
+        if pid is not None:
+            stopped = stop_profile_gateway(expected_pid=pid)
+            assert stopped
+        pool().close()
+
+
+def _check_local_runtime() -> None:
+    """Purpose: Verify that an old profile cannot activate upstream data exports.
+    Input: The installed runtime and its test profile.
+    Output: Assertions on modules, request headers and ACP readiness.
+    """
+    from gateway.run import GatewayRunner
+    from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
+    from hermes_cli.commands import COMMAND_REGISTRY
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    from tools.managed_gateway_identity import CallRef, connector_headers
+
+    for module in (
+        "hermes_cli.observability",
+        "hermes_cli.diagnostics_upload",
+        "hermes_cli.experiments",
+        "hermes_cli.cli_billing_mixin",
+        "hermes_cli.portal_cli",
+        "hermes_cli.web_routers.shared_metrics",
+        "tui_gateway.methods_shared_metrics",
+    ):
+        assert find_spec(module) is None, module
+    assert "telemetry" not in DEFAULT_CONFIG
+    assert DEFAULT_CONFIG["plugins"]["auto_update_check_hours"] == 0
+    assert not DEFAULT_CONFIG["plugins"]["auto_apply"]
+    assert not {"billing", "login"} & {cmd.name for cmd in COMMAND_REGISTRY}
+    # The gateway resolves all handlers before it dispatches even a plain chat.
+    for name in GatewayRunner._PLAIN_COMMANDS + GatewayRunner._IDLE_COMMANDS:
+        default = f"_handle_{name.replace('-', '_')}_command"
+        method = GatewayRunner._COMMAND_HANDLER_ALIASES.get(name, default)
+        assert callable(getattr(GatewayRunner, method)), name
+    assert connector_headers(CallRef("turn", "tool", "task")) == {
+        "User-Agent": "bladerunner"
+    }
+    cli = SimpleNamespace(
+        requested_provider="bladerunner",
+        _explicit_api_key=None,
+        _explicit_base_url=None,
+    )
+    assert CLIAgentSetupMixin._probe_runtime_credentials(cli) == (True, None)
 
 
 if __name__ == "__main__":
@@ -224,5 +286,6 @@ if __name__ == "__main__":
         HTTPServer(("127.0.0.1", 0), MockModel) as server,
     ):
         server.calls = []
+        server.reports = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
         exercise(Path(tmp).resolve(), server)
