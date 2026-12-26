@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use super::{AgentView, mpv::Player};
+use crate::app::app_view::TickDemand;
 use crate::prompt_images::{VideoViewerState, is_video_path};
 
 /// Purpose: Keep the application launch and preview decode off the input thread.
@@ -101,6 +102,65 @@ impl AgentView {
         });
     }
 
+    /// Purpose: Use the same video clock for an agent tab and a dashboard attachment.
+    /// Input: The visible player and any pending file requests.
+    /// Output: Fast ticks for decoded frames, slow ticks for mpv controls, or no ticks.
+    pub(crate) fn video_tick_demand(&self) -> TickDemand {
+        if self.video_request.is_some()
+            || self.video_load_rx.is_some()
+            || self.video_viewer.as_ref().is_some_and(|v| v.playing)
+            || self.inline_video.as_ref().is_some_and(|v| !v.finished)
+        {
+            TickDemand::Fast
+        } else if self.mpv.is_some() {
+            TickDemand::Slow
+        } else {
+            TickDemand::None
+        }
+    }
+
+    /// Purpose: Poll native launches and mpv, then advance any silent preview.
+    /// Input: The visible session. Output: Whether the terminal must redraw.
+    pub(crate) fn tick_video(&mut self) -> bool {
+        let mut needs_redraw = self.tick_mpv();
+        needs_redraw |= self.tick_video_request();
+        if let Some(viewer) = &mut self.video_viewer {
+            needs_redraw |= viewer.tick();
+        }
+        if let Some(ref rx) = self.video_load_rx
+            && let Ok(result) = rx.try_recv()
+        {
+            self.video_load_rx = None;
+            match result {
+                Some(video) => {
+                    self.replace_inline_video(video);
+                    self.toast = None;
+                }
+                None => {
+                    self.show_toast("Video playback requires ffmpeg");
+                }
+            }
+            needs_redraw = true;
+        }
+        if let Some(ref mut video) = self.inline_video
+            && !video.finished
+            && !video.frames.is_empty()
+        {
+            let elapsed = video.last_frame_time.elapsed();
+            let frame_dur = std::time::Duration::from_secs_f64(1.0 / video.fps);
+            if elapsed >= frame_dur {
+                if video.current_frame + 1 >= video.frames.len() {
+                    video.finished = true;
+                } else {
+                    video.current_frame += 1;
+                    video.last_frame_time = std::time::Instant::now();
+                }
+                needs_redraw = true;
+            }
+        }
+        needs_redraw
+    }
+
     /// Purpose: Distinguish a successful process launch from a successful file open.
     /// Input: The pending worker. Output: Whether the view needs a redraw.
     pub(crate) fn tick_video_request(&mut self) -> bool {
@@ -157,6 +217,47 @@ mod tests {
     use crate::actions::ActionRegistry;
     use crate::app::agent_view::AgentPane;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+    #[test]
+    fn idle_dashboard_polls_native_launch_and_plays_the_attached_preview() {
+        use crate::app::app_view::{ActiveView, tests::test_app_with_agent};
+        use crate::views::dashboard::DashboardState;
+
+        let mut app = test_app_with_agent();
+        let id = app.visible_agent_id().unwrap();
+        app.active_view = ActiveView::AgentDashboard;
+        let mut dashboard = DashboardState::new();
+        dashboard.attached_agent = Some(id);
+        app.dashboard = Some(dashboard);
+        assert_eq!(app.tick_demand(), TickDemand::None);
+
+        let (tx, rx) = mpsc::channel();
+        app.agents.get_mut(&id).unwrap().video_request =
+            Some(VideoRequest::Native("clip.mp4".into(), rx));
+        assert_eq!(app.tick_demand(), TickDemand::Fast);
+        tx.send(true).unwrap();
+        app.tick();
+        assert!(app.agents[&id].video_request.is_none());
+        assert_eq!(app.tick_demand(), TickDemand::None);
+
+        let (tx, rx) = mpsc::channel();
+        app.agents.get_mut(&id).unwrap().video_request = Some(VideoRequest::Preview(rx));
+        assert_eq!(app.tick_demand(), TickDemand::Fast);
+        let mut viewer = VideoViewerState::test_stub();
+        viewer.playing = true;
+        tx.send(Some(viewer)).unwrap();
+        assert!(app.tick());
+        assert!(app.agents[&id].video_request.is_none());
+        assert_eq!(app.tick_demand(), TickDemand::Fast);
+        app.agents
+            .get_mut(&id)
+            .unwrap()
+            .video_viewer
+            .as_mut()
+            .unwrap()
+            .toggle_play_pause();
+        assert_eq!(app.tick_demand(), TickDemand::None);
+    }
 
     #[test]
     fn close_key_dismisses_preview_before_dashboard_overlay() {

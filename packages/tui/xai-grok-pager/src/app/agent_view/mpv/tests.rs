@@ -46,8 +46,9 @@ fn scrubbing_clamps_both_edges_and_hits_the_middle() {
 
 #[tokio::test]
 async fn active_popup_keeps_the_clock_and_close_key_until_dismissal() {
-    use crate::app::app_view::{TickDemand, tests::test_app_with_agent};
+    use crate::app::app_view::{ActiveView, TickDemand, tests::test_app_with_agent};
     use crate::render::draw::{EscapeQueueGuard, TermWriter, WriterSync};
+    use crate::views::dashboard::DashboardState;
 
     let (tx, _rx) = std::sync::mpsc::channel();
     let writer = TermWriter::new(tx, WriterSync::new()).unwrap();
@@ -68,6 +69,12 @@ async fn active_popup_keeps_the_clock_and_close_key_until_dismissal() {
     });
     assert!(!app.agents[&id].is_bare_scrollback());
     assert_eq!(app.tick_demand(), TickDemand::Slow);
+    app.active_view = ActiveView::AgentDashboard;
+    app.dashboard = Some(DashboardState::new());
+    assert_eq!(app.tick_demand(), TickDemand::None);
+    app.dashboard.as_mut().unwrap().attached_agent = Some(id);
+    assert_eq!(app.tick_demand(), TickDemand::Slow);
+    app.active_view = ActiveView::Agent(id);
     app.handle_input(&Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
     assert!(app.agents[&id].is_bare_scrollback());
     assert_eq!(app.tick_demand(), TickDemand::None);
