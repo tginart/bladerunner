@@ -578,9 +578,10 @@ Do not interpret old team assignments as project messages.
 The Bladerunner repository contains both sides. The release workflow
 builds the Rust CLI and then runs [hermes/build.py](../hermes/build.py)
 on Apple Silicon macOS and x86_64 Linux. It checks the source hash and
-license, applies [upstream.patch](../hermes/upstream.patch), and installs
-the local [ACP implementation](../hermes/bladerunner_acp/). The upstream
-Python, Node.js, uv and WhatsApp lock files select the runtime components.
+license, applies the [pinned patch series](../hermes/README.md#build-and-test),
+and installs the local [ACP implementation](../hermes/bladerunner_acp/).
+The upstream Python, Node.js, uv and WhatsApp lock files select the runtime
+components.
 Every release includes all platform plugin directories and supported
 messaging extras, including the upstream Linux-only Matrix dependencies.
 
@@ -609,6 +610,34 @@ its glibc 2.17 floor.
 - CI compares installed adapters with the pinned source and tests the
   extracted runtime. Channel behavior stays under upstream coverage.
   Live account tests and a real migration remain separate cutover steps.
+
+### Private dashboard and agent checks
+
+The Mac mini hosts the private HTTPS app. The Chief and Studio have separate
+gateway identities and history, even if each uses the default profile. A
+human can open a Studio chat through the saved gateway connection. The
+Chief needs a separate, approved A2A request to ask Studio a question.
+The recipient gets the question without private context or tool permissions.
+
+A model endpoint can establish availability only. The
+[shared policy](../hermes/README.md#shared-model-policy) uses the source
+ACP catalog and exact model names. The gateway filters saved choices and
+pool members before a probe. It checks permission again before dispatch.
+The child has its own restricted allowlist. Local Auto stops if no local
+model is available. Only Local Or Codex permits automatic cloud fallback.
+
+- [Policy tests](../hermes/tests/test_policy.py) cover a stale picker,
+  reconnect, provider state and denied turns from interactive, scheduled,
+  delegated and messaging sources. The smoke test checks actual probe and
+  prompt counts after revocation and restart.
+- [Dashboard checks](../hermes/tests/dashboard.cjs) use an isolated profile.
+  Check both contacts, separate drafts, prior conversations and the approval
+  deadline on the installed app. Include one approved handoff and verify
+  one recipient turn. A narrow browser test cannot verify a phone lock or
+  home screen install.
+- [Network tests](../hermes/tests/test_network.py) include a local BlueBubbles
+  webhook. Test real accounts separately. Record browser, worker and gateway
+  destinations for the exact channels and actions exercised.
 
 ### Current limits
 

@@ -21,7 +21,7 @@ TOOLS = {
     "a2a_call": (
         "delegate_task",
         ("agent", "message"),
-        "Send a task to one named Hermes worker and wait for its reply.",
+        "Send a task to one named Bladerunner worker and wait for its reply.",
     ),
     "delegate_task": (
         "delegate_task",
@@ -40,6 +40,8 @@ def decide(turn: Any, params: dict) -> dict:
     options = {o["kind"]: o["optionId"] for o in params["options"]}
     denied = {"outcome": {"outcome": "cancelled"}}
     if "allow_once" not in options or turn.cancelled.is_set():
+        return denied
+    if turn.agent.platform == "a2a":
         return denied
     tool = params["toolCall"]
     text = json.dumps(tool.get("rawInput") or tool.get("content") or tool.get("title"))
@@ -73,7 +75,11 @@ def ask(turn: Any, text: str, label: str) -> bool:
     """
     from agent.redact import redact_approval_display
     from approval import gate
-    from approval.context import _no_user_can_answer, get_current_session_key
+    from approval.context import (
+        _get_approval_timeout,
+        _no_user_can_answer,
+        get_current_session_key,
+    )
     from tools.terminal_tool import _get_approval_callback
 
     if len(text) > 8000 or turn.cancelled.is_set():
@@ -83,6 +89,13 @@ def ask(turn: Any, text: str, label: str) -> bool:
     key = get_current_session_key(default="")
     notify = gate._gateway_notify_cb(key) if key else None
     if notify:
+        from datetime import datetime, timedelta, timezone
+
+        seconds = min(turn.cfg.approval_timeout_s, _get_approval_timeout())
+        if seconds <= 0:
+            return False
+        deadline = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+        label += f" · expires {deadline:%H:%M:%S} UTC"
         data = gate._gateway_command_prompt(
             text,
             label,
@@ -102,7 +115,7 @@ def ask(turn: Any, text: str, label: str) -> bool:
                 return
             notify(payload)
 
-        timer = threading.Timer(turn.cfg.approval_timeout_s, turn.withdraw)
+        timer = threading.Timer(seconds, turn.withdraw)
         timer.start()
         try:
             answer = gate._await_gateway_decision(key, publish, data, coalesce=False)
@@ -121,6 +134,8 @@ def ask(turn: Any, text: str, label: str) -> bool:
 
 
 def enabled(turn: Any) -> dict:
+    if turn.agent.platform == "a2a":
+        return {}
     names = set(turn.agent.valid_tool_names)
     out = {}
     for name, (native, fields, description) in TOOLS.items():
@@ -251,7 +266,13 @@ def execute(turn: Any, name: str, args: dict) -> str:
         if name == "a2a_call":
             from .peers import call_worker
 
-            return call_worker(turn.cfg.home, **args)
+            try:
+                return call_worker(turn.cfg.home, **args)
+            except OSError:
+                return (
+                    f"Unknown outcome from {args['agent']}. Do not retry. "
+                    "Check the worker before another handoff."
+                )
         if name == "cron_create":
             from cron.jobs import create_job
 

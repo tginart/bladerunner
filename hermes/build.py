@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+import webapp_brand
 from bladerunner_network import HOSTED_DOMAINS
 
 HERE = Path(__file__).resolve().parent
@@ -114,7 +115,9 @@ EXCLUDED_FILES = (
 )
 
 
-def build(output: Path, cache: Path, work: Path) -> None:
+def build(
+    output: Path, cache: Path, work: Path, webapp_dist: Path | None = None
+) -> None:
     """Purpose: Build the source tree that the installed agent imports.
     Input: An empty scratch directory and a reusable artifact cache.
     Output: A self-contained distribution with all platform adapters.
@@ -142,7 +145,13 @@ def build(output: Path, cache: Path, work: Path) -> None:
         or (src / "LICENSE").read_bytes() != (HERE / "LICENSE.hermes").read_bytes()
     ):
         raise ValueError("Unexpected upstream source or license")
-    for patch in ("upstream.patch", "local.patch", "network.patch", "webapp.patch"):
+    for patch in (
+        "upstream.patch",
+        "local.patch",
+        "network.patch",
+        "webapp.patch",
+        "contacts.patch",
+    ):
         subprocess.run(["git", "apply", str(HERE / patch)], cwd=src, check=True)
     for name in EXCLUDED_FILES:
         (src / name).unlink()
@@ -199,7 +208,7 @@ def build(output: Path, cache: Path, work: Path) -> None:
     stamp = checksum(bridge / "package.json")[:16]
     (bridge / "node_modules/.hermes-pkg-hash").write_text(stamp)
     pnpm = unpack(cache, work, "pnpm", packages["pnpm"]["artifacts"][target][0])
-    build_webapp(src, node, pnpm)
+    build_webapp(src, node, pnpm, webapp_dist)
     for name in SKIP:
         if (src / name).is_dir():
             shutil.rmtree(src / name)
@@ -225,6 +234,7 @@ def build(output: Path, cache: Path, work: Path) -> None:
     shutil.copyfile(src / "LICENSE", output / "LICENSE.hermes")
     floors = {}
     if sys.platform == "linux":
+        _prepare_linux_runtime(dist)
         for name in ("node", "python", "app"):
             floors[name] = glibc_floor(dist / name)
     (dist / "requirements.json").write_text(json.dumps(floors))
@@ -237,10 +247,27 @@ def build(output: Path, cache: Path, work: Path) -> None:
     )
 
 
-def build_webapp(src: Path, node: Path, pnpm: Path) -> None:
+def build_webapp(
+    src: Path, node: Path, pnpm: Path, webapp_dist: Path | None = None
+) -> None:
     """Purpose: Compile the pinned browser app with only local services.
     Input: The patched source tree and the locked Node and pnpm binaries.
     Output: Static assets, fonts, and licenses. No browser install step.
+    """
+    dest = src / "browser-ui"
+    if webapp_dist:
+        # The static browser files are portable. Keep the same destination checks.
+        shutil.copytree(webapp_dist, dest)
+    else:
+        _compile_renderer(src, node, pnpm, dest)
+    webapp_brand.install(src, dest)
+    _check_renderer(dest)
+
+
+def _compile_renderer(src: Path, node: Path, pnpm: Path, dest: Path) -> None:
+    """Purpose: Compile the renderer on a host with sufficient RAM.
+    Input: The pinned desktop sources and build tools.
+    Output: Browser assets for all release architectures.
     """
     desktop = src / "apps/desktop"
     shutil.copytree(HERE / "webapp", desktop / "src", dirs_exist_ok=True)
@@ -259,6 +286,15 @@ def build_webapp(src: Path, node: Path, pnpm: Path) -> None:
                 continue
             original = path.read_text()
             cleaned = links.sub("#", original)
+            if "i18n" in path.parts or path.stem.endswith(
+                ("-copy", "-locales", "-wording")
+            ):
+                cleaned = webapp_brand.brand(cleaned)
+            elif path.suffix in {".tsx", ".ts"}:
+                cleaned = cleaned.replace("Hermes Market", "Skills & Plugins")
+                cleaned = cleaned.replace("Hermes Agent", "Bladerunner")
+                cleaned = cleaned.replace("Hermes Desktop", "Bladerunner")
+                cleaned = cleaned.replace("Give Hermes a task", "Send a message")
             if original != cleaned:
                 path.write_text(cleaned)
     # The internal design guide is also an importable raw chunk.
@@ -274,8 +310,14 @@ def build_webapp(src: Path, node: Path, pnpm: Path) -> None:
         },
         check=True,
     )
-    dest = src / "browser-ui"
     (desktop / "dist-webapp").rename(dest)
+
+
+def _check_renderer(dest: Path) -> None:
+    """Purpose: Validate both native and shared browser builds.
+    Input: A trusted renderer directory for this revision.
+    Output: An error for missing or hosted UI code.
+    """
     if not (dest / "index.html").is_file():
         raise ValueError("Missing Hermes Webapp entry point")
     for path in dest.rglob("*"):
@@ -368,6 +410,32 @@ def pack(dist: Path, archive: Path) -> None:
         raise ValueError(f"Runtime exceeds archive limits {count=} {total=}")
 
 
+def _prepare_linux_runtime(dist: Path) -> None:
+    """Purpose: Fit the regular-file archive limits without a weaker extractor.
+    Input: A fresh Linux runtime with two interpreter symlinks.
+    Output: Executable aliases and smaller shared libraries.
+    Note: GNU strip breaks the pinned standalone Python executable.
+    """
+    python = dist / "python"
+    for alias in ("python", "python3"):
+        path = python / "bin" / alias
+        if not path.is_symlink() or path.resolve() != python / "bin/python3.14":
+            raise ValueError(f"Unexpected Python alias {path}")
+        path.unlink()
+        path.write_text('#!/bin/sh\nexec "$(dirname "$0")/python3.14" "$@"\n')
+        path.chmod(0o755)
+    subprocess.run(
+        [
+            "strip",
+            "--strip-unneeded",
+            python / "lib/libpython3.14.so.1.0",
+            dist / "node/bin/node",
+        ],
+        check=True,
+    )
+    subprocess.run([python / "bin/python3", "-I", "-B", "--version"], check=True)
+
+
 def glibc_floor(root: Path) -> str:
     versions = [(2, 17)]
     for path in root.rglob("*"):
@@ -386,7 +454,14 @@ if __name__ == "__main__":
         "output", type=Path, help="Release staging directory for bundled/hermes"
     )
     parser.add_argument("--cache", type=Path, help="Reusable archive cache")
+    parser.add_argument(
+        "--webapp-dist",
+        type=Path,
+        help="Reuse trusted browser-ui files compiled from the same revision",
+    )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory).resolve()
-        build(args.output.resolve(), args.cache or work / "cache", work)
+        build(
+            args.output.resolve(), args.cache or work / "cache", work, args.webapp_dist
+        )

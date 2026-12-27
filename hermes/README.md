@@ -1,4 +1,4 @@
-# Hermes personal agent
+# Bladerunner personal agents
 
 A standard Bladerunner release includes Hermes and its interpreters. The first
 launch verifies and expands the runtime under `$BLADERUNNER_HOME/runtimes`.
@@ -62,6 +62,25 @@ with `tailscale serve status` and check that an anonymous request to
 `/api/config` returns 401. To remove just this route use
 `tailscale serve --https=8443 off`.
 
+Open this private HTTPS address in your phone's browser on the tailnet.
+Use **Add to Home Screen** and open Bladerunner. The manifest launches the
+root URL. The notification worker does not cache chat content. A saved
+connection needs a reachable gateway and valid authentication.
+
+The Chats sidebar shows agents grouped by machine. Use **New chat** beside
+a contact to start a conversation there. Each gateway keeps its own history,
+credentials and model choices. Select the current model for the route status,
+last model, policy revision and last sync state. The composer accepts text.
+Paste text or links directly into the message.
+
+To add Studio as a contact, bind its web gateway to loopback on a separate
+port, for example 9121. From the mini forward a loopback port over your
+private SSH connection to Studio. Under **Settings → Machines** add a remote
+gateway at the forwarded URL, for example `http://127.0.0.1:19121`. Use
+Studio's private `$HERMES_HOME/webapp/session-token` for token authentication.
+Keep it out of URLs and separate from the A2A token. Restart the tunnel and
+verify that the contact can open an old chat before you retire a connection.
+
 The Machines page connects to other Webapps for a human operator. To let the
 Chief assign work to another agent, configure A2A separately. On each worker
 set these values in its private `.env` before gateway startup. Replace the
@@ -92,10 +111,10 @@ bladerunner:
     peers:
         studio:
             url: http://100.64.0.2:9900
-    models: [studio/mistral, spark/qwen, openai-codex/gpt-6.2-sol]
+    models: [studio/mistral-5-nano, openai-codex/gpt-6.2-sol]
     model_pools:
-        local-auto: [spark/qwen, studio/mistral]
-        local-or-codex: [spark/qwen, studio/mistral, openai-codex/gpt-6.2-sol]
+        local-auto: [studio/mistral-5-nano]
+        local-or-codex: [studio/mistral-5-nano, openai-codex/gpt-6.2-sol]
 ```
 
 Ask the Chief to delegate to `studio`. The `a2a_call` tool needs the delegation
@@ -104,6 +123,53 @@ Numeric loopback or Tailscale addresses keep DNS out of the route. The
 worker returns text to the originating turn. Inbound A2A and cron turns
 cannot delegate. Check the worker's audit log after an interrupted handoff
 before you repeat a task.
+
+## Shared model policy
+
+The source machine's Bladerunner configuration determines which models can
+run. A server response only establishes availability. A configured model ID
+does not certify publisher identity, access rights, or the weights in use.
+
+1. Configure exact route IDs under `bladerunner.models` on each host. Configure
+   their wire names and private endpoints in its child `config.toml`.
+2. Set `shared_policy: true` under `bladerunner:` in each managed agent’s
+   `config.yaml`. The agent needs a valid policy before the first turn.
+3. Run the following commands from a machine with the source configuration,
+   the bundled launcher and known SSH host keys. Replace the SSH aliases.
+
+```sh
+bladerunner hermes policy export
+bladerunner hermes policy sync my-mini my-studio
+```
+
+Sync targets use `~/.local/share/bladerunner-hermes` as their installation
+root. Each receives approved IDs, exact wire model names and a revision.
+No endpoints, access tokens or provider credentials move between agents.
+Sync writes the intersection of that list and the configured host routes
+to the child `models.allowed_models` and updates the agent's private
+`bladerunner/model-policy.json`. The policy owns the child allowlist on
+managed hosts. Maintain local restrictions in the YAML route list.
+
+For continuous updates, supervise one process per target on the source
+machine. Configure launchd or systemd to restart each process on exit
+with a short delay. Each process uses an outbound SSH connection.
+
+```sh
+bladerunner hermes policy follow my-mini
+bladerunner hermes policy follow my-studio
+```
+
+Each process sends a fresh catalog on connection, on a source config change
+and every three minutes. The receiver locks the policy before it asks for
+the first revision. New tasks must retry while that refresh is in progress.
+If the connection drops, the agent uses its last valid grant until the
+publisher reconnects. A missing or invalid policy stops new turns. Stop a
+disconnected agent if a revocation must take effect immediately. Restart
+the publisher after changes to the target's local route list or runtime.
+
+For recovery, reconcile pending jobs, restore the previous bundle and
+profile together, retain the current restrictions and sync again. Keep
+one gateway active per account.
 
 ## Model selection
 
@@ -225,7 +291,7 @@ online to run those jobs.
 
 The runtime checks installed skills against the bundled and previously
 saved revocation lists. New revocations arrive with Bladerunner releases.
-The picker starts with local model lists. You can configure a separate catalog.
+The picker reads the local Bladerunner ACP catalog and the active profile policy.
 Use `bladerunner hermes debug` for a local redacted report.
 
 The packaged Python interpreter rejects known Nous hostnames on resolver
@@ -239,11 +305,13 @@ local standard I/O.
 
 The integration follows the [whole-turn design](../docs/hermes-acp-runtime.md).
 `build.py` verifies the [pinned upstream source](https://github.com/NousResearch/hermes-agent/tree/b75a06d8ae6be0285858e741ccbdb9eb6242167e),
-applies `upstream.patch`, `local.patch`, `network.patch` and `webapp.patch`, then adds
+applies `upstream.patch`, `local.patch`, `network.patch`, `webapp.patch` and
+`contacts.patch`, then adds
 `bladerunner_acp/` and resolves host artifacts from the upstream lock files.
 See [the upstream license](LICENSE.hermes).
 Build on Apple Silicon macOS or x86_64 Linux with Python 3.14, uv, curl,
-Git and the normal Bladerunner Rust toolchain.
+Git and the normal Bladerunner Rust toolchain. On Linux install a C/C++
+compiler and GNU binutils. Set `CC=gcc CXX=g++` if Clang is unavailable.
 
 ```sh
 cargo build --locked -p xai-grok-pager-bin
@@ -259,9 +327,21 @@ runtime=$(echo "$BLADERUNNER_HOME"/runtimes/*)
 
 The build compiles the browser renderer using the upstream Node and pnpm
 pins, a frozen lockfile and the local sources in `webapp/`. Its output
-scan rejects hosted domains and shared metrics calls.
+scan rejects hosted domains and shared metrics calls. On a small build host,
+pass `--webapp-dist /path/to/browser-ui` to reuse trusted static browser files
+from the same source revision. Linux builds retain the original Python executable
+and use two tiny launch scripts for its aliases. This keeps the archive below
+the regular-file extraction limits.
+
+With an isolated local gateway already running, use
+`node hermes/tests/dashboard.cjs` to check the English dashboard. Install
+Playwright in the test environment and set `CHROMIUM_BIN` if necessary.
+The test uses the selected profile's local launch link. It opens the BlueBubbles
+form without enabling the channel. The Python suite uses an authenticated
+loopback webhook with a synthetic incoming event and no read receipt.
 
 The smoke test uses temporary credentials and a loopback model. It exercises
 the actual CLI agent, Hermes persistence, a one-time approval, a reverse
 memory lookup, restart recovery, duplicate ingress and a scheduled turn.
+Then it revokes the model and checks that no probe or prompt reaches the server.
 No messaging account is required. The tests do not certify a live channel.

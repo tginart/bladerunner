@@ -31,7 +31,7 @@ def main() -> None:
                     print(f"WhatsApp needs glibc {floor} or newer", file=sys.stderr)
                 else:
                     sys.exit(
-                        f"Hermes {component} needs glibc {floor} or newer. Found {glibc}"
+                        f"Bladerunner {component} needs glibc {floor} or newer. Found {glibc}"
                     )
     if sys.argv[1:2] == ["adapters"]:
         print(
@@ -42,6 +42,11 @@ def main() -> None:
                 )
             )
         )
+        return
+    if sys.argv[1:2] == ["policy"]:
+        from bladerunner_acp.policy import main as policy
+
+        policy(sys.argv[2:])
         return
     if sys.argv[1:2] == ["migration"]:
         from bladerunner_acp.migration import main as migrate
@@ -69,7 +74,7 @@ def main() -> None:
         if node != os.environ["BLADERUNNER_HERMES_NODE"]:
             sys.exit("WhatsApp bridge cannot locate the packaged Node.js")
         subprocess.run([node, "--version"], check=True)
-        print("Hermes runtime ready")
+        print("Bladerunner is ready")
         return
     from hermes_cli.main import main as hermes_main
     from hermes_constants import get_hermes_home

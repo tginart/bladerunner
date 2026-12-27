@@ -13,6 +13,8 @@ from urllib.parse import SplitResult, urlsplit
 
 import tomllib
 
+from . import policy
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -21,38 +23,72 @@ class Unavailable(Exception):
 
 
 def model_options(current: str) -> dict:
-    """Purpose: Keep the browser picker on the ACP provider across model changes.
-    Input: The current chat's model ID.
-    Output: The same inventory shape as the native Hermes model picker.
+    """Purpose: Expose approved routes and modes for the active profile.
+    Input: A saved model ID, which may no longer be allowed.
+    Output: The picker inventory without stale or unapproved selections.
     """
     from hermes_cli.config import load_config
+
+    from . import profile
+    from .transport import pool
 
     config = load_config()
     settings = config.get("bladerunner", {})
     default = config["model"]["default"]
-    models = [default, *settings.get("models", []), *settings.get("model_pools", {})]
+    pools = settings.get("model_pools", {})
+    names = list(dict.fromkeys([default, *settings.get("models", []), *pools]))
+    cfg = profile()
+    entries = policy.catalog(pool().get(cfg))
+    routes = _routes(cfg.root, entries, required=cfg.managed)
+    offered = [
+        name for name in names if any(m in routes for m in pools.get(name, [name]))
+    ]
     return {
-        "model": current,
+        "model": current if current in offered else "",
         "provider": "bladerunner",
         "providers": [
             {
                 "slug": "bladerunner",
                 "name": "Bladerunner",
                 "is_current": True,
-                "authenticated": True,
+                "authenticated": any(_unlocked(entries[k]) for k in routes),
                 "is_user_defined": False,
-                "models": list(dict.fromkeys(models)),
+                "models": offered,
             }
         ],
     }
 
 
-def select_model(root: Path, requested: str, pools: dict) -> str:
-    """Purpose: Probe configured local endpoints in parallel, then honor priority.
-    Input: The child home, a model or pool name, and ordered model IDs per pool.
-    Output: A concrete model. Only an explicit last Codex entry permits cloud use.
+def _routes(root: Path, entries: dict, *, required: bool) -> dict:
+    config = _load(root)
+    data = policy.read(root, required=required)
+    return {
+        key: meta for key, meta in entries.items() if policy.permits(data, config, key)
+    }
+
+
+def _unlocked(meta: dict) -> bool:
+    return not (meta.get("requiresOAuth") or meta.get("requiresApiKey"))
+
+
+def _load(root: Path) -> dict:
+    path = root / "config.toml"
+    return tomllib.loads(path.read_text()) if path.exists() else {}
+
+
+def select_model(
+    root: Path, requested: str, pools: dict, *, entries: dict, managed: bool = False
+) -> str:
+    """Purpose: Authorize before a probe, including resumed chats.
+    Input: Requested model or mode, child catalog, host routes and policy.
+    Output: One unlocked route. Only an explicit mixed mode can use Codex.
     """
+    routes = _routes(root, entries, required=managed)
     if requested not in pools:
+        if requested not in routes:
+            raise Unavailable("Model is no longer permitted. Choose another model.")
+        if not _unlocked(routes[requested]):
+            raise Unavailable("Sign in to the selected provider in Connections.")
         return requested
     choices = pools[requested]
     if (
@@ -63,21 +99,77 @@ def select_model(root: Path, requested: str, pools: dict) -> str:
         raise ValueError("Each model pool needs 1 to 12 model IDs")
     cloud = choices[-1] if choices[-1].startswith("openai-codex/") else None
     local = choices[:-1] if cloud else choices
-    if not local or any(name.startswith("openai-codex/") for name in local):
-        raise ValueError("Use local models first and at most one Codex fallback")
-    with (root / "config.toml").open("rb") as stream:
-        config = tomllib.load(stream)
-    with ThreadPoolExecutor(max_workers=len(local)) as workers:
-        checks = [workers.submit(_available, name, config) for name in local]
-        ready = [check.result() for check in checks]
+    if (
+        not local
+        or any(name.startswith("openai-codex/") for name in local)
+        or (cloud and requested != "local-or-codex")
+    ):
+        raise ValueError("Only Local Or Codex may use a final Codex fallback")
+    local = [k for k in local if k in routes and _unlocked(routes[k])]
+    config = _load(root)
+    with ThreadPoolExecutor(max_workers=max(1, len(local))) as workers:
+        ready = list(workers.map(lambda name: _available(name, config), local))
     for name, online in zip(local, ready):
         if online:
             return name
-    if cloud:
+    if cloud and cloud in routes and _unlocked(routes[cloud]):
         return cloud
     raise Unavailable(
-        f"No local model available for {requested}. Try again or choose Codex."
+        f"No permitted model available for {requested}. Check hosts and sign-in."
     )
+
+
+def status(chat: str = "") -> dict:
+    """Purpose: Report the active profile's eligible routes and live availability.
+    Input: The caller's profile context. Never return URLs or credentials.
+    Output: The policy revision, mode membership and exact local model health.
+    """
+    from hermes_cli.config import load_config
+
+    from . import profile
+    from .transport import pool
+
+    cfg = profile()
+    settings = load_config().get("bladerunner", {})
+    config = _load(cfg.root)
+    data = policy.read(cfg.root, required=cfg.managed)
+    routes = _routes(cfg.root, policy.catalog(pool().get(cfg)), required=cfg.managed)
+    states = {}
+    names = [
+        *settings.get("models", []),
+        *[
+            name
+            for members in settings.get("model_pools", {}).values()
+            for name in members
+        ],
+    ]
+    for key in dict.fromkeys(names):
+        if key not in routes:
+            continue
+        if not _unlocked(routes[key]):
+            states[key] = "Sign in required"
+        elif key.startswith("openai-codex/"):
+            states[key] = "Signed in · access unverified"
+        else:
+            states[key] = "Available" if _available(key, config) else "Offline"
+    last = None
+    if chat and (cfg.root / "turns.sqlite").exists():
+        from .journal import Journal
+
+        row = Journal(cfg.root, chat).latest()
+        if row and row["stage"] == "recorded":
+            last = json.loads(row["binding"]).get("model")
+    return {
+        "last": last,
+        "agent": cfg.name,
+        "models": states,
+        "policy": data["revision"] if data else None,
+        "received": data["received"] if data else None,
+        "modes": {
+            k: [m for m in v if m in states]
+            for k, v in settings.get("model_pools", {}).items()
+        },
+    }
 
 
 def private_endpoint(url: str) -> SplitResult:
@@ -104,6 +196,14 @@ def _available(name: str, config: dict) -> bool:
     Input: One compatible local API and its optional key or file credential.
     Output: False on timeout, denied access, or a stale model ID.
     """
+    try:
+        return _probe(name, config)
+    except (KeyError, ValueError, TypeError, OSError, IndexError):
+        LOGGER.warning("Invalid local configuration for %s", name)
+        return False
+
+
+def _probe(name: str, config: dict) -> bool:
     model = config["model"][name]
     url = private_endpoint(model["base_url"])
     key = model.get("api_key", "")

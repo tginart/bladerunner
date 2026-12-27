@@ -42,7 +42,7 @@ class Session:
         meta = {
             "agentProfile": {
                 "name": cfg.name,
-                "description": "Hermes personal agent",
+                "description": "Bladerunner personal agent",
                 "discoverSkills": False,
             },
             "x.ai/restore_code": False,

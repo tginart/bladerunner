@@ -14,6 +14,13 @@ from types import SimpleNamespace
 
 
 class MockModel(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if self.path == "/v1/models":
+            self.server.probes += 1
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"data":[{"id":"local-smoke"}]}')
+
     def do_POST(self) -> None:
         """Purpose: Call an MCP tool through the normal Bladerunner discovery path.
         Input: An OpenAI-compatible request from the local ACP agent.
@@ -24,6 +31,7 @@ class MockModel(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.prompts += 1
         messages = req["messages"]
         history = json.dumps(messages)
         delta = {"role": "assistant", "content": "fixture reply"}
@@ -225,6 +233,7 @@ context_window = 128000
         assert passed and text == "fixture reply", (text, error)
         assert not (home / "telemetry").exists()
         assert not (home / "cache/model_catalog.confirmed.json").exists()
+        _check_revocation(child, server, agent, job)
         assert not server.reports
         print(
             "Verified replay, approval, reverse MCP, history, duplicate suppression and cron"
@@ -241,6 +250,53 @@ context_window = 128000
             stopped = stop_profile_gateway(expected_pid=pid)
             assert stopped
         pool().close()
+
+
+def _check_revocation(child: Path, server: HTTPServer, agent, job: dict) -> None:
+    """Purpose: Revoke a model that still appears in the local server catalog.
+    Input: A real saved chat, job and gateway child after a successful turn.
+    Output: No more prompts or model probes, even after a child restart.
+    """
+    from bladerunner_acp import policy, profile, routing
+    from bladerunner_acp.transport import pool
+    from cron.scheduler import run_job
+
+    config = child / "config.toml"
+    table = config.read_text().split("[model.local-smoke]")[1].split("\n[", 1)[0] + "\n"
+    config.write_text(
+        config.read_text()
+        + "[model.remaining]"
+        + table.replace("local-smoke", "remaining")
+    )
+    routes = ["local-smoke", "remaining"]
+    for models in (dict(zip(routes, routes)), {"remaining": "remaining"}):
+        policy.install(
+            child,
+            {"models": models, "revision": policy.revision(models)},
+            routes=routes,
+        )
+        pool().close()
+        entries = policy.catalog(pool().get(profile()))
+        assert set(entries) == set(models), entries.keys()
+    assert not routing.model_options("local-smoke")["providers"][0]["models"]
+    before = server.probes, server.prompts
+    try:
+        routing.select_model(
+            child,
+            "local-auto",
+            {"local-auto": ["local-smoke"]},
+            entries=entries,
+            managed=True,
+        )
+    except routing.Unavailable:
+        pass
+    else:
+        raise AssertionError("Revoked automatic route accepted")
+    stopped = agent.run_conversation("revoked chat", persist_user_platform_id="4")
+    assert stopped["api_calls"] == 0 and not stopped["completed"]
+    run_job(job)
+    assert (server.probes, server.prompts) == before
+    print("Verified revocation across ACP restart, saved chat, auto and cron")
 
 
 def _check_local_runtime() -> None:
@@ -300,6 +356,7 @@ if __name__ == "__main__":
         HTTPServer(("127.0.0.1", 0), MockModel) as server,
     ):
         server.calls = []
+        server.probes = server.prompts = 0
         server.reports = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
         exercise(Path(tmp).resolve(), server)

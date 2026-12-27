@@ -28,7 +28,7 @@ def call_worker(home: Path, agent: str, message: str) -> str:
 
     config = load_config()["bladerunner"]
     if agent not in peer_names(config):
-        raise PermissionError("Unknown Hermes worker")
+        raise PermissionError("Unknown Bladerunner worker")
     settings = config["peers"][agent]
     url = settings["url"]
     private_endpoint(url)

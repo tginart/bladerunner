@@ -169,6 +169,14 @@ for event, args in [
         with patch.dict(os.environ, GATEWAY_RELAY_URL="ws://127.0.0.1:8000/relay"):
             self.assertEqual(relay.relay_url(), "ws://127.0.0.1:8000/relay")
 
+    def test_appearance_only_uses_local_avatars(self) -> None:
+        from agent.pet.manifest import fetch_manifest, prefetch
+
+        with patch("socket.getaddrinfo") as lookup:
+            prefetch()
+            self.assertEqual(fetch_manifest(force=True), [])
+            lookup.assert_not_called()
+
     def test_direct_messaging_only(self) -> None:
         from gateway.run_watchers import GatewaySessionWatchersMixin
         from hermes_cli.setup_platforms import _is_valid_telegram_bot_token
@@ -190,3 +198,52 @@ for event, args in [
         self.assertTrue(_is_valid_telegram_bot_token("12345:" + "a" * 35))
         self.assertIsNone(_maybe_use_cimd({}))
         self.assertIsNone(_maybe_use_cimd({"client_metadata_url": PORTAL + "/client"}))
+
+
+class MessagingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bluebubbles_loopback_event(self) -> None:
+        """Purpose: Exercise an authenticated iMessage webhook without an account.
+        Input: A synthetic incoming text and a private loopback listener.
+        Output: One normalized message and no delivery or read receipt.
+        """
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from gateway.config import PlatformConfig
+        from plugins.platforms.bluebubbles.adapter import BlueBubblesAdapter
+
+        config = PlatformConfig(
+            extra={
+                "server_url": "http://127.0.0.1:1",
+                "password": "fixture-only",
+                "send_read_receipts": False,
+            }
+        )
+        adapter = BlueBubblesAdapter(config)
+        app = web.Application()
+        app.router.add_post("/event", adapter._handle_webhook)
+        message = {
+            "type": "new-message",
+            "data": {
+                "guid": "test-1",
+                "chatGuid": "iMessage;-;fixture",
+                "handle": {"address": "fixture"},
+                "text": "local webhook",
+            },
+        }
+        with (
+            patch.object(adapter, "handle_message") as receive,
+            patch.object(adapter, "mark_read") as receipt,
+        ):
+            async with TestClient(TestServer(app, host="127.0.0.1")) as client:
+                denied = await client.post("/event", json=message)
+                self.assertEqual(denied.status, 401)
+                receive.assert_not_called()
+                accepted = await client.post(
+                    "/event",
+                    json=message,
+                    headers={"x-guid": adapter._webhook_secret},
+                )
+                self.assertEqual(accepted.status, 200)
+            receive.assert_awaited_once()
+            self.assertEqual(receive.await_args.args[0].text, "local webhook")
+            receipt.assert_not_called()

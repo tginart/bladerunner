@@ -56,8 +56,9 @@ base_url="http://127.0.0.1:{server.server_port}/v1"
             (root / "config.toml").write_text(config)
             pools = {
                 "local-auto": ["spark", "studio"],
-                "mixed": ["spark", "studio", "openai-codex/test"],
+                "local-or-codex": ["spark", "studio", "openai-codex/test"],
             }
+            entries = {k: {} for k in pools["local-or-codex"]}
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
@@ -68,15 +69,23 @@ base_url="http://127.0.0.1:{server.server_port}/v1"
                 ]:
                     server.models = available
                     self.assertEqual(
-                        routing.select_model(root, "local-auto", pools), expected
+                        routing.select_model(
+                            root, "local-auto", pools, entries=entries
+                        ),
+                        expected,
                     )
                 server.models = ["wrong-model"]
                 with self.assertRaises(routing.Unavailable):
-                    routing.select_model(root, "local-auto", pools)
+                    routing.select_model(root, "local-auto", pools, entries=entries)
                 self.assertEqual(
-                    routing.select_model(root, "mixed", pools), "openai-codex/test"
+                    routing.select_model(
+                        root, "local-or-codex", pools, entries=entries
+                    ),
+                    "openai-codex/test",
                 )
-                self.assertEqual(routing.select_model(root, "spark", pools), "spark")
+                self.assertEqual(
+                    routing.select_model(root, "spark", pools, entries=entries), "spark"
+                )
             finally:
                 server.shutdown()
                 thread.join()
@@ -161,6 +170,75 @@ base_url="http://127.0.0.1:{server.server_port}/v1"
                 agent.valid_tool_names = []
                 self.assertNotIn("a2a_call", services.enabled(turn))
 
+    def test_peer_request_has_no_private_context(self) -> None:
+        agent = SimpleNamespace(
+            platform="a2a",
+            valid_tool_names=["delegate_task", "memory", "session_search"],
+        )
+        turn = SimpleNamespace(agent=agent, cancelled=threading.Event())
+        self.assertEqual(services.enabled(turn), {})
+        rules, notes = bladerunner_acp._context(None, agent, None)
+        self.assertFalse(notes)
+        self.assertIn("Answer the peer", rules)
+        out = services.decide(
+            turn, {"options": [{"kind": "allow_once", "optionId": "yes"}]}
+        )
+        self.assertEqual(out["outcome"]["outcome"], "cancelled")
+
+    def test_unknown_worker_outcome_cannot_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = SimpleNamespace(home=Path(folder), peers=("studio",), delegates=())
+            turn = SimpleNamespace(
+                cfg=cfg,
+                agent=SimpleNamespace(
+                    platform="cli", valid_tool_names=["delegate_task"]
+                ),
+                active=True,
+                cancelled=threading.Event(),
+                approved_handoffs=set(),
+                journal=Journal(cfg.home, "test"),
+            )
+            request = {
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "a2a_call",
+                    "arguments": {
+                        "agent": "studio",
+                        "message": "What is two plus one?",
+                    },
+                },
+            }
+            with (
+                patch.object(services, "ask", return_value=True) as ask,
+                patch.object(peers, "call_worker", side_effect=TimeoutError) as call,
+            ):
+                receipt = services.mcp(turn, request)
+                self.assertIn(
+                    "Unknown outcome", receipt["result"]["content"][0]["text"]
+                )
+                self.assertEqual(receipt, services.mcp(turn, request))
+                ask.assert_called_once()
+                call.assert_called_once()
+
+    def test_default_identity_preserves_custom_persona(self) -> None:
+        from hermes_cli.config import _ensure_default_soul_md
+        from hermes_cli.default_soul import DEFAULT_SOUL_MD
+
+        self.assertTrue(DEFAULT_SOUL_MD.startswith("You are Bladerunner"))
+        old = DEFAULT_SOUL_MD.replace(
+            "Bladerunner, a personal assistant", "Hermes, a Bladerunner assistant"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            file = home / "SOUL.md"
+            file.write_text(old)
+            _ensure_default_soul_md(home)
+            self.assertEqual(file.read_text().strip(), DEFAULT_SOUL_MD.strip())
+            file.write_text(old + " I am Pilot.")
+            _ensure_default_soul_md(home)
+            self.assertEqual(file.read_text(), old + " I am Pilot.")
+
     def test_picker_and_switch(self) -> None:
         from hermes_cli.inventory import (
             build_model_options_payload,
@@ -175,7 +253,19 @@ base_url="http://127.0.0.1:{server.server_port}/v1"
                 "model_pools": {"local-auto": ["mac"]},
             },
         }
-        with patch("hermes_cli.config.load_config", return_value=cfg):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("hermes_cli.config.load_config", return_value=cfg),
+            patch(
+                "bladerunner_acp.profile",
+                return_value=SimpleNamespace(root=Path(folder), managed=False),
+            ),
+            patch("bladerunner_acp.transport.pool"),
+            patch(
+                "bladerunner_acp.policy.catalog",
+                return_value={"mac": {}, "openai-codex/test": {}},
+            ),
+        ):
             options = build_model_options_payload(load_picker_context(config=cfg))
             self.assertEqual(
                 options["providers"][0]["models"], ["local-auto", "openai-codex/test"]
@@ -194,7 +284,15 @@ base_url="http://127.0.0.1:{server.server_port}/v1"
 
         dist = Path(bladerunner_acp.__file__).resolve().parents[1] / "browser-ui"
         self.assertTrue((dist / "index.html").is_file())
+        manifest = json.loads((dist / "manifest.webmanifest").read_text())
+        self.assertEqual(manifest["name"], "Bladerunner")
+        self.assertEqual(manifest["start_url"], "./")
+        self.assertEqual(manifest["display"], "standalone")
+        for item in manifest["icons"]:
+            self.assertTrue((dist / item["src"]).is_file())
         html = login_page._LOGIN_HTML_TEMPLATE
+        self.assertIn("manifest.webmanifest", html)
+        self.assertIn("Bladerunner", html)
         self.assertNotIn("https://", html)
         self.assertNotIn("nous", html.lower())
         request = SimpleNamespace(
