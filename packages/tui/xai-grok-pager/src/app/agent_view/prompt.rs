@@ -252,7 +252,10 @@ impl AgentView {
                         });
                         self.prompt.slash_commit_preview();
                         self.prompt.accept_slash_completion(&self.session.models);
-                        if chains {
+                        // Enter on the SSH command opens its menu. Tab keeps
+                        // the inline host suggestions for command shortcuts.
+                        let ssh_menu = snap.cursor_in_command && self.prompt.text() == "/ssh ";
+                        if chains && !ssh_menu {
                             return InputOutcome::Changed;
                         }
                         self.prompt.slash_close();
@@ -1121,6 +1124,26 @@ mod slash_menu_enter_tests {
         for _ in 0..idx {
             agent.prompt.slash_move_selection(1);
         }
+    }
+
+    #[test]
+    fn ssh_enter_opens_the_menu_and_tab_keeps_inline_completion() {
+        let mut agent = agent_with_slash("/ssh");
+        let outcome = agent.handle_prompt_key_for_test(&enter());
+        assert!(matches!(outcome,
+            InputOutcome::Action(Action::SendPrompt(ref command)) if command == "/ssh"));
+
+        let mut agent = agent_with_slash("/ssh");
+        let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+        let _ = agent.handle_prompt_key_for_test(&tab);
+        assert_eq!(agent.prompt.text(), "/ssh ");
+        assert!(agent.prompt.slash_open());
+
+        let mut agent = agent_with_slash("/ss");
+        select_display(&mut agent, "/ssh");
+        let outcome = agent.handle_prompt_key_for_test(&enter());
+        assert!(matches!(outcome,
+            InputOutcome::Action(Action::SendPrompt(ref command)) if command.trim() == "/ssh"));
     }
 
     #[test]

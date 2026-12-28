@@ -1,7 +1,21 @@
 # SSH sessions
 
-Use a trusted SSH host such as `me@server` or an alias from `~/.ssh/config`.
-On Home or in a chat, type `/ssh` and press Space to see named hosts from
+On Home or in a chat, type `/ssh` and press Enter. Use ↑ and ↓ to choose
+an action, then press Enter. Esc goes back. Ctrl+C closes the menu.
+
+- **New remote chat** opens a new tab on a trusted host.
+- **Continue this chat** copies your saved conversation and tool output.
+  Select an SSH alias or type `me@server`. Enter the remote folder without
+  quotes, even if it contains spaces. Leave it blank for the login folder.
+  Check the destination before you choose **Copy & connect**.
+- **Resume a chat** lists recent sessions. Select a title to see its folder
+  and session ID, then press Enter to reconnect.
+- **Check a host** verifies SSH access and offers setup if needed.
+  **Sign in** starts device login on that host.
+
+In a remote tab, open `/ssh` to return with the chat, detach, or start a
+new local or remote chat. You can also type complete commands directly.
+Press Space or Tab after `/ssh` to see named hosts from
 `~/.ssh/config` and its `Include` files. Type to filter, use the arrow keys
 to select a host, then press Tab to fill it in or Enter to connect. Host
 suggestions also appear after commands such as `/ssh portal ` and `/ssh check `.
@@ -42,6 +56,17 @@ Press Esc to hide the popup and keep the copy going. Stay in the same tab
 until the destination opens the session. If the copy fails, you can keep
 working in the original session. Only `/ssh login` opens a remote terminal.
 
+If the connection fails, the popup shows the host and the error. Choose
+**Retry** to repeat the request or Esc to close it. If the chat was saved
+but could not open, **Open copy** reopens it without another transfer.
+
+If the provider rejects encrypted history from the previous session,
+Bladerunner retries once without the model-specific history in that request.
+The saved chat stays intact. If a prompt still fails after the tab connects,
+check the host's models with `/model`.
+The remote agent uses the host's settings and sign-in. Its default log is
+`~/.bladerunner/logs/unified.jsonl` on the host.
+
 Long conversations can exceed 64 MiB. Both computers need temporary disk
 space for the snapshot, and the destination needs space for the new session.
 Each individual message or transcript record can use up to 256 MiB.
@@ -69,8 +94,8 @@ first. In an SSH session, use `!ls` to inspect remote files and `/hub list` or
 1. In the remote chat, ask Bladerunner to start the server in the background,
    or press **Ctrl+B** while a foreground command runs.
 2. Run `/ssh detach`. Your local tab displays the command to reconnect.
-3. Run `/ssh resume dev ID` to reopen the session in its saved remote folder.
-   Use `/ssh list dev` to find recent session IDs after a disconnect.
+3. Run `/ssh resume dev` and choose the chat to reopen it in its saved
+   remote folder. Use `/ssh resume dev ID` if you already know the session ID.
 
 On resume, Bladerunner waits for the remote session to confirm Ask mode.
 This resets Auto or always-approve for that session.

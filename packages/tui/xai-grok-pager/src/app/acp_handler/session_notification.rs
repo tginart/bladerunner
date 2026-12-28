@@ -262,6 +262,7 @@ pub(super) fn handle_session_notification(notif: &acp::ExtNotification, app: &mu
                 &mut agent.session,
                 &mut agent.scrollback,
                 is_api_key_auth,
+                agent.ssh_host.as_deref(),
             );
             if let Some(used) = compaction_context_refresh(update) {
                 refresh_context_used(agent, used);
@@ -1464,6 +1465,7 @@ pub(super) fn handle_child_session_notification(
                     &mut child_view.session,
                     &mut child_view.scrollback,
                     is_api_key_auth,
+                    agent.ssh_host.as_deref(),
                 );
                 if let Some(tokens_after) = compact_tokens {
                     refresh_context_used(child_view, tokens_after);
@@ -1489,6 +1491,7 @@ pub(super) fn handle_child_session_notification(
                     &mut child_view.session,
                     &mut child_view.scrollback,
                     is_api_key_auth,
+                    agent.ssh_host.as_deref(),
                 )
             } else {
                 false
@@ -1510,13 +1513,14 @@ pub(crate) fn apply_session_event_for_test(
     session: &mut AgentSession,
     scrollback: &mut crate::scrollback::state::ScrollbackState,
 ) -> bool {
-    apply_session_event(update, session, scrollback, false)
+    apply_session_event(update, session, scrollback, false, None)
 }
 pub(super) fn apply_session_event(
     update: &XaiSessionUpdate,
     session: &mut AgentSession,
     scrollback: &mut crate::scrollback::state::ScrollbackState,
     is_api_key_auth: bool,
+    ssh_host: Option<&str>,
 ) -> bool {
     match update {
         XaiSessionUpdate::AutoCompactStarted { percentage, .. } => {
@@ -1574,7 +1578,7 @@ pub(super) fn apply_session_event(
         }
         XaiSessionUpdate::RetryState(retry) => {
             tracing::debug!("Retry state: {retry:?}");
-            apply_retry_state(retry, session, scrollback, is_api_key_auth);
+            apply_retry_state(retry, session, scrollback, is_api_key_auth, ssh_host);
             true
         }
         XaiSessionUpdate::ImageDropped { notes } => {
@@ -1632,6 +1636,7 @@ pub(super) fn apply_retry_state(
     session: &mut AgentSession,
     scrollback: &mut crate::scrollback::state::ScrollbackState,
     is_api_key_auth: bool,
+    ssh_host: Option<&str>,
 ) {
     let mut is_credit_limit = false;
     let mut is_reauth = false;
@@ -1728,14 +1733,18 @@ pub(super) fn apply_retry_state(
                     error_type: Some(error_type.clone()),
                 }));
             } else {
-                scrollback.push_block(RenderBlock::session_event(
-                    crate::app::error_display::format_request_failure(
-                        None,
-                        Some(error_type.as_str()),
-                        message,
-                    )
-                    .into_session_event(),
-                ));
+                let mut failure = crate::app::error_display::format_request_failure(
+                    None,
+                    Some(error_type),
+                    message,
+                );
+                if let Some(host) = ssh_host
+                    && wire == crate::app::error_display::WireErrorType::Api
+                    && failure.status.is_none()
+                {
+                    failure = crate::app::error_display::ssh_model_failure(host, message);
+                }
+                scrollback.push_block(RenderBlock::session_event(failure.into_session_event()));
             }
         }
     }

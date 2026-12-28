@@ -10,7 +10,7 @@ use xai_acp_lib::{AcpAgentTx, AcpClientMessage};
 
 use crate::app::actions::{Action, Effect};
 use crate::app::app_view::{ActiveView, AppView, InputOutcome};
-use crate::app::ssh_setup::{Choice, SshSetup, Stage};
+use crate::app::ssh_setup::{Choice, Picker, SshSetup, Stage};
 use crate::scrollback::block::RenderBlock;
 use crate::slash::commands::ssh::USAGE;
 use crate::ssh::{Operation, Progress, Request, Source};
@@ -32,7 +32,7 @@ pub(super) fn dispatch_ssh(app: &mut AppView, args: &str) -> Vec<Effect> {
 fn route(app: &mut AppView, args: &str) -> Result<Option<Action>> {
     let words = shlex::split(args).context("Unclosed quote in /ssh")?;
     let args: Vec<_> = words.iter().map(String::as_str).collect();
-    if matches!(args.as_slice(), [] | ["help"]) {
+    if matches!(args.as_slice(), ["help"]) {
         report(app, USAGE);
         return Ok(None);
     }
@@ -43,6 +43,14 @@ fn route(app: &mut AppView, args: &str) -> Result<Option<Action>> {
             && app.pending_ssh_login.is_none(),
         "SSH connection already pending"
     );
+    if args.is_empty() {
+        let remote = app
+            .active_agent()
+            .and_then(|agent| agent.ssh_host.as_deref());
+        let menu = Picker::menu(remote, app.active_session_id().is_some());
+        show_picker(app, menu);
+        return Ok(None);
+    }
     if let Some(agent) = app.active_agent()
         && let Some(link) = agent.ssh_link.as_ref()
     {
@@ -80,10 +88,17 @@ fn route(app: &mut AppView, args: &str) -> Result<Option<Action>> {
     }
     let (operation, host, dir) = match args.as_slice() {
         ["new", "local"] | ["local"] => return Ok(Some(Action::NewSession)),
+        [verb @ ("new" | "portal" | "check" | "install" | "login" | "list" | "resume")] => {
+            if *verb == "portal" {
+                source_session(app)?;
+            }
+            show_picker(app, Picker::hosts(verb));
+            return Ok(None);
+        }
         ["check", host] => (Operation::Check, host, None),
         ["install", host] => (Operation::Install, host, None),
         ["login", host] => (Operation::Login, host, None),
-        ["list", host] => (Operation::List, host, None),
+        ["list" | "resume", host] => (Operation::List, host, None),
         ["resume", host, id] => (
             Operation::Resume(id.parse().context("Use the session UUID from /ssh list")?),
             host,
@@ -106,13 +121,7 @@ fn route(app: &mut AppView, args: &str) -> Result<Option<Action>> {
         "Use /ssh new local to start a local session."
     );
     crate::ssh::validate_host(host)?;
-    // Resume resets the actor to Ask. Reject a duplicate before it can change a live tab.
-    if let Operation::Resume(id) = operation {
-        ensure!(
-            super::ctx::find_agent_id_by_session_id(&app.agents, &id.to_string()).is_none(),
-            "This session is already open"
-        );
-    }
+    check_resume(app, operation)?;
     let local_dir = app
         .active_agent()
         .map_or_else(|| app.cwd.clone(), |a| a.session.cwd.clone());
@@ -124,6 +133,22 @@ fn route(app: &mut AppView, args: &str) -> Result<Option<Action>> {
         local_dir,
     });
     Ok(None)
+}
+
+fn show_picker(app: &mut AppView, picker: Picker) {
+    let source = app.active_session_id().map(str::to_owned);
+    app.ssh_setup = Some(SshSetup::new(app.active_view, Stage::Pick(picker, source)));
+}
+
+// Resume resets the actor to Ask. Reject duplicates before the request leaves this tab.
+fn check_resume(app: &AppView, operation: Operation) -> Result<()> {
+    if let Operation::Resume(id) = operation {
+        ensure!(
+            super::ctx::find_agent_id_by_session_id(&app.agents, &id.to_string()).is_none(),
+            "This session is already open"
+        );
+    }
+    Ok(())
 }
 
 /// Purpose: Avoid a partial snapshot or a copy of the wrong tab.
@@ -181,31 +206,62 @@ pub(in crate::app) fn setup_input(
     app: &mut AppView,
     event: &crossterm::event::Event,
 ) -> InputOutcome {
-    let Some(choice) = app.ssh_setup.as_ref().and_then(|panel| panel.input(event)) else {
+    let Some(choice) = app.ssh_setup.as_mut().and_then(|panel| panel.input(event)) else {
         return InputOutcome::Unchanged;
     };
-    let mut panel = app.ssh_setup.take().unwrap();
+    if matches!(choice, Choice::Changed) {
+        return InputOutcome::Changed;
+    }
+    let panel = app.ssh_setup.take().unwrap();
     if matches!(choice, Choice::Dismiss) {
         return InputOutcome::Changed;
     }
-    let same_source = match panel.request.operation {
-        Operation::Portal(id) | Operation::Return(id) => source_session(app).ok() == Some(id),
-        _ => true,
+    let same_source = match &panel.stage {
+        Stage::Pick(_, source) => source.as_deref() == app.active_session_id(),
+        Stage::Confirm(request, _) | Stage::Failed(request, ..) => match request.operation {
+            Operation::Portal(id) | Operation::Return(id) => source_session(app).ok() == Some(id),
+            _ => true,
+        },
+        Stage::Busy(..) => false,
     };
     if app.active_view != panel.origin || !same_source {
         report(app, "The original session changed. Try /ssh again.");
         return InputOutcome::Changed;
     }
-    let Stage::Confirm(setup) = &panel.stage else {
-        return InputOutcome::Changed;
+    if let Choice::Run(args) = choice {
+        return InputOutcome::Action(Action::Ssh(args));
+    }
+    let (mut request, approved) = match panel.stage {
+        Stage::Confirm(request, setup) => (request, Some(setup.source)),
+        // Once import succeeds, another transfer would create a duplicate chat.
+        Stage::Failed(request, Progress::Opening(id), _) => {
+            let action = match request.operation {
+                Operation::Return(_) => {
+                    Action::LoadSession(id.to_string(), Some(request.local_dir), false)
+                }
+                Operation::Portal(_) => Action::Ssh(format!("resume {} {id}", request.host)),
+                _ => unreachable!(),
+            };
+            return InputOutcome::Action(action);
+        }
+        Stage::Failed(request, ..) => (request, None),
+        _ => return InputOutcome::Unchanged,
     };
-    panel.request.approved = Some(setup.source);
-    panel.stage = Stage::Busy(match setup.source {
-        Source::Local => Progress::Installing(0),
-        Source::Release => Progress::Downloading,
-    });
-    app.pending_ssh = Some(panel.request.clone());
-    app.ssh_setup = Some(panel);
+    if let Err(error) = check_resume(app, request.operation) {
+        report(app, &error.to_string());
+        return InputOutcome::Changed;
+    }
+    request.approved = approved;
+    let progress = match approved {
+        Some(Source::Local) => Progress::Installing(0),
+        Some(Source::Release) => Progress::Downloading,
+        None => Progress::Checking,
+    };
+    app.ssh_setup = Some(SshSetup::new(
+        panel.origin,
+        Stage::Busy(request.clone(), progress),
+    ));
+    app.pending_ssh = Some(request);
     InputOutcome::Changed
 }
 
@@ -250,18 +306,10 @@ pub(in crate::app) fn start(app: &mut AppView, events: &UnboundedSender<Event>) 
     let local = app.acp_tx.clone();
     let events = events.clone();
     if request.approved.is_none() {
-        if matches!(
-            request.operation,
-            Operation::Portal(_) | Operation::Return(_)
-        ) {
-            app.ssh_setup = Some(SshSetup::new(
-                app.active_view,
-                request.clone(),
-                Stage::Busy(Progress::Checking),
-            ));
-        } else {
-            app.show_toast(&format!("Checking SSH on {}…", request.host));
-        }
+        app.ssh_setup = Some(SshSetup::new(
+            app.active_view,
+            Stage::Busy(request.clone(), Progress::Checking),
+        ));
     }
     tokio::spawn(async move {
         let progress = events.clone();
@@ -283,14 +331,16 @@ pub(in crate::app) fn receive(
 ) -> Vec<Effect> {
     match event {
         Event::Progress(progress) => {
-            if let Some(panel) = &mut app.ssh_setup {
-                panel.stage = Stage::Busy(progress);
+            if let Some(panel) = &mut app.ssh_setup
+                && let Stage::Busy(_, stage) = &mut panel.stage
+            {
+                *stage = progress;
             }
             vec![]
         }
         Event::Ready(request, result) => {
             let origin = app.ssh_busy.take();
-            app.ssh_setup = None;
+            let panel = app.ssh_setup.take();
             let result = result.and_then(|response| {
                 if let Response::Message(message) = response {
                     report(app, &message);
@@ -301,21 +351,34 @@ pub(in crate::app) fn receive(
                     "The active tab changed. Try /ssh again."
                 );
                 match response {
+                    Response::Sessions(rows) => {
+                        show_picker(app, Picker::sessions(&request.host, rows));
+                    }
                     Response::NeedsSetup(setup) => {
                         app.ssh_setup = Some(SshSetup::new(
                             app.active_view,
-                            request,
-                            Stage::Confirm(setup),
+                            Stage::Confirm(request.clone(), setup),
                         ));
                     }
                     Response::Login(connection) => app.pending_ssh_login = Some(connection),
-                    Response::Attached(session) => return install(app, request, *session, events),
+                    Response::Attached(session) => {
+                        return install(app, request.clone(), *session, events);
+                    }
                     Response::Message(_) => unreachable!(),
                 }
                 Ok(vec![])
             });
             result.unwrap_or_else(|e| {
-                report(app, &format!("SSH failed. {e:#}"));
+                if origin == Some(app.active_view)
+                    && let Some(Stage::Busy(_, progress)) = panel.map(|panel| panel.stage)
+                {
+                    app.ssh_setup = Some(SshSetup::new(
+                        app.active_view,
+                        Stage::Failed(request, progress, format!("{e:#}")),
+                    ));
+                } else {
+                    report(app, &format!("SSH failed. {e:#}"));
+                }
                 vec![]
             })
         }

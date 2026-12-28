@@ -200,9 +200,11 @@ watch the agents in `/workflows`. See the [workflow example](packages/tui/xai-gr
 
 ## SSH sessions
 
-Use `/ssh dev ~/project` to start a session on an SSH host or
+Type `/ssh` and press Enter to choose a host and start, copy or resume a chat.
+For a shortcut, use `/ssh dev ~/project` to start a session on an SSH host or
 `/ssh portal dev ~/project` to continue your current conversation there.
-Bladerunner checks the host and installs itself if missing. On the host,
+Bladerunner checks the host and asks before it installs the SSH backend.
+In a remote chat,
 `/ssh local` brings the conversation back. Use `/ssh detach` to leave a
 server running and return to your local tab. See the [SSH guide](docs/ssh.md)
 for sign-in, reconnect commands, and what transfers.

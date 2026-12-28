@@ -3752,7 +3752,7 @@ impl WelcomeInputCtx<'_> {
     /// Purpose: Complete SSH destinations before Home sends text to the chief.
     /// Input: One key from the focused prompt. Output: True if the menu consumed the key.
     fn handle_ssh_menu(&mut self, key: KeyCode) -> bool {
-        if self.prompt.text() == "/ssh" && matches!(key, KeyCode::Enter | KeyCode::Tab) {
+        if self.prompt.text() == "/ssh" && key == KeyCode::Tab {
             self.prompt.append_text(" ");
             self.refresh_ssh_menu();
             return true;
@@ -10294,10 +10294,11 @@ pub(crate) mod tests {
         let press =
             |app: &mut AppView, code| app.handle_input(&key_event(code, KeyModifiers::NONE));
         let _ = app.handle_input(&Event::Paste("/ssh".into()));
-        assert!(matches!(
-            press(&mut app, KeyCode::Enter),
-            InputOutcome::Changed
-        ));
+        assert!(matches!(press(&mut app, KeyCode::Enter),
+            InputOutcome::Action(Action::Ssh(args)) if args.is_empty()));
+        assert!(app.welcome_prompt.text().is_empty());
+        let _ = app.handle_input(&Event::Paste("/ssh".into()));
+        let _ = press(&mut app, KeyCode::Tab);
         assert_eq!(app.welcome_prompt.text(), "/ssh ");
         assert!(app.welcome_prompt.slash_open());
         let _ = press(&mut app, KeyCode::Esc);

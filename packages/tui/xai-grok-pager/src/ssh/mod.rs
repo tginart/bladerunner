@@ -20,6 +20,12 @@ pub(crate) use transport::{Connection, Operation, Outcome, Progress, Request};
 
 const PROTOCOL: &str = "bladerunner-ssh-v3";
 
+pub(crate) struct RemoteSession {
+    pub id: Uuid,
+    pub folder: String,
+    pub title: String,
+}
+
 pub(crate) fn validate_host(host: &str) -> Result<()> {
     ensure!(
         !host.is_empty()
@@ -78,8 +84,8 @@ impl Helper {
                         println!(
                             "{}  {}  {}",
                             session.info.id,
-                            session.info.cwd,
-                            session.display_title()
+                            session.info.cwd.replace(char::is_control, " "),
+                            session.display_title().replace(char::is_control, " ")
                         );
                     }
                 }
