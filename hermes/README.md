@@ -189,20 +189,31 @@ one gateway active per account.
 ## Model selection
 
 **Agents → Chief → How it thinks → AI model** sets the default for new
-chats with Chief. The model button beside the message box selects a model
-for the conversation. A pinned choice can override the default in a new chat.
+chats with Chief. The same two controls beside the message box apply to
+the current chat. A pinned choice can override the default in a new chat.
 Choose **Use Settings default** in the model menu to remove that override.
 
-Hermes manages the conversation and the agent profile. Bladerunner runs the
-turn with the selected model. The agent and its model can run on different
-machines. Opening the dashboard on a laptop does not add its models to Chief.
+**Model** lists concrete names under **Local models** and **Codex**.
+A local model runs on one of your machines. For example, Chief can run
+on the Mac mini and send a turn to Mistral 5 Nano on Mac Studio.
+A model in your shared configuration stays disabled until the agent has
+a connection for it. Opening the dashboard on a laptop does not give
+Chief access to that laptop. A connected local model can be selected
+even while its server is offline.
 
-| Choice | Behavior in the example above |
+**Routing** determines what happens to the selected model before each turn.
+
+| Rule | Behavior |
 | --- | --- |
-| Auto · My machines (`local-auto`) | Checks for Mistral 5 Nano on Mac Studio before each message. Stops if Studio is unavailable. |
-| Mistral 5 Nano | Uses the Studio model directly without fallback. |
-| GPT-6.2 Sol | Sends the chat to OpenAI through Codex. |
-| Auto · Codex fallback (`local-or-codex`) | Tries Studio first. If the local check fails, the chat can go to OpenAI. |
+| Fixed | Use exactly the selected model. A direct Codex selection sends the chat to OpenAI. |
+| Local only | Check the selected local model first, then the other approved local models. Stop if none are available. |
+| Codex fallback | Try the local models first. If none are available, send the chat to OpenAI via the configured Codex model. |
+
+The model button preserves a compatible rule. Choosing Codex directly or
+a model outside the rule selects **Fixed**. Only the routing control can
+enable cloud fallback. Existing `local-auto` and `local-or-codex` choices
+use the first local model in the respective pool. A saved choice such as
+`local-auto@studio/mistral-5-nano` gives that member priority in this chat.
 
 Edit `bladerunner.model_pools` in the agent's `config.yaml` to change the
 order of its approved models. The terminal reads its own Bladerunner
@@ -219,7 +230,7 @@ or forward a loopback-only server with SSH. Probes support an inline
 `api_key` or a named `auth_provider` with `command = "/bin/cat"` and one
 absolute key-file path in `args`.
 
-At each turn the profile probes the local catalogs in parallel. The first
+For a routing rule the profile probes the local catalogs in parallel. The first
 entry in priority order whose ID appears in `GET /v1/models` wins.
 `local-auto` stops if no local server qualifies. The optional
 `local-or-codex` pool explicitly permits the final Codex choice, including

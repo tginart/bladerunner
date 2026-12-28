@@ -33,7 +33,7 @@ model = "alpha"
 [model.blocked]
 model = "beta"
 """)
-        self.cfg = SimpleNamespace(root=self.root, managed=True)
+        self.cfg = SimpleNamespace(root=self.root, managed=True, name="chief")
         self.entries = {"allowed": {}, "blocked": {}}
         self.pools = {"local-auto": ["blocked"]}
         self.settings = {
@@ -53,7 +53,7 @@ model = "beta"
         self.assertEqual(config["models"]["allowed_models"], ["allowed"])
         self.assertEqual(config["models"]["default"], "allowed")
         with patch("bladerunner_acp.routing._probe", return_value=True) as probe:
-            for name in ["blocked", "local-auto", "unknown"]:
+            for name in ["blocked", "local-auto", "local-auto@blocked", "unknown"]:
                 with self.assertRaises(routing.Unavailable):
                     self.select(name)
             probe.assert_not_called()
@@ -68,6 +68,39 @@ model = "beta"
         return routing.select_model(
             self.root, name, self.pools, entries=self.entries, managed=True
         )
+
+    def test_unconnected_models_are_display_only(self) -> None:
+        """Purpose: A source model name must not grant access to a new server.
+        Input: One approved route and a laptop model absent from this host.
+        Output: Only the approved route can receive a probe or a turn.
+        """
+        laptop = "local/laptop"
+        self.publish(
+            {"allowed": "alpha", laptop: "laptop-small", "openai-codex/x": None}
+        )
+        self.pools["local-auto"].append("allowed")
+        with (
+            patch("hermes_cli.config.load_config", return_value=self.settings),
+            patch("bladerunner_acp.profile", return_value=self.cfg),
+            patch("bladerunner_acp.transport.pool") as pool,
+            patch("bladerunner_acp.policy.catalog", return_value=self.entries),
+            patch("bladerunner_acp.routing._available", return_value=True) as probe,
+        ):
+            self.assertEqual(
+                routing.status(probe=False), {"modes": {"local-auto": ["allowed"]}}
+            )
+            pool.assert_not_called()
+            probe.assert_not_called()
+            status = routing.status()
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[0], "allowed")
+            self.assertEqual(status["models"], {"allowed": "Available"})
+            self.assertEqual(
+                status["disconnected"], {laptop: "laptop-small", "openai-codex/x": None}
+            )
+            self.assertEqual(routing.model_options(laptop)["model"], "")
+            with self.assertRaises(routing.Unavailable):
+                self.select(laptop)
 
     def test_reconnect_gate(self) -> None:
         """Purpose: A fresh SSH connection must suspend stale grants.

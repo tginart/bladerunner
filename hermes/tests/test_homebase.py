@@ -74,6 +74,24 @@ base_url="http://127.0.0.1:{server.server_port}/v1"
                         ),
                         expected,
                     )
+                for rule in pools:
+                    preferred = f"{rule}@studio"
+                    for available, expected in [
+                        (["spark-model", "studio-model"], "studio"),
+                        (["spark-model"], "spark"),
+                    ]:
+                        server.models = available
+                        self.assertEqual(
+                            routing.select_model(
+                                root, preferred, pools, entries=entries
+                            ),
+                            expected,
+                        )
+                    for disallowed in ["missing", "openai-codex/test"]:
+                        with self.assertRaises(routing.Unavailable):
+                            routing.select_model(
+                                root, f"{rule}@{disallowed}", pools, entries=entries
+                            )
                 server.models = ["wrong-model"]
                 with self.assertRaises(routing.Unavailable):
                     routing.select_model(root, "local-auto", pools, entries=entries)
@@ -268,8 +286,16 @@ base_url="http://127.0.0.1:{server.server_port}/v1"
         ):
             options = build_model_options_payload(load_picker_context(config=cfg))
             self.assertEqual(
-                options["providers"][0]["models"], ["local-auto", "openai-codex/test"]
+                options["providers"][0]["models"], ["openai-codex/test", "mac"]
             )
+            for model in ["local-auto", "local-auto@mac", "mac"]:
+                self.assertEqual(routing.model_options(model)["model"], model)
+                result = switch_model(
+                    raw_input=model,
+                    current_provider="bladerunner",
+                    current_model="mac",
+                )
+                self.assertEqual(result.new_model, model)
             choice = switch_model(
                 raw_input="openai-codex/test",
                 current_provider="bladerunner",

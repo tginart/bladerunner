@@ -22,8 +22,8 @@ class Unavailable(Exception):
     """No model in the requested pool currently serves its configured ID."""
 
 
-def model_options(current: str) -> dict:
-    """Purpose: Expose approved routes and modes for the active profile.
+def model_options(current: str, *, include_pools: bool = False) -> dict:
+    """Purpose: List concrete models. Keep saved routing choices valid for old sessions.
     Input: A saved model ID, which may no longer be allowed.
     Output: The picker inventory without stale or unapproved selections.
     """
@@ -34,17 +34,24 @@ def model_options(current: str) -> dict:
 
     config = load_config()
     settings = config.get("bladerunner", {})
-    default = config["model"]["default"]
     pools = settings.get("model_pools", {})
-    names = list(dict.fromkeys([default, *settings.get("models", []), *pools]))
     cfg = profile()
     entries = policy.catalog(pool().get(cfg))
     routes = _routes(cfg.root, entries, required=cfg.managed)
-    offered = [
-        name for name in names if any(m in routes for m in pools.get(name, [name]))
-    ]
+    offered = [key for key in _model_ids(config) if key in routes]
+    modes = []
+    for name, members in pools.items():
+        eligible = [key for key in members if key in offered]
+        if eligible:
+            modes.append(name)
+        if name in ("local-auto", "local-or-codex"):
+            modes.extend(
+                f"{name}@{key}"
+                for key in eligible
+                if not key.startswith("openai-codex/")
+            )
     return {
-        "model": current if current in offered else "",
+        "model": current if current in offered or current in modes else "",
         "provider": "bladerunner",
         "providers": [
             {
@@ -53,10 +60,20 @@ def model_options(current: str) -> dict:
                 "is_current": True,
                 "authenticated": any(_unlocked(entries[k]) for k in routes),
                 "is_user_defined": False,
-                "models": offered,
+                "models": offered + modes if include_pools else offered,
             }
         ],
     }
+
+
+def _model_ids(config: dict) -> list[str]:
+    """Use the same ordered, concrete IDs for display and availability checks."""
+    settings = config.get("bladerunner", {})
+    pools = settings.get("model_pools", {})
+    ids = [config["model"]["default"], *settings.get("models", [])]
+    for members in pools.values():
+        ids.extend(members)
+    return [key for key in dict.fromkeys(ids) if key not in pools]
 
 
 def _routes(root: Path, entries: dict, *, required: bool) -> dict:
@@ -84,6 +101,23 @@ def select_model(
     Output: One unlocked route. Only an explicit mixed mode can use Codex.
     """
     routes = _routes(root, entries, required=managed)
+    # Keep the rule and preferred model in the existing per-chat selection.
+    # Only a configured member can move to the front of an approved pool.
+    rule, separator, preferred = requested.partition("@")
+    if (
+        separator
+        and rule in ("local-auto", "local-or-codex")
+        and requested not in routes
+    ):
+        if (
+            preferred not in pools.get(rule, [])
+            or preferred not in routes
+            or preferred.startswith("openai-codex/")
+        ):
+            raise Unavailable("The chosen model is no longer available for this rule.")
+        requested = rule
+    else:
+        preferred = ""
     if requested not in pools:
         if requested not in routes:
             raise Unavailable("Model is no longer permitted. Choose another model.")
@@ -105,6 +139,8 @@ def select_model(
         or (cloud and requested != "local-or-codex")
     ):
         raise ValueError("Only Local Or Codex may use a final Codex fallback")
+    if preferred:
+        local = [preferred, *(k for k in local if k != preferred)]
     local = [k for k in local if k in routes and _unlocked(routes[k])]
     config = _load(root)
     with ThreadPoolExecutor(max_workers=max(1, len(local))) as workers:
@@ -119,7 +155,7 @@ def select_model(
     )
 
 
-def status(chat: str = "") -> dict:
+def status(chat: str = "", *, probe: bool = True) -> dict:
     """Purpose: Report the active profile's eligible routes and live availability.
     Input: The caller's profile context. Never return URLs or credentials.
     Output: The policy revision, mode membership and exact local model health.
@@ -130,20 +166,24 @@ def status(chat: str = "") -> dict:
     from .transport import pool
 
     cfg = profile()
-    settings = load_config().get("bladerunner", {})
+    profile_config = load_config()
+    settings = profile_config.get("bladerunner", {})
     config = _load(cfg.root)
     data = policy.read(cfg.root, required=cfg.managed)
-    routes = _routes(cfg.root, policy.catalog(pool().get(cfg)), required=cfg.managed)
+    # A closed model button must not wake a socket-activated model server.
+    modes = settings.get("model_pools", {})
+    if not probe:
+        return {
+            "modes": {
+                mode: [key for key in ids if policy.permits(data, config, key)]
+                for mode, ids in modes.items()
+            }
+        }
+    routes = policy.catalog(pool().get(cfg))
     states = {}
-    names = [
-        *settings.get("models", []),
-        *[
-            name
-            for members in settings.get("model_pools", {}).values()
-            for name in members
-        ],
-    ]
-    for key in dict.fromkeys(names):
+    for key in _model_ids(profile_config):
+        if not policy.permits(data, config, key):
+            continue
         if key not in routes:
             continue
         if not _unlocked(routes[key]):
@@ -163,12 +203,16 @@ def status(chat: str = "") -> dict:
         "last": last,
         "agent": cfg.name,
         "models": states,
+        # This read-only list never feeds selection, a probe or the ACP allowlist.
+        "disconnected": {
+            key: wire if key.startswith("local/") else None
+            for key, wire in (data["models"] if data else {}).items()
+            if key.startswith(("openai-codex/", "studio/", "spark/", "local/"))
+            and key not in states
+        },
         "policy": data["revision"] if data else None,
         "received": data["received"] if data else None,
-        "modes": {
-            k: [m for m in v if m in states]
-            for k, v in settings.get("model_pools", {}).items()
-        },
+        "modes": {k: [m for m in v if m in states] for k, v in modes.items()},
     }
 
 

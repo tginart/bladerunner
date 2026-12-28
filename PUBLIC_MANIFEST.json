@@ -1252,8 +1252,8 @@
     },
     {
       "path": "hermes/README.md",
-      "bytes": 19640,
-      "sha256": "16b1fd8c2d9da87c151643c256241666167a2ace97bc1d192fb949ec7c85ae1f",
+      "bytes": 20245,
+      "sha256": "894fab7ab20f72244f7e4cc896619919919151c5a9e4564b978fbcfc3a0d1e10",
       "mode": "0644"
     },
     {
@@ -1300,8 +1300,8 @@
     },
     {
       "path": "hermes/bladerunner_acp/routing.py",
-      "bytes": 8550,
-      "sha256": "68ed41d1c10e5dd1668f73af63b61d7793c1e78fb698855ca84d3120a43c78a1",
+      "bytes": 10553,
+      "sha256": "11eef2bfd19be0e9cec0f231c23462d91074cba12fad904db81a30df7c096373",
       "mode": "0644"
     },
     {
@@ -1342,8 +1342,8 @@
     },
     {
       "path": "hermes/contacts.patch",
-      "bytes": 87709,
-      "sha256": "3231dcb7a727caca57b6fba7a280e6535291e04fe0ec087560acd6c9a24e63ba",
+      "bytes": 94627,
+      "sha256": "e37f545ed66946e25b529c9e10ba4d4ef5a914c6887cd4cc5538d9c6378007bf",
       "mode": "0644"
     },
     {
@@ -1408,8 +1408,8 @@
     },
     {
       "path": "hermes/tests/dashboard.cjs",
-      "bytes": 5930,
-      "sha256": "0b5a3098eb93afd2d3a02a9e07d136ad90214dae2d51dc1e059910708b5dd5a9",
+      "bytes": 7069,
+      "sha256": "fdf8b27d6e57c02c9aa6732d21546550cffa684044d7282a3bd6766e81c4a092",
       "mode": "0644"
     },
     {
@@ -1426,8 +1426,8 @@
     },
     {
       "path": "hermes/tests/test_homebase.py",
-      "bytes": 12522,
-      "sha256": "9d012c3469bf1a931d7636df5ff9aaeddb41f515b529903a2086ebafb56b5d31",
+      "bytes": 13797,
+      "sha256": "bde0d45b0725c8ea6d15c95f7de42fd2085057e627fad8306cf6cb936ce1c94d",
       "mode": "0644"
     },
     {
@@ -1444,8 +1444,8 @@
     },
     {
       "path": "hermes/tests/test_policy.py",
-      "bytes": 8331,
-      "sha256": "5f20eb8a0b4ebb44cf57238bad7ead3422a2a56cf805697188e1dc3ec72ab9f8",
+      "bytes": 9984,
+      "sha256": "ea3ba07d152590064796bf35a48fcf4f01c5d034f95b71ea666d61daac0a6aee",
       "mode": "0644"
     },
     {
@@ -1462,20 +1462,20 @@
     },
     {
       "path": "hermes/webapp.patch",
-      "bytes": 50620,
-      "sha256": "e8eaaa4227510267274411a56431ca5ce52118d6475571597055f70e68f07cb0",
-      "mode": "0644"
-    },
-    {
-      "path": "hermes/webapp/app/chat/composer/route-health.tsx",
-      "bytes": 2442,
-      "sha256": "43ba7ee7e6bd426d5b3d363f4031b2fb6a00fa83d4305aa5138b9e12e85839c2",
+      "bytes": 50640,
+      "sha256": "53329c2c523ce109001e742a12172952c6e735958715293cba44fb7b1e9df5c8",
       "mode": "0644"
     },
     {
       "path": "hermes/webapp/app/gateway/report-startup-latency.ts",
       "bytes": 51,
       "sha256": "27bbcdcf54f11351596fa8bb4a970efb8a89153c66981864b0a31ad21a2ed5cc",
+      "mode": "0644"
+    },
+    {
+      "path": "hermes/webapp/app/shell/model-choices.tsx",
+      "bytes": 6366,
+      "sha256": "ecbc2b3bf5eb502a1c11fabe73d66624174089645de30a0cd5038947ba1efd6c",
       "mode": "0644"
     },
     {
@@ -1486,8 +1486,8 @@
     },
     {
       "path": "hermes/webapp/lib/model-routes.ts",
-      "bytes": 2890,
-      "sha256": "c27d6578f450178eeda5eac9a436f3546b1f0f134faf0dea4a87349fd734d8be",
+      "bytes": 5643,
+      "sha256": "646a74f51d11e27d985d8f5ee51c78262fcb02c0bf1ce574a0730da38df6973e",
       "mode": "0644"
     },
     {

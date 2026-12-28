@@ -1,23 +1,31 @@
 /**
- * Purpose: Give the agent settings and chat picker the same model descriptions.
- * Input: Bladerunner IDs and the current agent's permitted pools in priority order.
- * Output: Display text only. The gateway selects the model at the start of a turn.
+ * Purpose: Separate the visible model from the routing rule in a saved selection.
+ * Input: The agent's allowed model IDs, source catalog and ordered pools.
+ * Output: Display rows and a selection for the existing gateway switch operation.
  */
 import { useQuery } from '@tanstack/react-query'
 
 import { hermesApi } from '@/api/client'
 import { displayModelName } from '@/lib/model-status-label'
 
-type Routes = {
+type Owner = { connectionId?: string; profile?: string }
+type Pools = Record<string, string[]>
+type Rule = 'fixed' | 'local-auto' | 'local-or-codex'
+export type Routes = {
   agent: string
   last: string | null
   models: Record<string, string>
-  modes: Record<string, string[]>
-  policy: string | null
-  received: number | null
+  disconnected: Record<string, string | null>
+  modes: Pools
 }
 
-export function useModelRoutes(owner: {connectionId?: string; profile?: string}, chat?: string | null) {
+export const RULES = {
+  fixed: 'Fixed',
+  'local-auto': 'Local only',
+  'local-or-codex': 'Codex fallback'
+}
+
+export function useModelRoutes(owner: Owner, chat?: string | null) {
   return useQuery({
     queryKey: ['bladerunner-routes', owner.connectionId, owner.profile, chat],
     queryFn: () => hermesApi<Routes>({
@@ -29,49 +37,107 @@ export function useModelRoutes(owner: {connectionId?: string; profile?: string},
   })
 }
 
-export function modelTitle(id: string): string {
-  const model = id.replace(/^bladerunner\//, '')
-  if (!model) return ''
-  const name = displayModelName(model)
-  const host = modelHost(model)
-  return host ? name + ' · ' + host : name
+/** Resolve old pool-only defaults without an availability probe on each chat open. */
+export function useModelSelection(id: string, owner: Owner) {
+  const { data } = useQuery({
+    queryKey: ['bladerunner-pools', owner.connectionId, owner.profile],
+    queryFn: () => hermesApi<{ modes: Pools }>({
+      ...owner, path: '/api/bladerunner/routes?probe=false'
+    }),
+    enabled: /^(bladerunner\/)?(local-auto|local-or-codex)$/.test(id),
+    staleTime: 60_000
+  })
+  return selection(id, data?.modes)
+}
+
+export function selection(id: string, modes: Pools = {}) {
+  const value = id.replace(/^bladerunner\//, '')
+  const [prefix, ...rest] = value.split('@')
+  const rule: Rule = prefix === 'local-auto' || prefix === 'local-or-codex' ? prefix : 'fixed'
+  const model = rule === 'fixed' ? value : rest.join('@') || modes[rule]?.find(key => !isCodex(key)) || ''
+  return { model, rule }
+}
+
+export function modelName(id: string): string {
+  if (!id) return 'Choose model'
+  return displayModelName(id).replace(/^(GPT-[0-9.]+)-([a-z])/, (_, version, initial) =>
+    version + ' ' + initial.toUpperCase())
+}
+
+/** Keep a rule only when the chosen model can be its first local target. */
+export function saveChoice(model: string, rule: Rule, modes: Pools): string {
+  if (rule === 'fixed' || isCodex(model) || !modes[rule]?.includes(model)) return model
+  return modes[rule][0] === model ? rule : rule + '@' + model
 }
 
 /**
- * Purpose: Explain automatic selection separately from a fixed model.
- * Input: One saved choice, plus the agent's currently permitted routes.
- * Output: Priority order, offline behavior and any cloud disclosure.
+ * Purpose: Merge the model names from the source with the host's usable choices.
+ * Input: The gateway picker IDs and the health snapshot for the same profile.
+ * Output: Local and Codex rows. A catalog entry alone cannot enable a row.
  */
-export function modelDescription(id: string, routes?: Routes): string {
-  const members = routes?.modes[id]
-  if (!members) {
-    if (id === 'local-auto') return 'Uses your machines only. Stops if none are available.'
-    if (id === 'local-or-codex') return 'May send this chat to OpenAI if your machines are offline.'
-    const state = routes?.models[id]
-    const location = isCodex(id) ? 'OpenAI cloud via Codex' : modelHost(id) || id
-    return [location, state, 'Fixed model'].filter(Boolean).join(' · ')
-  }
+export function modelRows(ids: string[], routes: Routes) {
+  const keys = [...new Set([...ids, ...Object.keys(routes.disconnected ?? {})])]
+  const agent = routes.agent.charAt(0).toUpperCase() + routes.agent.slice(1)
+  const rows = keys.filter(id => selection(id).rule === 'fixed' && !(id in routes.modes)).map(id => {
+    const cloud = isCodex(id)
+    const state = routes.models[id]
+    const wire = routes.disconnected?.[id]
+    const label = modelName(wire && /^[a-z0-9._-]+$/i.test(wire) ? wire : id)
+    const status = !state ? 'Not connected to ' + agent
+      : state.startsWith('Signed in') ? 'Signed in' : state
+    const host = !cloud && state && id.includes('/') ? hostName(id) : ''
+    return {
+      id, label, connected: Boolean(state), group: cloud ? 'Codex' : 'Local models',
+      description: [host, status].filter(Boolean).join(' · '),
+      disabled: !ids.includes(id) || !state || state === 'Sign in required'
+    }
+  })
+  return rows.sort((a, b) => Number(isCodex(a.id)) - Number(isCodex(b.id)))
+}
 
-  const local = members.filter(key => !isCodex(key))
-  const cloud = members.find(isCodex)
-  const order = local.map(key => modelTitle(key)).join(' → ')
-  if (!local.length && !cloud) return 'No approved models for this agent.'
-  if (!local.length) return 'Only ' + modelTitle(cloud!) + ' is configured. Sends this chat to OpenAI.'
-  if (cloud) {
-    return order + ' first. If unavailable, sends this chat to OpenAI via ' + displayModelName(cloud) + '.'
+/**
+ * Purpose: Describe each rule with the targets of the active agent.
+ * Input: The preferred model and the approved pools in profile order.
+ * Output: The fixed choice and each configured rule with its availability.
+ */
+export function ruleRows(model: string, routes: Routes) {
+  const rows: { id: Rule; disabled: boolean; detail: string }[] = [
+    { id: 'fixed', disabled: !model, detail: 'Use only ' + modelName(model) + '.' }
+  ]
+  const local = routes.modes['local-auto']
+  if (local) {
+    const others = local.filter(id => id !== model).map(modelName)
+    rows.push({
+      id: 'local-auto',
+      disabled: !local.includes(model),
+      detail: !local.includes(model) ? 'Choose a local model in this rule.'
+        : others.length ? 'Try ' + modelName(model) + ' first, then ' + others.join(' → ') + '.'
+        : 'Stop if ' + modelName(model) + ' is offline. This rule has one model.'
+    })
   }
-  return order + (local.length === 1 ? ' only. Stops if offline.' : '. First available each turn. No cloud fallback.')
+  const mixed = routes.modes['local-or-codex'] ?? []
+  const codex = mixed.find(isCodex)
+  if (codex) {
+    const signedIn = routes.models[codex]?.startsWith('Signed in')
+    const eligible = mixed.includes(model) && !isCodex(model)
+    rows.push({
+      id: 'local-or-codex',
+      disabled: !eligible || !signedIn,
+      detail: !signedIn ? 'Sign in to let OpenAI handle this chat if local models are offline.'
+        : !eligible ? 'Choose a local model in this rule.'
+        : 'If local models are offline, send this chat to OpenAI via ' + modelName(codex) + '.'
+    })
+  }
+  return rows
 }
 
 function isCodex(id: string): boolean {
   return id.startsWith('openai-codex/')
 }
 
-function modelHost(id: string): string {
-  if (!id.includes('/')) return ''
+function hostName(id: string): string {
   const prefix = id.split('/')[0]
-  if (isCodex(id)) return 'Codex'
   if (prefix === 'studio') return 'Mac Studio'
-  if (prefix === 'local') return 'Local server'
+  if (prefix === 'local') return 'Agent host'
   return displayModelName(prefix)
 }

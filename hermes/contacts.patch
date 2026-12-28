@@ -570,117 +570,320 @@
 
 --- a/apps/desktop/src/app/chat/composer/model-pill.tsx
 +++ b/apps/desktop/src/app/chat/composer/model-pill.tsx
-@@ -1,2 +1,4 @@
-+import { modelTitle } from '@/lib/model-routes'
-+import { RouteHealth } from './route-health'
+@@ -1,2 +1,5 @@
++import { RULES, modelName, useModelSelection } from '@/lib/model-routes'
++import { RoutingButton } from '@/app/shell/model-choices'
++import { $apiRequestScope, capabilityScoped, sessionReadOwnerPin } from '@/api/client'
  import { useStore } from '@nanostores/react'
  import { atom } from 'nanostores'
-@@ -65,4 +67,5 @@
-   // Prefer the chat-bar snapshot (already view-scoped by ChatView); fall back
-   // to the live SessionView atoms so a mid-flight session.info still paints.
+@@ -69,4 +72,11 @@
+   const currentModel = model.model || viewModel
+   const currentProvider = model.provider || viewProvider
++  const active = useStore($apiRequestScope)
 +  const storedId = useStore(view.$storedId)
-   const viewModel = useStore(view.$model)
-   const viewProvider = useStore(view.$provider)
-@@ -180,5 +183,5 @@
++  const pin = storedId ? sessionReadOwnerPin(storedId) : undefined
++  const owner = pin?.connectionId ? pin : capabilityScoped(active)
++  const selected = useModelSelection(currentModel, owner)
++  const shown = currentModel ? modelName(selected.model) : ''
++  const managed = currentProvider === 'bladerunner' || selected.rule !== 'fixed'
+   const fastMode = useStore(view.$fast)
+   const serviceTier = useStore(view.$serviceTier ?? UNKNOWN_TIER)
+@@ -162,5 +172,5 @@
+       fastMode={fastMode}
+       model={model}
+-      pillLabel={pillLabel}
++      pillLabel={managed ? shown : pillLabel}
+       pinnedLabel={copy.modelPinned}
+       pinnedOverride={pinnedOverride}
+@@ -180,5 +190,5 @@
 
    const baseTitle = currentProvider
 -    ? copy.modelTitle(providerDisplayName(currentProvider), currentModel || copy.modelNone)
-+    ? copy.modelTitle(providerDisplayName(currentProvider), modelTitle(currentModel) || copy.modelNone)
++    ? copy.modelTitle(providerDisplayName(currentProvider), (managed ? shown : currentModel) || copy.modelNone)
      : copy.switchModel
 
-@@ -265,5 +268,7 @@
-       >
-         <ModelMenuCloseContext.Provider value={() => setMenuOpen(false)}>
--          {model.modelMenuContent}
-+          <RouteHealth chat={storedId} model={currentModel}>
-+            {model.modelMenuContent}
-+          </RouteHealth>
-         </ModelMenuCloseContext.Provider>
-       </DropdownMenuContent>
-@@ -304,5 +309,5 @@
-       {currentModel.trim() ? (
-         <span className="portal-composer-model-name truncate">
--          {pillLabel ??
-+          {pillLabel ?? (shownModel.includes('/') ? modelTitle(shownModel) : null) ??
-             formatModelPillLabel(shownModel, {
-               fastMode,
---- a/apps/desktop/src/app/shell/model-catalog-menu.tsx
-+++ b/apps/desktop/src/app/shell/model-catalog-menu.tsx
-@@ -58,4 +58,5 @@
-   requestModelOptions
- } from '@/lib/model-options'
-+import { RouteCaption } from '@/app/chat/composer/route-health'
- import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
- import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
-@@ -1229,6 +1230,7 @@
-         <span className={cn('flex min-w-28 flex-1 items-center gap-1.5', limit.tone)}>
-           {decoration.icon !== undefined ? <ModelMenuRowIcon icon={decoration.icon} /> : null}
--          <span className="min-w-0 truncate">
--            <HighlightMatches foldSeparators query={search} text={name} />
-+          <span className="min-w-0">
-+            <span className="block truncate"><HighlightMatches foldSeparators query={search} text={name} /></span>
-+            {provider.slug === 'bladerunner' && <RouteCaption id={family.id} />}
-           </span>
-           {tag ? <ModelChip>{tag}</ModelChip> : null}
---- a/apps/desktop/src/lib/model-status-label.ts
-+++ b/apps/desktop/src/lib/model-status-label.ts
-@@ -181,4 +181,7 @@
-  *  tag, so distinct ids (e.g. `…-4.8` vs `…-4.8-fast`) don't collapse. */
- export function modelDisplayParts(model: string): { name: string; tag: string } {
-+  const route = model.replace(/^bladerunner\//, '')
-+  if (route === 'local-auto') return { name: 'Auto · My machines', tag: '' }
-+  if (route === 'local-or-codex') return { name: 'Auto · Codex fallback', tag: '' }
-   let { base, variant, quant } = splitTrailingTags(modelBaseId(model))
+@@ -220,4 +230,5 @@
 
+   return (
++    <>
+     <DropdownMenu modal={!portal} onOpenChange={setMenuOpen} open={menu.open}>
+       <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={title} side="top">
+@@ -269,4 +280,10 @@
+       </DropdownMenuContent>
+     </DropdownMenu>
++    {managed && !compact && (
++      <RoutingButton label={RULES[selected.rule]} disabled={disabled}>
++        {model.modelMenuContent}
++      </RoutingButton>
++    )}
++    </>
+   )
+ }
+--- a/apps/desktop/src/app/shell/model-menu-panel.tsx
++++ b/apps/desktop/src/app/shell/model-menu-panel.tsx
+@@ -13,4 +13,5 @@
+
+ import { LocalSetupMenuRow } from './local-setup-menu-row'
++import { ModelChoices } from './model-choices'
+ import { ModelCatalogMenu } from './model-catalog-menu'
+ import { type ModelMenuHostProps, useModelMenuController } from './use-model-menu-controller'
+@@ -37,5 +38,6 @@
+   const view = useSessionView()
+   const modelSource = useStore($currentModelSource)
+-  const { activeSessionId, controller } = useModelMenuController(props)
++  const storedId = useStore(view.$storedId)
++  const { activeSessionId, controller, defaultEffort, modelOptions } = useModelMenuController(props)
+   // Same condition as the pill's pin dot: a draft whose next session.create
+   // ships the manual pick instead of the Settings default (#107410).
+@@ -72,35 +74,51 @@
+       void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+     } finally {
++      void queryClient.invalidateQueries({ queryKey: ['bladerunner-routes'] })
++      void queryClient.invalidateQueries({ queryKey: ['bladerunner-pools'] })
+       setRefreshing(false)
+     }
+   }
+
++  const footer = (
++    <>
++      {pinnedDraft && onFollowDefaultModel && (
++        <DropdownMenuItem
++          className={cn(dropdownMenuRow, 'text-(--ui-text-tertiary)')}
++          onSelect={onFollowDefaultModel}
++        >
++          <Codicon name="discard" size="0.75rem" />
++          {copy.followDefault}
++        </DropdownMenuItem>
++      )}
++      <DropdownMenuItem
++        className={cn(dropdownMenuRow, 'text-(--ui-text-tertiary)')}
++        disabled={refreshing}
++        onSelect={event => {
++          event.preventDefault()
++          void refreshModels()
++        }}
++      >
++        <Codicon name="sync" size="0.75rem" spinning={refreshing} />
++        {copy.refreshModels}
++      </DropdownMenuItem>
++    </>
++  )
++  const provider = modelOptions.data?.providers.find(row => row.slug === 'bladerunner')
++  if (provider) {
++    return (
++      <ModelChoices
++        owner={{ connectionId: ownerConnectionId, profile }}
++        chat={storedId}
++        controller={controller}
++        provider={provider}
++        defaultEffort={defaultEffort}
++        footer={footer}
++      />
++    )
++  }
+   return (
+     <ModelCatalogMenu
+       controller={controller}
+-      footer={
+-        <>
+-          {pinnedDraft && onFollowDefaultModel && (
+-            <DropdownMenuItem
+-              className={cn(dropdownMenuRow, 'text-(--ui-text-tertiary)')}
+-              onSelect={onFollowDefaultModel}
+-            >
+-              <Codicon name="discard" size="0.75rem" />
+-              {copy.followDefault}
+-            </DropdownMenuItem>
+-          )}
+-          <DropdownMenuItem
+-            className={cn(dropdownMenuRow, 'text-(--ui-text-tertiary)')}
+-            disabled={refreshing}
+-            onSelect={event => {
+-              event.preventDefault()
+-              void refreshModels()
+-            }}
+-          >
+-            <Codicon name="sync" size="0.75rem" spinning={refreshing} />
+-            {copy.refreshModels}
+-          </DropdownMenuItem>
+-        </>
+-      }
++      footer={footer}
+       gateway={gateway}
+       header={<LocalSetupMenuRow />}
 --- a/apps/desktop/src/app/agent-settings/overview.tsx
 +++ b/apps/desktop/src/app/agent-settings/overview.tsx
 @@ -1,2 +1,3 @@
-+import { modelTitle } from '@/lib/model-routes'
++import { modelName, RULES, useModelSelection } from '@/lib/model-routes'
  import { compactNumber } from '@hermes/shared'
  import { useStore } from '@nanostores/react'
-@@ -332,5 +333,5 @@
+@@ -107,4 +108,5 @@
+   }
+
++  const selected = useModelSelection(configValue('model.default') || configValue('model'), owner)
+   const values = agentCapabilityCounts({
+     connectors: connectors.value,
+@@ -332,5 +334,5 @@
              onClick: () => open('model'),
              onRetry: retryConfig,
 -            value: value(configValue('model.default') || configValue('model') || '—')
-+            value: value(modelTitle(configValue('model.default') || configValue('model')) || '—')
++            value: value(modelName(selected.model) + ' · ' + RULES[selected.rule])
            })}
            {row(copy.memory, {
 --- a/apps/desktop/src/app/agent-settings/overview-sheets.tsx
 +++ b/apps/desktop/src/app/agent-settings/overview-sheets.tsx
-@@ -22,4 +22,6 @@
+@@ -2,4 +2,5 @@
+ import { useQuery } from '@tanstack/react-query'
+ import {
++  Fragment,
+   memo,
+   type KeyboardEvent as ReactKeyboardEvent,
+@@ -22,4 +23,6 @@
  import { getGlobalModelOptions } from '@/hermes'
  import { useI18n } from '@/i18n'
-+import { modelDescription, useModelRoutes } from '@/lib/model-routes'
-+import { displayModelName } from '@/lib/model-status-label'
++import { RoutingButton, RuleChoices } from '@/app/shell/model-choices'
++import { modelRows, RULES, saveChoice, selection, useModelRoutes } from '@/lib/model-routes'
  import { catalogProviderMatches } from '@/lib/model-options'
  import { PORTAL_AGENT_MASKS } from '@/lib/portal-profile-color'
-@@ -552,4 +554,5 @@
+@@ -150,4 +153,6 @@
+
+ interface ChoiceOption {
++  disabled?: boolean
++  group?: string
+   value: string
+   label: string
+@@ -156,4 +161,5 @@
+
+ interface ChoiceSheetProps {
++  ruleControl?: (choose: (value: string) => void, saving: boolean) => ReactNode
+   description: string
+   emptySearchLabel?: string
+@@ -177,7 +183,9 @@
+ const ChoiceOptionRow = memo(function ChoiceOptionRow({ name, onChoose, option, selected }: ChoiceOptionRowProps) {
+   return (
+-    <label className="agent-choice-option" data-selected={selected ? '' : undefined}>
++    <label className="agent-choice-option" data-selected={selected ? '' : undefined}
++      aria-disabled={option.disabled} style={option.disabled ? { opacity: 0.64, cursor: 'default' } : undefined}>
+       <input
+         checked={selected}
++        disabled={option.disabled}
+         className="sr-only"
+         name={name}
+@@ -200,4 +208,5 @@
+  *  while the failure banner offers a retry. A sheet that stands in for a fuller page links to it. */
+ export function ChoiceSheet({
++  ruleControl,
+   description,
+   emptySearchLabel,
+@@ -266,5 +275,5 @@
+         ? options.map(option => ({
+             option,
+-            searchText: `${option.label} ${option.description ?? ''}`.toLowerCase()
++            searchText: (option.group ?? '').toLowerCase() + ' ' + `${option.label} ${option.description ?? ''}`.toLowerCase()
+           }))
+         : null,
+@@ -339,14 +348,14 @@
+         />
+       )}
++      {ruleControl?.(handleChoose, saving)}
+       <fieldset className="agent-sheet-card" disabled={saving} ref={listRef} role="radiogroup">
+         {visibleOptions.length > 0 ? (
+-          visibleOptions.map(option => (
+-            <ChoiceOptionRow
+-              key={option.value}
+-              name={name}
+-              onChoose={handleChoose}
+-              option={option}
+-              selected={selected === option.value}
+-            />
++          visibleOptions.map((option, index) => (
++            <Fragment key={option.value}>
++              {option.group && option.group !== visibleOptions[index - 1]?.group && (
++                <div className="px-4 pt-3 pb-1 text-xs font-medium text-(--ui-text-secondary)">{option.group}</div>
++              )}
++              <ChoiceOptionRow name={name} onChoose={handleChoose} option={option} selected={selected === option.value} />
++            </Fragment>
+           ))
+         ) : (
+@@ -552,4 +561,5 @@
    const copy = useAgentOverviewCopy()
    const { config } = useConfigFieldSave(owner)
 +  const routes = useModelRoutes(owner)
    const modelSubpageLinks = [
      { href: agentSettingsSubpageHref(owner, 'model', 'delegation'), label: t.settings.subpages.advancedDelegation },
-@@ -569,10 +572,10 @@
-       providers?.flatMap(provider =>
-         (provider.models ?? []).map(model => ({
+@@ -565,15 +575,21 @@
+   const currentSlug =
+     providers?.find(provider => catalogProviderMatches(provider, models.data?.provider ?? ''))?.slug ?? ''
+-  const options = useMemo(
+-    () =>
+-      providers?.flatMap(provider =>
+-        (provider.models ?? []).map(model => ({
 -          description: provider.name,
 -          label: model,
-+          description: provider.slug === 'bladerunner' ? modelDescription(model, routes.data) : provider.name,
-+          label: provider.slug === 'bladerunner' ? displayModelName(model) : model,
-           value: `${provider.slug}\u0000${model}`
-         }))
-       ) ?? [],
+-          value: `${provider.slug}\u0000${model}`
+-        }))
+-      ) ?? [],
 -    [providers]
-+    [providers, routes.data]
-   )
+-  )
++  const selected = selection(currentModel, routes.data?.modes)
++  const options = useMemo(() => {
++    const result: ChoiceOption[] = []
++    for (const provider of providers ?? []) {
++      const prefix = provider.slug + '\u0000'
++      if (provider.slug === 'bladerunner' && routes.data) {
++        for (const row of modelRows(provider.models ?? [], routes.data)) {
++          result.push({ ...row, value: prefix + saveChoice(row.id, selected.rule, routes.data.modes) })
++        }
++      } else {
++        for (const model of provider.models ?? []) {
++          result.push({ description: provider.name, label: model, value: prefix + model })
++        }
++      }
++    }
++    return result
++  }, [providers, routes.data, selected.rule])
 
-@@ -633,5 +636,5 @@
+   async function choose(value: string) {
+@@ -597,5 +613,5 @@
+   }
+
+-  if (models.isPending) {
++  if (models.isPending || routes.isPending) {
+     return (
+       <SheetFrame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
+@@ -605,10 +621,10 @@
+   }
+
+-  if (models.isError) {
++  if (models.isError || routes.isError) {
+     return (
+       <SheetFrame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
+         <SheetError
+           message={copy.loadFailed}
+-          onRetry={() => void models.refetch()}
++          onRetry={() => void Promise.all([models.refetch(), routes.refetch()])}
+           retryLabel={copy.retry}
+         />
+@@ -633,5 +649,11 @@
    return (
      <ChoiceSheet
 -      description={copy.sheetModelDescription}
-+      description="Default for this agent’s new chats. Auto checks your machines before every message. Use the model button in a chat to choose directly."
++      description="Choose the model for new chats with this agent. Routing controls what happens if the model is offline."
++      ruleControl={currentSlug === 'bladerunner' ? (choose, saving) => (
++        <RoutingButton label={RULES[selected.rule]} disabled={saving} settings>
++          <RuleChoices value={currentModel} routes={routes.data}
++            onChange={id => choose('bladerunner' + '\u0000' + id)} />
++        </RoutingButton>
++      ) : undefined}
        emptySearchLabel={t.modelPicker.noModels}
        extraLinks={modelSubpageLinks}
+@@ -640,5 +662,5 @@
+       onSelect={choose}
+       options={options}
+-      searchPlaceholder={t.modelPicker.search}
++      searchPlaceholder="Find a model"
+       title={copy.aiModel}
+       value={`${currentSlug}\u0000${currentModel}`}
 --- a/apps/desktop/src/app/chat/sidebar/use-simplified-agents.ts
 +++ b/apps/desktop/src/app/chat/sidebar/use-simplified-agents.ts
 @@ -145,4 +145,8 @@
@@ -1776,10 +1979,10 @@
 +
 +
 +@router.get("/api/bladerunner/routes")
-+async def agent_routes(profile: Optional[str] = None, chat: str = ""):
++async def agent_routes(profile: Optional[str] = None, chat: str = "", probe: bool = True):
 +    """Only return the selected agent's public route metadata."""
 +    from bladerunner_acp.routing import status
-+    return await scoped_to_thread(profile, lambda: status(chat))
++    return await scoped_to_thread(profile, lambda: status(chat, probe=probe))
 
 
  _OMIT: Any = object()

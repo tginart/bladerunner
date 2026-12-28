@@ -75,27 +75,49 @@ async function main() {
 }
 
 /**
- * Purpose: Check that automatic model choices identify the machines and cloud policy.
+ * Purpose: Keep concrete models and per-chat routing rules in separate controls.
  * Input: The open chat and its isolated gateway.
- * Output: A failure for a missing explanation. The test leaves the model unchanged.
+ * Output: A failure if a model is a rule or a disconnected model is selectable.
  */
 async function checkModelMenu(page, button) {
     const [response] = await Promise.all([
-        page.waitForResponse(r => r.url().includes("/bladerunner/routes") && r.ok()),
+        page.waitForResponse(r => r.url().includes("/bladerunner/routes")
+            && !r.url().includes("probe=false") && r.ok()),
         button(/^Model · /).click()
     ])
-    const {modes} = await response.json()
-    const menu = page.locator('[data-model-picker-surface="true"]').first()
-    await menu.getByText(/Set the default in Agents/).waitFor()
-    if (modes["local-auto"]?.length) {
-        await menu.getByText("Auto · My machines", {exact: true}).first().waitFor()
-        await menu.getByText(/Stops if offline|No cloud fallback/).first().waitFor()
-    }
-    if (modes["local-or-codex"]?.some(id => id.startsWith("openai-codex/"))) {
-        await menu.getByText("Auto · Codex fallback", {exact: true}).first().waitFor()
-        await menu.getByText(/sends this chat to OpenAI/i).first().waitFor()
-    }
+    const {modes, models, disconnected} = await response.json()
+    const menu = page.getByTestId("model-choices").first()
+    await menu.waitFor()
+    const names = await menu.innerText()
+    assert.doesNotMatch(names, /local-auto|local-or-codex|Local only|Fixed|Codex fallback/i)
+    const ids = Object.keys({...models, ...disconnected})
+    if (ids.some(id => !id.startsWith("openai-codex/"))) assert.match(names, /Local models/i)
+    if (ids.some(id => id.startsWith("openai-codex/"))) assert.match(names, /Codex/i)
+    const disabled = menu.locator('[role="menuitemradio"][aria-disabled="true"]')
+    assert(await disabled.count() >= Object.keys(disconnected).length)
     await page.keyboard.press("Escape")
+    await menu.waitFor({state: "hidden"})
+    const routing = page.getByTestId("routing-pill").first()
+    const model = await button(/^Model · /).innerText()
+    await routing.click()
+    const rule = name => page.getByRole("menuitemradio", {name}).first().waitFor()
+    await rule(/^Fixed/)
+    if (modes["local-auto"]?.length) await rule(/^Local only/)
+    if (modes["local-or-codex"]?.some(id => id.startsWith("openai-codex/"))) {
+        await rule(/^Codex fallback/)
+    }
+    const local = page.getByRole("menuitemradio", {name: /^Local only/})
+    if (await local.count() && await local.isChecked() && await local.isEnabled()) {
+        await page.getByRole("menuitemradio", {name: /^Fixed/}).click()
+        await button("Routing · Fixed").waitFor()
+        assert.equal(await button(/^Model · /).innerText(), model)
+        await routing.click()
+        await local.click()
+        await button("Routing · Local only").waitFor()
+        assert.equal(await button(/^Model · /).innerText(), model)
+    } else {
+        await page.keyboard.press("Escape")
+    }
 }
 
 /**

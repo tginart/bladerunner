@@ -28,7 +28,7 @@
 +    if (explicit_provider or current_provider) == "bladerunner":
 +        from bladerunner_acp.routing import model_options
 +        model = raw_input.strip().removeprefix("bladerunner/")
-+        if model not in model_options(current_model)["providers"][0]["models"]:
++        if model not in model_options(current_model, include_pools=True)["providers"][0]["models"]:
 +            return ModelSwitchResult(False, error_message="Unknown Bladerunner model or pool")
 +        return ModelSwitchResult(True, new_model=model, target_provider="bladerunner",
 +                                 api_mode="bladerunner_acp", api_key="no-key-required",
