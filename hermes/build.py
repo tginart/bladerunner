@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
 from pathlib import Path
 
 import webapp_brand
@@ -22,6 +23,14 @@ from bladerunner_network import HOSTED_DOMAINS
 HERE = Path(__file__).resolve().parent
 REVISION = "b75a06d8ae6be0285858e741ccbdb9eb6242167e"
 SHA256 = "c13eba519525366fec9a97f6ac89b23895b6c4aa92b27908467a46cdc5e5de6c"
+FIDO2 = {
+    "url": (
+        "https://files.pythonhosted.org/packages/5d/3e/"
+        "98772a7e5f38bf7047997d12709e308d42d492b284b66f922827505122bf/"
+        "fido2-2.3.0-py3-none-any.whl"
+    ),
+    "sha256": "5fccd1751dcee50a27c2d437c5469b92eaaabc85611a7b63eb51e605247014ad",
+}
 EXTRAS = (
     "messaging",
     "slack",
@@ -151,11 +160,17 @@ def build(
         "network.patch",
         "webapp.patch",
         "contacts.patch",
+        "passkeys.patch",
     ):
         subprocess.run(["git", "apply", str(HERE / patch)], cwd=src, check=True)
     for name in EXCLUDED_FILES:
         (src / name).unlink()
     shutil.copytree(HERE / "bladerunner_acp", src / "bladerunner_acp")
+    shutil.copytree(
+        HERE / "passkeys",
+        src / "hermes_cli/dashboard_auth/passkeys",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
     shutil.copyfile(HERE / "bootstrap.py", dist / "bootstrap.py")
     packages = json.loads((src / "pm/lock.json").read_text())["packages"]
     for name in ("python", "node"):
@@ -182,6 +197,13 @@ def build(
     shutil.copytree(work / "env" / site, dist / "python" / site, dirs_exist_ok=True)
     # Hermes starts Python workers with -m. They must find the same patched app.
     packages_dir = dist / "python" / site
+    # The pure Python wheel uses cryptography from the Hermes lock.
+    with zipfile.ZipFile(artifact(cache, "fido2", FIDO2)) as wheel:
+        wheel.extractall(packages_dir)
+    subprocess.run(
+        [python, "-I", "-B", "-c", "from fido2.server import Fido2Server"],
+        check=True,
+    )
     shutil.copyfile(
         HERE / "bladerunner_network.py", packages_dir / "bladerunner_network.py"
     )
@@ -369,11 +391,8 @@ def checksum(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def unpack(cache: Path, dist: Path, name: str, pin: dict) -> Path:
-    """Purpose: Use only the source and host artifacts selected by the lock.
-    Input: A URL and an expected SHA-256.
-    Output: One verified directory below the runtime root.
-    """
+def artifact(cache: Path, name: str, pin: dict) -> Path:
+    """Fetch an archive once and verify its digest before every use."""
     source = cache / pin["sha256"]
     if not source.exists():
         subprocess.run(
@@ -381,6 +400,15 @@ def unpack(cache: Path, dist: Path, name: str, pin: dict) -> Path:
         )
     if checksum(source) != pin["sha256"]:
         raise ValueError(f"Checksum mismatch for {name}")
+    return source
+
+
+def unpack(cache: Path, dist: Path, name: str, pin: dict) -> Path:
+    """Purpose: Use only the source and host artifacts selected by the lock.
+    Input: A URL and an expected SHA-256.
+    Output: One verified directory below the runtime root.
+    """
+    source = artifact(cache, name, pin)
     with tempfile.TemporaryDirectory(dir=dist.parent) as tmp:
         with tarfile.open(source) as tar:
             tar.extractall(tmp, filter="data")

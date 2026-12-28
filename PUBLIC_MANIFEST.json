@@ -1252,8 +1252,8 @@
     },
     {
       "path": "hermes/README.md",
-      "bytes": 16725,
-      "sha256": "dc6b59e01ddc2a3c210815f92cbaeb030b8b28f16b12bdb2c7247819d8990a5b",
+      "bytes": 18098,
+      "sha256": "9ececab396db1916c32546d56e97fedff044ecf1c87c7d858e2b2f54e5fa99e3",
       "mode": "0644"
     },
     {
@@ -1336,8 +1336,8 @@
     },
     {
       "path": "hermes/build.py",
-      "bytes": 17064,
-      "sha256": "7374bd0270a3ff346d50acff1a5f80d95eb17f71ca0a6d92bc90987f25e39d5d",
+      "bytes": 18033,
+      "sha256": "d93eee7ffb41071cc945479e9c12706c50a51ec5156077951064cd2dbf641272",
       "mode": "0644"
     },
     {
@@ -1383,9 +1383,39 @@
       "mode": "0644"
     },
     {
+      "path": "hermes/passkeys.patch",
+      "bytes": 4269,
+      "sha256": "63e0a609a669d734b18abd2037d6255e70d07d3e3f9c7992e3c35296da1d84ee",
+      "mode": "0644"
+    },
+    {
+      "path": "hermes/passkeys/__init__.py",
+      "bytes": 11783,
+      "sha256": "3fc5a1e9a2e87de6e6810e6207dade32fb105f01f1f61f74b814b9b3d5f3aef6",
+      "mode": "0644"
+    },
+    {
+      "path": "hermes/passkeys/login.html",
+      "bytes": 9762,
+      "sha256": "8e3ca6ed1305aa3792e3890d332414722c8223f6dc0675b82e14803f47e559e8",
+      "mode": "0644"
+    },
+    {
+      "path": "hermes/passkeys/store.py",
+      "bytes": 2100,
+      "sha256": "3d9152acd3253208b277fb263b7a209f60e79a650669280811e8bd82d9062368",
+      "mode": "0644"
+    },
+    {
       "path": "hermes/tests/dashboard.cjs",
       "bytes": 4912,
       "sha256": "efded8c9e409b47bdc7881d89bdd603fa0905acfae6d5723a042209e6b4d45f1",
+      "mode": "0644"
+    },
+    {
+      "path": "hermes/tests/passkeys.cjs",
+      "bytes": 8316,
+      "sha256": "44200ade0bebf5cd188952de3434c4c9316b972a75a72206ea525ed37b9264ca",
       "mode": "0644"
     },
     {
@@ -1404,6 +1434,12 @@
       "path": "hermes/tests/test_network.py",
       "bytes": 10673,
       "sha256": "8a31cf1fc6f21fb6d974a8525b6e755dc5bc618b12cbc5714a08a586d50cf892",
+      "mode": "0644"
+    },
+    {
+      "path": "hermes/tests/test_passkeys.py",
+      "bytes": 3869,
+      "sha256": "448a26d5037c6ac739de7530830965778aac13009cf7b06f46b2810ff3aef282",
       "mode": "0644"
     },
     {

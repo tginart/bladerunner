@@ -40,7 +40,7 @@ or a different working directory stops the job.
 
 ## Browser and remote workers
 
-The release includes the gateway Webapp, local fonts, and password provider.
+The release includes the gateway Webapp, local fonts, passkeys and password sign-in.
 Use `bladerunner hermes webapp` to open a one-use local link. On a headless
 host use `--no-open`. A background gateway reads the listener settings at
 startup. To reach it through a private HTTPS proxy, first run
@@ -61,6 +61,21 @@ systemd add `--external-supervisor`. For Tailscale Serve use a free port and
 with `tailscale serve status` and check that an anonymous request to
 `/api/config` returns 401. To remove just this route use
 `tailscale serve --https=8443 off`.
+
+For the single-owner account, open this exact HTTPS address in Safari.
+Enter the owner username and password once. Choose **Create passkey** and
+confirm in Apple Passwords with Touch ID, Face ID or your device passcode.
+You can also skip setup. The gateway stores the public credential in
+`webapp/passkeys.sqlite3` under the profile. The private key stays with
+your passkey provider.
+
+Open the root URL to reuse a valid session. When you need to sign in again,
+select **Sign in with a passkey** or **Use password instead**. To add a
+passkey later or on another device, open `/login?setup=1` on the same site
+and confirm your password again. Changing the account password or session
+secret invalidates existing passkeys and sessions once the gateway reloads.
+Keep the password available for recovery. Local launch links and worker
+tokens still use their own authentication.
 
 Open this private HTTPS address in your phone's browser on the tailnet.
 Use **Add to Home Screen** and open Bladerunner. The manifest launches the
@@ -305,9 +320,10 @@ local standard I/O.
 
 The integration follows the [whole-turn design](../docs/hermes-acp-runtime.md).
 `build.py` verifies the [pinned upstream source](https://github.com/NousResearch/hermes-agent/tree/b75a06d8ae6be0285858e741ccbdb9eb6242167e),
-applies `upstream.patch`, `local.patch`, `network.patch`, `webapp.patch` and
-`contacts.patch`, then adds
-`bladerunner_acp/` and resolves host artifacts from the upstream lock files.
+applies `upstream.patch`, `local.patch`, `network.patch`, `webapp.patch`,
+`contacts.patch` and `passkeys.patch`, then adds `bladerunner_acp/` and
+`passkeys/`. It verifies the pinned Yubico FIDO2 wheel by SHA-256 and
+resolves host artifacts from the upstream lock files.
 See [the upstream license](LICENSE.hermes).
 Build on Apple Silicon macOS or x86_64 Linux with Python 3.14, uv, curl,
 Git and the normal Bladerunner Rust toolchain. On Linux install a C/C++
@@ -332,6 +348,13 @@ pass `--webapp-dist /path/to/browser-ui` to reuse trusted static browser files
 from the same source revision. Linux builds retain the original Python executable
 and use two tiny launch scripts for its aliases. This keeps the archive below
 the regular-file extraction limits.
+
+With the same `BLADERUNNER_BIN` and `BLADERUNNER_HOME`, run
+`node hermes/tests/passkeys.cjs` with OpenSSL and Playwright Chromium.
+This test starts an isolated gateway, a temporary HTTPS proxy and a virtual
+platform authenticator. It tests registration, passkey sign-in, session
+reuse, replay rejection, logout and password recovery. It does not change
+the system trust store or create a real passkey.
 
 With an isolated local gateway already running, use
 `node hermes/tests/dashboard.cjs` to check the English dashboard. Install

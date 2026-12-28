@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0c0d16">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>Sign in — Bladerunner</title>
+<style nonce="{{nonce}}">
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body {
+    background: radial-gradient(ellipse at top, #191933, transparent 64%), #0c0d16;
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    color: #fafaff; margin: 0; padding: 32px 20px; min-height: 100vh;
+    min-height: 100svh; display: grid; place-items: center;
+}
+main { width: min(100%, 392px) }
+header { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 19px }
+header img { border-radius: 8px }
+h1 { font-size: 30px; line-height: 1.18; letter-spacing: -0.04em; margin: 36px 0 10px }
+p { color: #b6b6c9; margin: 0 0 26px }
+label { display: block; margin: 16px 0 7px; font-size: 14px; font-weight: 550 }
+button, input { font: inherit; width: 100%; border-radius: 12px; min-height: 48px }
+input { background: #171825; color: white; border: 1px solid #39394c; padding: 11px 14px }
+button {
+    display: flex; align-items: center; justify-content: center; gap: 9px;
+    border: 0; background: #a2a4ff; color: #0b0b1a; font-weight: 640; cursor: pointer;
+}
+form button { margin-top: 24px }
+button:disabled { opacity: .65; cursor: progress }
+button:hover { filter: brightness(1.1) }
+.secondary { margin-top: 10px; background: transparent; color: #c4c5ec; font-weight: 500 }
+:focus-visible { outline: 3px solid #b3b4ff; outline-offset: 4px }
+#notice { font-size: 14px; margin: 16px 0 0; color: #ffb6ab }
+</style>
+</head>
+<body>
+<main data-mode="{{mode}}" data-next="{{next}}">
+    <header><img src="/icon-192.png" width="34" height="34" alt="">Bladerunner</header>
+    <h1>Sign in</h1>
+    <p id="detail">Use Face ID, Touch ID, or your device passcode.</p>
+    <button id="passkey" type="button" hidden>
+        <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none"
+             stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <circle cx="8.5" cy="6.5" r="3.5"/>
+            <path d="M2 19v-1a6.5 6.5 0 0 1 11-4.7M17.5 13v8l2-2-1-2 1-2-1-2"/>
+            <circle cx="18" cy="10" r="3"/>
+        </svg>
+        Sign in with a passkey
+    </button>
+    <form method="post" action="/auth/password-login" hidden>
+        <label for="username">Username</label>
+        <input id="username" name="username" autocomplete="username webauthn"
+               autocapitalize="none" spellcheck="false" required>
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button type="submit">Sign in</button>
+    </form>
+    <button id="fallback" type="button" class="secondary" hidden>Use password instead</button>
+    <button id="create" type="button" hidden>Create passkey</button>
+    <button id="skip" type="button" class="secondary" hidden>Continue without a passkey</button>
+    <p role="alert" id="notice" hidden></p>
+    <noscript>Enable JavaScript to sign in.</noscript>
+</main>
+<script nonce="{{nonce}}">
+"use strict"
+const element = selector => document.querySelector(selector)
+const site = element("main").dataset
+const form = element("form")
+const submit = element("form button")
+const useKey = element("#passkey")
+const fallback = element("#fallback")
+const create = element("#create")
+const skip = element("#skip")
+const notice = element("#notice")
+const detail = element("#detail")
+const supported = !!(window.isSecureContext && window.PublicKeyCredential && navigator.credentials)
+const setup = supported && site.mode === "setup"
+let pending
+let mediation
+let destination = "/"
+
+function message(text) {
+    notice.textContent = text
+    notice.hidden = !text
+}
+
+async function post(path, data) {
+    const response = await fetch("/auth/" + path, {
+        method: "POST", credentials: "same-origin", mode: "same-origin",
+        headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)
+    })
+    if (!response.ok) throw new Error(String(response.status))
+    return response.json()
+}
+
+// Older Safari releases need ArrayBuffers in WebAuthn requests and base64url in JSON.
+function decode(value) {
+    const base64 = value.replace(/-/g, "+").replace(/_/g, "/")
+    return Uint8Array.from(atob(base64), char => char.charCodeAt(0))
+}
+function encode(value) {
+    return btoa(String.fromCharCode(...new Uint8Array(value)))
+        .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+}
+function options(key) {
+    key.challenge = decode(key.challenge)
+    if (key.user) key.user.id = decode(key.user.id)
+    for (const item of key.excludeCredentials || []) item.id = decode(item.id)
+    return key
+}
+function serialize(credential) {
+    if (credential.toJSON) return credential.toJSON()
+    const response = {}
+    for (const field of ["clientDataJSON", "attestationObject", "authenticatorData", "signature", "userHandle"]) {
+        const value = credential.response[field]
+        if (value) response[field] = encode(value)
+    }
+    return {type: credential.type, id: credential.id, rawId: encode(credential.rawId), response}
+}
+
+function showPassword() {
+    form.hidden = false
+    fallback.hidden = true
+    if (setup) {
+        detail.textContent = "Confirm your password once to set up Face ID or Touch ID. You can skip setup after sign-in."
+        submit.textContent = "Continue"
+    } else if (!supported) {
+        detail.textContent = "Sign in with your dashboard password."
+    }
+}
+fallback.onclick = () => {
+    showPassword()
+    element("#username").focus()
+}
+
+async function authenticate(conditional) {
+    mediation?.abort()
+    const controller = new AbortController()
+    mediation = controller
+    if (!conditional) {
+        useKey.disabled = true
+        message("")
+    }
+    try {
+        const request = {publicKey: pending, signal: controller.signal}
+        if (conditional) request.mediation = "conditional"
+        const credential = await navigator.credentials.get(request)
+        if (!credential || controller.signal.aborted) return
+        const data = await post("passkey/sign-in", {credential: serialize(credential), next: site.next})
+        location.replace(data.next)
+    } catch (error) {
+        if (controller.signal.aborted || conditional && error.name === "NotAllowedError") return
+        message("Passkey sign-in didn’t finish. Try again or use your password.")
+        await prepare(false)
+    } finally {
+        if (!conditional) useKey.disabled = false
+    }
+}
+
+// Fetch options before the tap so Safari can use the original user gesture.
+async function prepare(autofill) {
+    useKey.disabled = true
+    try {
+        const data = await post("passkey/options", {})
+        pending = options(data.publicKey)
+        useKey.disabled = false
+        if (autofill && await PublicKeyCredential.isConditionalMediationAvailable?.()
+            && !mediation && !submit.disabled) {
+            void authenticate(true)
+        }
+    } catch {
+        showPassword()
+        message("Passkeys are unavailable. Use your password or reload this page.")
+    }
+}
+useKey.onclick = () => authenticate(false)
+
+form.onsubmit = async event => {
+    event.preventDefault()
+    mediation?.abort()
+    submit.disabled = true
+    message("")
+    try {
+        const data = await post("password-login", {
+            username: element("#username").value, password: element("#password").value,
+            provider: "basic", enroll_passkey: setup, next: site.next
+        })
+        destination = data.next
+        form.reset()
+        if (!data.publicKey) {
+            location.replace(destination)
+            return
+        }
+        pending = options(data.publicKey)
+        form.hidden = true
+        element("h1").textContent = "Create a passkey"
+        detail.textContent = "Save a passkey in Passwords to sign in on your Apple devices. Your password will still work."
+        skip.hidden = create.hidden = false
+        create.focus()
+    } catch (error) {
+        message(error.message === "401" ? "Incorrect username or password." :
+            error.message === "429" ? "Too many attempts. Wait a minute and try again." :
+            "Sign-in didn’t finish. Try again.")
+    } finally {
+        submit.disabled = false
+    }
+}
+
+create.onclick = async () => {
+    create.disabled = true
+    message("")
+    try {
+        const key = await navigator.credentials.create({publicKey: pending})
+        await post("passkey/register", {credential: serialize(key)})
+        location.replace(destination)
+    } catch (error) {
+        if (error.name === "NotAllowedError" || error.name === "AbortError") {
+            message("Setup canceled. Try again or continue with your password.")
+        } else if (error.name === "InvalidStateError") {
+            message("This device already has a passkey. You can continue.")
+        } else {
+            message("Couldn’t save the passkey. Sign in with your password again to restart setup.")
+            create.textContent = "Restart setup"
+            create.onclick = () => location.replace("/login?setup=1")
+        }
+        create.disabled = false
+    }
+}
+skip.onclick = () => location.replace(destination)
+
+if (site.mode === "signin" && supported) {
+    fallback.hidden = useKey.hidden = false
+    void prepare(true)
+} else {
+    showPassword()
+}
+</script>
+</body>
+</html>
