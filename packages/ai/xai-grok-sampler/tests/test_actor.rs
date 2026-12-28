@@ -1111,6 +1111,72 @@ async fn responses_auxiliary_frames_are_skipped_without_retry() {
     assert_eq!(counter.load(Ordering::SeqCst), 1, "must not retry");
 }
 
+/// Purpose: Replay the first prompt after a chat moves to another account.
+/// Input: A model that rejects the original account's opaque history in the stream.
+/// Output: One portable retry with the same user question and assistant answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_stream_rejection_retries_portable_history() {
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::clone(&bodies);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: String| {
+            let rejected = body.contains("opaque-state");
+            received.lock().unwrap().push(body);
+            async move {
+                let events = if rejected {
+                    vec![SseEvent::data(
+                        json!({
+                            "error": {
+                                "type": "invalid_request_error",
+                                "code": "invalid_encrypted_content",
+                                "message": "Cannot use this reasoning item."
+                            }
+                        })
+                        .to_string(),
+                    )]
+                } else {
+                    sse::responses_api_script_exact("recovered", "test-model")
+                };
+                Sse::new(stream::iter(
+                    sse_events_to_axum(events)
+                        .into_iter()
+                        .map(Ok::<_, std::convert::Infallible>),
+                ))
+            }
+        }),
+    );
+    let server = MockServer::spawn(app).await;
+    let mut cfg = responses_config(server.base_url(), None);
+    cfg.max_retries = Some(0);
+    let (event_tx, _rx) = mpsc::unbounded_channel();
+    let actor = SamplerActor::spawn(cfg, RetryPolicy::default(), event_tx);
+    let request = ConversationRequest::from_items(vec![
+        ConversationItem::user("Before portal"),
+        ConversationItem::Reasoning(xai_grok_sampling_types::rs::ReasoningItem {
+            id: "rs_prior".into(),
+            summary: vec![],
+            content: None,
+            encrypted_content: Some("opaque-state".into()),
+            status: None,
+        }),
+        ConversationItem::assistant_with_model("Previous reply", "test-model"),
+        ConversationItem::user("After portal"),
+    ]);
+    let result = actor
+        .submit_and_collect(RequestId::from("portal"), request)
+        .await;
+    server.shutdown();
+    let bodies = bodies.lock().unwrap();
+    assert!(bodies[0].contains("opaque-state"));
+    assert_eq!(result.unwrap().0.assistant_text(), "recovered");
+    assert_eq!(bodies.len(), 2);
+    assert!(!bodies[1].contains("opaque-state"));
+    for text in ["Before portal", "Previous reply", "After portal"] {
+        assert!(bodies[1].contains(text));
+    }
+}
+
 /// A production actor response must carry enough provenance for its opaque
 /// Responses siblings to survive a second turn on the exact same route.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

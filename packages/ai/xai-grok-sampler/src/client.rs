@@ -350,7 +350,7 @@ fn codex_terminal_error(data: &str) -> Option<SamplingError> {
         Some("insufficient_quota" | "usage_not_included") => {
             (reqwest::StatusCode::PAYMENT_REQUIRED, Some(false), message)
         }
-        Some("invalid_prompt" | "bio_policy") => {
+        Some("invalid_prompt" | "bio_policy" | "invalid_encrypted_content") => {
             (reqwest::StatusCode::BAD_REQUEST, Some(false), message)
         }
         Some("cyber_policy") => (
@@ -382,7 +382,7 @@ fn codex_terminal_error(data: &str) -> Option<SamplingError> {
         message,
         model_metadata: None,
         should_retry,
-        error_code: None,
+        error_code: code.map(xai_grok_sampling_types::ApiErrorCode::parse),
     })
 }
 
@@ -7623,6 +7623,15 @@ mod tests {
         assert_eq!(status, expected_status);
         assert_eq!(should_retry, Some(expected_retry));
         assert_eq!(retry_after_secs, expected_delay);
+    }
+
+    #[test]
+    fn codex_rejection_of_opaque_history_keeps_the_provider_code() {
+        let event = codex_failed_event("invalid_encrypted_content", Some("Cannot reuse this item"));
+        let error = codex_terminal_error(&event).unwrap();
+        assert!(error.is_model_bound_history_error());
+        assert!(!error.is_retryable());
+        assert_eq!(error.should_retry_header(), Some(false));
     }
 
     #[test]

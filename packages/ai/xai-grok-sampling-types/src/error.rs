@@ -233,6 +233,8 @@ const IMAGE_CONTENT_PATH_MARKER: &str = ".image.source.";
 pub enum ApiErrorCode {
     /// The server rejected an image ([`INVALID_IMAGE_ERROR_CODE`]).
     InvalidImage,
+    /// The server rejected opaque history from a previous response.
+    InvalidEncryptedContent,
     /// Any other wire code, preserved verbatim (Responses-stream error
     /// events pass arbitrary codes through).
     Other(String),
@@ -242,6 +244,7 @@ impl ApiErrorCode {
     pub fn parse(code: &str) -> Self {
         match code {
             INVALID_IMAGE_ERROR_CODE => Self::InvalidImage,
+            "invalid_encrypted_content" => Self::InvalidEncryptedContent,
             _ => Self::Other(code.to_string()),
         }
     }
@@ -249,6 +252,7 @@ impl ApiErrorCode {
     pub fn as_str(&self) -> &str {
         match self {
             Self::InvalidImage => INVALID_IMAGE_ERROR_CODE,
+            Self::InvalidEncryptedContent => "invalid_encrypted_content",
             Self::Other(code) => code,
         }
     }
@@ -355,16 +359,28 @@ impl SamplingError {
         }
     }
 
-    /// The server rejected Responses reasoning encrypted by another model.
+    /// Purpose: Detect rejected history even when an SSE error has no HTTP status.
+    /// Input: The provider code or a legacy HTTP 400 message.
+    /// Output: True only for a rejection of encrypted response history.
     pub fn is_encrypted_content_error(&self) -> bool {
-        matches!(
-            self,
-            SamplingError::Api {
+        match self {
+            // The Responses stream adapter also wraps terminal events as 500.
+            Self::StreamError {
+                code: Some(ApiErrorCode::InvalidEncryptedContent),
+                ..
+            }
+            | Self::Api {
+                status: StatusCode::BAD_REQUEST | StatusCode::INTERNAL_SERVER_ERROR,
+                error_code: Some(ApiErrorCode::InvalidEncryptedContent),
+                ..
+            } => true,
+            Self::Api {
                 status: StatusCode::BAD_REQUEST,
                 message,
                 ..
-            } if message.contains("encrypted_content")
-        )
+            } => message.to_ascii_lowercase().contains("encrypted_content"),
+            _ => false,
+        }
     }
 
     /// The provider rejected opaque continuation state from conversation
@@ -373,6 +389,9 @@ impl SamplingError {
     /// once after removing only model-bound state; portable transcript content
     /// remains intact.
     pub fn is_model_bound_history_error(&self) -> bool {
+        if self.is_encrypted_content_error() {
+            return true;
+        }
         let SamplingError::Api {
             status: StatusCode::BAD_REQUEST,
             message,
@@ -382,8 +401,7 @@ impl SamplingError {
             return false;
         };
         let normalized = message.to_ascii_lowercase();
-        normalized.contains("encrypted_content")
-            || (normalized.contains("thinking") && normalized.contains("signature"))
+        (normalized.contains("thinking") && normalized.contains("signature"))
             || (normalized.contains("input[")
                 && normalized.contains(".id")
                 && normalized.contains("invalid"))
@@ -430,6 +448,11 @@ impl SamplingError {
     }
 
     pub fn is_retryable(&self) -> bool {
+        // The sampler can remove rejected state once. Repeating the original
+        // request at the session layer would put that state back.
+        if self.is_encrypted_content_error() {
+            return false;
+        }
         match self {
             SamplingError::Auth { .. } => false,
             SamplingError::InvalidConfiguration(_) => false,
@@ -1454,6 +1477,23 @@ mod tests {
             !err.is_retryable(),
             "encrypted_content errors must not enter generic transport retries"
         );
+    }
+
+    #[test]
+    fn stream_history_recovery_requires_an_explicit_rejection() {
+        let error = try_parse_stream_error(
+            r#"{"error":{"type":"server_error","message":"failure with encrypted_content"}}"#,
+        )
+        .unwrap();
+        assert!(!error.is_model_bound_history_error());
+        assert!(error.is_retryable());
+
+        let error = try_parse_stream_error(
+            r#"{"error":{"type":"invalid_request_error","code":"invalid_encrypted_content"}}"#,
+        )
+        .unwrap();
+        assert!(error.is_model_bound_history_error());
+        assert!(!error.is_retryable());
     }
 
     #[test]
