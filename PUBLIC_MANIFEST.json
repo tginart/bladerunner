@@ -1342,8 +1342,8 @@
     },
     {
       "path": "hermes/contacts.patch",
-      "bytes": 77704,
-      "sha256": "78f656ccbb6c286f60afc34abf0407b20677ee920797e0b9bf3b32fea6c95431",
+      "bytes": 82772,
+      "sha256": "a0d8361be20cf14a0442f8b9595c302b6b1843f5a1d8df65b1d7f0777dc968ad",
       "mode": "0644"
     },
     {
@@ -1384,8 +1384,8 @@
     },
     {
       "path": "hermes/tests/dashboard.cjs",
-      "bytes": 3764,
-      "sha256": "c13eb3065f7e7a1c7300c1d5c3b5b2ee182ed561d8b862c48990b3bddba49591",
+      "bytes": 4912,
+      "sha256": "efded8c9e409b47bdc7881d89bdd603fa0905acfae6d5723a042209e6b4d45f1",
       "mode": "0644"
     },
     {

@@ -13,7 +13,7 @@ const SECTIONS = ["Chats", "Agents", "Connections", "Skills & Plugins",
 /**
  * Purpose: Use the launch ticket in memory. Do not include it in test output.
  * Input: A private English-language test profile and the packaged launcher.
- * Output: A browser session that reads local settings without any writes.
+ * Output: Checks of the local dashboard and its browser-only preferences.
  */
 async function main() {
     assert(process.env.HERMES_HOME && process.env.BLADERUNNER_BIN)
@@ -24,7 +24,7 @@ async function main() {
     const { origin, host } = new URL(ticket)
     const browser = await chromium.launch({executablePath: process.env.CHROMIUM_BIN})
     try {
-        const page = await browser.newPage()
+        const page = await browser.newPage({ colorScheme: "light" })
         const errors = []
         await page.route("**/*", route => {
             const url = new URL(route.request().url())
@@ -45,6 +45,7 @@ async function main() {
         await page.goto(ticket)
         const button = name => page.getByRole("button", { name, exact: true }).first()
         await button("Chats").waitFor()
+        await page.locator('html.dark[data-hermes-mode="dark"]').waitFor()
         await page.keyboard.press("Escape")
         const manifest = await page.request.get(origin + "/manifest.webmanifest")
         assert.equal((await manifest.json()).start_url, "./")
@@ -68,11 +69,36 @@ async function main() {
                 await page.keyboard.press("Escape")
             }
         }
+        await checkAppearance(page)
         assert.deepEqual(errors, [])
-        console.log("Verified local navigation, messaging setup, model menu and manifest")
+        console.log("Verified local navigation, messaging setup, model menu, manifest and appearance")
     } finally {
         await browser.close()
     }
+}
+
+/**
+ * Purpose: Test the default on a light OS and preserve explicit choices.
+ * Input: A new browser context with Settings open.
+ * Output: A failure if a mode ignores the user or changes after reload.
+ */
+async function checkAppearance(page) {
+    const painted = mode => page.locator(`html[data-hermes-mode="${mode}"]`).waitFor()
+    const choose = async mode => {
+        await page.getByText("Appearance", {exact: true}).last().click()
+        await page.locator(`label:has(input[type="radio"][value="${mode}"])`).first().click()
+    }
+    await choose("light")
+    await painted("light")
+    await page.reload()
+    await page.getByRole("button", {name: "Settings", exact: true}).first().waitFor()
+    await painted("light")
+    await page.getByRole("button", {name: "Settings", exact: true}).first().click()
+    await choose("system")
+    await page.emulateMedia({colorScheme: "dark"})
+    await painted("dark")
+    await page.emulateMedia({colorScheme: "light"})
+    await painted("light")
 }
 
 main().catch(error => {

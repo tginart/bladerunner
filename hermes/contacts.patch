@@ -121,6 +121,15 @@
      "restating the request back, no re-summarizing what you already said, no narrating tool calls the user can see. "
 --- a/apps/desktop/index.html
 +++ b/apps/desktop/index.html
+@@ -3,7 +3,7 @@
+   <head>
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
+-    <meta name="color-scheme" content="light dark" />
++    <meta name="color-scheme" content="dark light" />
+     <meta name="theme-color" content="#0a0a0a" />
+     <!-- The redesign's two faces (fonts/*.ttf, @font-face in app/redesign/tokens/type.css). Preloaded
+          so the first portal paint already has them instead of swapping them in a beat later; Vite
 @@ -14,7 +14,9 @@
      <link rel="icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png" />
      <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
@@ -132,6 +141,23 @@
      <script>
        // Pre-paint the themed background before the app bundle loads. Without
        // this, the first frame (which is what `ready-to-show` waits for) is the
+@@ -34,10 +36,12 @@
+         if (!win || ['hud', 'overlay', 'quick', 'wake'].indexOf(win) === -1) {
+           let bg = localStorage.getItem('hermes-boot-background')
+           let scheme = localStorage.getItem('hermes-boot-color-scheme')
+-          if (!bg) {
+-            const dark = window.matchMedia('(prefers-color-scheme: dark)').matches
+-            bg = dark ? '#111111' : '#f7f7f7'
+-            scheme = dark ? 'dark' : 'light'
++          // Ignore a cached light background from the old default unless a user chose a mode.
++          const hasMode = localStorage.getItem('hermes-desktop-mode-v1') ||
++            localStorage.getItem('hermes-desktop-profile-modes-v1')
++          if (!bg || (!hasMode && scheme === 'light')) {
++            bg = '#111111'
++            scheme = 'dark'
+           }
+           document.documentElement.style.backgroundColor = bg
+           document.documentElement.style.setProperty('--hermes-boot-background', bg)
 --- a/apps/desktop/src/app/capabilities/capability-counts.ts
 +++ b/apps/desktop/src/app/capabilities/capability-counts.ts
 @@ -1,4 +1,5 @@
@@ -1737,3 +1763,84 @@
  )
 
  # PII the canonical secret redactor deliberately leaves alone; a peer is a third party.
+--- a/apps/desktop/src/themes/context.tsx
++++ b/apps/desktop/src/themes/context.tsx
+@@ -83,16 +83,9 @@
+     ? name
+     : defaultSkinName(portalShell)
+
+-/**
+- * A stored mode, or `system` when there isn't one.
+- *
+- * A fresh profile follows the OS. Defaulting to `light` meant someone whose
+- * desktop is dark got a white window on first launch and had to go find the
+- * setting — and with per-appearance translucency it also handed them light's
+- * much heavier tint, tuned for a bright desktop they don't have.
+- */
++// Use dark mode until the user chooses a mode for this browser or profile.
+ const normalizeMode = (value: string | null): ThemeMode =>
+-  value === 'light' || value === 'dark' || value === 'system' ? value : 'system'
++  value === 'light' || value === 'system' ? value : 'dark'
+
+ // ─── Per-profile appearance persistence ─────────────────────────────────────
+ // Skin and mode are each stored per profile. "default" isn't a real profile —
+@@ -483,8 +476,7 @@
+     window.localStorage.setItem('hermes-boot-background', chromeBg)
+     window.localStorage.setItem('hermes-boot-color-scheme', rendered)
+   } catch {
+-    // Storage may be unavailable (private mode / quota); the inline script
+-    // falls back to prefers-color-scheme.
++    // The document has a dark fallback if storage is unavailable.
+   }
+
+   writeBootPalette({
+@@ -584,9 +576,9 @@
+   theme: nousTheme,
+   themeName: defaultSkinName(false),
+   defaultThemeName: defaultSkinName(false),
+-  mode: 'light',
+-  resolvedMode: 'light',
+-  renderedMode: 'light',
++  mode: 'dark',
++  resolvedMode: 'dark',
++  renderedMode: 'dark',
+   availableThemes: SKIN_LIST,
+   setTheme: () => {},
+   setMode: () => {},
+@@ -597,7 +589,7 @@
+ const readAppearance = (profile: string) => ({
+   profile,
+   themeName: typeof window === 'undefined' ? null : skinPref.stored(profile),
+-  mode: typeof window === 'undefined' ? ('system' as const) : modePref.resolve(profile)
++  mode: typeof window === 'undefined' ? ('dark' as const) : modePref.resolve(profile)
+ })
+
+ export function ThemeProvider({ children }: { children: ReactNode }) {
+--- a/apps/desktop/src/app/redesign/artwork.ts
++++ b/apps/desktop/src/app/redesign/artwork.ts
+@@ -117,13 +117,8 @@
+ /** Per device, not a shared preference: each machine and browser keeps its own rotation. */
+ export const ARTWORK_KEY = 'hermes.desktop.artwork.v1'
+
+-// The theme the window opens in, before the theme provider runs: the scheme it last painted
+-// (themes/context.tsx, the same key index.html pre-paints from), else the OS's.
+-const bootMode = (): ArtworkMode =>
+-  (readKey('hermes-boot-color-scheme') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) ===
+-  'light'
+-    ? 'light'
+-    : 'dark'
++// Match the dashboard's initial paint before the theme provider starts.
++const bootMode = (): ArtworkMode => readKey('hermes-boot-color-scheme') === 'light' ? 'light' : 'dark'
+
+ /** Native windows share their main process's launch id; in a browser every page load is a launch. */
+ const LAUNCH_ID = window.hermesDesktop?.launchId ?? randomUuid()
+--- a/apps/desktop/src/app/discovery/make-it-yours.tsx
++++ b/apps/desktop/src/app/discovery/make-it-yours.tsx
+@@ -24,7 +24,6 @@
+
+ import { CustomAccentSwatch } from './custom-accent-swatch'
+ import { useFirstTimeCopy } from './first-time-copy'
+-// Automatic follows the OS (`prefers-color-scheme`), the default for someone who has never picked.
+ const MODES = ['system', 'light', 'dark'] as const
+
+ /**
