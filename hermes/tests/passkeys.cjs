@@ -1,6 +1,6 @@
 /**
  * Purpose: Test the packaged sign-in page with a disposable WebAuthn device.
- * Input: BLADERUNNER_BIN, Playwright Chromium and openssl.
+ * Input: BLADERUNNER_BIN, Playwright Chromium or WebKit, and OpenSSL.
  * Output: A test result. The test uses a temporary profile on loopback only.
  */
 const assert = require("node:assert/strict")
@@ -10,11 +10,13 @@ const {once} = require("node:events")
 const fs = require("node:fs")
 const http = require("node:http")
 const https = require("node:https")
+const net = require("node:net")
 const os = require("node:os")
 const path = require("node:path")
 const {setTimeout: wait} = require("node:timers/promises")
-const {chromium} = require("playwright")
+const {chromium, webkit} = require("playwright")
 
+const WEBKIT = process.argv.includes("--webkit")
 const HOST = "bladerunner.test"
 const LOOPBACK = "127.0.0.1"
 const CLI = process.env.BLADERUNNER_BIN
@@ -29,7 +31,7 @@ async function main() {
     assert(CLI && path.isAbsolute(CLI))
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "br-passkeys-"))
     const password = randomUUID()
-    let browser, proxy, gateway
+    let browser, proxy, gateway, tunnel
     try {
         const port = await freePort()
         proxy = startProxy(home, port)
@@ -49,22 +51,36 @@ async function main() {
             "--password-stdin"], {input: password + "\n", env, stdio: ["pipe","ignore","pipe"]})
         gateway = spawn(CLI, ["hermes", "gateway", "run", "--external-supervisor"],
             {env, stdio: "ignore"})
-        browser = await chromium.launch({
-            executablePath: process.env.CHROMIUM_BIN, chromiumSandbox: true,
-            args: ["--host-resolver-rules=MAP " + HOST + " " + LOOPBACK, "--no-proxy-server"]
-        })
+        if (WEBKIT) {
+            tunnel = mapHost(proxy.address().port)
+            await once(tunnel, "listening")
+            browser = await webkit.launch({
+                proxy: {server: "http://" + LOOPBACK + ":" + tunnel.address().port}
+            })
+        } else {
+            browser = await chromium.launch({
+                executablePath: process.env.CHROMIUM_BIN, chromiumSandbox: true,
+                args: ["--host-resolver-rules=MAP " + HOST + " " + LOOPBACK, "--no-proxy-server"]
+            })
+        }
         const page = await browser.newPage({ignoreHTTPSErrors: true})
         page.setDefaultTimeout(10000)
         for (let i = 0; i < 120; i++) {
             assert.equal(gateway.exitCode, null, "Test gateway exited")
-            if ((await page.goto(origin + "/manifest.webmanifest")).ok()) break
+            if ((await page.goto(origin + "/login")).ok()) break
             await wait(250)
+        }
+        if (WEBKIT) {
+            await verifyWebKitSetup(page, origin, password)
+            console.log("Verified WebKit origin, password and passkey setup")
+            return
         }
         await exercise(page, origin, password)
         console.log("Verified enrollment, passkey sign-in, session reuse, logout and password fallback")
     } finally {
         await browser?.close()
         proxy?.close()
+        tunnel?.close()
         if (gateway && gateway.exitCode === null) {
             const exited = once(gateway, "exit")
             gateway.kill("SIGTERM")
@@ -72,6 +88,24 @@ async function main() {
         }
         fs.rmSync(home, {recursive: true, force: true})
     }
+}
+
+/**
+ * Purpose: Test the real WebKit request. A null Origin must fail before setup.
+ * Input: An isolated HTTPS gateway with an owner password.
+ * Output: A visible enrollment button. Do not ask for OS credentials.
+ */
+async function verifyWebKitSetup(page, origin, password) {
+    await page.goto(origin + "/login?setup=1")
+    await page.locator("input[name=username]").fill("owner")
+    await page.locator("input[name=password]").fill(password)
+    const pending = page.waitForResponse(r => r.url() === origin + "/auth/password-login")
+    await page.getByRole("button", {name: "Continue", exact: true}).click()
+    const result = await pending
+    assert.equal(await result.request().headerValue("origin"), origin)
+    assert.equal(result.status(), 200)
+    assert.equal((await result.json()).publicKey.rp.id, HOST)
+    await page.getByRole("button", {name: "Create passkey", exact: true}).waitFor()
 }
 
 /**
@@ -106,11 +140,14 @@ async function exercise(page, origin, password) {
     }
     await page.goto(login)
     assert.equal(await me(), 401)
-    const foreign = await page.request.post("https://" + LOOPBACK + ":" +
-        new URL(origin).port + "/auth/passkey/options", {
-            data: {}, headers: {Host: new URL(origin).host, Origin: "https://other.test"}
-        })
-    assert.equal(foreign.status(), 403)
+    const url = new URL(origin)
+    for (const other of ["https://other.test", "null"]) {
+        const rejected = await page.request.post(
+            "https://" + LOOPBACK + ":" + url.port + "/auth/passkey/options",
+            {data: {}, headers: {Host: url.host, Origin: other}}
+        )
+        assert.equal(rejected.status(), 403)
+    }
     assert.equal(await post("/auth/password-login", {
         provider: "basic", username: "owner", password: "incorrect", enroll_passkey: true
     }), 401)
@@ -187,6 +224,30 @@ function startProxy(home, port) {
         upstream.on("error", () => res.writeHead(503).end())
         req.pipe(upstream)
     }).listen(0, LOOPBACK)
+}
+
+/**
+ * Purpose: Map one test hostname to loopback in WebKit without a DNS change.
+ * Input: The port of the test TLS server.
+ * Output: A CONNECT proxy that refuses all other destinations.
+ */
+function mapHost(port) {
+    const tunnel = http.createServer((req, res) => res.writeHead(403).end())
+    tunnel.on("connect", (req, client, head) => {
+        if (req.url !== HOST + ":" + port) {
+            return client.end("HTTP/1.1 403 Forbidden\r\n\r\n")
+        }
+        const target = net.connect(port, LOOPBACK, () => {
+            client.write("HTTP/1.1 200 Connection Established\r\n\r\n")
+            target.write(head)
+            target.pipe(client)
+            client.pipe(target)
+        })
+        client.on("error", () => target.destroy())
+        target.on("error", () => client.destroy())
+        client.on("close", () => target.destroy())
+    })
+    return tunnel.listen(0, LOOPBACK)
 }
 
 main().catch(error => {

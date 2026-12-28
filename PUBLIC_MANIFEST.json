@@ -1252,8 +1252,8 @@
     },
     {
       "path": "hermes/README.md",
-      "bytes": 18098,
-      "sha256": "9ececab396db1916c32546d56e97fedff044ecf1c87c7d858e2b2f54e5fa99e3",
+      "bytes": 18269,
+      "sha256": "c3d87bd570f8641319df618cea9f124c3c4957a9c9d63fd838ea88bb9f8d6a1d",
       "mode": "0644"
     },
     {
@@ -1396,8 +1396,8 @@
     },
     {
       "path": "hermes/passkeys/login.html",
-      "bytes": 9762,
-      "sha256": "8e3ca6ed1305aa3792e3890d332414722c8223f6dc0675b82e14803f47e559e8",
+      "bytes": 9989,
+      "sha256": "79bd67ae2acd0f0482905146e84c4ada0e6f62d8a55136149a6235fc0af3395e",
       "mode": "0644"
     },
     {
@@ -1414,8 +1414,8 @@
     },
     {
       "path": "hermes/tests/passkeys.cjs",
-      "bytes": 8316,
-      "sha256": "44200ade0bebf5cd188952de3434c4c9316b972a75a72206ea525ed37b9264ca",
+      "bytes": 10805,
+      "sha256": "69cece35195c15754ce9445ca94f465dbeabf7ac83d4da8feb6c1a2525fce221",
       "mode": "0644"
     },
     {

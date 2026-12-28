@@ -93,6 +93,8 @@ function message(text) {
 async function post(path, data) {
     const response = await fetch("/auth/" + path, {
         method: "POST", credentials: "same-origin", mode: "same-origin",
+        // WebKit sends Origin: null on same-origin POSTs under no-referrer.
+        referrerPolicy: "strict-origin",
         headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)
     })
     if (!response.ok) throw new Error(String(response.status))
@@ -205,6 +207,7 @@ form.onsubmit = async event => {
         create.focus()
     } catch (error) {
         message(error.message === "401" ? "Incorrect username or password." :
+            error.message === "403" ? "Open the private Bladerunner URL directly and reload to try again." :
             error.message === "429" ? "Too many attempts. Wait a minute and try again." :
             "Sign-in didn’t finish. Try again.")
     } finally {

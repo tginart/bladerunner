@@ -354,7 +354,9 @@ With the same `BLADERUNNER_BIN` and `BLADERUNNER_HOME`, run
 This test starts an isolated gateway, a temporary HTTPS proxy and a virtual
 platform authenticator. It tests registration, passkey sign-in, session
 reuse, replay rejection, logout and password recovery. It does not change
-the system trust store or create a real passkey.
+the system trust store or create a real passkey. With Playwright WebKit
+installed, run `node hermes/tests/passkeys.cjs --webkit` to verify the
+Safari engine sends the correct HTTPS origin and reaches **Create passkey**.
 
 With an isolated local gateway already running, use
 `node hermes/tests/dashboard.cjs` to check the English dashboard. Install
