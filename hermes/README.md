@@ -188,6 +188,29 @@ one gateway active per account.
 
 ## Model selection
 
+**Agents → Chief → How it thinks → AI model** sets the default for new
+chats with Chief. The model button beside the message box selects a model
+for the conversation. A pinned choice can override the default in a new chat.
+Choose **Use Settings default** in the model menu to remove that override.
+
+Hermes manages the conversation and the agent profile. Bladerunner runs the
+turn with the selected model. The agent and its model can run on different
+machines. Opening the dashboard on a laptop does not add its models to Chief.
+
+| Choice | Behavior in the example above |
+| --- | --- |
+| Auto · My machines (`local-auto`) | Checks for Mistral 5 Nano on Mac Studio before each message. Stops if Studio is unavailable. |
+| Mistral 5 Nano | Uses the Studio model directly without fallback. |
+| GPT-6.2 Sol | Sends the chat to OpenAI through Codex. |
+| Auto · Codex fallback (`local-or-codex`) | Tries Studio first. If the local check fails, the chat can go to OpenAI. |
+
+Edit `bladerunner.model_pools` in the agent's `config.yaml` to change the
+order of its approved models. The terminal reads its own Bladerunner
+configuration. For example, `bladerunner -m local/muse-glimmer` uses that
+machine's Muse server if configured. A server with macOS socket activation
+can start on the first request. The automatic picker does not install or
+launch model servers itself.
+
 Each pool entry references one `[model."…"]` in the private child catalog.
 For a local model set its exact served `model` ID, `base_url` ending in
 `/v1`, and `api_backend = "chat_completions"`. Include each concrete ID in

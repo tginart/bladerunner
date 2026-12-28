@@ -50,13 +50,10 @@ async function main() {
         const manifest = await page.request.get(origin + "/manifest.webmanifest")
         assert.equal((await manifest.json()).start_url, "./")
         assert.equal(await page.locator('link[rel="manifest"]').count(), 1)
+        await page.waitForLoadState("networkidle")
+        await checkModelMenu(page, button)
         await button("Add files or links").click()
         await page.getByText(/Text only/).first().waitFor()
-        await page.keyboard.press("Escape")
-        await Promise.all([
-            page.waitForResponse(r => r.url().includes("/bladerunner/routes") && r.ok()),
-            button(/^Model · /).click(),
-        ])
         await page.keyboard.press("Escape")
         for (const name of SECTIONS) {
             await button(name).click()
@@ -75,6 +72,30 @@ async function main() {
     } finally {
         await browser.close()
     }
+}
+
+/**
+ * Purpose: Check that automatic model choices identify the machines and cloud policy.
+ * Input: The open chat and its isolated gateway.
+ * Output: A failure for a missing explanation. The test leaves the model unchanged.
+ */
+async function checkModelMenu(page, button) {
+    const [response] = await Promise.all([
+        page.waitForResponse(r => r.url().includes("/bladerunner/routes") && r.ok()),
+        button(/^Model · /).click()
+    ])
+    const {modes} = await response.json()
+    const menu = page.locator('[data-model-picker-surface="true"]').first()
+    await menu.getByText(/Set the default in Agents/).waitFor()
+    if (modes["local-auto"]?.length) {
+        await menu.getByText("Auto · My machines", {exact: true}).first().waitFor()
+        await menu.getByText(/Stops if offline|No cloud fallback/).first().waitFor()
+    }
+    if (modes["local-or-codex"]?.some(id => id.startsWith("openai-codex/"))) {
+        await menu.getByText("Auto · Codex fallback", {exact: true}).first().waitFor()
+        await menu.getByText(/sends this chat to OpenAI/i).first().waitFor()
+    }
+    await page.keyboard.press("Escape")
 }
 
 /**

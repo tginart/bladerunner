@@ -1252,8 +1252,8 @@
     },
     {
       "path": "hermes/README.md",
-      "bytes": 18269,
-      "sha256": "c3d87bd570f8641319df618cea9f124c3c4957a9c9d63fd838ea88bb9f8d6a1d",
+      "bytes": 19640,
+      "sha256": "16b1fd8c2d9da87c151643c256241666167a2ace97bc1d192fb949ec7c85ae1f",
       "mode": "0644"
     },
     {
@@ -1342,8 +1342,8 @@
     },
     {
       "path": "hermes/contacts.patch",
-      "bytes": 82772,
-      "sha256": "a0d8361be20cf14a0442f8b9595c302b6b1843f5a1d8df65b1d7f0777dc968ad",
+      "bytes": 87709,
+      "sha256": "3231dcb7a727caca57b6fba7a280e6535291e04fe0ec087560acd6c9a24e63ba",
       "mode": "0644"
     },
     {
@@ -1408,8 +1408,8 @@
     },
     {
       "path": "hermes/tests/dashboard.cjs",
-      "bytes": 4912,
-      "sha256": "efded8c9e409b47bdc7881d89bdd603fa0905acfae6d5723a042209e6b4d45f1",
+      "bytes": 5930,
+      "sha256": "0b5a3098eb93afd2d3a02a9e07d136ad90214dae2d51dc1e059910708b5dd5a9",
       "mode": "0644"
     },
     {
@@ -1468,8 +1468,8 @@
     },
     {
       "path": "hermes/webapp/app/chat/composer/route-health.tsx",
-      "bytes": 2179,
-      "sha256": "048271fc3a30d4b24f08b39313c0c63ce732c8770537c61eed7d6a9c30fbd7cb",
+      "bytes": 2442,
+      "sha256": "43ba7ee7e6bd426d5b3d363f4031b2fb6a00fa83d4305aa5138b9e12e85839c2",
       "mode": "0644"
     },
     {
@@ -1482,6 +1482,12 @@
       "path": "hermes/webapp/components/onboarding/guide.tsx",
       "bytes": 151,
       "sha256": "f4c76e94dea3ada4d0f549939215cc4dcb1edf7f12f192f30ab32f771150019d",
+      "mode": "0644"
+    },
+    {
+      "path": "hermes/webapp/lib/model-routes.ts",
+      "bytes": 2890,
+      "sha256": "c27d6578f450178eeda5eac9a436f3546b1f0f134faf0dea4a87349fd734d8be",
       "mode": "0644"
     },
     {
