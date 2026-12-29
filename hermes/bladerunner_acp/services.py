@@ -44,11 +44,18 @@ def decide(turn: Any, params: dict) -> dict:
     if turn.agent.platform == "a2a":
         return denied
     tool = params["toolCall"]
-    text = json.dumps(tool.get("rawInput") or tool.get("content") or tool.get("title"))
-    label = (
-        f"{turn.agent.platform} · {turn.cfg.workspace} · {tool.get('title', 'Tool')}"
+    raw = tool.get("rawInput")
+    handoff = (
+        isinstance(raw, dict)
+        and raw.get("variant") == "UseTool"
+        and raw.get("tool_name") == "hermes__a2a_call"
     )
-    allowed = ask(turn, text, label)
+    if handoff:
+        allowed = _ask_handoff(turn, raw.get("tool_input"))
+    else:
+        text = json.dumps(raw or tool.get("content") or tool.get("title"))
+        label = f"{turn.agent.platform} · {turn.cfg.workspace} · {tool.get('title', 'Tool')}"
+        allowed = ask(turn, text, label)
     if turn.cancelled.is_set():
         return denied
     key = "allow_once" if allowed else "reject_once"
@@ -56,16 +63,25 @@ def decide(turn: Any, params: dict) -> dict:
         return denied
     # Bladerunner can ask before the MCP call. Consume that exact approval
     # once in execute(). A different task still needs its own approval.
-    raw = tool.get("rawInput")
-    if (
-        allowed
-        and isinstance(raw, dict)
-        and raw.get("variant") == "UseTool"
-        and raw.get("tool_name") == "hermes__a2a_call"
-        and isinstance(raw.get("tool_input"), dict)
-    ):
+    if allowed and handoff:
         turn.approved_handoffs.add(json.dumps(raw["tool_input"], sort_keys=True))
     return {"outcome": {"outcome": "selected", "optionId": options[key]}}
+
+
+def _ask_handoff(turn: Any, args: object) -> bool:
+    """Purpose: Show the exact recipient and task at either approval point.
+    Input: A proposed worker call. Output: Consent for this task only.
+    """
+    if not isinstance(args, dict) or set(args) != {"agent", "message"}:
+        return False
+    agent, message = args["agent"], args["message"]
+    if (
+        agent not in turn.cfg.peers
+        or not isinstance(message, str)
+        or not message.strip()
+    ):
+        return False
+    return ask(turn, f"Send to {agent}\n\n{message}", "Bladerunner handoff")
 
 
 def ask(turn: Any, text: str, label: str) -> bool:
@@ -251,17 +267,16 @@ def execute(turn: Any, name: str, args: dict) -> str:
             return "Worker denied"
         if name == "send_message" and args["target"] not in turn.cfg.destinations:
             return "Destination denied"
-        approved = False
         if name == "a2a_call":
             request = json.dumps(args, sort_keys=True)
             if request in turn.approved_handoffs:
                 turn.approved_handoffs.remove(request)
                 approved = True
-        if (
-            not (approved or ask(turn, json.dumps(args), name))
-            or not turn.active
-            or turn.cancelled.is_set()
-        ):
+            else:
+                approved = _ask_handoff(turn, args)
+        else:
+            approved = ask(turn, json.dumps(args), name)
+        if not approved or not turn.active or turn.cancelled.is_set():
             return "Approval denied"
         if name == "a2a_call":
             from .peers import call_worker

@@ -65,11 +65,8 @@ async function main() {
         }
         const page = await browser.newPage({ignoreHTTPSErrors: true})
         page.setDefaultTimeout(10000)
-        for (let i = 0; i < 120; i++) {
-            assert.equal(gateway.exitCode, null, "Test gateway exited")
-            if ((await page.goto(origin + "/login")).ok()) break
-            await wait(250)
-        }
+        await waitForLogin(gateway, port, origin)
+        assert.equal((await page.goto(origin + "/login")).status(), 200)
         if (WEBKIT) {
             await verifyWebKitSetup(page, origin, password)
             console.log("Verified WebKit origin, password and passkey setup")
@@ -188,6 +185,39 @@ async function exercise(page, origin, password) {
     assert.equal(await post("/auth/passkey/register", {credential: {}}), 400)
     await post("/auth/logout")
     assert.equal(await me(), 401)
+}
+
+/**
+ * Purpose: Wait for the real login page before Chromium can receive an empty 503.
+ * Input: The test gateway, its loopback port and the public test origin.
+ * Output: A ready listener or a failure with the last HTTP status.
+ */
+async function waitForLogin(gateway, port, origin) {
+    const deadline = Date.now() + 30000
+    const headers = {host: new URL(origin).host, "x-forwarded-proto": "https"}
+    let status
+    while (Date.now() < deadline) {
+        assert.equal(gateway.exitCode, null, "Test gateway exited")
+        status = await new Promise((resolve, reject) => {
+            const req = http.get({
+                host: LOOPBACK, port, path: "/login", headers,
+                signal: AbortSignal.timeout(2000)
+            }, response => {
+                response.resume()
+                resolve(response.statusCode)
+            })
+            req.on("error", err => {
+                if (err.code === "ECONNREFUSED") resolve("no listener")
+                else reject(err)
+            })
+        })
+        if (status === 200) return
+        if (status !== "no listener" && status !== 503) {
+            assert.fail("Unexpected login status: " + status)
+        }
+        await wait(250)
+    }
+    assert.fail("Login did not become ready: " + status)
 }
 
 async function freePort() {

@@ -2148,3 +2148,114 @@
  const MODES = ['system', 'light', 'dark'] as const
 
  /**
+--- a/apps/desktop/src/components/assistant-ui/thread/status.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/status.tsx
+@@ -21,7 +21,7 @@
+ import { StatusPulse } from '@/components/ui/status-pulse'
+ import { getLocalModelsStatus } from '@/hermes'
+ import { useI18n } from '@/i18n'
+-import { displayModelName } from '@/lib/model-status-label'
++import { modelName, selection } from '@/lib/model-routes'
+ import { cn } from '@/lib/utils'
+ import { sessionBackgroundResume } from '@/store/background-delegation'
+ import { sessionCompacting } from '@/store/compaction'
+@@ -83,7 +83,11 @@
+   const view = useSessionView()
+   const model = useStore(view.$model)
+
+-  return useMemo(() => (model.trim() ? displayModelName(model) : ''), [model])
++  // A routing rule may pick a different model. Use the neutral wait text until the model is known.
++  return useMemo(() => {
++    const selected = selection(model.trim())
++    return selected.rule === 'fixed' && selected.model ? modelName(selected.model) : ''
++  }, [model])
+ }
+
+ // Provider slug of the managed local server (inventory.py's _local_runtime_row).
+--- a/apps/desktop/src/components/assistant-ui/tool/approval.tsx
++++ b/apps/desktop/src/components/assistant-ui/tool/approval.tsx
+@@ -688,15 +688,16 @@
+ const TURN_CARD_VIEWS: Record<'command' | 'schedule', (request: ApprovalRequest, copy: ApprovalCopy) => TurnCardView> = {
+   command: (request, copy) => {
+     const command = request.command.trim()
++    const handoff = /^Bladerunner handoff · expires \d{2}:\d{2}:\d{2} UTC$/.test(request.description)
+     const showsDescription = !command || SYNTHETIC_COMMAND_RE.test(command)
+
+     return {
+       icon: 'terminal',
+-      title: showsDescription ? copy.commandDetails : copy.command,
+-      body: showsDescription ? request.description.trim() : command,
+-      code: true,
++      title: handoff ? 'Agent handoff' : showsDescription ? copy.commandDetails : copy.command,
++      body: handoff ? request.command : showsDescription ? request.description.trim() : command,
++      code: !handoff,
+       deny: copy.reject,
+-      primary: copy.run,
++      primary: handoff ? 'Send once' : copy.run,
+       menuLabel: copy.alwaysAllowMenu,
+       allowSession: copy.allowSession,
+       alwaysMenu: copy.alwaysAllowMenu,
+--- a/apps/desktop/src/app/chat/composer/hooks/use-composer-editor-flush.ts
++++ b/apps/desktop/src/app/chat/composer/hooks/use-composer-editor-flush.ts
+@@ -1,18 +1,21 @@
+-import { type RefObject, useEffect, useRef } from 'react'
++import { type RefObject, useCallback, useEffect, useRef } from 'react'
+
+ export function useComposerEditorFlush(
+   syncDraftFromEditor: (typing: boolean, editor: HTMLDivElement) => string,
+   refreshTrigger: () => void,
+   editorRevisionRef: RefObject<number>
+ ) {
+-  const flushRafRef = useRef<number | undefined>(undefined)
++  const pending = useRef<{ frame: number; timeout: number } | undefined>(undefined)
++
++  const cancelPending = useCallback(() => {
++    if (!pending.current) return
++    window.cancelAnimationFrame(pending.current.frame)
++    window.clearTimeout(pending.current.timeout)
++    pending.current = undefined
++  }, [])
+
+   const flushEditorToDraft = (editor: HTMLDivElement, typing = false) => {
+-    if (flushRafRef.current !== undefined) {
+-      window.cancelAnimationFrame(flushRafRef.current)
+-      flushRafRef.current = undefined
+-    }
+-
++    cancelPending()
+     syncDraftFromEditor(typing, editor)
+
+     window.setTimeout(refreshTrigger, 0)
+@@ -24,24 +27,17 @@
+   const scheduleFlushEditorToDraft = (editor: HTMLDivElement) => {
+     // A receipt can arrive before the next frame, even after an edit back to the same text.
+     editorRevisionRef.current += 1
+-    if (flushRafRef.current !== undefined) {
+-      return
++    if (pending.current) return
++
++    // Safari can suspend the next frame. Keep the draft and Send button in sync.
++    const flush = () => flushEditorToDraft(editor, true)
++    pending.current = {
++      frame: window.requestAnimationFrame(flush),
++      timeout: window.setTimeout(flush, 100)
+     }
+-
+-    flushRafRef.current = window.requestAnimationFrame(() => {
+-      flushRafRef.current = undefined
+-      flushEditorToDraft(editor, true)
+-    })
+   }
+
+-  useEffect(
+-    () => () => {
+-      if (flushRafRef.current !== undefined) {
+-        window.cancelAnimationFrame(flushRafRef.current)
+-      }
+-    },
+-    []
+-  )
++  useEffect(() => cancelPending, [cancelPending])
+
+   return { flushEditorToDraft, scheduleFlushEditorToDraft }
+ }

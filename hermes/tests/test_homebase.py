@@ -169,13 +169,26 @@ base_url="http://127.0.0.1:{server.server_port}/v1"
                 receipt = services.mcp(turn, request)
                 self.assertIn("result", receipt)
                 self.assertEqual(receipt, services.mcp(turn, request))
-                ask.assert_called_once()
+                ask.assert_called_once_with(
+                    turn, "Send to studio\n\nCalculate 1 + 1.", "Bladerunner handoff"
+                )
                 call.assert_called_once_with(cfg.home, **task)
                 self.assertFalse(turn.approved_handoffs)
                 self.assertEqual(
                     services.execute(turn, "a2a_call", dict(task, message="changed")),
                     "Approval denied",
                 )
+                ask.assert_called_with(
+                    turn, "Send to studio\n\nchanged", "Bladerunner handoff"
+                )
+                for invalid in (dict(task, extra=True), dict(task, agent="unknown")):
+                    permission["toolCall"]["rawInput"]["tool_input"] = invalid
+                    self.assertEqual(
+                        services.decide(turn, permission)["outcome"]["outcome"],
+                        "cancelled",
+                    )
+                self.assertEqual(ask.call_count, 2)
+                self.assertFalse(turn.approved_handoffs)
                 self.assertEqual(
                     services.execute(
                         turn, "a2a_call", dict(task, agent="http://127.0.0.1")

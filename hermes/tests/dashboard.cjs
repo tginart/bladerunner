@@ -51,6 +51,7 @@ async function main() {
         assert.equal((await manifest.json()).start_url, "./")
         assert.equal(await page.locator('link[rel="manifest"]').count(), 1)
         await page.waitForLoadState("networkidle")
+        await checkComposer(page, button)
         await checkModelMenu(page, button)
         await button("Add files or links").click()
         await page.getByText(/Text only/).first().waitFor()
@@ -72,6 +73,29 @@ async function main() {
     } finally {
         await browser.close()
     }
+}
+
+/**
+ * Purpose: Check that a draft enables Send even when a browser defers paint.
+ * Input: An empty test chat. Output: An empty editor. Never submit the draft.
+ */
+async function checkComposer(page, button) {
+    const editor = page.locator('[data-slot="composer-rich-input"]:visible').first()
+    await editor.focus()
+    await editor.evaluate(element => {
+        const frame = window.requestAnimationFrame
+        try {
+            // Suspend only the frame that the editor requests during this input.
+            window.requestAnimationFrame = () => 0
+            element.textContent = "Unsent draft"
+            element.dispatchEvent(new InputEvent("input", {bubbles: true, inputType: "insertText"}))
+        } finally {
+            window.requestAnimationFrame = frame
+        }
+    })
+    await button("Send").waitFor({timeout: 3000})
+    await editor.fill("")
+    await button("Talk to Bladerunner").waitFor({timeout: 3000})
 }
 
 /**
