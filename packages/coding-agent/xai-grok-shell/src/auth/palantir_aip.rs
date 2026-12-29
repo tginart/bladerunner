@@ -531,6 +531,79 @@ fn clean_token(token: &str) -> Option<&str> {
         .then_some(token)
 }
 
+/// Purpose: Check the configured Foundry without a network call or a token refresh.
+/// Input: The merged config and model endpoint. Output: Only a saved personal token can move.
+pub(super) fn portal_access(
+    raw: &toml::Value,
+    endpoint: &str,
+) -> anyhow::Result<super::portal::Route> {
+    use super::portal::Route;
+    let config = PalantirAipConfig::from_raw(raw);
+    let Ok(host) = config.require_hostname() else {
+        return Ok(Route::SignIn);
+    };
+    if endpoint.trim_end_matches('/') != anthropic_proxy_base_url(&host) {
+        return Ok(Route::Unknown);
+    }
+    let oauth = read_credential(&oauth_credential_path())?;
+    if let Some(auth) = &oauth
+        && auth.hostname == host
+        && (is_servable(auth, None) || auth.refresh_token.as_ref().is_some_and(|t| !t.is_empty()))
+    {
+        return Ok(Route::Ready);
+    }
+    let path = token_path();
+    let rejected = read_rejected_tokens(&rejected_tokens_path(&path));
+    let usable = |value: &str| {
+        clean_token(value)
+            .filter(|t| !rejected.contains(&token_fingerprint(t)))
+            .map(str::to_owned)
+    };
+    let has_file = path.try_exists()?;
+    if has_file
+        && let Ok(saved) = serde_json::from_slice::<StoredToken>(&std::fs::read(&path)?)
+        && saved.hostname == host
+        && let Some(key) = usable(&saved.token)
+    {
+        return Ok(Route::Saved {
+            scope: format!("foundry/{host}"),
+            key,
+        });
+    }
+    let env = env_token_for(
+        &config,
+        std::env::var(TOKEN_ENV).ok(),
+        std::env::var(HOSTNAME_ENV).ok(),
+    );
+    if env.as_deref().and_then(usable).is_some() {
+        return Ok(Route::Ready);
+    }
+    if has_file || oauth.is_some() {
+        return Ok(Route::SignIn);
+    }
+    Ok(Route::MissingFoundry(host))
+}
+
+/// Purpose: Insert a personal token only if the Foundry account is still empty.
+/// Input: The verified hostname and approved token. Output: A private credential file.
+pub(super) fn install_portal_token(host: &str, key: &str) -> anyhow::Result<()> {
+    let path = token_path();
+    let oauth = oauth_credential_path();
+    let _lock = lock_credential(&oauth)?;
+    let token = validate_token(key)?;
+    if oauth.try_exists()?
+        || path.try_exists()?
+        || read_rejected_tokens(&rejected_tokens_path(&path)).contains(&token_fingerprint(&token))
+    {
+        bail!("Foundry requires a new sign-in");
+    }
+    let stored = StoredToken {
+        hostname: normalize_hostname(host)?,
+        token,
+    };
+    write_atomic(&path, &serde_json::to_vec(&stored)?, Some(0o600))
+}
+
 /// A pasted personal token, trimmed, or an error if it isn't one token.
 pub fn validate_token(token: &str) -> anyhow::Result<String> {
     clean_token(token).map(str::to_owned).ok_or_else(|| {

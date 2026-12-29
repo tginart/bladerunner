@@ -16,6 +16,62 @@ use xai_grok_test_support::{
 
 const WAIT: Duration = Duration::from_secs(15);
 
+/// Purpose: Check model readiness without a provider call or disclosure of any key.
+/// Input: An empty profile, then an environment key and a custom endpoint.
+/// Output: One status code per probe.
+#[test]
+#[ignore = "starts the real CLI with an isolated profile"]
+fn ssh_portal_checks_credentials_for_the_selected_model() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let binary = pager_binary()?;
+    let probe = |model: &str| {
+        let mut command = std::process::Command::new(&binary);
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", profile.path())
+            .env("BLADERUNNER_HOME", profile.path())
+            .current_dir(profile.path())
+            .args(["ssh-portal", "model-access", "--", model]);
+        command
+    };
+    let model = "xai-direct/grok-4.3";
+    for (id, status) in [
+        (model, "UnknownModel"),
+        ("openai-codex/gpt-6.1-sol", "SignIn"),
+        ("palantir-aip/claude-opus-5.5", "SignIn"),
+        ("unknown/fixture", "UnknownModel"),
+    ] {
+        let output = probe(id).output()?;
+        assert!(output.status.success());
+        assert_eq!(serde_json::from_slice::<String>(&output.stdout)?, status);
+    }
+    let settings = "[models]\nallowed_models = []\ndisabled_models = []\n";
+    fs::write(profile.path().join("config.toml"), settings)?;
+    let output = probe(model).output()?;
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout)?,
+        serde_json::json!({"MissingKey":"platform/xai-direct"})
+    );
+    let output = probe(model)
+        .env("XAI_API_KEY", "fixture-env-key")
+        .output()?;
+    assert!(output.status.success());
+    assert_eq!(serde_json::from_slice::<String>(&output.stdout)?, "Ready");
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("fixture-env-key"));
+    fs::write(
+        profile.path().join("config.toml"),
+        format!(
+            "{settings}[model.\"xai-direct/grok-4.3\"]\nbase_url = \"https://example.invalid/v1\"\n"
+        ),
+    )?;
+    let output = probe(model).output()?;
+    assert!(output.status.success());
+    assert_eq!(serde_json::from_slice::<String>(&output.stdout)?, "SignIn");
+    Ok(())
+}
+
 /// Purpose: Verify that a portal sends the next turn to the correct model.
 /// Input: A conversation on the first profile. Output: A reply from each side.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -36,6 +92,111 @@ async fn ssh_portal_round_trip() -> Result<()> {
     }
     pager.inject_keys(keys::CTRL_C)?;
     result
+}
+
+/// Purpose: Require explicit consent before the portal sends one saved key.
+/// Input: Isolated profiles with different accounts and a local test conversation.
+/// Output: Only the selected provider joins the destination's original account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "starts the real CLI in a PTY with isolated model servers"]
+async fn ssh_portal_prompts_before_copy_of_one_key() -> Result<()> {
+    let local = ContentController::start().await?;
+    let remote = ContentController::start().await?;
+    for profile in [&local, &remote] {
+        let config = profile.sandbox().grok_home().join("config.toml");
+        let settings = fs::read_to_string(&config)?;
+        fs::write(
+            config,
+            settings.replace("[models]", "[models]\ndisabled_models = []"),
+        )?;
+    }
+    let tools = tempfile::tempdir()?;
+    let account = |key: &str| {
+        serde_json::json!({
+            "key": key, "auth_mode": "api_key",
+            "create_time": "2026-01-01T00:00:00Z", "user_id": ""
+        })
+    };
+    let source = serde_json::json!({
+        "platform/xai-direct": account("fixture-selected"),
+        "platform/other": account("fixture-unrelated"),
+    });
+    let dest = serde_json::json!({ "platform/other": account("fixture-preserved") });
+    let remote_auth = remote.sandbox().grok_home().join("auth.json");
+    fs::write(
+        local.sandbox().grok_home().join("auth.json"),
+        source.to_string(),
+    )?;
+    fs::write(&remote_auth, dest.to_string())?;
+    let mut pager = start_pager(&local, &remote, tools.path())?;
+    local.set_response("LOCALREPLY");
+    pager.wait_for_text("Quit", WAIT)?;
+    submit(&mut pager, "LOCALQUESTION", "LOCALREPLY")?;
+    submit(
+        &mut pager,
+        "/model xai-direct/grok-4.3 high",
+        "Switched to Grok 4.3",
+    )?;
+    submit(&mut pager, "/ssh portal studio", "Copy key via SCP")?;
+    assert!(!pager.screen_contents().contains("fixture-selected"));
+    assert_eq!(fs::read_to_string(&remote_auth)?, dest.to_string());
+    pager.inject_keys(b"C")?;
+    pager
+        .wait_for_text("Connected to studio", WAIT)
+        .inspect_err(|_| eprintln!("{}", pager.screen_contents()))?;
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&remote_auth)?)?;
+    assert_eq!(saved.as_object().unwrap().len(), 2);
+    assert_eq!(saved["platform/xai-direct"]["key"], "fixture-selected");
+    assert_eq!(saved["platform/other"]["key"], "fixture-preserved");
+    pager.inject_keys(keys::CTRL_C)?;
+    Ok(())
+}
+
+/// Purpose: Bind a personal token to the same Foundry on both machines.
+/// Input: Two isolated profiles with different Foundry hostnames, then the same one.
+/// Output: The transfer requires a matching hostname and a separate confirmation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "starts the real CLI in a PTY with isolated model servers"]
+async fn ssh_portal_binds_the_token_to_the_foundry() -> Result<()> {
+    let local = ContentController::start().await?;
+    let remote = ContentController::start().await?;
+    let tools = tempfile::tempdir()?;
+    let local_home = local.sandbox().grok_home();
+    let remote_home = remote.sandbox().grok_home();
+    let config = fs::read_to_string(local_home.join("config.toml"))?;
+    let settings = format!("{config}\n[palantir_aip]\nhostname = \"demo.invalid\"\n");
+    fs::write(local_home.join("config.toml"), &settings)?;
+    fs::write(
+        remote_home.join("config.toml"),
+        settings.replace("demo.invalid", "other.invalid"),
+    )?;
+    let path = "credentials/foundry-aip.token";
+    let token = serde_json::json!({"hostname": "demo.invalid", "token": "fixture-selected"});
+    fs::create_dir_all(local_home.join("credentials"))?;
+    fs::write(local_home.join(path), token.to_string())?;
+    let mut pager = start_pager(&local, &remote, tools.path())?;
+    local.set_response("LOCALREPLY");
+    pager.wait_for_text("Quit", WAIT)?;
+    submit(&mut pager, "LOCALQUESTION", "LOCALREPLY")?;
+    submit(
+        &mut pager,
+        "/model palantir-aip/claude-sonnet-5.5 high",
+        "Switched to Claude Sonnet",
+    )?;
+    submit(&mut pager, "/ssh portal studio", "Model sign-in required")?;
+    assert!(!pager.screen_contents().contains("Copy key"));
+    assert!(!remote_home.join(path).exists());
+    fs::write(remote_home.join("config.toml"), &settings)?;
+    submit(&mut pager, "", "Copy key via SCP")?;
+    assert!(pager.screen_contents().contains("demo.invalid"));
+    assert!(!pager.screen_contents().contains("fixture-selected"));
+    assert!(!remote_home.join(path).exists());
+    pager.inject_keys(b"C")?;
+    pager.wait_for_text("Connected to studio", WAIT)?;
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(remote_home.join(path))?)?;
+    assert_eq!(saved, token);
+    pager.inject_keys(keys::CTRL_C)?;
+    Ok(())
 }
 
 /// Purpose: Check that a portal can recover from a rejected history item.
@@ -134,6 +295,7 @@ fn start_pager(
     let remote_url = remote.url();
     let overrides = [
         ("PATH", path.as_str()),
+        ("XAI_API_KEY", ""),
         ("GROK_MAX_RETRIES", "0"),
         ("GROK_TURN_TRANSIENT_RETRY", "0"),
         ("REMOTE_HOME", remote.home().to_str().unwrap()),
@@ -220,6 +382,7 @@ set -eu
 while [ "$1" != "--" ]; do shift; done
 [ "$2" = studio ] && [ "$#" = 3 ] || exit 255
 export HOME="$REMOTE_HOME" BLADERUNNER_HOME="$REMOTE_STATE"
+export GROK_AUTH_PATH="$REMOTE_STATE/auth.json"
 export GROK_CLI_CHAT_PROXY_BASE_URL="$REMOTE_URL" GROK_XAI_API_BASE_URL="$REMOTE_URL"
 export GROK_MODELS_BASE_URL="$REMOTE_URL"
 cd "$HOME"
@@ -227,5 +390,19 @@ exec /bin/sh -c "$3"
 "#,
     )?;
     fs::set_permissions(ssh, fs::Permissions::from_mode(0o700))?;
+    let scp = dir.join("scp");
+    fs::write(
+        &scp,
+        r#"#!/bin/sh
+set -eu
+while [ "$1" != "--" ]; do shift; done
+[ "$#" = 3 ] || exit 1
+case "$3" in
+    studio:/tmp/bladerunner-*/key) exec cp "$2" "${3#studio:}" ;;
+    *) exit 1 ;;
+esac
+"#,
+    )?;
+    fs::set_permissions(scp, fs::Permissions::from_mode(0o700))?;
     Ok(())
 }

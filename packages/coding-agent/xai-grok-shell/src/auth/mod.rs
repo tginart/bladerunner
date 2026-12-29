@@ -19,6 +19,7 @@ pub mod oidc;
 pub mod openai_codex;
 pub mod palantir_aip;
 pub(crate) mod platform_refresh_sticky;
+pub mod portal;
 pub mod radius;
 pub(crate) mod recovery;
 pub(crate) mod refresh;

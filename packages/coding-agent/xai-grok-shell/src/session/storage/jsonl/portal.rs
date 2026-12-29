@@ -39,6 +39,12 @@ struct Header {
 }
 
 pub fn export(id: Uuid) -> Result<File> {
+    Ok(export_with_model(id)?.0)
+}
+
+/// Purpose: Check the exact model in the snapshot before a portal sends it.
+/// Input: The saved session ID. Output: Its private snapshot and model ID.
+pub fn export_with_model(id: Uuid) -> Result<(File, String)> {
     let dir = find_persisted_session_dir_by_id_result(&id.to_string())?
         .context("Send a message before you portal this session")?;
     export_from(&dir, id)
@@ -115,7 +121,7 @@ fn copy_snapshot(
 /// Purpose: Export the current conversation without system prompts or live task state.
 /// Input: A saved session directory and its expected ID.
 /// Output: A private file with a header, model history and the visible transcript.
-fn export_from(dir: &Path, id: Uuid) -> Result<File> {
+fn export_from(dir: &Path, id: Uuid) -> Result<(File, String)> {
     let summary: Summary = serde_json::from_slice(&fs::read(dir.join(SUMMARY_FILE))?)?;
     ensure!(
         summary.info.id.to_string() == id.to_string(),
@@ -151,7 +157,7 @@ fn export_from(dir: &Path, id: Uuid) -> Result<File> {
     }
     write_transcript(&mut file, updates)?;
     file.rewind()?;
-    Ok(file.into_inner().map_err(|e| e.into_error())?)
+    Ok((file.into_inner().map_err(|e| e.into_error())?, header.model))
 }
 
 /// Purpose: Omit old branches without a second in-memory copy of the event log.
@@ -335,7 +341,8 @@ mod tests {
             .await?;
         let source = local.session_dir(&original);
         fs::write(source.join("auth.json"), "secret")?;
-        let mut snapshot = export_from(&source, id)?;
+        let (mut snapshot, model) = export_from(&source, id)?;
+        assert_eq!(model, "model");
         let mut wire = String::new();
         snapshot.read_to_string(&mut wire)?;
         snapshot.rewind()?;
@@ -364,7 +371,7 @@ mod tests {
         assert_eq!(data.chat_history.len(), 2);
         assert!(serde_json::to_string(&data.chat_history)?.contains(&other.cwd));
         assert!(matches!(&data.updates[0], SessionUpdate::Acp(n) if n.session_id == other.id));
-        let reply = export_from(&server.session_dir(&other), other_id)?;
+        let (reply, _) = export_from(&server.session_dir(&other), other_id)?;
         let back = import_into(reply, home.path(), home.path())?;
         assert_ne!(back, id);
         assert_ne!(back, other_id);

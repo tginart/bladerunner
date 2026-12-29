@@ -3,6 +3,7 @@
 
 use crate::app::agent::AgentId;
 use crate::ssh::backend::{self, Attached, Response};
+use crate::ssh::credentials::{Consent, Remedy};
 use anyhow::{Context, Result, bail, ensure};
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
@@ -67,6 +68,7 @@ fn route(app: &mut AppView, args: &str) -> Result<Option<Action>> {
             ["local"] | ["back"] | ["portal", "local"] => {
                 app.pending_ssh = Some(Request {
                     approved: None,
+                    model_consent: None,
                     host,
                     local_dir,
                     operation: Operation::Return(source_session(app)?),
@@ -76,6 +78,7 @@ fn route(app: &mut AppView, args: &str) -> Result<Option<Action>> {
             ["new"] => {
                 app.pending_ssh = Some(Request {
                     approved: None,
+                    model_consent: None,
                     host,
                     local_dir,
                     operation: Operation::New,
@@ -127,6 +130,7 @@ fn route(app: &mut AppView, args: &str) -> Result<Option<Action>> {
         .map_or_else(|| app.cwd.clone(), |a| a.session.cwd.clone());
     app.pending_ssh = Some(Request {
         approved: None,
+        model_consent: None,
         operation,
         host: (*host).into(),
         remote_dir: dir.map(|dir| (*dir).into()),
@@ -218,7 +222,9 @@ pub(in crate::app) fn setup_input(
     }
     let same_source = match &panel.stage {
         Stage::Pick(_, source) => source.as_deref() == app.active_session_id(),
-        Stage::Confirm(request, _) | Stage::Failed(request, ..) => match request.operation {
+        Stage::Confirm(request, _)
+        | Stage::Failed(request, ..)
+        | Stage::Credentials(request, _) => match request.operation {
             Operation::Portal(id) | Operation::Return(id) => source_session(app).ok() == Some(id),
             _ => true,
         },
@@ -232,6 +238,26 @@ pub(in crate::app) fn setup_input(
         return InputOutcome::Action(Action::Ssh(args));
     }
     let (mut request, approved) = match panel.stage {
+        Stage::Credentials(mut request, mut prompt) => {
+            request.model_consent = match (choice, prompt.action) {
+                (Choice::CopyKey, Remedy::Copy(consent)) => Some(consent),
+                (Choice::Accept, Remedy::CodexLogin(connection)) => {
+                    app.pending_ssh_login = Some(connection);
+                    prompt.action = Remedy::SignIn;
+                    app.ssh_setup = Some(SshSetup::new(
+                        panel.origin,
+                        Stage::Credentials(request, prompt),
+                    ));
+                    return InputOutcome::Changed;
+                }
+                (Choice::Accept, Remedy::Unverified) => {
+                    Some(Consent::unchecked(&request.host, prompt.model))
+                }
+                (Choice::Accept, _) => None,
+                _ => return InputOutcome::Unchanged,
+            };
+            (request, None)
+        }
         Stage::Confirm(request, setup) => (request, Some(setup.source)),
         // Once import succeeds, another transfer would create a duplicate chat.
         Stage::Failed(request, Progress::Opening(id), _) => {
@@ -338,7 +364,9 @@ pub(in crate::app) fn receive(
             }
             vec![]
         }
-        Event::Ready(request, result) => {
+        Event::Ready(mut request, result) => {
+            // Consent is valid for one attempt. A retry must ask again.
+            request.model_consent = None;
             let origin = app.ssh_busy.take();
             let panel = app.ssh_setup.take();
             let result = result.and_then(|response| {
@@ -358,6 +386,12 @@ pub(in crate::app) fn receive(
                         app.ssh_setup = Some(SshSetup::new(
                             app.active_view,
                             Stage::Confirm(request.clone(), setup),
+                        ));
+                    }
+                    Response::NeedsCredential(prompt) => {
+                        app.ssh_setup = Some(SshSetup::new(
+                            app.active_view,
+                            Stage::Credentials(request.clone(), prompt),
                         ));
                     }
                     Response::Login(connection) => app.pending_ssh_login = Some(connection),

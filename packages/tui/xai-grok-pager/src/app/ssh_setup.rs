@@ -13,6 +13,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget, Wrap};
 
 use super::app_view::ActiveView;
+use crate::ssh::credentials::{Prompt, Remedy};
 use crate::ssh::{Operation, Progress, Request, Setup, Source};
 use crate::theme::Theme;
 use crate::views::turn_status::SPINNER_DIVISOR;
@@ -25,11 +26,13 @@ pub struct SshSetup {
     tick: u64,
     accept: Rect,
     dismiss: Rect,
+    copy_key: Rect,
 }
 
 pub(super) enum Stage {
     Pick(Picker, Option<String>),
     Confirm(Request, Setup),
+    Credentials(Request, Prompt),
     Busy(Request, Progress),
     Failed(Request, Progress, String),
 }
@@ -38,6 +41,7 @@ pub(super) enum Choice {
     Changed,
     Run(String),
     Accept,
+    CopyKey,
     Dismiss,
 }
 
@@ -49,6 +53,7 @@ impl SshSetup {
             tick: 0,
             accept: Rect::default(),
             dismiss: Rect::default(),
+            copy_key: Rect::default(),
         }
     }
 
@@ -72,6 +77,7 @@ impl SshSetup {
         match &self.stage {
             Stage::Pick(picker, _) => picker.height(),
             Stage::Failed(..) => 11,
+            Stage::Credentials(..) => 15,
             _ => 9,
         }
     }
@@ -83,12 +89,19 @@ impl SshSetup {
             Event::Key(key) if key.kind == KeyEventKind::Press => match (key.code, key.modifiers) {
                 (KeyCode::Char('c'), KeyModifiers::CONTROL) => return Some(Choice::Dismiss),
                 (KeyCode::Esc, _) => Some(Choice::Dismiss),
+                (KeyCode::Char('C'), mods)
+                    if (mods - KeyModifiers::SHIFT).is_empty() && !self.copy_key.is_empty() =>
+                {
+                    Some(Choice::CopyKey)
+                }
                 (KeyCode::Enter, KeyModifiers::NONE) if self.can_submit() => Some(Choice::Accept),
                 _ => None,
             },
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
                 let pos = Position::new(mouse.column, mouse.row);
-                if self.accept.contains(pos) {
+                if self.copy_key.contains(pos) {
+                    Some(Choice::CopyKey)
+                } else if self.accept.contains(pos) {
                     Some(Choice::Accept)
                 } else if self.dismiss.contains(pos) {
                     Some(Choice::Dismiss)
@@ -127,6 +140,7 @@ impl SshSetup {
     /// Purpose: Keep the action and its mouse target together at all terminal sizes.
     /// Input: The current viewport. Output: A confirmation or progress panel.
     pub fn draw(&mut self, buf: &mut Buffer, area: Rect) {
+        self.copy_key = Rect::default();
         self.accept = Rect::default();
         self.dismiss = Rect::default();
         let theme = Theme::current();
@@ -154,6 +168,7 @@ impl SshSetup {
             .add_modifier(Modifier::BOLD);
         let min_height = match self.stage {
             Stage::Pick(..) => 10,
+            Stage::Credentials(..) => 8,
             Stage::Confirm(..) | Stage::Failed(..) => 7,
             Stage::Busy(..) => 4,
         };
@@ -176,6 +191,67 @@ impl SshSetup {
             Stage::Busy(request, progress) => {
                 Self::draw_progress(buf, inner, body, request, *progress, self.tick, &theme);
                 (None, "Hide")
+            }
+            Stage::Credentials(request, prompt) => {
+                let mut foundry = String::new();
+                let (title, note, action) = match &prompt.action {
+                    Remedy::Copy(consent) if consent.scope.starts_with("foundry/") => {
+                        foundry = format!(
+                            "\nFoundry  {}",
+                            consent.scope.trim_start_matches("foundry/")
+                        );
+                        (
+                            "Missing Foundry personal token",
+                            "Copy this personal token via SCP? The host will save it for future chats. Only copy to a host you trust.",
+                            "Recheck",
+                        )
+                    }
+                    Remedy::Copy(_) => (
+                        "Missing provider key",
+                        "Copy this provider’s API key via SCP? The host will save it for future chats. Only copy to a host you trust.\nOr configure /providers there and recheck.",
+                        "Recheck",
+                    ),
+                    Remedy::CodexLogin(_) => (
+                        "Sign in to Codex on the host",
+                        "Open device login on the host. Follow the browser instructions, then recheck here. Your local sign-in stays on this computer.",
+                        "Sign in",
+                    ),
+                    Remedy::SignIn => (
+                        "Model sign-in required",
+                        if prompt.model.starts_with("openai-codex/") {
+                            "Recheck the host after device login to continue this chat."
+                        } else if prompt.model.starts_with("palantir-aip/") {
+                            "Check the Foundry hostname and run bladerunner login --palantir-aip on the host. Then recheck here."
+                        } else {
+                            "Configure this model with /providers or sign in on the host, then recheck."
+                        },
+                        "Recheck",
+                    ),
+                    Remedy::Unverified => (
+                        "Cannot verify model access",
+                        "Update the host or check /model there. You can continue with the host’s credentials. No key will be copied.",
+                        "Continue",
+                    ),
+                };
+                buf.set_stringn(x, inner.y, title, w as usize, accent);
+                let text = format!(
+                    "Host   {}\nModel  {}{foundry}\n\n{note}",
+                    request.host, prompt.model
+                );
+                let lines = textwrap::fill(&text, w as usize);
+                if lines.lines().count() > body.height as usize {
+                    buf.set_stringn(
+                        x,
+                        body.y,
+                        "Resize to see model and host",
+                        w as usize,
+                        accent,
+                    );
+                    (None, "Cancel")
+                } else {
+                    Paragraph::new(lines).render(body, buf);
+                    (Some(action), "Cancel")
+                }
             }
             Stage::Failed(request, progress, message) => {
                 let (title, action) = match progress {
@@ -228,6 +304,33 @@ impl SshSetup {
             }
         };
         let mut left = x;
+        if action.is_some()
+            && matches!(
+                &self.stage,
+                Stage::Credentials(
+                    _,
+                    Prompt {
+                        action: Remedy::Copy(_),
+                        ..
+                    }
+                )
+            )
+        {
+            let copy = " Copy key via SCP  Shift+C ";
+            let len = copy.len() as u16;
+            if w >= len + 26 {
+                self.copy_key = Rect::new(x + w - len, y, len, 1);
+                buf.set_string(self.copy_key.x, y, copy, accent.bg(theme.bg_dark));
+            } else {
+                buf.set_stringn(
+                    x,
+                    inner.y + 1,
+                    "Widen to enable SCP",
+                    w as usize,
+                    Style::default().fg(theme.text_secondary),
+                );
+            }
+        }
         if let Some(action) = action {
             let label = format!(" {action} ↵ ");
             let len = unicode_width::UnicodeWidthStr::width(label.as_str()) as u16;
@@ -281,6 +384,8 @@ impl SshSetup {
         let frame = frames[(tick / SPINNER_DIVISOR) as usize % frames.len()];
         let (status, fraction) = match progress {
             Progress::Checking => ("Checking SSH…".into(), None),
+            Progress::CheckingModel => ("Checking model access…".into(), None),
+            Progress::CopyingKey => ("Copying the provider key via SCP…".into(), None),
             Progress::Downloading => ("Downloading the release…".into(), None),
             Progress::Installing(100) => ("Verifying the SSH backend…".into(), None),
             Progress::Installing(p) => (

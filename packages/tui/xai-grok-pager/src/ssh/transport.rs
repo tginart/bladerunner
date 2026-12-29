@@ -10,6 +10,7 @@ use anyhow::{Context, Result, ensure};
 use uuid::Uuid;
 use xai_grok_shell::session::storage::jsonl::portal;
 
+use super::credentials::Remedy;
 use super::setup::{Probe, Setup, Source};
 use super::{PROTOCOL, RemoteSession};
 
@@ -47,6 +48,8 @@ pub(crate) enum Operation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Progress {
     Checking,
+    CheckingModel,
+    CopyingKey,
     Downloading,
     Installing(u8),
     Preparing,
@@ -61,12 +64,14 @@ pub(crate) struct Request {
     pub remote_dir: Option<String>,
     pub local_dir: PathBuf,
     pub approved: Option<Source>,
+    pub model_consent: Option<super::credentials::Consent>,
 }
 
 pub(crate) enum Outcome {
     Message(String),
     Sessions(Vec<RemoteSession>),
     NeedsSetup(Setup),
+    NeedsCredential(super::credentials::Prompt),
     Login(Connection),
     Load(Uuid, PathBuf),
     Connect(Command, PathBuf, Option<Uuid>, Connection),
@@ -130,7 +135,20 @@ impl Request {
             }
             Operation::Portal(source) => {
                 progress(Progress::Preparing);
-                let file = portal::export(source)?;
+                let (file, model) = portal::export_with_model(source)?;
+                progress(Progress::CheckingModel);
+                if let Some(mut prompt) = ssh.check_model(
+                    dir.unwrap_or("."),
+                    &model,
+                    self.model_consent.as_ref(),
+                    &progress,
+                )? {
+                    if matches!(prompt.action, Remedy::SignIn) && model.starts_with("openai-codex/")
+                    {
+                        prompt.action = Remedy::CodexLogin(ssh);
+                    }
+                    return Ok(Outcome::NeedsCredential(prompt));
+                }
                 let reply = ssh
                     .stream(
                         LAUNCH,
@@ -206,7 +224,7 @@ pub(crate) struct Connection {
     pub(super) private_backend: bool,
     compress: bool,
     #[cfg(unix)]
-    socket_dir: tempfile::TempDir,
+    pub(super) socket_dir: tempfile::TempDir,
 }
 
 impl Connection {

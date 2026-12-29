@@ -62,11 +62,38 @@ current tab, and scrollback stay on your computer. When the status line shows
 `!hostname` to check which machine runs them. Use `/ssh local` to move the
 conversation back to the original local folder in the same tab.
 
+### Model access
+
+Before a portal sends your chat, Bladerunner checks the host's configuration
+for the saved model. This check sends the model ID. It does not send a key
+or make a test request to the provider.
+
+- If the host already has a credential, the portal uses it.
+- If the host needs a key and your active key is saved for that provider,
+  review the host and model. Only on a trusted host, click **Copy key via SCP**
+  or press Shift+C to save that provider key there for future chats. The copy
+  requires `scp` and host file transfer access. It leaves other logins intact.
+- For Palantir AIP, both profiles must name the same Foundry before you
+  can copy a saved personal token. Otherwise, use
+  `bladerunner login --palantir-aip` on the host.
+- For Codex, choose **Sign in** to start device login on the host. Follow
+  the browser instructions, then choose **Recheck** to continue the portal.
+- You can also set up a key on the host with `/providers` and press Enter to
+  **Recheck**. Bladerunner never copies OAuth sessions, environment variables,
+  custom endpoint credentials, or a complete login file.
+- If an older host or an unknown model prevents the check, **Continue**
+  sends only the conversation. Check the host with `/model` before you continue.
+
+Esc cancels at a credential prompt. Retrying a failed copy requires a new
+approval if the key is still missing.
+
+### Transfer and recovery
+
 Bladerunner prepares a private snapshot and copies it in the background over
 a separate SSH channel. The popup shows the transfer size and progress.
 Press Esc to hide the popup and keep the copy going. Stay in the same tab
 until the destination opens the session. If the copy fails, you can keep
-working in the original session. Only `/ssh login` opens a remote terminal.
+working in the original session. Device login opens a remote terminal.
 
 If the connection fails, the popup shows the host and the error. Choose
 **Retry** to repeat the request or Esc to close it. If the chat was saved
@@ -85,8 +112,9 @@ Each individual message or transcript record can use up to 256 MiB.
 
 Each transfer creates an independent session with a new ID. It copies the
 visible conversation and model context, which can include sensitive prompts
-and tool output. It leaves your checkout, unsaved edits, credentials, permissions
-and running processes on their original machines. Sync project files separately.
+and tool output. The snapshot excludes credentials. It leaves your checkout,
+unsaved edits, permissions and running processes on their original machines.
+Sync project files separately.
 Wait for the current turn, queued prompts and Changes review questions to finish.
 To stop a review question, press Ctrl+C in the review chat before you portal.
 A portal starts outside Plan mode. Run `/plan`

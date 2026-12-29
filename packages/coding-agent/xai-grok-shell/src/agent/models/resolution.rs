@@ -8,7 +8,7 @@ use super::*;
 /// maintained from upstream; this function only controls what ordinary CLI,
 /// TUI, and ACP clients advertise. User-defined non-managed models remain
 /// visible because they do not belong to Hyper's built-in provider registry.
-fn visible_in_bladerunner_product(entry: &ModelEntry) -> bool {
+pub(crate) fn visible_in_bladerunner_product(entry: &ModelEntry) -> bool {
     #[cfg(not(feature = "bladerunner-product"))]
     {
         let _ = entry;

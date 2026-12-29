@@ -417,6 +417,103 @@ async fn ssh_portal_progress_can_hide_without_dropping_the_copy_or_the_source() 
     assert_eq!(app.active_session_id(), Some(source.as_str()));
 }
 
+/// Purpose: Show the same credential prompt as a portal with a missing key.
+/// Input: A synthetic host response. Output: An unapproved portal in the original tab.
+fn show_credential_prompt(action: crate::ssh::credentials::Remedy) -> AppView {
+    use crate::app::dispatch::ssh::{Event, receive};
+    use crate::ssh::{backend::Response, credentials::Prompt};
+
+    let mut app = test_app_with_agent();
+    app.agents.get_mut(&AgentId(0)).unwrap().session.session_id =
+        Some(Uuid::new_v4().to_string().into());
+    let _ = dispatch(Action::Ssh("portal studio".into()), &mut app);
+    let request = app.pending_ssh.take().unwrap();
+    app.ssh_busy = Some(app.active_view);
+    let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let response = Response::NeedsCredential(Prompt {
+        model: "openai/gpt-5".into(),
+        action,
+    });
+    let _ = receive(&mut app, Event::Ready(request, Ok(response)), &events);
+    app
+}
+
+#[test]
+fn ssh_key_copy_requires_a_visible_explicit_action_and_expires_after_failure() {
+    use crate::app::dispatch::ssh::{Event, receive};
+    use crate::ssh::credentials::{Consent, Remedy};
+
+    let consent = Consent::for_key("studio", "openai/gpt-5", "platform/openai", "fixture-key");
+    let mut app = show_credential_prompt(Remedy::Copy(consent.clone()));
+    let copy = InputEvent::Key(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+    let _ = app.handle_input(&copy);
+    assert!(app.pending_ssh.is_none());
+    let panel = draw_ssh_panel(&mut app).join("\n");
+    for label in ["studio", "openai/gpt-5", "Copy key via SCP", "Recheck"] {
+        assert!(panel.contains(label), "{panel}");
+    }
+    assert!(!panel.contains("fixture-key"));
+    press_ssh(&mut app, KeyCode::Char('c'));
+    assert!(app.pending_ssh.is_none());
+    let _ = app.handle_input(&copy);
+    let request = app.pending_ssh.take().unwrap();
+    assert_eq!(request.model_consent, Some(consent));
+    app.ssh_busy = Some(app.active_view);
+    let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let failed = Event::Ready(request, Err(anyhow::anyhow!("SCP failed")));
+    let _ = receive(&mut app, failed, &events);
+    press_ssh(&mut app, KeyCode::Enter);
+    assert!(app.pending_ssh.unwrap().model_consent.is_none());
+}
+
+#[test]
+fn ssh_recheck_cancel_and_unverified_hosts_do_not_authorize_copy() {
+    use crate::ssh::credentials::{Consent, Remedy};
+
+    let copy = || {
+        Remedy::Copy(Consent::for_key(
+            "studio",
+            "openai/gpt-5",
+            "platform/openai",
+            "fixture-key",
+        ))
+    };
+    let mut app = show_credential_prompt(copy());
+    press_ssh(&mut app, KeyCode::Enter);
+    assert!(app.pending_ssh.unwrap().model_consent.is_none());
+    let mut app = show_credential_prompt(copy());
+    press_ssh(&mut app, KeyCode::Esc);
+    assert!(app.pending_ssh.is_none() && app.ssh_setup.is_none());
+    let mut app = show_credential_prompt(Remedy::SignIn);
+    assert!(!draw_ssh_panel(&mut app).join("\n").contains("Copy key"));
+    press_ssh(&mut app, KeyCode::Char('C'));
+    assert!(app.pending_ssh.is_none());
+    let mut app = show_credential_prompt(Remedy::Unverified);
+    press_ssh(&mut app, KeyCode::Enter);
+    let consent = app.pending_ssh.unwrap().model_consent.unwrap();
+    assert_eq!(consent, Consent::unchecked("studio", "openai/gpt-5".into()));
+    assert_ne!(
+        consent,
+        Consent::for_key("studio", "openai/gpt-5", "platform/openai", "fixture-key")
+    );
+}
+
+#[test]
+fn ssh_codex_device_login_keeps_the_portal_for_recheck() {
+    use crate::ssh::{Connection, credentials::Remedy};
+    let login = Connection::new("studio").unwrap();
+    let mut app = show_credential_prompt(Remedy::CodexLogin(login));
+    let panel = draw_ssh_panel(&mut app).join("\n");
+    assert!(panel.contains("Sign in to Codex") && !panel.contains("Copy key"));
+    press_ssh(&mut app, KeyCode::Enter);
+    assert!(app.pending_ssh_login.take().is_some());
+    assert!(app.pending_ssh.is_none());
+    press_ssh(&mut app, KeyCode::Enter);
+    let request = app.pending_ssh.unwrap();
+    assert_eq!(request.host, "studio");
+    assert!(request.model_consent.is_none());
+}
+
 #[test]
 fn ssh_open_copy_resumes_after_import_without_a_second_transfer() {
     use crate::app::dispatch::ssh::{Event, receive};
