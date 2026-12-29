@@ -111,6 +111,9 @@ name = "Smoke"
 api_key = "fixture-only"
 api_backend = "chat_completions"
 context_window = 128000
+supports_reasoning_effort = true
+reasoning_efforts = ["low", "high"]
+reasoning_effort = "low"
 """)
     from approval import gate
     from approval.context import set_current_session_key
@@ -160,6 +163,13 @@ context_window = 128000
         assert first["final_response"] == "fixture reply", first["final_response"]
         assert any(marker in str(req["messages"]) for req in server.calls)
         agent._bladerunner_event = ""
+        from bladerunner_acp.routing import set_effort
+
+        assert (
+            json.loads(agent._acp_journal.latest()["binding"])["reasoning_effort"]
+            == "low"
+        )
+        set_effort(agent.session_id, "local-smoke", "high")
         sid = agent._bladerunner_session.sid
         second = agent.run_conversation(
             "second message",
@@ -167,6 +177,11 @@ context_window = 128000
             persist_user_platform_id="2",
         )
         assert second["completed"], second.get("error")
+        assert (
+            json.loads(agent._acp_journal.latest()["binding"])["reasoning_effort"]
+            == "high"
+        )
+        set_effort(agent.session_id, "local-smoke", "")
         assert first["api_calls"] == second["api_calls"] == 1
         duplicate = agent.run_conversation(
             "second message",
@@ -189,6 +204,10 @@ context_window = 128000
             persist_user_platform_id="3",
         )
         assert third["completed"], third.get("error")
+        assert (
+            json.loads(agent._acp_journal.latest()["binding"])["reasoning_effort"]
+            == "low"
+        )
         assert agent._bladerunner_session.sid == sid
         assert "third message" in str(server.calls[-1]["messages"])
         assert str(server.calls[-1]["messages"]).count("first message") == 1
@@ -273,12 +292,13 @@ def _check_revocation(child: Path, server: HTTPServer, agent, job: dict) -> None
         policy.install(
             child,
             {"models": models, "revision": policy.revision(models)},
-            routes=routes,
         )
         pool().close()
         entries = policy.catalog(pool().get(profile()))
         assert set(entries) == set(models), entries.keys()
-    assert not routing.model_options("local-smoke")["providers"][0]["models"]
+    assert routing.model_options("local-smoke")["providers"][0]["models"] == [
+        "remaining"
+    ]
     before = server.probes, server.prompts
     try:
         routing.select_model(

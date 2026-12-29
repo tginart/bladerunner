@@ -33,6 +33,8 @@ class Journal:
                 CREATE TABLE IF NOT EXISTS turns(
                     chat TEXT, origin TEXT, prompt TEXT UNIQUE, stage TEXT,
                     binding TEXT, outcome TEXT, PRIMARY KEY(chat, origin));
+                CREATE TABLE IF NOT EXISTS chat_effort(
+                    chat TEXT PRIMARY KEY, model TEXT NOT NULL, effort TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS effects(
                     prompt TEXT, identity TEXT, receipt TEXT,
                     PRIMARY KEY(prompt, identity));
@@ -76,6 +78,23 @@ class Journal:
                 "ORDER BY rowid DESC LIMIT 1",
                 (self.chat,),
             ).fetchone()
+
+    def effort(self) -> dict | None:
+        with self.db() as db:
+            row = db.execute(
+                "SELECT model, effort FROM chat_effort WHERE chat=?", (self.chat,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def set_effort(self, model: str, effort: str) -> None:
+        with self.db() as db:
+            if effort:
+                db.execute(
+                    "INSERT OR REPLACE INTO chat_effort VALUES(?,?,?)",
+                    (self.chat, model, effort),
+                )
+            else:
+                db.execute("DELETE FROM chat_effort WHERE chat=?", (self.chat,))
 
     def dispatch(self, binding: dict) -> None:
         with self.db() as db:

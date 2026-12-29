@@ -68,6 +68,7 @@ async function main() {
             }
         }
         await checkAppearance(page)
+        await checkAgentModels(page, origin)
         assert.deepEqual(errors, [])
         console.log("Verified local navigation, messaging setup, model menu, manifest and appearance")
     } finally {
@@ -99,6 +100,49 @@ async function checkComposer(page, button) {
 }
 
 /**
+ * Purpose: Keep old advanced settings links on the shared model picker.
+ * Input: A temporary dashboard profile with a saved login.
+ * Output: The user sees the same rows and a separate fallback selector.
+ */
+async function checkAgentModels(page, origin) {
+    const path = "/?profile=default#/settings?panel=settings&tab=config%3Amodel" +
+        "&agentProfile=default&page=delegation&connection=local"
+    await page.goto(origin + path)
+    const panel = page.getByTestId("agent-models")
+    await panel.getByRole("radiogroup").waitFor({timeout: 15000})
+    assert.doesNotMatch(await page.locator("body").innerText(),
+        /Mixture of Agents|Subagent Reasoning Effort|Add fallback/)
+    const fallback = panel.getByLabel("Codex fallback model")
+    await fallback.waitFor()
+    assert.equal(await panel.getByTestId("routing-pill").count(), 1)
+    const choices = await fallback.locator("option").evaluateAll(items => items.map(item => item.value))
+    assert(choices.every(id => !id || id.startsWith("openai-codex/")))
+}
+
+/**
+ * Purpose: Verify the model default and an explicit reset in a new chat.
+ * Input: The real browser and the agent's supported effort levels.
+ * Output: No chat override after the test.
+ */
+async function checkReasoning(page, options) {
+    const pill = page.getByTestId("reasoning-pill").first()
+    const title = level => level[0].toUpperCase() + level.slice(1)
+    const initial = "Default · " + title(options.default)
+    await page.getByText(initial, {exact: true}).first().waitFor({timeout: 8000})
+    const choice = options.levels.find(level => level !== options.default)
+    if (!choice) return
+    for (const [name, expected] of [
+        [title(choice), title(choice) + " · This chat"],
+        ["Model default · " + title(options.default), initial]
+    ]) {
+        await pill.click()
+        await page.getByRole("menuitemradio", {name, exact: true}).click()
+        await page.getByText(expected, {exact:true}).first().waitFor({timeout: 5000})
+        assert.equal(await pill.innerText(), expected)
+    }
+}
+
+/**
  * Purpose: Keep concrete models and per-chat routing rules in separate controls.
  * Input: The open chat and its isolated gateway.
  * Output: A failure if a model is a rule or a disconnected model is selectable.
@@ -109,18 +153,26 @@ async function checkModelMenu(page, button) {
             && !r.url().includes("probe=false") && r.ok()),
         button(/^Model · /).click()
     ])
-    const {modes, models, disconnected} = await response.json()
+    const {modes, models, disconnected, local: localIds, reasoning} = await response.json()
     const menu = page.getByTestId("model-choices").first()
     await menu.waitFor()
     const names = await menu.innerText()
     assert.doesNotMatch(names, /local-auto|local-or-codex|Local only|Fixed|Codex fallback/i)
     const ids = Object.keys({...models, ...disconnected})
-    if (ids.some(id => !id.startsWith("openai-codex/"))) assert.match(names, /Local models/i)
+    if (localIds.length) assert.match(names, /Local models/i)
+    if (ids.some(id => !localIds.includes(id) && !id.startsWith("openai-codex/"))) {
+        assert.match(names, /Other providers/i)
+    }
+    assert.equal(await menu.getByRole("menuitemradio").count(), ids.length)
     if (ids.some(id => id.startsWith("openai-codex/"))) assert.match(names, /Codex/i)
     const disabled = menu.locator('[role="menuitemradio"][aria-disabled="true"]')
     assert(await disabled.count() >= Object.keys(disconnected).length)
     await page.keyboard.press("Escape")
     await menu.waitFor({state: "hidden"})
+    const initial = modes["local-auto"]?.[0]
+    if (initial && reasoning[initial]) {
+        await checkReasoning(page, reasoning[initial])
+    }
     const routing = page.getByTestId("routing-pill").first()
     const model = await button(/^Model · /).innerText()
     await routing.click()

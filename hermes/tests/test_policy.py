@@ -43,7 +43,106 @@ model = "beta"
 
     def publish(self, models: dict) -> None:
         data = {"models": models, "revision": policy.revision(models)}
-        policy.install(self.root, data, routes=list(self.entries))
+        policy.install(self.root, data)
+
+    def test_source_controls_catalog_and_fallback(self) -> None:
+        """Purpose: Change the source grant without changes to the agent YAML.
+        Input: A stale route, a new Codex default and two provider types.
+        Output: All approved IDs and only private hosts in the local rule.
+        """
+        self.config.write_text(
+            self.config.read_text()
+            + """
+[model.worker]
+model = "worker"
+base_url = "http://127.0.0.1:9234/v1"
+"""
+        )
+        primary, other = "openai-codex/example", "openai-codex/other"
+        models = {"worker": "worker", primary: "example", other: None, "remote/x": None}
+        profile = self.settings["bladerunner"]
+        profile["model_pools"]["local-or-codex"] = ["blocked", "openai-codex/old"]
+        prefs = {
+            "default": primary,
+            "local": ["worker"],
+            "context_windows": {other: 512000},
+            "reasoning": {primary: {"default": "low", "levels": ["low", "high"]}},
+        }
+        grant = {
+            "models": models,
+            "preferences": prefs,
+            "revision": policy.revision(models, prefs),
+        }
+        policy.install(self.root, grant)
+        before = self.config.stat().st_mtime_ns
+        policy.install(self.root, grant)
+        self.assertEqual(self.config.stat().st_mtime_ns, before)
+        config = tomllib.loads(self.config.read_text())
+        self.assertEqual(config["models"]["allowed_models"], list(models))
+        self.assertEqual(config["models"]["default"], primary)
+        self.assertEqual(config["model"][primary]["reasoning_effort"], "low")
+        self.assertEqual(config["model"][other]["context_window"], 512000)
+        entries = dict.fromkeys(models, {})
+        with (
+            patch("hermes_cli.config.load_config", return_value=self.settings),
+            patch("bladerunner_acp.profile", return_value=self.cfg),
+            patch("bladerunner_acp.transport.pool"),
+            patch("bladerunner_acp.policy.catalog", return_value=entries),
+            patch("bladerunner_acp.routing._available", return_value=False) as probe,
+        ):
+            options = routing.model_options(policy.DEFAULT_MODEL)
+            self.assertEqual(options["model"], primary)
+            self.assertEqual(options["providers"][0]["models"], list(models))
+            status = routing.status()
+            probe.assert_called_once_with("worker", config)
+            self.assertEqual(status["modes"]["local-or-codex"], ["worker", primary])
+            profile["default_codex"] = other
+            self.assertEqual(
+                routing.status(probe=False)["modes"]["local-or-codex"],
+                ["worker", other],
+            )
+            profile["default_codex"] = "openai-codex/removed"
+            self.assertNotIn("local-or-codex", routing.status(probe=False)["modes"])
+        prefs["default"] = other
+        with self.assertRaises(ValueError):
+            policy.install(self.root, grant)
+        prefs["reasoning"] = {}
+        grant["revision"] = policy.revision(models, prefs)
+        policy.install(self.root, grant)
+        config = tomllib.loads(self.config.read_text())
+        self.assertNotIn("reasoning_effort", config["model"][primary])
+
+    def test_chat_override_isolation(self) -> None:
+        """Purpose: Isolate reasoning by profile, chat and model.
+        Input: Two chats, an unavailable local model and a fallback model.
+        Output: The fallback keeps its own default. A switch clears the override.
+        """
+        from bladerunner_acp import Journal, resolve_effort
+
+        options = {
+            "local": {"default": "low", "levels": ["low", "high"]},
+            "other": {"default": "medium", "levels": ["medium", "high"]},
+        }
+        first = Journal(self.root, "chat-one")
+        second = Journal(self.root, "chat-two")
+        with (
+            patch("bladerunner_acp.profile", return_value=self.cfg),
+            patch(
+                "bladerunner_acp.routing.status",
+                return_value={"reasoning": options, "modes": {"local-auto": ["local"]}},
+            ),
+        ):
+            with self.assertRaises(ValueError):
+                routing.set_effort("chat-one", "local", "medium")
+            routing.set_effort("chat-one", "local", "high")
+            routing.clear_changed_effort("chat-one", "local-auto")
+            self.assertEqual(resolve_effort(first, "local", "local", options), "high")
+            self.assertEqual(resolve_effort(second, "local", "local", options), "low")
+            self.assertEqual(resolve_effort(first, "local", "other", options), "medium")
+            self.assertEqual(resolve_effort(first, "local", "local", options), "high")
+            routing.clear_changed_effort("chat-one", "other")
+            self.assertIsNone(first.effort())
+            self.assertIsNone(resolve_effort(first, "none", "none", options))
 
     def test_revoke_before_probe(self) -> None:
         self.publish({"allowed": "alpha", "blocked": "beta"})
@@ -87,9 +186,9 @@ model = "beta"
             patch("bladerunner_acp.routing._available", return_value=True) as probe,
         ):
             self.assertEqual(
-                routing.status(probe=False), {"modes": {"local-auto": ["allowed"]}}
+                routing.status(probe=False)["modes"], {"local-auto": ["allowed"]}
             )
-            pool.assert_not_called()
+            pool.assert_called_once()
             probe.assert_not_called()
             status = routing.status()
             probe.assert_called_once()
@@ -115,7 +214,7 @@ model = "beta"
             "-c",
             (
                 "from pathlib import Path; from bladerunner_acp import policy; "
-                "policy._receive(Path.cwd(), ['blocked', 'allowed'])"
+                "policy._receive(Path.cwd())"
             ),
         ]
         env = {**os.environ, "PYTHONPATH": str(Path(policy.__file__).parent.parent)}

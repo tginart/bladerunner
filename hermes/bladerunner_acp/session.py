@@ -77,23 +77,32 @@ class Session:
         if not self.discovered.wait(15):
             raise RuntimeError("Hermes MCP discovery did not complete")
 
-    def select(self, model: str) -> None:
-        def model_config() -> dict:
-            return next((o for o in self.model_options if o["id"] == "model"), {})
+    def select(self, model: str, *, effort: str | None = None) -> None:
+        self._select_option("model", model)
+        if effort:
+            self._select_option("reasoning_effort", effort)
 
-        if model_config().get("currentValue") == model:
+    def _select_option(self, key: str, value: str) -> None:
+        """Purpose: Confirm each ACP option before prompt dispatch.
+        Input: A model or its reasoning effort.
+        Output: Current options, including changes due to a model switch.
+        """
+
+        def current() -> str | None:
+            return next(
+                (o.get("currentValue") for o in self.model_options if o["id"] == key),
+                None,
+            )
+
+        if current() == value:
             return
         reply = self.peer.rpc(
             "session/set_config_option",
-            {
-                "sessionId": self.sid,
-                "configId": "model",
-                "value": model,
-            },
+            {"sessionId": self.sid, "configId": key, "value": value},
         )
         self.model_options = reply["configOptions"]
-        if model_config().get("currentValue") != model:
-            raise ValueError(f"Bladerunner could not select {model}")
+        if current() != value:
+            raise ValueError(f"Bladerunner could not select {key} {value}")
 
     def request_interrupt(self) -> None:
         if self.current:

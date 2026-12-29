@@ -1,0 +1,363 @@
+--- a/apps/desktop/src/app/session/hooks/use-session-actions/index.ts
++++ b/apps/desktop/src/app/session/hooks/use-session-actions/index.ts
+@@ -1,5 +1,6 @@
+ // health: allow FILE_LINES -- #174420: replay-gap resume/recovery lives in this shared session-actions hook; splitting resumeSession's phases out is separate work
+ import { mergeUsage, randomUuid } from '@hermes/shared'
++import { $draftEffort, bindDraftEffort, currentDraftEffort } from '@/lib/draft-effort'
+ import { useStore } from '@nanostores/react'
+ import { useCallback, useEffect, useRef } from 'react'
+
+@@ -482,6 +483,7 @@
+       // is hidden, not closed: it keeps its PTYs and the overlay stops
+       // painting on the pane-hidden marker, which is what actually cleared the
+       // chat.
++      $draftEffort.set(null)
+       revealWorkspaceOnFreshDraft(draftOptions)
+       // Clear the durable route intent synchronously, before React Router
+       // publishes /new. Submit uses that intent to heal an existing-session
+@@ -551,6 +553,7 @@
+         // different socket than the one that minted the runtime.
+         const capturedRoute = resolveNewChatOwnerRoute()
+         const capturedProfile = $newChatProfile.get() || normalizeProfileKey($activeGatewayProfile.get())
++        const draftEffort = currentDraftEffort()
+         const { params, pendingProject } = await buildSendSessionCreate(
+           cwd,
+           capturedRoute,
+@@ -588,6 +591,7 @@
+             // in that gap cannot close the runtime before the first prompt.
+             holdSessionOwnerUntilForeground(stored, capturedRoute)
+           }
++          if (draftEffort) await bindDraftEffort(draftEffort, stored, capturedRoute)
+         } finally {
+           releaseCreateLease()
+         }
+--- a/apps/desktop/src/app/session/hooks/use-session-actions/session-create-request.ts
++++ b/apps/desktop/src/app/session/hooks/use-session-actions/session-create-request.ts
+@@ -194,7 +194,7 @@
+   const isManualSelection = picked.source === 'manual'
+
+   const selection = {
+-    effort: $currentReasoningEffort.get().trim(),
++    effort: picked.provider === 'bladerunner' ? '' : $currentReasoningEffort.get().trim(),
+     fast: $currentFastMode.get(),
+     serviceTier: $currentServiceTier.get().trim(),
+     model: isManualSelection ? picked.model.trim() : '',
+--- a/apps/desktop/src/app/chat/composer/reasoning-pill.tsx
++++ b/apps/desktop/src/app/chat/composer/reasoning-pill.tsx
+@@ -15,6 +15,7 @@
+ import { cn } from '@/lib/utils'
+ import { $defaultReasoningEffort } from '@/store/session'
+
++import { ChatEffort } from './chat-effort'
+ import type { ChatBarState } from './types'
+ import { usePaneGatedMenu } from './use-pane-gated-menu'
+
+@@ -33,6 +34,16 @@
+  * Reads THIS surface's SessionView (primary or tile), like the model pill.
+  */
+ export function ReasoningPill({ disabled, model }: { disabled: boolean; model: ChatBarState['model'] }) {
++  const view = useSessionView()
++  const provider = useStore(view.$provider)
++  const current = useStore(view.$model)
++  if ((model.provider || provider) === 'bladerunner') {
++    return <ChatEffort id={model.model || current} disabled={disabled} />
++  }
++  return <ProviderEffort disabled={disabled} model={model} />
++}
++
++function ProviderEffort({ disabled, model }: { disabled: boolean; model: ChatBarState['model'] }) {
+   const copy = useI18n().t.shell.modelOptions
+   const view = useSessionView()
+   const reasoningEffort = useStore(view.$reasoningEffort)
+--- a/apps/desktop/src/app/chat/composer/model-pill.tsx
++++ b/apps/desktop/src/app/chat/composer/model-pill.tsx
+@@ -164,7 +164,7 @@
+   // Portal keeps one caret per lane: beside the Effort pill the model caret is hidden by CSS
+   // (`data-caret-hidden`), never dropped from the DOM, so a narrow lane that folds Effort into
+   // `…` can show it again.
+-  const hideCaret = portal && !compact && Boolean(model.reasoningMenuContent) && model.supportsReasoning !== false
++  const hideCaret = !managed && portal && !compact && Boolean(model.reasoningMenuContent) && model.supportsReasoning !== false
+   const label = (
+     <ModelPillLabel
+       compact={compact}
+--- a/apps/desktop/src/app/shell/model-menu-panel.tsx
++++ b/apps/desktop/src/app/shell/model-menu-panel.tsx
+@@ -38,7 +38,7 @@
+   const view = useSessionView()
+   const modelSource = useStore($currentModelSource)
+   const storedId = useStore(view.$storedId)
+-  const { activeSessionId, controller, defaultEffort, modelOptions } = useModelMenuController(props)
++  const { activeSessionId, controller, modelOptions } = useModelMenuController(props)
+   // Same condition as the pill's pin dot: a draft whose next session.create
+   // ships the manual pick instead of the Settings default (#107410).
+   const pinnedDraft = view.kind === 'primary' && !activeSessionId && modelSource === 'manual'
+@@ -111,7 +111,6 @@
+         chat={storedId}
+         controller={controller}
+         provider={provider}
+-        defaultEffort={defaultEffort}
+         footer={footer}
+       />
+     )
+--- a/apps/desktop/src/app/settings/model-settings.tsx
++++ b/apps/desktop/src/app/settings/model-settings.tsx
+@@ -482,7 +482,7 @@
+     mainModel.model
+   )
+
+-  const reasoningSupported = mainCaps?.reasoning ?? true
++  const reasoningSupported = mainModel.provider !== 'bladerunner' && (mainCaps?.reasoning ?? true)
+   const fastSupported = mainCaps?.fast ?? false
+   const ultrafastSupported = mainCaps?.ultrafast ?? false
+
+--- a/apps/desktop/src/app/settings/config-settings.tsx
++++ b/apps/desktop/src/app/settings/config-settings.tsx
+@@ -35,6 +35,8 @@
+ import { usePortalShell } from '@/store/shell-variant'
+ import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
+
++import { resolveOwnerNow } from '@/api/client'
++import { ModelSheet } from '../agent-settings/overview-sheets'
+ import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
+ import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-copy'
+ import { hermesConfigCacheWriter, hermesConfigKey, useHermesConfigRecord } from '../hooks/use-config-record'
+@@ -831,7 +833,15 @@
+   })
+   // Keep the model controller and pending MoA saves at a stable position when
+   // selecting siblings or returning to the first page through the parent.
+-  const renderPage = (children: ReactNode, defaultsExtra?: ReactNode) => (
++  // This bundle has one model provider. Both settings entry points use the same catalog.
++  const target = resolveOwnerNow({ profile: scopeProfile, ...owner })
++  const renderPage = (children: ReactNode, defaultsExtra?: ReactNode) => activeSectionId === 'model' ? (
++    <SettingsContent>
++      <SettingsProfileScope className="mb-5" />
++      <ModelSheet inline onClose={() => {}} onMainModelChanged={onMainModelChanged}
++        owner={{ connectionId: target.connectionId ?? 'local', profile: target.profile ?? 'default' }} />
++    </SettingsContent>
++  ) : (
+     <SettingsContent>
+       <SettingsProfileScope badgeForProfile={modelBadgeForProfile} className="mb-5" />
+       <ModelSectionSlot
+--- a/apps/desktop/src/app/agent-settings/overview-sheets.tsx
++++ b/apps/desktop/src/app/agent-settings/overview-sheets.tsx
+@@ -23,7 +23,7 @@
+ import { getGlobalModelOptions } from '@/hermes'
+ import { useI18n } from '@/i18n'
+ import { RoutingButton, RuleChoices } from '@/app/shell/model-choices'
+-import { modelRows, RULES, saveChoice, selection, useModelRoutes } from '@/lib/model-routes'
++import { modelName, modelRows, RULES, saveChoice, selection, useModelRoutes } from '@/lib/model-routes'
+ import { catalogProviderMatches } from '@/lib/model-options'
+ import { PORTAL_AGENT_MASKS } from '@/lib/portal-profile-color'
+ import { useRootAttribute } from '@/lib/root-attribute'
+@@ -159,7 +159,18 @@
+   description?: string
+ }
+
++function InlineModelFrame({ children, description, headerExtra }: SheetFrameProps) {
++  return (
++    <section className="grid gap-4" data-testid="agent-models">
++      <p className="text-sm text-(--ui-text-secondary)">{description}</p>
++      {headerExtra}
++      {children}
++    </section>
++  )
++}
++
+ interface ChoiceSheetProps {
++  inline?: boolean
+   ruleControl?: (choose: (value: string) => void, saving: boolean) => ReactNode
+   description: string
+   emptySearchLabel?: string
+@@ -207,6 +218,7 @@
+ /** One option per row; picking one saves at once, and a failed write puts the previous choice back
+  *  while the failure banner offers a retry. A sheet that stands in for a fuller page links to it. */
+ export function ChoiceSheet({
++  inline,
+   ruleControl,
+   description,
+   emptySearchLabel,
+@@ -318,6 +330,7 @@
+     return true
+   }, [query])
+
++  const Frame = inline ? InlineModelFrame : SheetFrame
+   const searchBar = searchPlaceholder ? (
+     <div className="agent-sheet-search">
+       <SearchField
+@@ -332,7 +345,7 @@
+   ) : undefined
+
+   return (
+-    <SheetFrame
++    <Frame
+       description={description}
+       headerExtra={searchBar}
+       initialFocusRef={searchPlaceholder ? searchInputRef : undefined}
+@@ -368,7 +381,7 @@
+         <SheetMoreLink href={link.href} key={link.href} label={link.label} />
+       ))}
+       {moreHref && <SheetMoreLink href={moreHref} label={copy.moreSettings} />}
+-    </SheetFrame>
++    </Frame>
+   )
+ }
+
+@@ -549,18 +562,23 @@
+ }
+
+ export function ModelSheet({
++  inline,
+   onClose,
+   onMainModelChanged,
+   owner
+ }: {
++  inline?: boolean
+   onClose: () => void
+   onMainModelChanged?: (provider: string, model: string) => void
+   owner: AgentRouteOwner
+ }) {
+   const { t } = useI18n()
+   const copy = useAgentOverviewCopy()
+-  const { config } = useConfigFieldSave(owner)
++  const { config, saveFields, get } = useConfigFieldSave(owner)
++  const [codexError, setCodexError] = useState(false)
++  const [codexPending, setCodexPending] = useState(false)
+   const routes = useModelRoutes(owner)
++  const Frame = inline ? InlineModelFrame : SheetFrame
+   const modelSubpageLinks = [
+     { href: agentSettingsSubpageHref(owner, 'model', 'delegation'), label: t.settings.subpages.advancedDelegation },
+     { href: agentSettingsSubpageHref(owner, 'model', 'auxiliary'), label: t.settings.subpages.modelAuxiliary }
+@@ -580,7 +598,7 @@
+     for (const provider of providers ?? []) {
+       const prefix = provider.slug + '\u0000'
+       if (provider.slug === 'bladerunner' && routes.data) {
+-        for (const row of modelRows(provider.models ?? [], routes.data)) {
++        for (const row of modelRows(routes.data)) {
+           result.push({ ...row, value: prefix + saveChoice(row.id, selected.rule, routes.data.modes) })
+         }
+       } else {
+@@ -614,50 +632,78 @@
+
+   if (models.isPending || routes.isPending) {
+     return (
+-      <SheetFrame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
++      <Frame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
+         <SheetSkeletonRows />
+-      </SheetFrame>
++      </Frame>
+     )
+   }
+
+   if (models.isError || routes.isError) {
+     return (
+-      <SheetFrame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
++      <Frame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
+         <SheetError
+           message={copy.loadFailed}
+           onRetry={() => void Promise.all([models.refetch(), routes.refetch()])}
+           retryLabel={copy.retry}
+         />
+         <SheetMoreLink href={agentSettingsFullHref(owner, 'model')} label={copy.moreSettings} />
+-      </SheetFrame>
++      </Frame>
+     )
+   }
+
+   if (!options.length) {
+     // A settled empty list is not a load in flight: say so and open the place that fixes it.
+     return (
+-      <SheetFrame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
++      <Frame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
+         <div className="agent-sheet-empty-block" role="status">
+           <p>{copy.noModels}</p>
+           <SheetMoreLink href={agentPageHref(owner, { kind: 'legacy', section: 'providers' })} label={copy.providers} />
+         </div>
+         <SheetMoreLink href={agentSettingsFullHref(owner, 'model')} label={copy.moreSettings} />
+-      </SheetFrame>
++      </Frame>
+     )
+   }
+
+   return (
+     <ChoiceSheet
+-      description="Choose the model for new chats with this agent. Routing controls what happens if the model is offline."
++      inline={inline}
++      description="Choose the model for new chats. Routing controls what happens if it is offline. Reasoning follows each model unless you change it in a chat."
+       ruleControl={currentSlug === 'bladerunner' ? (choose, saving) => (
++        <div className="flex flex-wrap items-center gap-2">
+         <RoutingButton label={RULES[selected.rule]} disabled={saving} settings>
+           <RuleChoices value={currentModel} routes={routes.data}
+             onChange={id => choose('bladerunner' + '\u0000' + id)} />
+         </RoutingButton>
++        <label className="flex items-center gap-2 text-xs">
++          Codex fallback model
++          <select className="max-w-48 rounded-md border bg-transparent px-2 py-1"
++            disabled={saving || codexPending}
++            value={asText(get('bladerunner.default_codex')) || ''}
++            onChange={async event => {
++              const value = event.currentTarget.value
++              setCodexPending(true)
++              setCodexError(false)
++              try {
++                await saveFields([{ key: 'bladerunner.default_codex', value }])
++                await routes.refetch()
++              } catch {
++                setCodexError(true)
++              } finally {
++                setCodexPending(false)
++              }
++            }}>
++            <option value="">{routes.data.default.startsWith('openai-codex/')
++              ? 'Bladerunner · ' + modelName(routes.data.default) : 'No fallback'}</option>
++            {Object.keys(routes.data.models).filter(key => key.startsWith('openai-codex/')).map(id =>
++              <option key={id} value={id}>{modelName(id)}</option>)}
++          </select>
++        </label>
++        {codexError && <p role="alert">Could not save the Codex model.</p>}
++        </div>
+       ) : undefined}
+       emptySearchLabel={t.modelPicker.noModels}
+-      extraLinks={modelSubpageLinks}
+-      moreHref={agentSettingsFullHref(owner, 'model')}
++      extraLinks={currentSlug === "bladerunner" ? [] : modelSubpageLinks}
++      moreHref={currentSlug === "bladerunner" ? undefined : agentSettingsFullHref(owner, 'model')}
+       onClose={onClose}
+       onSelect={choose}
+       options={options}
+--- a/hermes_cli/web_routers/oauth.py
++++ b/hermes_cli/web_routers/oauth.py
+@@ -269,6 +269,20 @@
+     """Only return the selected agent's public route metadata."""
+     from bladerunner_acp.routing import status
+     return await scoped_to_thread(profile, lambda: status(chat, probe=probe))
++
++
++@router.post("/api/bladerunner/reasoning")
++async def chat_reasoning(request: Request, body: dict[str, str], profile: Optional[str] = None):
++    """Set or clear the reasoning level for a single chat."""
++    from bladerunner_acp.routing import set_effort
++
++    _require_token(request)
++    try:
++        return await scoped_to_thread(
++            profile, lambda: set_effort(body["chat"], body["model"], body["effort"])
++        )
++    except (KeyError, ValueError) as exc:
++        raise HTTPException(400, "Invalid chat or model reasoning level") from exc
+
+
+ _OMIT: Any = object()
+--- a/tui_gateway/model_switch.py
++++ b/tui_gateway/model_switch.py
+@@ -358,7 +358,10 @@
+     if persist_global:
+         from hermes_cli.model_switch import persist_model_selection
+         persist_model_selection(result)
+-    if reasoning_effort:
++    if result.target_provider == "bladerunner" and agent and not one_turn:
++        from bladerunner_acp.routing import clear_changed_effort
++        clear_changed_effort(agent.session_id, result.new_model)
++    elif reasoning_effort:
+         _apply_switch_reasoning(sid, session, agent, reasoning_effort, persist_global=persist_global, one_turn=one_turn)
+     return {
+         "value": result.new_model, "warning": result.warning_message or "",

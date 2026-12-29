@@ -25,10 +25,11 @@ from .transport import Peer
 POLICY = "model-policy.json"
 LOCK = ".model-policy.lock"
 REFRESH_SECONDS = 180
+DEFAULT_MODEL = "bladerunner-default"
 
 
 def main(args: list[str]) -> None:
-    """Purpose: Send only model IDs and names over an existing SSH connection.
+    """Purpose: Send the model catalog over an existing SSH connection.
     Input: One local export or apply action, or pinned remote accounts.
     Output: A revision and receipt per host. A failed target does not skip others.
     """
@@ -52,12 +53,12 @@ def main(args: list[str]) -> None:
         if not settings.get("shared_policy"):
             parser.error("Enable shared_policy on this agent before sync")
         if options.action == "receive":
-            _receive(root, settings["models"])
+            _receive(root)
         else:
             with (root / LOCK).open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 data = json.loads(sys.stdin.buffer.read(1024 * 1024))
-                install(root, data, routes=settings["models"])
+                install(root, data)
                 print(data["revision"])
         return
 
@@ -98,11 +99,41 @@ def main(args: list[str]) -> None:
 
 def catalog(peer: Peer) -> dict[str, dict]:
     """Read the effective picker from Bladerunner, including credential locks."""
+    return catalog_with_default(peer)[0]
+
+
+def catalog_with_default(peer: Peer) -> tuple[dict, str]:
     reply = peer.rpc("_x.ai/models/list", {}, timeout_s=15)
     return {
         row["modelId"]: row.get("_meta", {})
         for row in reply["result"]["availableModels"]
-    }
+    }, reply["result"].get("currentModelId", "")
+
+
+def inherit_local(root: Path) -> None:
+    """Purpose: Keep a standalone profile in sync with this machine's catalog.
+    Input: The private child home and the launcher's Bladerunner home.
+    Output: The same grant as a remote agent. No provider secrets move.
+    """
+    source = os.environ.get("BLADERUNNER_HOME")
+    if not source:
+        return
+    home = Path(source).resolve()
+    config = home / "config.toml"
+    if home == root.resolve() or not config.is_file():
+        return
+    with (root / LOCK).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        grant = root / POLICY
+        if grant.exists():
+            modified = grant.stat().st_mtime_ns
+            if (
+                (root / "config.toml").exists()
+                and modified >= config.stat().st_mtime_ns
+                and time.time_ns() - modified < REFRESH_SECONDS * 10**9
+            ):
+                return
+        install(root, export(home))
 
 
 def export(home: Path) -> dict:
@@ -111,6 +142,7 @@ def export(home: Path) -> dict:
     Output: Permitted IDs and exact model names for custom endpoints.
     """
     from . import Profile
+    from .routing import is_local
 
     config = tomllib.loads((home / "config.toml").read_text())
     with tempfile.TemporaryDirectory() as folder:
@@ -124,68 +156,148 @@ def export(home: Path) -> dict:
             )
         )
         try:
-            entries = catalog(peer)
+            entries, default = catalog_with_default(peer)
         finally:
             peer.close()
     models = {key: config.get("model", {}).get(key, {}).get("model") for key in entries}
-    return {"models": models, "revision": revision(models)}
+    configured = config.get("models", {}).get("default")
+    if configured in entries:
+        default = configured
+    preferences = {
+        "default": default if default in entries else "",
+        "local": [key for key in entries if is_local(config, key)],
+        "context_windows": {
+            key: definition["context_window"]
+            for key, definition in config.get("model", {}).items()
+            if key in entries and "context_window" in definition
+        },
+        "reasoning": reasoning(entries),
+    }
+    return {
+        "models": models,
+        "preferences": preferences,
+        "revision": revision(models, preferences),
+    }
 
 
-def revision(models: dict) -> str:
-    return hashlib.sha256(json.dumps(models, sort_keys=True).encode()).hexdigest()[:16]
+def reasoning(entries: dict) -> dict:
+    """Purpose: Retain only the explicit ACP effort choices and model defaults.
+    Input: Effective ACP metadata, without a chat override.
+    Output: Models that offer a usable reasoning control.
+    """
+    result = {}
+    for key, meta in entries.items():
+        if not meta.get("supportsReasoningEffort"):
+            continue
+        options = meta.get("reasoningEfforts", [])
+        levels = [option["value"] for option in options]
+        default = meta.get("reasoningEffort") or next(
+            (opt["value"] for opt in options if opt.get("default")), None
+        )
+        if default in levels:
+            result[key] = {"default": default, "levels": levels}
+    return result
 
 
-def install(root: Path, data: dict, *, routes: list[str]) -> None:
-    """Purpose: Replace a policy only when the whole revision is valid.
-    Input: A trusted local administrator's export.
-    Output: A private file on the same filesystem as the child profile.
+def revision(models: dict, preferences: dict | None = None) -> str:
+    payload = models if preferences is None else [models, preferences]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _validate(data: dict) -> None:
+    """Purpose: Validate the complete grant before a change to the child.
+    Input: A publisher revision or a previous grant without preferences.
+    Output: An exception for invalid IDs, efforts, or revisions.
     """
     models = data["models"]
+    prefs = data.get("preferences")
     if (
         not isinstance(models, dict)
         or any(
-            not key
-            or not isinstance(key, str)
+            not isinstance(key, str)
+            or not key
+            or re.search(r"[?*\[\]]", key)
             or (value is not None and not isinstance(value, str))
             for key, value in models.items()
         )
-        or revision(models) != data["revision"]
+        or revision(models, prefs) != data["revision"]
     ):
         raise ValueError("Invalid Bladerunner model policy")
-    _restrict_child(root / "config.toml", data, routes)
+    if prefs is None:
+        return
+    if (prefs["default"] and prefs["default"] not in models) or not set(
+        prefs["local"]
+    ).issubset(models):
+        raise ValueError("Unknown model in policy")
+    for key, window in prefs.get("context_windows", {}).items():
+        if key not in models or type(window) is not int or window <= 0:
+            raise ValueError("Invalid model context window")
+    for key, effort in prefs["reasoning"].items():
+        if (
+            key not in models
+            or not isinstance(effort["levels"], list)
+            or effort["default"] not in effort["levels"]
+            or any(not re.fullmatch(r"[a-z0-9_-]+", item) for item in effort["levels"])
+        ):
+            raise ValueError("Invalid model effort")
+
+
+def install(root: Path, data: dict) -> None:
+    """Purpose: Install the exact catalog and preserve private host connections.
+    Input: A publisher revision.
+    Output: Atomic child config and policy files.
+    """
+    _validate(data)
+    _restrict_child(root / "config.toml", data)
+    grant = {k: data[k] for k in ("models", "preferences", "revision") if k in data}
     with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as tmp:
-        json.dump(
-            {
-                "models": models,
-                "revision": data["revision"],
-                "received": int(time.time()),
-            },
-            tmp,
-        )
+        json.dump(dict(grant, received=int(time.time())), tmp)
     os.replace(tmp.name, root / POLICY)
 
 
-def _restrict_child(path: Path, data: dict, routes: list[str]) -> None:
-    """Purpose: Apply the same hard gate in the Rust process, including subagents.
-    Input: Managed profile routes and their exact wire names.
+def _restrict_child(path: Path, data: dict) -> None:
+    """Purpose: Apply the shared grant to the Rust process and its subagents.
+    Input: Host model definitions and an effective source catalog.
     Output: A private TOML file. An empty Rust list would allow all models.
     """
     import tomli_w
 
-    config = tomllib.loads(path.read_text())
-    if not isinstance(routes, list) or any(
-        not isinstance(key, str) or re.search(r"[?*\[\]]", key) for key in routes
-    ):
-        raise ValueError("Managed routes must be literal IDs")
-    allowed = [key for key in routes if permits(data, config, key)]
+    original = path.read_text() if path.exists() else ""
+    config = tomllib.loads(original)
+    allowed = [key for key in data["models"] if permits(data, config, key)]
+    prefs = data.get("preferences", {})
     models = config.setdefault("models", {})
-    original = models.get("allowed_models")
-    if original == allowed and models.get("default") in allowed:
-        return
     models["allowed_models"] = allowed or ["__bladerunner_no_permitted_models__"]
-    if models.get("default") not in allowed:
+    if prefs.get("default") in allowed:
+        models["default"] = prefs["default"]
+    elif models.get("default") not in allowed:
         models["default"] = models["allowed_models"][0]
-    if not allowed and original == models["allowed_models"]:
+    # An explicit model can exist only in the source TOML, outside the built-in catalog.
+    for key, window in prefs.get("context_windows", {}).items():
+        if key in allowed:
+            definition = config.setdefault("model", {}).setdefault(key, {})
+            definition["context_window"] = window
+    # Remove obsolete overrides when the source withdraws effort support.
+    if prefs:
+        for key, definition in config.get("model", {}).items():
+            if key not in allowed or key in prefs["reasoning"]:
+                continue
+            for field in (
+                "reasoning_effort",
+                "reasoning_efforts",
+                "supports_reasoning_effort",
+            ):
+                definition.pop(field, None)
+    for key, effort in prefs.get("reasoning", {}).items():
+        if key not in allowed:
+            continue
+        definition = config.setdefault("model", {}).setdefault(key, {})
+        definition.update(
+            supports_reasoning_effort=True,
+            reasoning_efforts=effort["levels"],
+            reasoning_effort=effort["default"],
+        )
+    if config == tomllib.loads(original):
         return
     with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as tmp:
         tomli_w.dump(config, tmp)
@@ -213,8 +325,7 @@ def _read(root: Path, *, required: bool) -> dict | None:
         if not required:
             return None
         raise ValueError("No shared model policy. Sync Bladerunner first.") from None
-    if revision(data["models"]) != data["revision"]:
-        raise ValueError("Model policy is invalid. Sync Bladerunner first.")
+    _validate(data)
     return data
 
 
@@ -225,7 +336,13 @@ def permits(data: dict | None, config: dict, model: str) -> bool:
         return False
     native = data["models"][model]
     wire = config.get("model", {}).get(model, {}).get("model")
-    return native == wire or (native is None and wire == model.split("/", 1)[-1])
+    if model in data.get("preferences", {}).get("local", []):
+        from .routing import is_local
+
+        if not is_local(config, model):
+            return False
+    suffix = model.split("/", 1)[-1]
+    return (native or suffix) == (wire or suffix)
 
 
 def _ssh(host: str, action: str) -> list[str]:
@@ -282,7 +399,7 @@ def _expect(stream: TextIO, receipt: str) -> None:
         raise ConnectionError("Agent did not acknowledge the model policy")
 
 
-def _receive(root: Path, routes: list[str]) -> None:
+def _receive(root: Path) -> None:
     """Purpose: Block stale grants during the initial SSH handshake.
     Input: One policy per line from the trusted publisher.
     Output: One receipt per atomic update. EOF releases the lock on disconnect.
@@ -298,7 +415,7 @@ def _receive(root: Path, routes: list[str]) -> None:
                 return
             data = json.loads(line)
             fcntl.flock(lock, fcntl.LOCK_EX)
-            install(root, data, routes=routes)
+            install(root, data)
             fcntl.flock(lock, fcntl.LOCK_UN)
             print(data["revision"], flush=True)
             timeout_s = REFRESH_SECONDS + 60

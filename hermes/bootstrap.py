@@ -78,13 +78,14 @@ def main() -> None:
         return
     from hermes_cli.main import main as hermes_main
     from hermes_constants import get_hermes_home
+    from bladerunner_acp.policy import DEFAULT_MODEL
 
     home = Path(get_hermes_home())
     home.mkdir(parents=True, mode=0o700, exist_ok=True)
     if not (home / "config.yaml").exists():
         with (home / "config.yaml").open("x") as stream:
             stream.write(
-                "model:\n  provider: bladerunner\n  default: openai-codex/gpt-6.2-sol\n"
+                f"model:\n  provider: bladerunner\n  default: {DEFAULT_MODEL}\n"
             )
     if sys.argv[1:2] == ["briefing"]:
         path = home / "BRIEFING.md"

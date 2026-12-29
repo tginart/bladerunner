@@ -16,7 +16,16 @@ from typing import Any
 from . import policy
 from .journal import Journal, digest
 from .peers import peer_names
-from .routing import Unavailable, _routes, select_model
+from .routing import (
+    Unavailable,
+    _load,
+    _routes,
+    default_model,
+    effort_choices,
+    preferred_model,
+    rules as routing_rules,
+    select_model,
+)
 from .session import Session, Turn
 from .transport import pool
 
@@ -77,6 +86,8 @@ def profile() -> Profile:
     timeout = int(cfg.get("approval_timeout_seconds", 1800))
     if not 1 <= timeout <= 3600:
         raise ValueError("Approval timeout must be between 1 and 3600 seconds")
+    if not cfg.get("shared_policy"):
+        policy.inherit_local(root)
     return Profile(
         home,
         root,
@@ -159,6 +170,23 @@ def guarded_turn(execute: Callable) -> Callable:
     return run
 
 
+def resolve_effort(
+    journal: Journal, preferred: str, selected: str, choices: dict
+) -> str | None:
+    """Purpose: Apply overrides only to the model the user chose.
+    Input: The chat, the preferred and actual model, and ACP levels.
+    Output: The effective effort, or None if the model has no control.
+    """
+    override = journal.effort()
+    if override:
+        levels = choices.get(preferred, {}).get("levels", [])
+        if override["model"] != preferred or override["effort"] not in levels:
+            journal.set_effort("", "")
+        elif preferred == selected:
+            return override["effort"]
+    return choices.get(selected, {}).get("default")
+
+
 def run_turn(agent: Any, state: Any) -> dict:
     """Purpose: Dispatch one prompt after the plugin veto and before the model loop.
     Input: The current Hermes loop state.
@@ -175,12 +203,19 @@ def run_turn(agent: Any, state: Any) -> dict:
 
     cfg = agent._acp_profile
     journal = agent._acp_journal
-    pools = load_config().get("bladerunner", {}).get("model_pools", {})
+    settings = load_config().get("bladerunner", {})
     try:
         peer = pool().get(cfg)
         entries = policy.catalog(peer)
+        data = policy.read(cfg.root, required=cfg.managed)
+        host = _load(cfg.root)
+        routes = _routes(cfg.root, entries, required=cfg.managed)
+        pools = routing_rules(settings, host, routes, data)
+        requested = agent.model
+        if requested == policy.DEFAULT_MODEL:
+            requested = default_model(host, data, peer)
         selected = select_model(
-            cfg.root, agent.model, pools, entries=entries, managed=cfg.managed
+            cfg.root, requested, pools, entries=entries, managed=cfg.managed
         )
     except (Unavailable, ValueError) as exc:
         return _turn_result(
@@ -257,7 +292,13 @@ def run_turn(agent: Any, state: Any) -> dict:
             )
     if selected not in _routes(cfg.root, entries, required=cfg.managed):
         raise Unavailable("Model policy changed before dispatch")
-    session.select(selected)
+    effort = resolve_effort(
+        journal,
+        preferred_model(requested, pools),
+        selected,
+        effort_choices(entries, data),
+    )
+    session.select(selected, effort=effort)
     if turn.cancelled.is_set() or getattr(agent, "_interrupt_requested", False):
         session.release()
         return _turn_result(
@@ -272,6 +313,7 @@ def run_turn(agent: Any, state: Any) -> dict:
         "sid": session.sid,
         "fingerprint": signature,
         "model": selected,
+        "reasoning_effort": effort,
         "workspace": str(cfg.workspace),
         "profile": cfg.name,
     }

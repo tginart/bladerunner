@@ -113,7 +113,7 @@ Example profile configuration in `$HERMES_HOME/config.yaml` follows.
 ```yaml
 model:
   provider: bladerunner
-  default: openai-codex/gpt-6.2-sol
+  default: bladerunner-default
 bladerunner:
   binary: /opt/bladerunner/bin/bladerunner
   workspace: /work/api

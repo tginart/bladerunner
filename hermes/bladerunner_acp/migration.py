@@ -16,8 +16,9 @@ from typing import Any
 
 import tomllib
 
+from .policy import DEFAULT_MODEL
+
 NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
-MODEL = "openai-codex/gpt-6.2-sol"
 
 
 def main(argv: list[str]) -> None:
@@ -151,7 +152,7 @@ def restore(source: Path, destination: Path, *, dry_run: bool) -> None:
         stage = Path(tmp)
         write_json(
             stage / "config.yaml",
-            {"model": {"provider": "bladerunner", "default": MODEL}},
+            {"model": {"provider": "bladerunner", "default": DEFAULT_MODEL}},
         )
         reports = {}
         for agent in agents:
@@ -201,7 +202,10 @@ def import_agent(profile: Path, archive: Path, agent: dict) -> dict:
                 overflow.append(path)
         (memory / Path(path).name).write_text("\n§\n".join(kept))
     config = {
-        "model": {"provider": "bladerunner", "default": agent.get("model") or MODEL},
+        "model": {
+            "provider": "bladerunner",
+            "default": agent.get("model") or DEFAULT_MODEL,
+        },
         "bladerunner": {
             "name": agent["name"].lower(),
             "workspace": agent["cwd"],

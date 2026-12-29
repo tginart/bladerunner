@@ -14,10 +14,9 @@ import {
   DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { GitBranch } from '@/lib/icons'
-import { modelRows, RULES, ruleRows, type Routes, saveChoice, selection, useModelRoutes } from '@/lib/model-routes'
+import { modelRows, resolveModel, RULES, ruleRows, type Routes, saveChoice, selection, useModelRoutes } from '@/lib/model-routes'
 
 import type { ModelMenuController } from './model-catalog-menu'
-import { useSelectModelFamily } from './model-picker/use-model-picker-filters'
 
 const Routing = createContext(false)
 
@@ -91,7 +90,6 @@ type Props = {
   owner: { connectionId?: string; profile?: string }
   controller: ModelMenuController
   provider: ModelOptionProvider
-  defaultEffort: string
   chat?: string | null
   footer: ReactNode
 }
@@ -101,25 +99,22 @@ type Props = {
  * Input: The host controller, profile, model catalog and menu footer.
  * Output: Only the open control renders its choices and checks model status.
  */
-export function ModelChoices({ owner, controller, provider, defaultEffort, chat, footer }: Props) {
+export function ModelChoices({ owner, controller, provider, chat, footer }: Props) {
   const routing = useContext(Routing)
   const query = useModelRoutes(owner, chat)
-  const choose = useSelectModelFamily({
-    controller, defaultEffort, recordRecent: false, trackSelection: () => {}
-  })
   const routes = query.data
   if (!routes) return <DropdownMenuLabel>{query.isError ? 'Model status unavailable' : 'Checking models…'}</DropdownMenuLabel>
-  const value = controller.current.model
+  const value = resolveModel(controller.current.model, routes.default)
   const { model, rule } = selection(value, routes.modes)
   const select = (id: string) => {
-    if (id !== value) void choose({ id, fastId: null }, provider)
+    if (id !== value) void controller.select(id, provider.slug)
   }
   if (routing) return <RuleChoices value={value} routes={routes} onChange={select} />
-  const rows = modelRows(provider.models ?? [], routes)
+  const rows = modelRows(routes)
   return (
     <>
       <div className="px-1 py-0.5" data-testid="model-choices">
-        {['Local models', 'Codex'].map(group => {
+        {['Local models', 'Codex', 'Other providers'].map(group => {
           const choices = rows.filter(row => row.group === group)
           if (!choices.length) return null
           return (
@@ -130,7 +125,7 @@ export function ModelChoices({ owner, controller, provider, defaultEffort, chat,
                   textValue={row.label} className="gap-2 py-1 data-[disabled]:opacity-65"
                   onSelect={() => select(saveChoice(row.id, rule, routes.modes))}>
                   <span className="min-w-0 flex-1 text-xs font-medium whitespace-normal">{row.label}</span>
-                  <span className="shrink-0 text-[0.6875rem] font-normal text-(--ui-text-secondary)">{row.connected ? row.description : 'Not connected'}</span>
+                  <span className="max-w-[55%] text-right text-[0.6875rem] font-normal whitespace-normal text-(--ui-text-secondary)">{row.connected ? row.description : 'Not connected'}</span>
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>

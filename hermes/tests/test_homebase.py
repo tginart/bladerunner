@@ -299,7 +299,7 @@ base_url="http://127.0.0.1:{server.server_port}/v1"
         ):
             options = build_model_options_payload(load_picker_context(config=cfg))
             self.assertEqual(
-                options["providers"][0]["models"], ["openai-codex/test", "mac"]
+                options["providers"][0]["models"], ["mac", "openai-codex/test"]
             )
             for model in ["local-auto", "local-auto@mac", "mac"]:
                 self.assertEqual(routing.model_options(model)["model"], model)

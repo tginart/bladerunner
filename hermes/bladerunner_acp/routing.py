@@ -14,6 +14,7 @@ from urllib.parse import SplitResult, urlsplit
 import tomllib
 
 from . import policy
+from .transport import Peer
 
 LOGGER = logging.getLogger(__name__)
 
@@ -34,11 +35,16 @@ def model_options(current: str, *, include_pools: bool = False) -> dict:
 
     config = load_config()
     settings = config.get("bladerunner", {})
-    pools = settings.get("model_pools", {})
     cfg = profile()
-    entries = policy.catalog(pool().get(cfg))
+    peer = pool().get(cfg)
+    entries = policy.catalog(peer)
     routes = _routes(cfg.root, entries, required=cfg.managed)
-    offered = [key for key in _model_ids(config) if key in routes]
+    offered = list(routes)
+    data = policy.read(cfg.root, required=cfg.managed)
+    host = _load(cfg.root)
+    pools = rules(settings, host, routes, data)
+    if current == policy.DEFAULT_MODEL:
+        current = default_model(host, data, peer)
     modes = []
     for name, members in pools.items():
         eligible = [key for key in members if key in offered]
@@ -66,14 +72,69 @@ def model_options(current: str, *, include_pools: bool = False) -> dict:
     }
 
 
-def _model_ids(config: dict) -> list[str]:
-    """Use the same ordered, concrete IDs for display and availability checks."""
-    settings = config.get("bladerunner", {})
-    pools = settings.get("model_pools", {})
-    ids = [config["model"]["default"], *settings.get("models", [])]
-    for members in pools.values():
-        ids.extend(members)
-    return [key for key in dict.fromkeys(ids) if key not in pools]
+def is_local(config: dict, key: str) -> bool:
+    url = config.get("model", {}).get(key, {}).get("base_url")
+    if not url or key.startswith("openai-codex/"):
+        return False
+    try:
+        private_endpoint(url)
+    except ValueError:
+        return False
+    return True
+
+
+def default_model(config: dict, data: dict | None, peer: Peer) -> str:
+    prefs = (data or {}).get("preferences", {})
+    return (
+        prefs.get("default")
+        or config.get("models", {}).get("default")
+        or policy.catalog_with_default(peer)[1]
+    )
+
+
+def rules(settings: dict, config: dict, entries: dict, data: dict | None) -> dict:
+    """Purpose: Build rules separately from the concrete model list.
+    Input: A host config, eligible models and the current policy.
+    Output: Local priority and an optional explicit Codex fallback.
+    """
+    legacy = settings.get("model_pools", {})
+    if "preferences" not in (data or {}) and legacy:
+        return legacy
+    order = dict.fromkeys([*legacy.get("local-auto", []), *entries])
+    local = [k for k in order if k in entries and is_local(config, k)]
+    if not local:
+        return {}
+    modes = {"local-auto": local}
+    fallback = (
+        settings.get("default_codex")
+        or (data or {}).get("preferences", {}).get("default")
+        or config.get("models", {}).get("default", "")
+    )
+    if fallback.startswith("openai-codex/") and fallback in entries:
+        modes["local-or-codex"] = [*local, fallback]
+    return modes
+
+
+def effort_choices(entries: dict, data: dict | None) -> dict:
+    """Only expose a source default when the child can actually apply it."""
+    supported = policy.reasoning(entries)
+    source = (data or {}).get("preferences", {}).get("reasoning", supported)
+    result = {}
+    for key, choices in source.items():
+        levels = supported.get(key, {}).get("levels", [])
+        if choices["default"] in levels:
+            result[key] = {
+                "default": choices["default"],
+                "levels": [v for v in choices["levels"] if v in levels],
+            }
+    return result
+
+
+def preferred_model(value: str, modes: dict) -> str:
+    rule, _, key = value.partition("@")
+    if rule in ("local-auto", "local-or-codex"):
+        return key or next(iter(modes.get(rule, [])), "")
+    return value
 
 
 def _routes(root: Path, entries: dict, *, required: bool) -> dict:
@@ -127,10 +188,10 @@ def select_model(
     choices = pools[requested]
     if (
         not isinstance(choices, list)
-        or not 1 <= len(choices) <= 12
+        or not choices
         or not all(isinstance(name, str) and name for name in choices)
     ):
-        raise ValueError("Each model pool needs 1 to 12 model IDs")
+        raise ValueError("Each model pool needs at least one model ID")
     cloud = choices[-1] if choices[-1].startswith("openai-codex/") else None
     local = choices[:-1] if cloud else choices
     if (
@@ -143,7 +204,7 @@ def select_model(
         local = [preferred, *(k for k in local if k != preferred)]
     local = [k for k in local if k in routes and _unlocked(routes[k])]
     config = _load(root)
-    with ThreadPoolExecutor(max_workers=max(1, len(local))) as workers:
+    with ThreadPoolExecutor(max_workers=min(12, max(1, len(local)))) as workers:
         ready = list(workers.map(lambda name: _available(name, config), local))
     for name, online in zip(local, ready):
         if online:
@@ -170,28 +231,39 @@ def status(chat: str = "", *, probe: bool = True) -> dict:
     settings = profile_config.get("bladerunner", {})
     config = _load(cfg.root)
     data = policy.read(cfg.root, required=cfg.managed)
-    # A closed model button must not wake a socket-activated model server.
-    modes = settings.get("model_pools", {})
+    peer = pool().get(cfg)
+    entries = policy.catalog(peer)
+    routes = _routes(cfg.root, entries, required=cfg.managed)
+    modes = rules(settings, config, routes, data)
+    prefs = (data or {}).get("preferences", {})
+    local = set(prefs.get("local", []))
+    local.update(key for key in routes if is_local(config, key))
+    if not prefs:
+        local.update(modes.get("local-auto", []))
+    efforts = effort_choices(routes, data)
+    details = {
+        "modes": {k: [m for m in v if m in routes] for k, v in modes.items()},
+        "default": default_model(config, data, peer),
+        "reasoning": efforts,
+        "override": None,
+    }
+    if chat and (cfg.root / "turns.sqlite").exists():
+        from .journal import Journal
+
+        details["override"] = Journal(cfg.root, chat).effort()
+    # The closed composer must never wake a socket-activated model server.
     if not probe:
-        return {
-            "modes": {
-                mode: [key for key in ids if policy.permits(data, config, key)]
-                for mode, ids in modes.items()
-            }
-        }
-    routes = policy.catalog(pool().get(cfg))
+        return details
     states = {}
-    for key in _model_ids(profile_config):
-        if not policy.permits(data, config, key):
-            continue
-        if key not in routes:
-            continue
-        if not _unlocked(routes[key]):
+    for key, meta in routes.items():
+        if not _unlocked(meta):
             states[key] = "Sign in required"
         elif key.startswith("openai-codex/"):
             states[key] = "Signed in · access unverified"
-        else:
+        elif key in local:
             states[key] = "Available" if _available(key, config) else "Offline"
+        else:
+            states[key] = "Access unverified"
     last = None
     if chat and (cfg.root / "turns.sqlite").exists():
         from .journal import Journal
@@ -200,6 +272,8 @@ def status(chat: str = "", *, probe: bool = True) -> dict:
         if row and row["stage"] == "recorded":
             last = json.loads(row["binding"]).get("model")
     return {
+        **details,
+        "local": sorted(local),
         "last": last,
         "agent": cfg.name,
         "models": states,
@@ -207,13 +281,48 @@ def status(chat: str = "", *, probe: bool = True) -> dict:
         "disconnected": {
             key: wire if key.startswith("local/") else None
             for key, wire in (data["models"] if data else {}).items()
-            if key.startswith(("openai-codex/", "studio/", "spark/", "local/"))
-            and key not in states
+            if key not in states
         },
         "policy": data["revision"] if data else None,
         "received": data["received"] if data else None,
-        "modes": {k: [m for m in v if m in states] for k, v in modes.items()},
     }
+
+
+def clear_changed_effort(chat: str, requested: str) -> None:
+    """Keep the override across rule changes for the same preferred model."""
+    from . import profile
+    from .journal import Journal
+
+    cfg = profile()
+    if not chat or not (cfg.root / "turns.sqlite").exists():
+        return
+    journal = Journal(cfg.root, chat)
+    override = journal.effort()
+    if not override:
+        return
+    modes = status(probe=False)["modes"]
+    if override["model"] != preferred_model(requested, modes):
+        journal.set_effort("", "")
+
+
+def set_effort(chat: str, model: str, effort: str) -> dict:
+    """Purpose: Store a validated choice for exactly one profile and chat.
+    Input: The stored chat ID, the concrete model and a level or empty reset.
+    Output: The saved override. A reset removes it.
+    """
+    from . import profile
+    from .journal import Journal
+
+    if not chat.strip() or len(chat) > 512:
+        raise ValueError("Choose a chat first")
+    cfg = profile()
+    if effort:
+        choices = status(probe=False)["reasoning"].get(model, {})
+        if effort not in choices.get("levels", []):
+            raise ValueError("This model does not offer that reasoning level")
+    journal = Journal(cfg.root, chat)
+    journal.set_effort(model, effort)
+    return {"override": journal.effort()}
 
 
 def private_endpoint(url: str) -> SplitResult:

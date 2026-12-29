@@ -12,6 +12,10 @@ type Owner = { connectionId?: string; profile?: string }
 type Pools = Record<string, string[]>
 type Rule = 'fixed' | 'local-auto' | 'local-or-codex'
 export type Routes = {
+  default: string
+  local: string[]
+  reasoning: Record<string, { default: string; levels: string[] }>
+  override: { model: string; effort: string } | null
   agent: string
   last: string | null
   models: Record<string, string>
@@ -41,13 +45,17 @@ export function useModelRoutes(owner: Owner, chat?: string | null) {
 export function useModelSelection(id: string, owner: Owner) {
   const { data } = useQuery({
     queryKey: ['bladerunner-pools', owner.connectionId, owner.profile],
-    queryFn: () => hermesApi<{ modes: Pools }>({
+    queryFn: () => hermesApi<Pick<Routes, 'modes' | 'default'>>({
       ...owner, path: '/api/bladerunner/routes?probe=false'
     }),
-    enabled: /^(bladerunner\/)?(local-auto|local-or-codex)$/.test(id),
-    staleTime: 60_000
+    enabled: /^(bladerunner\/)?(local-auto|local-or-codex|bladerunner-default)$/.test(id),
+    staleTime: 0
   })
-  return selection(id, data?.modes)
+  return selection(resolveModel(id, data?.default), data?.modes)
+}
+
+export function resolveModel(id: string, fallback = '') {
+  return id.replace(/^bladerunner\//, '') === 'bladerunner-default' ? fallback : id
 }
 
 export function selection(id: string, modes: Pools = {}) {
@@ -73,10 +81,10 @@ export function saveChoice(model: string, rule: Rule, modes: Pools): string {
 /**
  * Purpose: Merge the model names from the source with the host's usable choices.
  * Input: The gateway picker IDs and the health snapshot for the same profile.
- * Output: Local and Codex rows. A catalog entry alone cannot enable a row.
+ * Output: Local, Codex and other provider rows. A catalog entry alone cannot enable a row.
  */
-export function modelRows(ids: string[], routes: Routes) {
-  const keys = [...new Set([...ids, ...Object.keys(routes.disconnected ?? {})])]
+export function modelRows(routes: Routes) {
+  const keys = [...Object.keys(routes.models), ...Object.keys(routes.disconnected)]
   const agent = routes.agent.charAt(0).toUpperCase() + routes.agent.slice(1)
   const rows = keys.filter(id => selection(id).rule === 'fixed' && !(id in routes.modes)).map(id => {
     const cloud = isCodex(id)
@@ -85,11 +93,13 @@ export function modelRows(ids: string[], routes: Routes) {
     const label = modelName(wire && /^[a-z0-9._-]+$/i.test(wire) ? wire : id)
     const status = !state ? 'Not connected to ' + agent
       : state.startsWith('Signed in') ? 'Signed in' : state
+    const local = routes.local.includes(id)
     const host = !cloud && state && id.includes('/') ? hostName(id) : ''
+    const effort = routes.reasoning[id]?.default
     return {
-      id, label, connected: Boolean(state), group: cloud ? 'Codex' : 'Local models',
-      description: [host, status].filter(Boolean).join(' · '),
-      disabled: !ids.includes(id) || !state || state === 'Sign in required'
+      id, label, connected: Boolean(state), group: cloud ? 'Codex' : local ? 'Local models' : 'Other providers',
+      description: [host, status, effort && 'Default reasoning · ' + effort].filter(Boolean).join(' · '),
+      disabled: !state || state === 'Sign in required'
     }
   })
   return rows.sort((a, b) => Number(isCodex(a.id)) - Number(isCodex(b.id)))

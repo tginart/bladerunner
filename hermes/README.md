@@ -23,7 +23,7 @@ workspace, edit the profile's `config.yaml`. For example,
 ```yaml
 model:
     provider: bladerunner
-    default: openai-codex/gpt-6.2-sol
+    default: bladerunner-default
 bladerunner:
     workspace: /absolute/path/to/project
     permission_mode: ask
@@ -126,10 +126,7 @@ bladerunner:
     peers:
         studio:
             url: http://100.64.0.2:9900
-    models: [studio/mistral-5-nano, openai-codex/gpt-6.2-sol]
-    model_pools:
-        local-auto: [studio/mistral-5-nano]
-        local-or-codex: [studio/mistral-5-nano, openai-codex/gpt-6.2-sol]
+    shared_policy: true
 ```
 
 Ask the Chief to delegate to `studio`. The `a2a_call` tool needs the delegation
@@ -145,8 +142,8 @@ The source machine's Bladerunner configuration determines which models can
 run. A server response only establishes availability. A configured model ID
 does not certify publisher identity, access rights, or the weights in use.
 
-1. Configure exact route IDs under `bladerunner.models` on each host. Configure
-   their wire names and private endpoints in its child `config.toml`.
+1. Configure each model once in the source Bladerunner account. Give each
+   agent only the private connections and provider access it needs.
 2. Set `shared_policy: true` under `bladerunner:` in each managed agent’s
    `config.yaml`. The agent needs a valid policy before the first turn.
 3. Run the following commands from a machine with the source configuration,
@@ -158,12 +155,16 @@ bladerunner hermes policy sync my-mini my-studio
 ```
 
 Sync targets use `~/.local/share/bladerunner-hermes` as their installation
-root. Each receives approved IDs, exact wire model names and a revision.
-No endpoints, access tokens or provider credentials move between agents.
-Sync writes the intersection of that list and the configured host routes
-to the child `models.allowed_models` and updates the agent's private
-`bladerunner/model-policy.json`. The policy owns the child allowlist on
-managed hosts. Maintain local restrictions in the YAML route list.
+root. Each receives approved IDs, wire names, the source default, local
+model IDs, context windows and available reasoning levels and defaults. The revision covers
+all of those fields. No endpoints, access tokens or provider credentials move
+between agents. Sync updates the child's private model-policy.json and
+config.toml. The Rust allowlist enforces the grant, including for subagents.
+A stale YAML model list cannot hide a new grant or restore a revoked model.
+
+Standalone profiles inherit their local Bladerunner catalog when a source
+config exists. A fresh profile follows the Bladerunner default. An explicit
+agent or chat selection still takes precedence.
 
 For continuous updates, supervise one process per target on the source
 machine. Configure launchd or systemd to restart each process on exit
@@ -180,7 +181,7 @@ the first revision. New tasks must retry while that refresh is in progress.
 If the connection drops, the agent uses its last valid grant until the
 publisher reconnects. A missing or invalid policy stops new turns. Stop a
 disconnected agent if a revocation must take effect immediately. Restart
-the publisher after changes to the target's local route list or runtime.
+the publisher after changes to the target's runtime.
 
 For recovery, reconcile pending jobs, restore the previous bundle and
 profile together, retain the current restrictions and sync again. Keep
@@ -193,7 +194,7 @@ chats with Chief. The same two controls beside the message box apply to
 the current chat. A pinned choice can override the default in a new chat.
 Choose **Use Settings default** in the model menu to remove that override.
 
-**Model** lists concrete names under **Local models** and **Codex**.
+**Model** lists concrete names under **Local models**, **Codex** and **Other providers**.
 A local model runs on one of your machines. For example, Chief can run
 on the Mac mini and send a turn to Mistral 5 Nano on Mac Studio.
 A model in your shared configuration stays disabled until the agent has
@@ -215,8 +216,18 @@ enable cloud fallback. Existing `local-auto` and `local-or-codex` choices
 use the first local model in the respective pool. A saved choice such as
 `local-auto@studio/mistral-5-nano` gives that member priority in this chat.
 
-Edit `bladerunner.model_pools` in the agent's `config.yaml` to change the
-order of its approved models. The terminal reads its own Bladerunner
+The Codex fallback model follows the Bladerunner default when it is a
+Codex model. Choose another approved Codex model in the agent's AI model
+settings to override it. This changes only the fallback target. The rule
+still requires explicit selection. If the target disappears, choose a new
+one before you use the rule again.
+
+**Reasoning** shows the selected model's default. Choose another supported
+level to override it for this chat. Choose **Model default** to follow the
+model again. A model switch clears the override. A temporary fallback uses
+its own default. Models without effort choices have no reasoning button.
+
+The terminal reads its own Bladerunner
 configuration. For example, `bladerunner -m local/muse-glimmer` uses that
 machine's Muse server if configured. A server with macOS socket activation
 can start on the first request. The automatic picker does not install or
@@ -355,7 +366,7 @@ local standard I/O.
 The integration follows the [whole-turn design](../docs/hermes-acp-runtime.md).
 `build.py` verifies the [pinned upstream source](https://github.com/NousResearch/hermes-agent/tree/b75a06d8ae6be0285858e741ccbdb9eb6242167e),
 applies `upstream.patch`, `local.patch`, `network.patch`, `webapp.patch`,
-`contacts.patch` and `passkeys.patch`, then adds `bladerunner_acp/` and
+`contacts.patch`, `passkeys.patch` and `catalog.patch`, then adds `bladerunner_acp/` and
 `passkeys/`. It verifies the pinned Yubico FIDO2 wheel by SHA-256 and
 resolves host artifacts from the upstream lock files.
 See [the upstream license](LICENSE.hermes).
