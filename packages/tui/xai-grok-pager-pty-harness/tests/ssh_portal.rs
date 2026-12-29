@@ -163,8 +163,21 @@ fn round_trip(
 ) -> Result<()> {
     pager.wait_for_text("Quit", WAIT)?;
     submit(pager, "LOCALQUESTION", "LOCALREPLY")?;
+    fs::create_dir_all(remote.home().join("Projects/Atlas team's repo/.git"))?;
     submit(pager, "/ssh portal", "Host")?;
     submit(pager, "studio", "Copy & connect")?;
+    pager.inject_keys(b"\t")?;
+    pager.wait_for_text("Projects", WAIT)?;
+    pager.wait_for_text("Access", WAIT)?;
+    pager.inject_keys(b"Proj")?;
+    pager.wait_for_text("Filter  Proj", WAIT)?;
+    pager.inject_keys(b"\t")?;
+    pager.wait_for_text("Places", WAIT)?;
+    pager.inject_keys(keys::RIGHT)?;
+    pager.wait_for_text("Atlas team's repo", WAIT)?;
+    pager.inject_keys(keys::DOWN)?;
+    submit(pager, "", "Copy & connect")?;
+    pager.wait_for_text("Atlas team's repo", WAIT)?;
     submit(pager, "", "Connected to studio")?;
     submit(pager, "REMOTEQUESTION", "REMOTEREPLY")?;
     assert!(remote.request_bodies().iter().any(|body| {

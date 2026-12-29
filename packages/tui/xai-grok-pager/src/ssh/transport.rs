@@ -14,19 +14,22 @@ use super::setup::{Probe, Setup, Source};
 use super::{PROTOCOL, RemoteSession};
 
 // Session data uses a separate stream. Only control replies use this buffer.
-const MAX_REPLY_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_REPLY_BYTES: usize = 1024 * 1024;
 const SETUP: &str = r#"set -eu
 PATH="$PATH:$HOME/.bladerunner/bin:/opt/homebrew/bin:/usr/local/bin"
 export PATH
+enter_folder() {
+    dir=$1
+    case "$dir" in
+        '~') dir=$HOME ;;
+        '~/'*) dir=$HOME/${dir#??} ;;
+        -*) dir=./$dir ;;
+    esac
+    CDPATH='' cd "$dir"
+}
 "#;
-const LAUNCH: &str = r#"dir=$1
+const LAUNCH: &str = r#"enter_folder "$1"
 shift
-case "$dir" in
-    '~') dir=$HOME ;;
-    '~/'*) dir=$HOME/${dir#??} ;;
-    -*) dir=./$dir ;;
-esac
-CDPATH='' cd "$dir"
 exec "$cli" "$@""#;
 
 #[derive(Debug, PartialEq, Clone, Copy)]

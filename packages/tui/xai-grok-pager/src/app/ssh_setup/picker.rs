@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListState, Paragraph, StatefulWidget, Widget, Wrap};
 
 use super::Choice;
+use super::browser::{Browser, Tabs};
 use crate::input::line_editor::{LineEditOutcome, LineEditor};
 use crate::render::line_utils::truncate_str;
 use crate::ssh::RemoteSession;
@@ -39,6 +40,8 @@ pub(in crate::app) struct Picker {
     rows: Vec<Row>,
     state: ListState,
     area: Rect,
+    tabs: Tabs,
+    browser: Option<Box<Browser>>,
 }
 
 impl Picker {
@@ -126,12 +129,27 @@ impl Picker {
     }
 
     pub(super) fn height(&self) -> u16 {
+        if self.browsing() {
+            return 23;
+        }
         match self.page {
             Page::Menu => 8 + self.rows.len() as u16,
             Page::Host { .. } => 10 + self.rows.len().clamp(2, 6) as u16,
-            Page::Folder { ref host, .. } => 13 + host.len().div_ceil(30) as u16,
+            Page::Folder { ref host, .. } => 15 + host.len().div_ceil(30) as u16,
             Page::Sessions => 10 + self.rows.len().clamp(2, 7) as u16,
         }
+    }
+
+    pub(super) fn browsing(&self) -> bool {
+        self.browser.is_some()
+    }
+
+    pub(super) fn loading(&self) -> bool {
+        self.browser.as_ref().is_some_and(|b| b.loading())
+    }
+
+    pub(super) fn poll(&mut self) -> bool {
+        self.browser.as_mut().is_some_and(|b| b.poll())
     }
 
     pub(super) fn navigation(&self) -> Option<&'static str> {
@@ -146,6 +164,10 @@ impl Picker {
     }
 
     pub(super) fn back(&mut self) -> Choice {
+        if self.browser.take().is_some() {
+            self.tabs = Tabs::default();
+            return Choice::Changed;
+        }
         match &self.page {
             Page::Menu => Choice::Dismiss,
             Page::Folder { verb, host } => {
@@ -162,6 +184,14 @@ impl Picker {
     /// Purpose: Keep host and path arguments literal, even if the path contains quotes.
     /// Input: The visible selection. Output: A new page or an SSH command.
     pub(super) fn accept(&mut self) -> Choice {
+        if let Some(browser) = &self.browser {
+            if let Some(path) = browser.selection() {
+                self.field.set_text(path);
+                self.browser = None;
+                self.tabs = Tabs::default();
+            }
+            return Choice::Changed;
+        }
         if let Page::Folder { verb, host } = &self.page {
             let mut args = vec![verb.as_str(), host.as_str()];
             if !self.field.text().is_empty() {
@@ -192,6 +222,15 @@ impl Picker {
     /// Purpose: Navigate the list or edit the field without a submit on paste.
     /// Input: A terminal event. Output: Whether the panel needs a redraw.
     pub(super) fn input(&mut self, event: &Event) -> bool {
+        if let Page::Folder { host, .. } = &self.page {
+            if let Some(browser) = &mut self.browser {
+                return browser.input(event);
+            }
+            if let Some(mode) = self.tabs.pick(event, None) {
+                self.browser = Some(Box::new(Browser::start(host, self.field.text(), mode)));
+                return true;
+            }
+        }
         let editable = matches!(self.page, Page::Host { .. } | Page::Folder { .. });
         let edit = match event {
             Event::Mouse(m) if self.area.contains(Position::new(m.column, m.row)) => {
@@ -247,6 +286,9 @@ impl Picker {
         area: Rect,
         theme: &Theme,
     ) -> (Option<&'static str>, &'static str) {
+        if let Some(browser) = &mut self.browser {
+            return browser.draw(buf, area, theme);
+        }
         let muted = Style::default().fg(theme.text_secondary);
         let accent = Style::default()
             .fg(theme.accent_user)
@@ -260,7 +302,7 @@ impl Picker {
             accent,
         );
         if let Page::Folder { verb, host } = &self.page {
-            return self.draw_folder(buf, area, theme, verb, host);
+            return Self::draw_folder(buf, area, theme, verb, host, &self.field, &mut self.tabs);
         }
         let hint = if width < 34 && matches!(self.page, Page::Host { .. }) {
             "Select or type user@host."
@@ -271,7 +313,7 @@ impl Picker {
         let mut top = area.y + 3;
         let bottom = area.bottom();
         if matches!(self.page, Page::Host { .. }) {
-            self.draw_field(buf, area, top, " Host    ", theme);
+            Self::draw_field(&self.field, buf, area, top, " Host    ", theme);
             top += 2;
         }
         let sessions = matches!(self.page, Page::Sessions);
@@ -353,13 +395,15 @@ impl Picker {
     /// Input: The operation, selected host and current terminal bounds.
     /// Output: A folder field and an explicit action if the details fit.
     fn draw_folder(
-        &self,
         buf: &mut Buffer,
         area: Rect,
         theme: &Theme,
         verb: &str,
         host: &str,
+        field: &LineEditor,
+        tabs: &mut Tabs,
     ) -> (Option<&'static str>, &'static str) {
+        *tabs = Tabs::default();
         let muted = Style::default().fg(theme.text_secondary);
         let width = area.width as usize;
         // Host names contain ASCII only. Wrap long aliases without a hidden suffix.
@@ -385,13 +429,16 @@ impl Picker {
             );
             y += 1;
         }
-        self.draw_field(buf, area, y + 1, " Folder  ", theme);
+        Self::draw_field(field, buf, area, y + 1, " Folder  ", theme);
         let hint = if width >= 49 {
             "Use an existing folder or leave blank for home."
         } else {
             "Leave blank for home."
         };
         buf.set_stringn(area.x, y + 2, hint, width, muted);
+        if y + 3 < area.bottom() - 3 {
+            tabs.draw(buf, Rect::new(area.x, y + 3, area.width, 1), theme, None);
+        }
         let (action, note) = if verb == "portal" {
             (
                 "Copy & connect",
@@ -410,7 +457,14 @@ impl Picker {
         (Some(action), "Back")
     }
 
-    fn draw_field(&self, buf: &mut Buffer, area: Rect, y: u16, label: &str, theme: &Theme) {
+    fn draw_field(
+        field: &LineEditor,
+        buf: &mut Buffer,
+        area: Rect,
+        y: u16,
+        label: &str,
+        theme: &Theme,
+    ) {
         buf.set_style(
             Rect::new(area.x, y, area.width, 1),
             Style::default().bg(theme.bg_dark),
@@ -422,7 +476,7 @@ impl Picker {
             area.width,
             theme,
             label,
-            &self.field,
+            field,
             true,
             false,
             Some(theme.bg_dark),
@@ -438,6 +492,8 @@ impl Picker {
             rows: Vec::new(),
             state: ListState::default().with_selected(Some(0)),
             area: Rect::default(),
+            tabs: Tabs::default(),
+            browser: None,
         }
     }
 

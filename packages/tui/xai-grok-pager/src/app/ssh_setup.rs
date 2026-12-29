@@ -2,6 +2,7 @@
 //! Input: The original request, the host probe, and terminal events.
 //! Output: One user decision or progress that the user can hide.
 
+mod browser;
 mod picker;
 pub(super) use picker::Picker;
 
@@ -53,9 +54,13 @@ impl SshSetup {
 
     pub(super) fn busy(&self) -> bool {
         matches!(self.stage, Stage::Busy(..))
+            || matches!(&self.stage, Stage::Pick(picker, _) if picker.loading())
     }
 
     pub(super) fn tick(&mut self) -> bool {
+        if let Stage::Pick(picker, _) = &mut self.stage {
+            return picker.poll();
+        }
         if !self.busy() {
             return false;
         }
@@ -102,7 +107,11 @@ impl SshSetup {
                 self.dismiss = Rect::default();
                 Some(picker.accept())
             }
-            Some(Choice::Dismiss) => Some(picker.back()),
+            Some(Choice::Dismiss) => {
+                self.accept = Rect::default();
+                self.dismiss = Rect::default();
+                Some(picker.back())
+            }
             _ => picker.input(event).then_some(Choice::Changed),
         }
     }
@@ -121,7 +130,10 @@ impl SshSetup {
         self.accept = Rect::default();
         self.dismiss = Rect::default();
         let theme = Theme::current();
-        let width = area.width.min(70);
+        let width = match &self.stage {
+            Stage::Pick(picker, _) if picker.browsing() => area.width.min(90),
+            _ => area.width.min(70),
+        };
         let height = area.height.min(self.height());
         let panel = Rect::new(
             area.x + (area.width - width) / 2,

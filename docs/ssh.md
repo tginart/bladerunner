@@ -13,6 +13,18 @@ an action, then press Enter. Esc goes back. Ctrl+C closes the menu.
 - **Check a host** verifies SSH access and offers setup if needed.
   **Sign in** starts device login on that host.
 
+For a new or continued chat, press Tab in **Folder** to browse the host.
+**Table** shows folder names, Git repositories, links, and access.
+**Finder** adds shortcuts to your home, the root, and parent folders.
+Click either view or press Tab to switch. Type to filter the list. Start
+with a dot to see hidden folders. Use ↑ and ↓ to select, → to open,
+and ← to go up. Click a row to select it or its right arrow to open it.
+
+Press Enter to put the selection in **Folder**, or Esc to keep the original
+path. Choose **This folder** to use the open directory. The browser reads
+folder names and metadata over SSH. It sends no chat data. Review the host
+and path before you choose **Connect** or **Copy & connect**.
+
 In a remote tab, open `/ssh` to return with the chat, detach, or start a
 new local or remote chat. You can also type complete commands directly.
 Press Space or Tab after `/ssh` to see named hosts from

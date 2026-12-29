@@ -3,6 +3,7 @@
 //! Output: A leader-backed remote session or a local conversation to open.
 
 pub(crate) mod backend;
+pub(crate) mod folders;
 pub(crate) mod hosts;
 mod setup;
 mod transport;
