@@ -1,0 +1,828 @@
+--- a/apps/desktop/src/components/ui/dropdown-menu.tsx
++++ b/apps/desktop/src/components/ui/dropdown-menu.tsx
+@@ -506,6 +506,7 @@
+             // Keep the menu inside the viewport: Radix flips/shifts away from edges
+             // (avoidCollisions defaults on); the padding stops it kissing the edge,
+             // and its top stays below the window controls (macOS traffic lights).
++            collisionBoundary={container?.closest('[role="dialog"], [role="alertdialog"]') ?? undefined}
+             collisionPadding={padding}
+             data-slot="dropdown-menu-content"
+             onFocusOutside={event => {
+@@ -831,6 +832,7 @@
+         // Flip to the other side / shift vertically when near a viewport edge
+         // (e.g. the status bar menu opening from the bottom-right corner) so
+         // the submenu never gets clipped, nor slides under the window controls.
++        collisionBoundary={container?.closest('[role="dialog"], [role="alertdialog"]') ?? undefined}
+         collisionPadding={padding}
+         data-slot="dropdown-menu-sub-content"
+         onPointerMove={event => {
+--- a/apps/desktop/src/components/ui/popover.tsx
++++ b/apps/desktop/src/components/ui/popover.tsx
+@@ -77,6 +77,7 @@
+         align={align}
+         arrowPadding={arrowPadding}
+         className={cn(popoverContentVariants({ variant }), className)}
++        collisionBoundary={container?.closest('[role="dialog"], [role="alertdialog"]') ?? undefined}
+         collisionPadding={chrome.collisionPadding}
+         data-slot="popover-content"
+         data-variant={variant ?? 'default'}
+--- a/apps/desktop/src/components/ui/context-menu.tsx
++++ b/apps/desktop/src/components/ui/context-menu.tsx
+@@ -46,6 +46,7 @@
+           'z-50 max-h-(--radix-context-menu-content-available-height) min-w-36 origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg border border-(--ui-stroke-secondary) bg-[color-mix(in_srgb,var(--ui-bg-elevated)_96%,transparent)] p-1 text-[length:var(--conversation-text-font-size)] text-popover-foreground shadow-md backdrop-blur-md data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95',
+           className
+         )}
++        collisionBoundary={container?.closest('[role="dialog"], [role="alertdialog"]') ?? undefined}
+         collisionPadding={chrome.collisionPadding}
+         data-slot="context-menu-content"
+         ref={chrome.ref}
+@@ -184,6 +185,7 @@
+           container ? 'z-(--z-modal-popover)' : 'z-50',
+           className
+         )}
++        collisionBoundary={container?.closest('[role="dialog"], [role="alertdialog"]') ?? undefined}
+         collisionPadding={chrome.collisionPadding}
+         data-slot="context-menu-sub-content"
+         ref={chrome.ref}
+--- a/apps/desktop/src/components/ui/select.tsx
++++ b/apps/desktop/src/components/ui/select.tsx
+@@ -74,6 +74,7 @@
+             'max-h-[min(18rem,var(--radix-select-content-available-height))] origin-(--radix-select-content-transform-origin)',
+           className
+         )}
++        collisionBoundary={container?.closest('[role="dialog"], [role="alertdialog"]') ?? undefined}
+         collisionPadding={position === 'popper' ? chrome.collisionPadding : undefined}
+         data-slot="select-content"
+         position={position}
+--- a/apps/desktop/src/app/agent-settings/overview-sheets.tsx
++++ b/apps/desktop/src/app/agent-settings/overview-sheets.tsx
+@@ -24,7 +24,7 @@
+ import { useI18n } from '@/i18n'
+ import { AgentEffort } from './agent-effort'
+ import { RoutingButton, RuleChoices } from '@/app/shell/model-choices'
+-import { modelName, modelRows, RULES, saveChoice, selection, useModelRoutes } from '@/lib/model-routes'
++import { agentName, modelName, modelRows, resolveModel, ruleRows, RULES, saveChoice, selection, useModelRoutes } from '@/lib/model-routes'
+ import { catalogProviderMatches } from '@/lib/model-options'
+ import { PORTAL_AGENT_MASKS } from '@/lib/portal-profile-color'
+ import { useRootAttribute } from '@/lib/root-attribute'
+@@ -163,7 +163,7 @@
+
+ function InlineModelFrame({ children, description, headerExtra }: SheetFrameProps) {
+   return (
+-    <section className="grid gap-4" data-testid="agent-models">
++    <section className="grid min-w-0 grid-cols-1 gap-3" data-testid="agent-models">
+       <p className="text-sm text-(--ui-text-secondary)">{description}</p>
+       {headerExtra}
+       {children}
+@@ -215,10 +215,10 @@
+       </span>
+     </label>
+   )
+-  if (!option.control) return row
+-  return (
+-    <div className="flex flex-wrap items-center gap-x-2 pr-4">
+-      <div className="min-w-0 flex-1 basis-48">{row}</div>
++  if (!option.group) return row
++  return (
++    <div className="agent-model-row">
++      {row}
+       {option.control}
+     </div>
+   )
+@@ -328,6 +328,12 @@
+     }
+   }, [])
+
++  // Keep the first match in view after a search near the end of a long list.
++  useEffect(() => {
++    const body = listRef.current?.closest('.agent-sheet-body')
++    if (body) body.scrollTop = 0
++  }, [deferredQuery])
++
+   const consumeEscape = useCallback(() => {
+     if (!query) {
+       return false
+@@ -357,7 +363,7 @@
+     <Frame
+       description={description}
+       headerExtra={searchBar}
+-      initialFocusRef={searchPlaceholder ? searchInputRef : undefined}
++      initialFocusRef={searchPlaceholder && !window.matchMedia('(pointer: coarse)').matches ? searchInputRef : undefined}
+       onClose={onClose}
+       onEscapeConsume={searchPlaceholder ? consumeEscape : undefined}
+       title={title}
+@@ -370,7 +376,7 @@
+         />
+       )}
+       {ruleControl?.(handleChoose, saving)}
+-      <fieldset className="agent-sheet-card" disabled={saving} ref={listRef} role="radiogroup">
++      <fieldset className="agent-sheet-card" aria-label={title} disabled={saving} ref={listRef} role="radiogroup">
+         {visibleOptions.length > 0 ? (
+           visibleOptions.map((option, index) => (
+             <Fragment key={option.value}>
+@@ -598,7 +604,7 @@
+   })
+   // /api/config flattens `model` to its name, so the saved provider comes from the options payload.
+   const providers = models.data?.providers
+-  const currentModel = models.data?.model ?? ''
++  const currentModel = resolveModel(models.data?.model ?? '', routes.data?.default)
+   const currentSlug =
+     providers?.find(provider => catalogProviderMatches(provider, models.data?.provider ?? ''))?.slug ?? ''
+   const selected = selection(currentModel, routes.data?.modes)
+@@ -683,16 +689,19 @@
+   return (
+     <ChoiceSheet
+       inline={inline}
+-      description="Choose the model for new chats. Routing controls what happens if it is offline. Set reasoning for each model here. Chat overrides take priority."
++      description={agentName(routes.data.agent) + ' starts new chats with ' + modelName(selected.model) + '. Chat overrides take priority.'}
+       ruleControl={currentSlug === 'bladerunner' ? (choose, saving) => (
+-        <div className="flex flex-wrap items-center gap-2">
+-        <RoutingButton label={RULES[selected.rule]} disabled={saving} settings>
++        <div className="agent-model-policy">
++        <div>
++        <span>Routing</span>
++        <RoutingButton label={RULES[selected.rule]} disabled={saving || codexPending} settings>
+           <RuleChoices value={currentModel} routes={routes.data}
+             onChange={id => choose('bladerunner' + '\u0000' + id)} />
+         </RoutingButton>
+-        <label className="flex items-center gap-2 text-xs">
++        </div>
++        <label>
+           Codex fallback model
+-          <select className="max-w-48 rounded-md border bg-transparent px-2 py-1"
++          <select
+             disabled={saving || codexPending}
+             value={asText(get('bladerunner.default_codex')) || ''}
+             onChange={async event => {
+@@ -709,11 +718,16 @@
+               }
+             }}>
+             <option value="">{routes.data.default.startsWith('openai-codex/')
+-              ? 'Bladerunner · ' + modelName(routes.data.default) : 'No fallback'}</option>
++              ? 'Default · ' + modelName(routes.data.default) : 'No fallback'}</option>
+             {Object.keys(routes.data.models).filter(key => key.startsWith('openai-codex/')).map(id =>
+               <option key={id} value={id}>{modelName(id)}</option>)}
+           </select>
+         </label>
++        <p className="col-span-full text-xs" aria-live="polite">
++          {selected.rule === 'fixed'
++            ? 'Fixed uses only the selected model. Automatic fallback is off.'
++            : ruleRows(selected.model, routes.data).find(row => row.id === selected.rule)?.detail}
++        </p>
+         {codexError && <p role="alert">Could not save the Codex model.</p>}
+         </div>
+       ) : undefined}
+--- a/apps/desktop/src/app/chat/composer/model-pill.tsx
++++ b/apps/desktop/src/app/chat/composer/model-pill.tsx
+@@ -230,7 +230,7 @@
+
+   return (
+     <>
+-    <DropdownMenu modal={!portal} onOpenChange={setMenuOpen} open={menu.open}>
++    <DropdownMenu modal={managed || !portal} onOpenChange={setMenuOpen} open={menu.open}>
+       <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={title} side="top">
+         <DropdownMenuTrigger asChild>
+           <Button
+@@ -249,7 +249,7 @@
+       </Tip>
+       <DropdownMenuContent
+         align="end"
+-        className="w-72 p-0"
++        className={managed ? 'w-80 p-0' : 'w-72 p-0'}
+         data-model-picker-surface="true"
+         onCloseAutoFocus={event => {
+           // Check visibility first: under route-cover (`content-visibility: hidden`),
+--- a/apps/desktop/src/app/chat/composer/portal/portal-more-menu.tsx
++++ b/apps/desktop/src/app/chat/composer/portal/portal-more-menu.tsx
+@@ -93,7 +93,7 @@
+           <span>{c.changeModel}</span>
+         </DropdownMenuItem>
+         <DropdownMenuSeparator />
+-        <DropdownMenuCheckboxItem
++        {(wake.available || wake.enabled) && <DropdownMenuCheckboxItem
+           checked={wakeOn}
+           className={dropdownMenuRow}
+           disabled={wake.pending}
+@@ -123,7 +123,7 @@
+             <span>{c.wakeWord(phrase)}</span>
+             {wakeProblem ? <span className="portal-composer-voice-hint truncate">{wakeProblem}</span> : null}
+           </span>
+-        </DropdownMenuCheckboxItem>
++        </DropdownMenuCheckboxItem>}
+         <DropdownMenuCheckboxItem
+           checked={autoSpeak}
+           className={dropdownMenuRow}
+@@ -146,7 +146,7 @@
+           {autoSpeak ? <Volume2 className={iconSize.sm} /> : <VolumeX className={iconSize.sm} />}
+           <span>{c.speakReplies}</span>
+         </DropdownMenuCheckboxItem>
+-        {model.reasoningMenuContent && model.supportsReasoning !== false && (
++        {model.provider !== 'bladerunner' && model.reasoningMenuContent && model.supportsReasoning !== false && (
+           <>
+             <DropdownMenuSeparator />
+             <DropdownMenuSub>
+--- a/apps/desktop/src/app/chat/composer/portal/portal-voice-options-menu.tsx
++++ b/apps/desktop/src/app/chat/composer/portal/portal-voice-options-menu.tsx
+@@ -94,7 +94,7 @@
+           }
+         }}
+       >
+-        <DropdownMenuItem
++        {(wake.available || wake.enabled) && <DropdownMenuItem
+           aria-checked={wakeShownOn}
+           className={cn(dropdownMenuRow, 'portal-composer-voice-row')}
+           // Not disabled while it arms: a greyed row read as broken. toggleWakeWord ignores
+@@ -132,7 +132,7 @@
+               {wakeProblem || c.wakeWordHint(titleCasePhrase(phrase))}
+             </span>
+           </span>
+-        </DropdownMenuItem>
++        </DropdownMenuItem>}
+         <DropdownMenuItem
+           aria-checked={autoSpeak}
+           className={cn(dropdownMenuRow, 'portal-composer-voice-row')}
+--- a/apps/desktop/src/app/settings/settings-home.tsx
++++ b/apps/desktop/src/app/settings/settings-home.tsx
+@@ -5,16 +5,11 @@
+ import { Button } from '@/components/ui/button'
+ import { Codicon } from '@/components/ui/codicon'
+ import { useI18n } from '@/i18n'
+-import { DOCS_URL } from '@/lib/docs'
+-import { openExternalLink } from '@/lib/external-link'
+-import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
+ import {
+   Activity,
+   Archive,
+   BarChart3,
+   Bell,
+-  Book,
+-  CloudUpload,
+   Cpu,
+   ExternalLink,
+   Gateway,
+@@ -138,9 +133,7 @@
+   const activeProfile = useStore($activeGatewayProfile)
+   const pluginEntries = usePluginSettingsEntries()
+   const navigate = useNavigate()
+-  // A Webapp Hermes Cloud serves is backup only: that tab IS a cloud agent (settings/index.tsx).
+-  const cloudServed = servedByHermesCloud()
+-  const backupLabel = cloudServed ? t.settings.nav.backupOnly : t.settings.nav.backup
++  const backupLabel = t.settings.nav.backupOnly
+
+   const openTab = (tab: string) => void navigate(`${SETTINGS_ROUTE}?tab=${tab}`)
+   const openProviders = () =>
+@@ -178,7 +171,7 @@
+           id: 'backup',
+           label: backupLabel,
+           description: copy.rows.backup,
+-          icon: cloudServed ? Archive : CloudUpload,
++          icon: Archive,
+           onSelect: () => openTab('backup')
+         }
+       ]
+@@ -264,14 +257,6 @@
+           description: copy.rows.about,
+           icon: Info,
+           onSelect: () => openTab('about')
+-        },
+-        {
+-          id: 'documentation',
+-          label: t.catalog.documentation,
+-          description: copy.rows.documentation,
+-          icon: Book,
+-          onSelect: () => void openExternalLink(DOCS_URL),
+-          external: true
+         },
+         ...(pluginEntries.length > 0
+           ? [
+--- a/apps/desktop/src/app/settings/settings-home-copy.ts
++++ b/apps/desktop/src/app/settings/settings-home-copy.ts
+@@ -50,25 +50,25 @@
+   en: {
+     description: {
+       firstVisit:
+-        'How Hermes works for you, across every agent. Settings for a single agent live on that agent’s page.',
+-      dismissed:
+-        'These settings apply to all your agents. Each agent has its own settings for the model it uses and the providers it connects to.'
++        'Manage this app and the current agent. Choose a different agent from Agents.',
++      dismissed:
++        'Manage this app and the current agent.'
+     },
+     agentSettingsLink: 'Go to agent settings',
+     banner: {
+-      title: 'These settings apply to every agent',
+-      body: 'Each agent also has its own settings: its AI model, instructions, tools, and when it asks you first. Change those on the agent’s page.',
++      title: 'Each agent has its own defaults',
++      body: 'To change another agent’s model, instructions or tools, open that agent.',
+       dismiss: 'Got it',
+       agentSettings: 'Go to agent settings'
+     },
+     sections: {
+       account: {
+         title: 'Your account and data',
+-        description: 'Who is signed in, your plan, what you have used, and your past chats.'
++        description: 'Review usage, manage chats and save a backup.'
+       },
+       models: {
+         title: 'Models',
+-        description: 'Choose the main model, backup fallbacks, subagents, and provider keys.'
++        description: 'Choose defaults for the current agent.'
+       },
+       look: {
+         title: 'Look and feel',
+@@ -80,16 +80,16 @@
+       },
+       help: {
+         title: 'Help and advanced',
+-        description: 'Updates, guides, and options for power users. Most people never need Advanced.'
+-      }
+-    },
+-    modelsRowLabel: 'Models & fallbacks',
++        description: 'Version information and advanced options.'
++      }
++    },
++    modelsRowLabel: 'Models & routing',
+     rows: {
+       billing: 'Your Nous account, plan and billing',
+       usage: 'How much AI you have used, by model and by agent',
+       sessions: 'Archiving old chats, and where new chats start',
+-      models: 'Main model, fallback chain, subagent delegation, and auxiliary models',
+-      backup: 'Back up your settings, or move them to another computer',
++      models: 'Default model, routing and reasoning',
++      backup: 'Save a private backup to a file',
+       providers: 'Manage the accounts and API keys the active agent uses to access AI models.',
+       appearance: 'Light or dark, text size, language and background',
+       notifications: 'Alerts when Hermes needs you, and its sounds',
+--- a/apps/desktop/src/lib/hermes-cloud-agents.ts
++++ b/apps/desktop/src/lib/hermes-cloud-agents.ts
+@@ -33,7 +33,8 @@
+
+ /** Transfer is offered everywhere except a Webapp Hermes Cloud itself serves: that tab IS a cloud
+  *  agent. */
+-export const transferAvailable = (): boolean => !servedByHermesCloud()
++// This build supports file backup only. Do not mount the cloud sign-in flow.
++export const transferAvailable = (): boolean => false
+
+ /** `hermes backup` of the whole Hermes home on `owner`, then a save of the archive. */
+ export async function backup(owner: TransferEndpoint, onLine?: (line: string) => void): Promise<BackupResult> {
+--- a/apps/desktop/src/app/settings/model-settings-unified.tsx
++++ b/apps/desktop/src/app/settings/model-settings-unified.tsx
+@@ -196,7 +196,7 @@
+     <SettingsGroup description="Additional workspace-wide tools and plugin configuration." title="More settings">
+       <SettingsCard data-slot="advanced-global-links">
+         <SettingsLinkRow
+-          description="Back up or transfer your Hermes setup and agents"
++          description="Save a private backup of your agents"
+           onClick={() => void navigate(`${SETTINGS_ROUTE}?tab=backup`)}
+           title={t.settings.nav.backup}
+         />
+--- a/apps/desktop/src/app/command-center/maintenance.tsx
++++ b/apps/desktop/src/app/command-center/maintenance.tsx
+@@ -6,17 +6,14 @@
+ import {
+   type ActionResponse,
+   type CuratorStatusResponse,
+-  type DebugShareResponse,
+   getActionStatus,
+   getCuratorStatus,
+   getMemoryStatus,
+-  isPreNousDebugShareRefusal,
+   type MemoryStatusResponse,
+   resetMemory,
+   resolveOwnerNow,
+   runBackup,
+   runCurator,
+-  runDebugShare,
+   runDoctor,
+   runSecurityAudit,
+   setCuratorPaused
+@@ -87,8 +84,6 @@
+   const [curatorBusy, setCuratorBusy] = useState(false)
+   const [memory, setMemory] = useState<MemoryStatusResponse | null>(null)
+   const [memoryBusy, setMemoryBusy] = useState(false)
+-  const [share, setShare] = useState<DebugShareResponse | null>(null)
+-  const [sharing, setSharing] = useState(false)
+   const [error, setError] = useState('')
+
+   useEffect(() => {
+@@ -162,38 +157,6 @@
+     },
+     [mm]
+   )
+-
+-  const shareDebug = useCallback(async () => {
+-    // The backend refuses an unconfirmed upload; ask before anything leaves the machine.
+-    // The consent covers the profile shown when it was asked, not one switched to behind the dialog.
+-    const owner = resolveOwnerNow()
+-
+-    if (
+-      !(await confirm({
+-        confirmLabel: mm.debugShareSend,
+-        description: mm.debugShareConfirmDesc,
+-        destructive: true,
+-        title: mm.debugShareConfirm
+-      }))
+-    ) {
+-      return
+-    }
+-
+-    setSharing(true)
+-    setShare(null)
+-    setError('')
+-
+-    try {
+-      setShare(await runDebugShare(owner))
+-    } catch (err) {
+-      const tooOld = isPreNousDebugShareRefusal(err)
+-      const message = tooOld ? mm.debugShareBackendTooOld : err instanceof Error ? err.message : String(err)
+-      setError(message)
+-      notifyError(tooOld ? new Error(message) : err, mm.debugShareFailed)
+-    } finally {
+-      setSharing(false)
+-    }
+-  }, [mm])
+
+   const toggleCurator = useCallback(async () => {
+     if (!curator) {
+@@ -258,37 +221,11 @@
+           onRun={() => void launch(mm.securityAudit, runSecurityAudit)}
+         />
+         <OpRow
+-          description={mm.debugShareDesc}
+-          disabled={sharing}
+-          label={sharing ? mm.debugShareRunning : mm.debugShare}
+-          onRun={() => void shareDebug()}
+-        />
+-        <OpRow
+           description={backup.unavailable ? t.settings.backup.unavailableHere : mm.backupDesc}
+           disabled={actionStatus?.running === true || backup.blocked}
+           label={mm.backup}
+           onRun={() => void launch(mm.backup, runBackup)}
+         />
+-
+-        {share && (
+-          <div
+-            className="mt-2 rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) p-3"
+-            data-slot="debug-share-result"
+-          >
+-            <div className="mb-1 text-[0.68rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+-              {mm.debugShareSent}
+-            </div>
+-            <div className="mb-1.5 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+-              {mm.debugShareSentDesc}
+-            </div>
+-            {share.view_url && (
+-              <CopyRow copiedLabel={mm.linkCopied} copyLabel={mm.copyLink} label={mm.debugShareViewLink} value={share.view_url} />
+-            )}
+-            {share.upload_id && (
+-              <CopyRow copiedLabel={mm.idCopied} copyLabel={mm.copyId} label={mm.debugShareReference} value={share.upload_id} />
+-            )}
+-          </div>
+-        )}
+
+         {actionStatus && (
+           <div className="mt-2">
+@@ -413,36 +350,6 @@
+   )
+ }
+
+-function CopyRow({
+-  copiedLabel,
+-  copyLabel,
+-  label,
+-  value
+-}: {
+-  copiedLabel: string
+-  copyLabel: string
+-  label: string
+-  value: string
+-}) {
+-  return (
+-    <div className="flex min-w-0 items-center justify-between gap-2 py-1">
+-      <span className="min-w-0 truncate font-mono text-[0.7rem]" data-selectable-text="true">
+-        {label}: {value}
+-      </span>
+-      <Button
+-        onClick={() => {
+-          void window.hermesDesktop.writeClipboard(value)
+-          notify({ durationMs: 1500, kind: 'success', message: copiedLabel })
+-        }}
+-        size="xs"
+-        variant="text"
+-      >
+-        {copyLabel}
+-      </Button>
+-    </div>
+-  )
+-}
+-
+ function MemoryFileRow({
+   busy,
+   label,
+--- a/apps/desktop/src/app/settings/live-voice-access.tsx
++++ b/apps/desktop/src/app/settings/live-voice-access.tsx
+@@ -45,7 +45,7 @@
+ function liveCredentialChain(auth: LiveAuthMode, held: HeldCredentials): LiveCredentialKind[] {
+   const order: Record<LiveAuthMode, readonly LiveCredentialKind[]> = {
+     api_key: ['api_key'],
+-    auto: ['subscription', 'api_key', 'nous'],
++    auto: ['subscription', 'api_key'],
+     nous: ['nous'],
+     subscription: ['subscription']
+   }
+@@ -269,7 +269,7 @@
+   const auth: LiveAuthMode = (LIVE_AUTH_MODES as readonly unknown[]).includes(raw) ? (raw as LiveAuthMode) : 'auto'
+   // `nous` is offered only where the Nous tool gateway serves the engine AND the backend knows it
+   // (it reports `credentials.nous`): an older backend would read a saved `nous` as `auto`.
+-  const nousRoute = Boolean(signIn?.nous) && typeof held.nous === 'boolean'
++  const nousRoute = false
+   const authModes = LIVE_AUTH_MODES.filter(value => value !== 'nous' || nousRoute)
+   const authLabels = authModeLabels(c, vendor, nousRoute)
+   const badge = readinessLabel(kinds, ready, nousRoute && nextLiveCredential(auth, held) === 'nous')
+--- a/apps/desktop/src/i18n/en.ts
++++ b/apps/desktop/src/i18n/en.ts
+@@ -842,7 +842,7 @@
+       sessions: 'Sessions',
+       usage: 'Usage',
+       system: 'System',
+-      backup: 'Backup & Transfer',
++      backup: 'Backup',
+       backupOnly: 'Backup',
+       about: 'About',
+       billing: 'Billing',
+@@ -3656,8 +3656,8 @@
+     voiceEngineLiveNeedsKey: 'GPT-Live: sign in to Nous or ChatGPT, or add an OpenAI API key',
+     voiceEngineGeminiLive: 'Gemini Live (full-duplex, delegates to Hermes)',
+     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: add a Gemini API key',
+-    voiceEngineNotInNous: 'GPT-Live runs on your Nous account (paid access), your ChatGPT sign-in or an OpenAI key; the other live voices run on your own xAI, Google or ElevenLabs account. Speech-to-text + Hermes voice works with Nous.',
+-    voiceAccessDescription: 'Live voices run on your subscription sign-in, your own API key or (GPT-Live) your Nous account. Under Auto your own sign-in goes first, then your API key, then Nous credits, each used when the one before can\'t take the call.',
++    voiceEngineNotInNous: 'Use a supported subscription or your own API key for a live call.',
++    voiceAccessDescription: 'Auto tries your subscription first and then your API key. Choose one method to limit access.',
+     voiceAccessUse: engine => `${engine} runs on`,
+     voiceAccessAuto: 'Subscription first, then API key',
+     voiceAccessAutoNous: 'Subscription first, then API key, then Nous',
+@@ -5459,7 +5459,7 @@
+     agent: 'What this agent can do, what it knows, and when it works on its own.',
+     providers: 'The AI services your agents run on. Sign in with an account or add a key.',
+     toolsKeys: 'Keys that let your agents use outside tools, like web search or voice.',
+-    mainModel: 'The model new chats start with, backup models if it fails, and how hard it thinks.',
++    mainModel: 'Choose a model, then decide what to do if it goes offline.',
+     behavior: 'How your agents talk to you and what they show in a chat.',
+     projectsDiscovery:
+       'Where your agents work on this computer, and which folders Hermes checks for projects.'
+--- a/apps/desktop/src/i18n/en_onboarding.ts
++++ b/apps/desktop/src/i18n/en_onboarding.ts
+@@ -15,7 +15,7 @@
+   chooseLater: "I'll choose a provider later",
+   recommended: 'Recommended',
+   connected: 'Connected',
+-  featuredPitch: 'One subscription, 300+ frontier models — the recommended way to run Hermes',
++  featuredPitch: 'Use the models available with your account',
+   fireworksPitch: 'Direct model API — Fireworks-hosted frontier models',
+   localModelsTitle: 'Run models locally',
+   localModelsPitch: 'No account needed — download a model and run it on this machine',
+--- a/apps/desktop/src/app/discovery/tray-items.tsx
++++ b/apps/desktop/src/app/discovery/tray-items.tsx
+@@ -1,6 +1,6 @@
+ import { useStore } from '@nanostores/react'
+ import { computed } from 'nanostores'
+-import { type ComponentType, createContext, use, useEffect, useId } from 'react'
++import { type ComponentType, createContext, use, useId } from 'react'
+ import { useNavigate } from 'react-router'
+
+ import { FreeTierNoticePill } from '@/components/free-tier/notice-pill'
+@@ -22,7 +22,6 @@
+   sanitizeEditorialNoticeUrl
+ } from '@/store/editorial-notices'
+ import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
+-import { $freeTierRoute } from '@/store/free-tier'
+ import {
+   $trayFreeTierNotice,
+   dismissFreeTierNotice,
+@@ -30,19 +29,9 @@
+   sanitizePortalNoticeUrl
+ } from '@/store/free-tier-notices'
+ import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
+-import {
+-  $mobileAppPlan,
+-  $mobileAppPlanEpoch,
+-  $mobileAppRoute,
+-  checkMobileAppPaidPlan,
+-  cloudMoveApplies,
+-  HERMES_MOBILE_URL,
+-  mobileAppPaidHere
+-} from '@/store/mobile-app-notice'
+ import { $newVersionReady } from '@/store/new-version'
+-import { createNotificationTray, type TrayItemSource, type TrayItemState } from '@/store/notification-tray'
++import { createNotificationTray, type TrayItemSource } from '@/store/notification-tray'
+ import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
+-import { $connection, $gatewayState } from '@/store/session'
+ import { $updateSignal } from '@/store/update-signal'
+ import { $backendUpdateApply, $updateOverlayOpen, openUpdateOverlayFor, startActiveUpdate } from '@/store/updates'
+ import { $usageStatsOfferPlace, clearUsageStatsOffer, openUsageStatsDetails } from '@/store/usage-stats-offer'
+@@ -53,12 +42,9 @@
+ import { latestRoutineResult, routineTitle } from '../routines/routine-model'
+ import { useAgentLabel } from '../routines/routine-parts'
+ import { refOf, selectRoutine } from '../routines/routines-store'
+-import { TRANSFER_SETTINGS_HREF } from '../settings/backup-palette'
+-import { useBillingApi } from '../settings/billing/api'
+-
+ import { useDiscoveryCopy } from './discovery-copy'
+ import { useFirstTimeCopy } from './first-time-copy'
+-import { MOBILE_APP_DOWNLOAD_URL, type TrayCardQr, TrayQrAttachment } from './tray-qr'
++import { type TrayCardQr, TrayQrAttachment } from './tray-qr'
+ import { useUsageStatsCopy } from './usage-stats-copy'
+
+ export interface TrayCardProps {
+@@ -690,69 +676,6 @@
+         summary: notice.summary
+       }}
+       onRead={() => markEditorialNoticeSeen(notice.id)}
+-      unseen={unseen}
+-    />
+-  )
+-}
+-
+-/** Hermes Mobile is out (store/mobile-app-notice.ts): news once for every install that reaches this
+- *  version, listed while a backend whose agents the phone could reach is connected. Its × clears it
+- *  for good: the token never changes, and the tray keeps it while the item is away. */
+-const $mobileAppItem = computed($gatewayState, (state): null | TrayItemState =>
+-  state === 'open' ? { news: 'v1' } : null
+-)
+-
+-/** The mobile app's download page, and for a person on a paid Nous Portal plan a way to move their
+- *  agents to Hermes Cloud, where they stay on for the app. The plan is read while the row shows,
+- *  again for each route or account the window moves to. The card brings news rather than demanding
+- *  anything, so its action is the quiet one: the loud primary is for the update that needs doing. */
+-function MobileAppCard({ close, unseen }: TrayCardProps) {
+-  const copy = useDiscoveryCopy().mobileApp
+-  const api = useBillingApi()
+-  const navigate = useNavigate()
+-  const plan = useStore($mobileAppPlan)
+-  const epoch = useStore($mobileAppPlanEpoch)
+-  const connection = useStore($connection)
+-  const freeTierRoute = useStore($freeTierRoute)
+-  const route = useStore($mobileAppRoute)
+-  // A boolean, not the descriptor: window state (fullscreen, maximize) rides on it too.
+-  const cloudApplies = cloudMoveApplies(connection)
+-  const offerCloud = mobileAppPaidHere(plan, route, connection)
+-
+-  useEffect(() => {
+-    void checkMobileAppPaidPlan({ fetchSubscriptionState: api.fetchSubscriptionState })
+-  }, [api, cloudApplies, epoch, freeTierRoute, route])
+-
+-  return (
+-    <TrayCard
+-      data={{
+-        category: 'mobile',
+-        cta: {
+-          emphasis: 'secondary',
+-          external: true,
+-          label: copy.action,
+-          run: () => {
+-            close()
+-            openExternalLink(HERMES_MOBILE_URL)
+-          }
+-        },
+-        headline: copy.title,
+-        qr: {
+-          label: copy.qrLabel,
+-          url: MOBILE_APP_DOWNLOAD_URL
+-        },
+-        secondaryCta: offerCloud
+-          ? {
+-              emphasis: 'secondary',
+-              label: copy.cloudAction,
+-              run: () => {
+-                close()
+-                void navigate(TRANSFER_SETTINGS_HREF)
+-              }
+-            }
+-          : undefined,
+-        summary: offerCloud ? copy.cloudDescription : copy.description
+-      }}
+       unseen={unseen}
+     />
+   )
+@@ -792,8 +715,7 @@
+     $state: computed($checkInReopenable, reopenable => (reopenable ? { news: 'v1' } : null)),
+     id: 'check-in',
+     section: 'from-hermes'
+-  },
+-  { Card: MobileAppCard, $state: $mobileAppItem, id: 'mobile-app', keepWhileAbsent: true, section: 'from-hermes' }
++  }
+ ]
+
+ export const notificationTray = createNotificationTray(TRAY_ITEMS)
+--- a/apps/desktop/src/plugins/hermes-bots/create-dialog.tsx
++++ b/apps/desktop/src/plugins/hermes-bots/create-dialog.tsx
+@@ -1113,20 +1113,6 @@
+           <div className="flex justify-center py-1">
+             <AvatarEditorPreview color={color} image={image} name={lookName} shape={shape} size={56} />
+           </div>
+-          <AvatarPicker
+-            color={color}
+-            generateSeed={{
+-              name: slug || 'agent',
+-              title,
+-              description
+-            }}
+-            image={image}
+-            lookName={lookName}
+-            onColor={setColor}
+-            onImage={setImage}
+-            onShape={setShape}
+-            shape={shape}
+-          />
+           {labeled(
+             b.editor.name,
+             <>
+@@ -1190,6 +1176,20 @@
+               value={description}
+             />
+           )}
++          <AvatarPicker
++            color={color}
++            generateSeed={{
++              name: slug || 'agent',
++              title,
++              description
++            }}
++            image={image}
++            lookName={lookName}
++            onColor={setColor}
++            onImage={setImage}
++            onShape={setShape}
++            shape={shape}
++          />
+           <Button
+             className="flex items-center gap-1.5 text-sm font-medium text-(--ui-text-secondary) hover:text-foreground"
+             onClick={() => {
+--- a/apps/desktop/src/app/chat/composer/portal/portal-composer.tsx
++++ b/apps/desktop/src/app/chat/composer/portal/portal-composer.tsx
+@@ -9,7 +9,6 @@
+ import { iconSize, Loader2 } from '@/lib/icons'
+ import { cn } from '@/lib/utils'
+ import { isFreshDraftScope } from '@/store/composer'
+-import { $interfaceMode } from '@/store/interface-mode'
+
+ import { AttachmentList } from '../attachments'
+ import { COMPOSER_AREAS } from '../contrib'
+@@ -18,7 +17,6 @@
+ import { type ComposerScope, useComposerScope } from '../scope'
+
+ import { PortalPrimaryActions } from './portal-actions'
+-import { PortalAttachMenu } from './portal-attach-menu'
+ import { PortalDictationTranscript } from './portal-dictation-transcript'
+ import { PortalMicButton } from './portal-mic-button'
+ import { PortalLiveWords } from './portal-mic-waveform'
+@@ -130,12 +128,6 @@
+     input,
+     model,
+     onDictate,
+-    onInsertText,
+-    onOpenUrlDialog,
+-    onPickFiles,
+-    onPickFilesOrPhotos,
+-    onPickFolders,
+-    onPickImages,
+     onQueue,
+     onRemoveAttachment,
+     onStartConversation,
+@@ -149,7 +141,6 @@
+   } = props
+   const { t } = useI18n()
+   const c = t.composer
+-  const advanced = useStore($interfaceMode) === 'advanced'
+   const scope = useComposerScope()
+   const { connectionId: effectiveConnectionId, profile: effectiveProfile } = composerOwner(scope, profile)
+   const aui = useAui()
+@@ -236,16 +227,7 @@
+         <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} portal />
+       )}
+       <div className="portal-composer-add flex items-center" data-slot="composer-leading-actions">
+-          <PortalAttachMenu
+-            advanced={advanced}
+-            disabled={disabled}
+-            onInsertText={onInsertText}
+-            onOpenUrlDialog={onOpenUrlDialog}
+-            onPickFiles={onPickFiles}
+-            onPickFilesOrPhotos={onPickFilesOrPhotos}
+-            onPickFolders={onPickFolders}
+-            onPickImages={onPickImages}
+-          />
++          {/* This transport accepts text only. Keep the slot for plugin commands. */}
+           <ContribSlot area={COMPOSER_AREAS.leading} />
+         </div>
+       <div
+--- a/apps/desktop/src/app/redesign/page-header.tsx
++++ b/apps/desktop/src/app/redesign/page-header.tsx
+@@ -255,7 +255,7 @@
+
+ const MIRRORED: Record<string, string> = { ArrowLeft: 'ArrowRight', ArrowRight: 'ArrowLeft' }
+
+-const MORE_RESERVE_PX = 84
++const MORE_RESERVE_PX = 124
+ const TAB_GAP_PX = 24
+
+ /** Pick which tabs stay visible in the row when space is tight; the selected tab always stays visible. */

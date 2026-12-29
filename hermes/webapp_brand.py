@@ -44,7 +44,9 @@ def install(src: Path, dest: Path) -> None:
         )
         text = text.replace("for Hermes Agent.", "for Bladerunner.")
         path.write_text(text)
-    for path in (src / "plugins/platforms").glob("*/adapter.py"):
+    for path in (src / "plugins/platforms").glob("*/*.py"):
+        if path.name not in {"adapter.py", "dashboard_card.py"}:
+            continue
         text = path.read_text()
         text = re.sub(
             r"(?m)^ +dashboard_description=.*$",
@@ -52,6 +54,8 @@ def install(src: Path, dest: Path) -> None:
             text,
         )
         path.write_text(text)
+    messaging = src / "hermes_cli/web_server_messaging.py"
+    messaging.write_text(brand(messaging.read_text()))
     for name in (
         "hermes_cli/banner.py",
         "hermes_cli/webapp_launcher.py",

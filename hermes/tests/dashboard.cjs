@@ -53,20 +53,21 @@ async function main() {
         await page.waitForLoadState("networkidle")
         await checkComposer(page, button)
         const catalog = await checkModelMenu(page, button)
-        await button("Add files or links").click()
-        await page.getByText(/Text only/).first().waitFor()
-        await page.keyboard.press("Escape")
+        await checkLayouts(page, button)
+        assert.equal(await button("Add files or links").count(), 0)
         for (const name of SECTIONS) {
             await button(name).click()
             await page.waitForLoadState("networkidle")
             assert.doesNotMatch(await page.locator("body").innerText(), /\b(Hermes|Nous)\b/)
             if (name === "Connections") {
                 await page.getByText("Messaging", {exact:true}).first().click()
+                assert.doesNotMatch(await page.locator("body").innerText(), /\b(Hermes|Nous)\b/)
                 await page.getByText("BlueBubbles (iMessage)", {exact:true}).first().click()
                 await page.getByText("Webhook port", {exact:true}).first().waitFor()
                 await page.keyboard.press("Escape")
             }
         }
+        await checkSettingsPages(page, button)
         await checkAppearance(page)
         await checkAgentModels(page, origin, catalog)
         assert.deepEqual(errors, [])
@@ -248,6 +249,111 @@ async function checkAppearance(page) {
     await painted("dark")
     await page.emulateMedia({colorScheme: "light"})
     await painted("light")
+    await page.getByRole("button", {name: "Settings", exact: true}).first().click()
+    await choose("dark")
+    await painted("dark")
+}
+
+/**
+ * Purpose: Detect a menu that fits the viewport but falls outside its parent.
+ * Input: A visible menu, after the opening animation.
+ * Output: A failure if a corner is clipped or a row cannot fit horizontally.
+ */
+async function checkPopup(page) {
+    const menu = page.locator('[role="menu"]:visible').last()
+    await menu.waitFor({timeout: 6000})
+    await page.waitForFunction(() => {
+        const menu = [...document.querySelectorAll('[role="menu"]')]
+            .filter(node => node.getClientRects().length).at(-1)
+        if (!menu || menu.clientHeight < 40) return false
+        const {left, top, right, bottom} = menu.getBoundingClientRect()
+        for (const x of [left + 10, right - 10]) {
+            for (const y of [top + 10, bottom - 10]) {
+                if (!menu.contains(document.elementFromPoint(x, y))) return false
+            }
+        }
+        return menu.scrollWidth <= menu.clientWidth + 1
+    }, null, {timeout: 4000})
+    await page.keyboard.press("Escape")
+    await menu.waitFor({state: "hidden"})
+}
+
+/**
+ * Purpose: Check the real agent sheet, including its nested controls.
+ * Input: The active test agent, an empty draft and the dashboard navigation.
+ * Output: The original editor and viewport. No model preferences change.
+ */
+async function checkLayouts(page, button) {
+    const desktop = page.viewportSize()
+    for (const width of [390, 320]) {
+        await page.setViewportSize({width, height: width === 390 ? 844 : 568})
+        for (const id of ["model-pill", "routing-pill", "reasoning-pill"]) {
+            const trigger = page.getByTestId(id).first()
+            if (id === "reasoning-pill" && !await trigger.count()) continue
+            await trigger.click({timeout: 6000})
+            await checkPopup(page)
+        }
+    }
+
+    await page.setViewportSize({width: 984, height: 640})
+    await button("Agents").click()
+    await page.locator(".agent-directory-card:visible").first().click()
+    await page.getByText("AI model", {exact: true}).filter({visible: true}).first().click()
+    const sheet = page.locator(".agent-sheet")
+    const routing = sheet.getByTestId("routing-pill")
+    await routing.waitFor({timeout: 15000})
+    for (const [width, height] of [[984, 640], [390, 844], [320, 568], [780, 345]]) {
+        await page.setViewportSize({width, height})
+        await routing.click()
+        await checkPopup(page)
+        assert(await sheet.isVisible(), "Escape dismissed the whole sheet")
+        if (height >= 568) {
+            assert.equal(await sheet.evaluate(node => node.scrollTop), 0)
+            assert(await sheet.locator(".agent-sheet-close").evaluate(node => {
+                const rect = node.getBoundingClientRect()
+                return rect.top >= 0 && rect.bottom <= innerHeight
+            }), "Sheet close button is out of reach")
+        }
+        assert(await sheet.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+        const positions = await sheet.locator(".agent-choice-radio").evaluateAll(
+            rows => rows.map(row => Math.round(row.getBoundingClientRect().left)))
+        assert(positions.length > 0)
+        assert(Math.max(...positions) - Math.min(...positions) <= 1)
+    }
+    await page.setViewportSize(desktop)
+    const search = sheet.getByPlaceholder("Find a model")
+    await search.fill("zz-no-such-model-zz")
+    await sheet.locator(".agent-sheet-search-empty").waitFor()
+    await page.keyboard.press("Escape")
+    await sheet.locator(".agent-model-row").first().waitFor()
+    assert.equal(await search.inputValue(), "")
+    await page.keyboard.press("Escape")
+    await sheet.waitFor({state: "hidden"})
+    await button("Chats").click()
+    console.log("Verified chat menus, sheet bounds, radio alignment and keyboard dismissal")
+}
+
+/**
+ * Purpose: Keep unsupported integration offers out of the local dashboard.
+ * Input: A test profile and the main sidebar.
+ * Output: Settings is open. No account, voice, backup or diagnostic action runs.
+ */
+async function checkSettingsPages(page, button) {
+    const visible = text => page.getByText(text, {exact: true}).filter({visible: true}).last()
+    const check = async () => assert.doesNotMatch(
+        await page.locator("body").innerText(), /\b(Hermes|Nous)\b|Bladerunner Cloud/i)
+    await button("Agents").click()
+    await page.locator(".agent-directory-card:visible").first().click()
+    await visible("Voice").click()
+    await page.waitForLoadState("networkidle")
+    await check()
+    for (const name of ["Backup", "System", "Advanced", "Providers & Keys"]) {
+        await button("Settings").click()
+        await visible(name).click()
+        await page.waitForLoadState("networkidle")
+        await check()
+    }
+    await button("Settings").click()
 }
 
 main().catch(error => {

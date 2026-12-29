@@ -24,6 +24,8 @@ export type Routes = {
   modes: Pools
 }
 
+export const GROUPS = ['Local models', 'Codex', 'Other providers']
+
 export const RULES = {
   fixed: 'Fixed',
   'local-auto': 'Local only',
@@ -67,6 +69,10 @@ export function selection(id: string, modes: Pools = {}) {
   return { model, rule }
 }
 
+export function agentName(name: string): string {
+  return name.charAt(0).toUpperCase() + name.slice(1)
+}
+
 export function modelName(id: string): string {
   if (!id) return 'Choose model'
   return displayModelName(id).replace(/^(GPT-[0-9.]+)-([a-z])/, (_, version, initial) =>
@@ -90,7 +96,7 @@ export function effortLabel(level: string): string {
  */
 export function modelRows(routes: Routes, { showEffort = true } = {}) {
   const keys = [...Object.keys(routes.models), ...Object.keys(routes.disconnected)]
-  const agent = routes.agent.charAt(0).toUpperCase() + routes.agent.slice(1)
+  const agent = agentName(routes.agent)
   const rows = keys.filter(id => selection(id).rule === 'fixed' && !(id in routes.modes)).map(id => {
     const cloud = isCodex(id)
     const state = routes.models[id]
@@ -110,7 +116,7 @@ export function modelRows(routes: Routes, { showEffort = true } = {}) {
       disabled: !state || state === 'Sign in required'
     }
   })
-  return rows.sort((a, b) => Number(isCodex(a.id)) - Number(isCodex(b.id)))
+  return rows.sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group))
 }
 
 /**
@@ -128,9 +134,9 @@ export function ruleRows(model: string, routes: Routes) {
     rows.push({
       id: 'local-auto',
       disabled: !local.includes(model),
-      detail: !local.includes(model) ? 'Choose a local model in this rule.'
+      detail: !local.includes(model) ? 'Select an eligible local model first.'
         : others.length ? 'Try ' + modelName(model) + ' first, then ' + others.join(' → ') + '.'
-        : 'Stop if ' + modelName(model) + ' is offline. This rule has one model.'
+        : 'Only ' + modelName(model) + ' is configured. Stop if it is offline.'
     })
   }
   const mixed = routes.modes['local-or-codex'] ?? []
@@ -142,8 +148,8 @@ export function ruleRows(model: string, routes: Routes) {
       id: 'local-or-codex',
       disabled: !eligible || !signedIn,
       detail: !signedIn ? 'Sign in to let OpenAI handle this chat if local models are offline.'
-        : !eligible ? 'Choose a local model in this rule.'
-        : 'If local models are offline, send this chat to OpenAI via ' + modelName(codex) + '.'
+        : !eligible ? 'Select an eligible local model first.'
+        : 'If local models are offline, send the chat to OpenAI via ' + modelName(codex) + '.'
     })
   }
   return rows
@@ -157,5 +163,5 @@ function hostName(id: string): string {
   const prefix = id.split('/')[0]
   if (prefix === 'studio') return 'Mac Studio'
   if (prefix === 'local') return 'Agent host'
-  return displayModelName(prefix)
+  return displayModelName(prefix).replace(/\bAip\b/g, 'AIP')
 }

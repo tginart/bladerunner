@@ -26,15 +26,14 @@ export function AgentEffort({ owner, model, name, options }: Props) {
     }
   })
   return (
-    <div className="py-1.5 pl-4" data-testid="agent-effort" data-model={model}>
+    <div data-testid="agent-effort" data-model={model}>
       <label className="flex flex-col gap-0.5 text-xs text-(--ui-text-secondary)">
         Reasoning
         <select aria-label={'Reasoning for ' + name}
-          className="min-w-32 rounded-md border bg-transparent px-2 py-1 text-foreground"
           disabled={save.isPending}
           value={save.isPending ? save.variables : options.agentDefault ?? ''}
           onChange={event => save.mutate(event.currentTarget.value)}>
-          <option value="">Inherit · {effortLabel(options.default)}</option>
+          <option value="">Default · {effortLabel(options.default)}</option>
           {options.levels.map(level => (
             <option key={level} value={level}>{effortLabel(level)}</option>
           ))}

@@ -13,8 +13,9 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup,
   DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { GitBranch } from '@/lib/icons'
-import { modelRows, resolveModel, RULES, ruleRows, type Routes, saveChoice, selection, useModelRoutes } from '@/lib/model-routes'
+import './model-controls.css'
+import { ChevronDown, GitBranch } from '@/lib/icons'
+import { GROUPS, modelName, modelRows, resolveModel, RULES, ruleRows, type Routes, saveChoice, selection, useModelRoutes } from '@/lib/model-routes'
 
 import type { ModelMenuController } from './model-catalog-menu'
 
@@ -42,13 +43,15 @@ export function RoutingButton({ label, disabled, settings, children }: {
         <Button variant="ghost" type="button" disabled={disabled} data-testid="routing-pill"
           aria-label={'Routing · ' + label} title={'Routing · ' + label}
           className="min-h-7 h-(--composer-control-size) shrink-0 gap-1 rounded-md px-1.5 text-xs font-normal text-(--ui-text-secondary)">
-          <GitBranch className="size-3.5" />
-          <span className={settings ? '' : 'hidden sm:inline'}>{settings ? 'Routing · ' : ''}{label}</span>
+          {!settings && <GitBranch className="size-3.5" />}
+          <span className={settings ? '' : 'hidden sm:inline'}>{label}</span>
+          {settings && <ChevronDown className="size-4" />}
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="top" sideOffset={8} className="w-72"
+      <DropdownMenuContent align={settings ? 'start' : 'end'} side={settings ? 'bottom' : 'top'}
+        sideOffset={6} className="w-80"
         onCloseAutoFocus={event => { if (!paneVisible) event.preventDefault() }}>
-        <Routing.Provider value={true}>{children}</Routing.Provider>
+        <Routing.Provider value>{children}</Routing.Provider>
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -69,8 +72,8 @@ export function RuleChoices({ value, routes, onChange }: {
       <DropdownMenuRadioGroup value={rule}>
         {ruleRows(model, routes).map(row => (
           <DropdownMenuRadioItem key={row.id} value={row.id} disabled={row.disabled}
-            onSelect={() => onChange(saveChoice(model, row.id, routes.modes))}>
-            <span className="min-w-0 text-xs">
+            className="data-[disabled]:opacity-75" onSelect={() => onChange(saveChoice(model, row.id, routes.modes))}>
+            <span className="min-w-0 text-sm [overflow-wrap:anywhere]">
               <strong className="font-medium">{RULES[row.id]}</strong>
               <span className="block whitespace-normal text-xs font-normal text-(--ui-text-secondary)">{row.detail}</span>
             </span>
@@ -114,7 +117,7 @@ export function ModelChoices({ owner, controller, provider, chat, footer }: Prop
   return (
     <>
       <div className="px-1 py-0.5" data-testid="model-choices">
-        {['Local models', 'Codex', 'Other providers'].map(group => {
+        {GROUPS.map(group => {
           const choices = rows.filter(row => row.group === group)
           if (!choices.length) return null
           return (
@@ -122,10 +125,12 @@ export function ModelChoices({ owner, controller, provider, chat, footer }: Prop
               <DropdownMenuLabel className="px-2 pt-2 text-xs text-(--ui-text-secondary)">{group}</DropdownMenuLabel>
               {choices.map(row => (
                 <DropdownMenuRadioItem key={row.id} value={row.id} disabled={row.disabled}
-                  textValue={row.label} className="gap-2 py-1 data-[disabled]:opacity-65"
+                  textValue={row.label} className="gap-2 py-1 data-[disabled]:opacity-75"
                   onSelect={() => select(saveChoice(row.id, rule, routes.modes))}>
-                  <span className="min-w-0 flex-1 text-xs font-medium whitespace-normal">{row.label}</span>
-                  <span className="max-w-[55%] text-right text-[0.6875rem] font-normal whitespace-normal text-(--ui-text-secondary)">{row.connected ? row.description : 'Not connected'}</span>
+                  <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
+                    <span className="block text-sm font-medium">{row.label}</span>
+                    <span className="block text-xs text-(--ui-text-secondary)">{row.description}</span>
+                  </span>
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>

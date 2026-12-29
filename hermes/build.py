@@ -162,6 +162,7 @@ def build(
         "contacts.patch",
         "passkeys.patch",
         "catalog.patch",
+        "layout.patch",
     ):
         subprocess.run(["git", "apply", str(HERE / patch)], cwd=src, check=True)
     for name in EXCLUDED_FILES:
