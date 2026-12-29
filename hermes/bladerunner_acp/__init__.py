@@ -184,7 +184,9 @@ def resolve_effort(
             journal.set_effort("", "")
         elif preferred == selected:
             return override["effort"]
-    return choices.get(selected, {}).get("default")
+    # A temporary fallback gets its own agent preference, never the chat override.
+    actual = choices.get(selected, {})
+    return actual.get("agentDefault") or actual.get("default")
 
 
 def run_turn(agent: Any, state: Any) -> dict:
@@ -296,7 +298,7 @@ def run_turn(agent: Any, state: Any) -> dict:
         journal,
         preferred_model(requested, pools),
         selected,
-        effort_choices(entries, data),
+        effort_choices(entries, data, journal),
     )
     session.select(selected, effort=effort)
     if turn.cancelled.is_set() or getattr(agent, "_interrupt_requested", False):

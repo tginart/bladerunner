@@ -140,16 +140,26 @@
        <ModelSectionSlot
 --- a/apps/desktop/src/app/agent-settings/overview-sheets.tsx
 +++ b/apps/desktop/src/app/agent-settings/overview-sheets.tsx
-@@ -23,7 +23,7 @@
+@@ -22,8 +22,9 @@
+ import { Sheet, SheetCloseButton, SheetContent, SheetTitle } from '@/components/ui/sheet'
  import { getGlobalModelOptions } from '@/hermes'
  import { useI18n } from '@/i18n'
++import { AgentEffort } from './agent-effort'
  import { RoutingButton, RuleChoices } from '@/app/shell/model-choices'
 -import { modelRows, RULES, saveChoice, selection, useModelRoutes } from '@/lib/model-routes'
 +import { modelName, modelRows, RULES, saveChoice, selection, useModelRoutes } from '@/lib/model-routes'
  import { catalogProviderMatches } from '@/lib/model-options'
  import { PORTAL_AGENT_MASKS } from '@/lib/portal-profile-color'
  import { useRootAttribute } from '@/lib/root-attribute'
-@@ -159,7 +159,18 @@
+@@ -152,6 +153,7 @@
+ }
+
+ interface ChoiceOption {
++  control?: ReactNode
+   disabled?: boolean
+   group?: string
+   value: string
+@@ -159,7 +161,18 @@
    description?: string
  }
 
@@ -168,7 +178,28 @@
    ruleControl?: (choose: (value: string) => void, saving: boolean) => ReactNode
    description: string
    emptySearchLabel?: string
-@@ -207,6 +218,7 @@
+@@ -181,7 +194,7 @@
+ }
+
+ const ChoiceOptionRow = memo(function ChoiceOptionRow({ name, onChoose, option, selected }: ChoiceOptionRowProps) {
+-  return (
++  const row = (
+     <label className="agent-choice-option" data-selected={selected ? '' : undefined}
+       aria-disabled={option.disabled} style={option.disabled ? { opacity: 0.64, cursor: 'default' } : undefined}>
+       <input
+@@ -202,11 +215,19 @@
+       </span>
+     </label>
+   )
++  if (!option.control) return row
++  return (
++    <div className="flex flex-wrap items-center gap-x-2 pr-4">
++      <div className="min-w-0 flex-1 basis-48">{row}</div>
++      {option.control}
++    </div>
++  )
+ })
+
  /** One option per row; picking one saves at once, and a failed write puts the previous choice back
   *  while the failure banner offers a retry. A sheet that stands in for a fuller page links to it. */
  export function ChoiceSheet({
@@ -176,7 +207,7 @@
    ruleControl,
    description,
    emptySearchLabel,
-@@ -318,6 +330,7 @@
+@@ -318,6 +339,7 @@
      return true
    }, [query])
 
@@ -184,7 +215,7 @@
    const searchBar = searchPlaceholder ? (
      <div className="agent-sheet-search">
        <SearchField
-@@ -332,7 +345,7 @@
+@@ -332,7 +354,7 @@
    ) : undefined
 
    return (
@@ -193,7 +224,7 @@
        description={description}
        headerExtra={searchBar}
        initialFocusRef={searchPlaceholder ? searchInputRef : undefined}
-@@ -368,7 +381,7 @@
+@@ -368,7 +390,7 @@
          <SheetMoreLink href={link.href} key={link.href} label={link.label} />
        ))}
        {moreHref && <SheetMoreLink href={moreHref} label={copy.moreSettings} />}
@@ -202,7 +233,7 @@
    )
  }
 
-@@ -549,18 +562,23 @@
+@@ -549,18 +571,23 @@
  }
 
  export function ModelSheet({
@@ -227,16 +258,34 @@
    const modelSubpageLinks = [
      { href: agentSettingsSubpageHref(owner, 'model', 'delegation'), label: t.settings.subpages.advancedDelegation },
      { href: agentSettingsSubpageHref(owner, 'model', 'auxiliary'), label: t.settings.subpages.modelAuxiliary }
-@@ -580,7 +598,7 @@
+@@ -580,8 +607,15 @@
      for (const provider of providers ?? []) {
        const prefix = provider.slug + '\u0000'
        if (provider.slug === 'bladerunner' && routes.data) {
 -        for (const row of modelRows(provider.models ?? [], routes.data)) {
-+        for (const row of modelRows(routes.data)) {
-           result.push({ ...row, value: prefix + saveChoice(row.id, selected.rule, routes.data.modes) })
+-          result.push({ ...row, value: prefix + saveChoice(row.id, selected.rule, routes.data.modes) })
++        for (const row of modelRows(routes.data, { showEffort: false })) {
++          const effort = routes.data.reasoning[row.id]
++          result.push({
++            ...row,
++            value: prefix + saveChoice(row.id, selected.rule, routes.data.modes),
++            control: effort && (
++              <AgentEffort owner={owner} model={row.id} name={row.label} options={effort} />
++            )
++          })
          }
        } else {
-@@ -614,50 +632,78 @@
+         for (const model of provider.models ?? []) {
+@@ -590,7 +624,7 @@
+       }
+     }
+     return result
+-  }, [providers, routes.data, selected.rule])
++  }, [owner, providers, routes.data, selected.rule])
+
+   async function choose(value: string) {
+     const [provider, model] = value.split('\u0000')
+@@ -614,50 +648,78 @@
 
    if (models.isPending || routes.isPending) {
      return (
@@ -282,7 +331,7 @@
      <ChoiceSheet
 -      description="Choose the model for new chats with this agent. Routing controls what happens if the model is offline."
 +      inline={inline}
-+      description="Choose the model for new chats. Routing controls what happens if it is offline. Reasoning follows each model unless you change it in a chat."
++      description="Choose the model for new chats. Routing controls what happens if it is offline. Set reasoning for each model here. Chat overrides take priority."
        ruleControl={currentSlug === 'bladerunner' ? (choose, saving) => (
 +        <div className="flex flex-wrap items-center gap-2">
          <RoutingButton label={RULES[selected.rule]} disabled={saving} settings>
@@ -326,10 +375,24 @@
        options={options}
 --- a/hermes_cli/web_routers/oauth.py
 +++ b/hermes_cli/web_routers/oauth.py
-@@ -269,6 +269,20 @@
+@@ -269,6 +269,34 @@
      """Only return the selected agent's public route metadata."""
      from bladerunner_acp.routing import status
      return await scoped_to_thread(profile, lambda: status(chat, probe=probe))
++
++
++@router.post("/api/bladerunner/model-reasoning")
++async def model_reasoning(request: Request, body: dict[str, str], profile: Optional[str] = None):
++    """Set or clear this agent's preference for one concrete model."""
++    from bladerunner_acp.routing import set_agent_effort
++
++    _require_token(request)
++    try:
++        return await scoped_to_thread(
++            profile, lambda: set_agent_effort(body["model"], body["effort"])
++        )
++    except (KeyError, ValueError) as exc:
++        raise HTTPException(400, "Invalid model reasoning level") from exc
 +
 +
 +@router.post("/api/bladerunner/reasoning")

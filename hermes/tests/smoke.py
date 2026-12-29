@@ -112,7 +112,7 @@ api_key = "fixture-only"
 api_backend = "chat_completions"
 context_window = 128000
 supports_reasoning_effort = true
-reasoning_efforts = ["low", "high"]
+reasoning_efforts = ["low", "medium", "high"]
 reasoning_effort = "low"
 """)
     from approval import gate
@@ -152,6 +152,9 @@ reasoning_effort = "low"
     from bladerunner_acp.transport import pool
 
     try:
+        from bladerunner_acp.routing import set_agent_effort, set_effort
+
+        set_agent_effort("local-smoke", "medium")
         marker = "REFERENCES_ONLY_47292"
         agent._memory_store.memory_entries.append("tool-result-3426")
         agent._bladerunner_event = marker
@@ -163,11 +166,10 @@ reasoning_effort = "low"
         assert first["final_response"] == "fixture reply", first["final_response"]
         assert any(marker in str(req["messages"]) for req in server.calls)
         agent._bladerunner_event = ""
-        from bladerunner_acp.routing import set_effort
 
         assert (
             json.loads(agent._acp_journal.latest()["binding"])["reasoning_effort"]
-            == "low"
+            == "medium"
         )
         set_effort(agent.session_id, "local-smoke", "high")
         sid = agent._bladerunner_session.sid
@@ -206,8 +208,9 @@ reasoning_effort = "low"
         assert third["completed"], third.get("error")
         assert (
             json.loads(agent._acp_journal.latest()["binding"])["reasoning_effort"]
-            == "low"
+            == "medium"
         )
+        set_agent_effort("local-smoke", "")
         assert agent._bladerunner_session.sid == sid
         assert "third message" in str(server.calls[-1]["messages"])
         assert str(server.calls[-1]["messages"]).count("first message") == 1

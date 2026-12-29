@@ -33,6 +33,8 @@ class Journal:
                 CREATE TABLE IF NOT EXISTS turns(
                     chat TEXT, origin TEXT, prompt TEXT UNIQUE, stage TEXT,
                     binding TEXT, outcome TEXT, PRIMARY KEY(chat, origin));
+                CREATE TABLE IF NOT EXISTS agent_effort(
+                    model TEXT PRIMARY KEY, effort TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS chat_effort(
                     chat TEXT PRIMARY KEY, model TEXT NOT NULL, effort TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS effects(
@@ -78,6 +80,21 @@ class Journal:
                 "ORDER BY rowid DESC LIMIT 1",
                 (self.chat,),
             ).fetchone()
+
+    def agent_efforts(self) -> dict[str, str]:
+        """The database belongs to one agent profile, independent of chat IDs."""
+        with self.db() as db:
+            return dict(db.execute("SELECT model, effort FROM agent_effort"))
+
+    def set_agent_effort(self, model: str, effort: str) -> None:
+        with self.db() as db:
+            if effort:
+                db.execute(
+                    "INSERT OR REPLACE INTO agent_effort VALUES(?,?)",
+                    (model, effort),
+                )
+            else:
+                db.execute("DELETE FROM agent_effort WHERE model=?", (model,))
 
     def effort(self) -> dict | None:
         with self.db() as db:

@@ -15,11 +15,9 @@ import {
   DropdownMenuRadioItem, DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { $draftEffort } from '@/lib/draft-effort'
-import { resolveModel, selection, type Routes } from '@/lib/model-routes'
+import { effortLabel, resolveModel, selection, type Routes } from '@/lib/model-routes'
 
 import { usePaneGatedMenu } from './use-pane-gated-menu'
-
-const label = (level: string) => level[0].toUpperCase() + level.slice(1)
 
 export function ChatEffort({ id, disabled }: { id: string; disabled: boolean }) {
   const view = useSessionView()
@@ -43,7 +41,7 @@ export function ChatEffort({ id, disabled }: { id: string; disabled: boolean }) 
   const { model } = selection(resolveModel(id, data?.default), data?.modes)
   const options = data?.reasoning[model]
   const saved = chat ? data?.override : ownDraft
-  const override = saved?.model === model ? saved.effort : ''
+  const override = saved?.model === model && options?.levels.includes(saved.effort) ? saved.effort : ''
   useEffect(() => {
     if (!chat && ownDraft && model && model !== ownDraft.model) $draftEffort.set(null)
   }, [chat, ownDraft, model])
@@ -64,7 +62,11 @@ export function ChatEffort({ id, disabled }: { id: string; disabled: boolean }) 
     }
   })
   if (!options) return null
-  const title = override ? label(override) + ' · This chat' : 'Default · ' + label(options.default)
+  const inherited = effortLabel(options.agentDefault ?? options.default)
+  const reset = (options.agentDefault ? 'Agent default · ' : 'Model default · ') + inherited
+  const title = override
+    ? effortLabel(override) + ' · This chat'
+    : (options.agentDefault ? 'Agent · ' : 'Default · ') + inherited
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.setOpen}>
       <DropdownMenuTrigger asChild>
@@ -81,7 +83,7 @@ export function ChatEffort({ id, disabled }: { id: string; disabled: boolean }) 
           {['', ...options.levels].map(level => (
             <DropdownMenuRadioItem key={level} value={level} disabled={save.isPending}
               onSelect={event => event.preventDefault()}>
-              {level ? label(level) : 'Model default · ' + label(options.default)}
+              {level ? effortLabel(level) : reset}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>

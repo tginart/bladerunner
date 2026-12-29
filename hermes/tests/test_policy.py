@@ -144,6 +144,80 @@ base_url = "http://127.0.0.1:9234/v1"
             self.assertIsNone(first.effort())
             self.assertIsNone(resolve_effort(first, "none", "none", options))
 
+    def test_agent_effort_priority_and_isolation(self) -> None:
+        """Purpose: Persist choices by profile and concrete model.
+        Input: Two chats, a second profile, and a temporary fallback.
+        Output: Chat, agent and source choices apply in that order.
+        """
+        from bladerunner_acp import Journal, resolve_effort
+
+        meta = {
+            "supportsReasoningEffort": True,
+            "reasoningEffort": "low",
+            "reasoningEfforts": [{"value": v} for v in ("low", "medium", "high")],
+        }
+        entries = {"allowed": meta, "blocked": meta}
+        self.publish({"allowed": "alpha", "blocked": "beta"})
+        first = Journal(self.root, "one")
+        second = Journal(self.root, "two")
+        other = self.root / "another-agent"
+        other.mkdir()
+        third = Journal(other, "one")
+        with (
+            patch("hermes_cli.config.load_config", return_value=self.settings),
+            patch("bladerunner_acp.profile", return_value=self.cfg),
+            patch("bladerunner_acp.transport.pool"),
+            patch("bladerunner_acp.policy.catalog", return_value=entries),
+            patch("bladerunner_acp.routing._probe") as probe,
+        ):
+            for key, value in [
+                ("unknown", "low"),
+                ("allowed", "unsupported"),
+                ("local-auto", "low"),
+            ]:
+                with self.assertRaises(ValueError):
+                    routing.set_agent_effort(key, value)
+            routing.set_agent_effort("allowed", "medium")
+            choices = routing.status(probe=False)["reasoning"]
+            self.assertEqual(choices["allowed"]["default"], "low")
+            self.assertEqual(choices["allowed"]["agentDefault"], "medium")
+            self.assertNotIn("agentDefault", choices["blocked"])
+            routing.set_effort("one", "allowed", "high")
+            self.assertEqual(
+                resolve_effort(first, "allowed", "allowed", choices), "high"
+            )
+            self.assertEqual(
+                resolve_effort(second, "allowed", "allowed", choices), "medium"
+            )
+            isolated = routing.effort_choices(entries, None, third)
+            self.assertEqual(
+                resolve_effort(third, "allowed", "allowed", isolated), "low"
+            )
+            routing.set_agent_effort("blocked", "medium")
+            choices = routing.status(probe=False)["reasoning"]
+            self.assertEqual(
+                resolve_effort(first, "allowed", "blocked", choices), "medium"
+            )
+            routing.set_effort("one", "allowed", "")
+            self.assertEqual(
+                resolve_effort(first, "allowed", "allowed", choices), "medium"
+            )
+            routing.set_agent_effort("allowed", "")
+            restored = routing.status(probe=False)["reasoning"]
+            self.assertEqual(
+                resolve_effort(first, "allowed", "allowed", restored), "low"
+            )
+            self.assertEqual(
+                Journal(self.root, "new").agent_efforts(), {"blocked": "medium"}
+            )
+            meta["reasoningEfforts"] = [{"value": "low"}]
+            reduced = routing.status(probe=False)["reasoning"]
+            self.assertNotIn("agentDefault", reduced["blocked"])
+            self.assertEqual(
+                resolve_effort(first, "blocked", "blocked", reduced), "low"
+            )
+            probe.assert_not_called()
+
     def test_revoke_before_probe(self) -> None:
         self.publish({"allowed": "alpha", "blocked": "beta"})
         self.assertEqual(self.select("blocked"), "blocked")

@@ -222,10 +222,17 @@ settings to override it. This changes only the fallback target. The rule
 still requires explicit selection. If the target disappears, choose a new
 one before you use the rule again.
 
-**Reasoning** shows the selected model's default. Choose another supported
-level to override it for this chat. Choose **Model default** to follow the
-model again. A model switch clears the override. A temporary fallback uses
-its own default. Models without effort choices have no reasoning button.
+**Reasoning** follows the Bladerunner default for each model. In the agent’s
+**AI model** settings, choose a level beside a model to override it for that
+agent. **Inherit** clears the choice and follows future Bladerunner changes.
+Only models with supported levels have a selector. A change applies to the
+next turn and does not change the selected model or routing rule.
+
+The composer can override the level for one chat. Reset it to **Agent
+default** or **Model default** to use the inherited level again. A model
+switch clears the chat override. A temporary fallback uses its own agent
+setting or its Bladerunner default. Each agent keeps its choices in its
+private journal. The shared catalog never publishes them.
 
 The terminal reads its own Bladerunner
 configuration. For example, `bladerunner -m local/muse-glimmer` uses that

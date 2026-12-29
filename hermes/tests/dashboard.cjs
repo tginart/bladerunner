@@ -52,7 +52,7 @@ async function main() {
         assert.equal(await page.locator('link[rel="manifest"]').count(), 1)
         await page.waitForLoadState("networkidle")
         await checkComposer(page, button)
-        await checkModelMenu(page, button)
+        const catalog = await checkModelMenu(page, button)
         await button("Add files or links").click()
         await page.getByText(/Text only/).first().waitFor()
         await page.keyboard.press("Escape")
@@ -68,7 +68,7 @@ async function main() {
             }
         }
         await checkAppearance(page)
-        await checkAgentModels(page, origin)
+        await checkAgentModels(page, origin, catalog)
         assert.deepEqual(errors, [])
         console.log("Verified local navigation, messaging setup, model menu, manifest and appearance")
     } finally {
@@ -104,7 +104,7 @@ async function checkComposer(page, button) {
  * Input: A temporary dashboard profile with a saved login.
  * Output: The user sees the same rows and a separate fallback selector.
  */
-async function checkAgentModels(page, origin) {
+async function checkAgentModels(page, origin, { model, options }) {
     const path = "/?profile=default#/settings?panel=settings&tab=config%3Amodel" +
         "&agentProfile=default&page=delegation&connection=local"
     await page.goto(origin + path)
@@ -117,6 +117,33 @@ async function checkAgentModels(page, origin) {
     assert.equal(await panel.getByTestId("routing-pill").count(), 1)
     const choices = await fallback.locator("option").evaluateAll(items => items.map(item => item.value))
     assert(choices.every(id => !id || id.startsWith("openai-codex/")))
+    if (!options || options.levels.length < 2) return
+    const field = panel.locator('[data-testid="agent-effort"]').filter({
+        has: page.locator('select')
+    })
+    const selected = panel.locator('input[type="radio"]:checked')
+    const modelBefore = await selected.inputValue()
+    const index = (await field.evaluateAll(rows => rows.map(row => row.dataset.model))).indexOf(model)
+    assert(index >= 0)
+    const control = field.nth(index).getByRole("combobox")
+    assert.deepEqual(await control.locator("option").evaluateAll(rows => rows.map(r => r.value)),
+        ["", ...options.levels])
+    const agentDefault = options.levels.find(level => level !== options.default)
+    async function choose(level) {
+        const reply = page.waitForResponse(r => r.url().includes("/bladerunner/model-reasoning"))
+        await control.selectOption(level)
+        assert.equal((await reply).status(), 200)
+        await page.reload()
+        await control.waitFor({timeout: 15000})
+        assert.equal(await control.inputValue(), level)
+        assert.equal(await selected.inputValue(), modelBefore)
+    }
+    await choose(agentDefault)
+    await page.goto(origin + "/?profile=default#/")
+    await checkReasoning(page, {...options, agentDefault})
+    await page.goto(origin + path)
+    await choose("")
+    console.log("Verified agent effort, persistence, chat priority and both resets")
 }
 
 /**
@@ -127,13 +154,15 @@ async function checkAgentModels(page, origin) {
 async function checkReasoning(page, options) {
     const pill = page.getByTestId("reasoning-pill").first()
     const title = level => level[0].toUpperCase() + level.slice(1)
-    const initial = "Default · " + title(options.default)
+    const inherited = options.agentDefault || options.default
+    const initial = (options.agentDefault ? "Agent · " : "Default · ") + title(inherited)
+    const reset = (options.agentDefault ? "Agent default · " : "Model default · ") + title(inherited)
     await page.getByText(initial, {exact: true}).first().waitFor({timeout: 8000})
-    const choice = options.levels.find(level => level !== options.default)
+    const choice = options.levels.find(level => level !== inherited)
     if (!choice) return
     for (const [name, expected] of [
         [title(choice), title(choice) + " · This chat"],
-        ["Model default · " + title(options.default), initial]
+        [reset, initial]
     ]) {
         await pill.click()
         await page.getByRole("menuitemradio", {name, exact: true}).click()
@@ -194,6 +223,7 @@ async function checkModelMenu(page, button) {
     } else {
         await page.keyboard.press("Escape")
     }
+    return { model: initial, options: reasoning[initial] }
 }
 
 /**

@@ -14,6 +14,7 @@ from urllib.parse import SplitResult, urlsplit
 import tomllib
 
 from . import policy
+from .journal import Journal
 from .transport import Peer
 
 LOGGER = logging.getLogger(__name__)
@@ -115,11 +116,15 @@ def rules(settings: dict, config: dict, entries: dict, data: dict | None) -> dic
     return modes
 
 
-def effort_choices(entries: dict, data: dict | None) -> dict:
-    """Only expose a source default when the child can actually apply it."""
+def effort_choices(entries: dict, data: dict | None, journal: Journal | None) -> dict:
+    """Purpose: Keep agent choices separate from the shared model defaults.
+    Input: The ACP catalog, source policy and the local agent journal.
+    Output: Only levels that both the source and the child support.
+    """
     supported = policy.reasoning(entries)
     source = (data or {}).get("preferences", {}).get("reasoning", supported)
     result = {}
+    overrides = journal.agent_efforts() if journal else {}
     for key, choices in source.items():
         levels = supported.get(key, {}).get("levels", [])
         if choices["default"] in levels:
@@ -127,6 +132,8 @@ def effort_choices(entries: dict, data: dict | None) -> dict:
                 "default": choices["default"],
                 "levels": [v for v in choices["levels"] if v in levels],
             }
+            if overrides.get(key) in result[key]["levels"]:
+                result[key]["agentDefault"] = overrides[key]
     return result
 
 
@@ -240,17 +247,14 @@ def status(chat: str = "", *, probe: bool = True) -> dict:
     local.update(key for key in routes if is_local(config, key))
     if not prefs:
         local.update(modes.get("local-auto", []))
-    efforts = effort_choices(routes, data)
+    journal = Journal(cfg.root, chat) if (cfg.root / "turns.sqlite").exists() else None
+    efforts = effort_choices(routes, data, journal)
     details = {
         "modes": {k: [m for m in v if m in routes] for k, v in modes.items()},
         "default": default_model(config, data, peer),
         "reasoning": efforts,
-        "override": None,
+        "override": journal.effort() if chat and journal else None,
     }
-    if chat and (cfg.root / "turns.sqlite").exists():
-        from .journal import Journal
-
-        details["override"] = Journal(cfg.root, chat).effort()
     # The closed composer must never wake a socket-activated model server.
     if not probe:
         return details
@@ -265,10 +269,8 @@ def status(chat: str = "", *, probe: bool = True) -> dict:
         else:
             states[key] = "Access unverified"
     last = None
-    if chat and (cfg.root / "turns.sqlite").exists():
-        from .journal import Journal
-
-        row = Journal(cfg.root, chat).latest()
+    if chat and journal:
+        row = journal.latest()
         if row and row["stage"] == "recorded":
             last = json.loads(row["binding"]).get("model")
     return {
@@ -291,7 +293,6 @@ def status(chat: str = "", *, probe: bool = True) -> dict:
 def clear_changed_effort(chat: str, requested: str) -> None:
     """Keep the override across rule changes for the same preferred model."""
     from . import profile
-    from .journal import Journal
 
     cfg = profile()
     if not chat or not (cfg.root / "turns.sqlite").exists():
@@ -311,18 +312,32 @@ def set_effort(chat: str, model: str, effort: str) -> dict:
     Output: The saved override. A reset removes it.
     """
     from . import profile
-    from .journal import Journal
 
     if not chat.strip() or len(chat) > 512:
         raise ValueError("Choose a chat first")
-    cfg = profile()
+    _validate_effort(model, effort)
+    journal = Journal(profile().root, chat)
+    journal.set_effort(model, effort)
+    return {"override": journal.effort()}
+
+
+def set_agent_effort(model: str, effort: str) -> dict:
+    """Store a model preference in this agent's local profile only."""
+    from . import profile
+
+    _validate_effort(model, effort)
+    journal = Journal(profile().root, "")
+    journal.set_agent_effort(model, effort)
+    return {"agentDefault": effort or None}
+
+
+def _validate_effort(model: str, effort: str) -> None:
+    if not model.strip():
+        raise ValueError("Choose a model first")
     if effort:
         choices = status(probe=False)["reasoning"].get(model, {})
         if effort not in choices.get("levels", []):
             raise ValueError("This model does not offer that reasoning level")
-    journal = Journal(cfg.root, chat)
-    journal.set_effort(model, effort)
-    return {"override": journal.effort()}
 
 
 def private_endpoint(url: str) -> SplitResult:
