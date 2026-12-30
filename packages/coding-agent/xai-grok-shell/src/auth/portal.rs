@@ -211,7 +211,7 @@ fn xai_access(cfg: &Config, entry: &ModelEntry) -> Result<Route> {
             .or_else(|| lookup_auth(&store, &policy.auth_scope()));
         if let Some(session) = session {
             return Ok(
-                if xai_session_usable(&session)
+                if xai_session_usable(&session, policy.auth_provider_command.as_deref())
                     && (session.auth_mode != AuthMode::ApiKey || !policy.api_key_auth_disabled())
                 {
                     Route::Ready
@@ -253,11 +253,15 @@ fn xai_access(cfg: &Config, entry: &ModelEntry) -> Result<Route> {
     provider_access(vec![API_KEY_SCOPE.into()], saved, saved.is_some())
 }
 
-/// Purpose: Let AuthManager refresh an expired OIDC session on the first request.
-/// Input: The host session. Output: Whether the probe can proceed without a login.
-fn xai_session_usable(session: &GrokAuth) -> bool {
+/// Purpose: Leave token refresh to AuthManager on the first request.
+/// Input: The host session and optional external provider command.
+/// Output: Whether the portal can proceed without an interactive login.
+fn xai_session_usable(session: &GrokAuth, provider_command: Option<&str>) -> bool {
     if !is_expired(session) {
         return true;
+    }
+    if session.auth_mode == AuthMode::External {
+        return provider_command.is_some_and(|command| !command.trim().is_empty());
     }
     // oidc_token_exchange needs all three fields. The probe must not spend the token.
     session.auth_mode == AuthMode::Oidc
@@ -281,7 +285,22 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn portal_accepts_expired_xai_sessions_only_with_oidc_refresh_inputs() {
+    fn portal_accepts_expired_external_sessions_only_with_a_provider_command() {
+        let mut session = GrokAuth {
+            auth_mode: AuthMode::External,
+            expires_at: Some(chrono::DateTime::UNIX_EPOCH),
+            ..GrokAuth::test_default()
+        };
+        let command = Some("fixture-provider");
+        assert!(xai_session_usable(&session, command));
+        assert!(!xai_session_usable(&session, None));
+        assert!(!xai_session_usable(&session, Some(" ")));
+        session.auth_mode = AuthMode::ApiKey;
+        assert!(!xai_session_usable(&session, command));
+    }
+
+    #[test]
+    fn portal_accepts_expired_oidc_sessions_only_with_refresh_inputs() {
         let session = GrokAuth {
             auth_mode: AuthMode::Oidc,
             expires_at: Some(chrono::DateTime::UNIX_EPOCH),
@@ -290,7 +309,7 @@ mod tests {
             oidc_client_id: Some("fixture-client".into()),
             ..GrokAuth::test_default()
         };
-        assert!(xai_session_usable(&session));
+        assert!(xai_session_usable(&session, None));
         for invalid in [
             GrokAuth {
                 refresh_token: None,
@@ -313,7 +332,7 @@ mod tests {
                 ..session
             },
         ] {
-            assert!(!xai_session_usable(&invalid));
+            assert!(!xai_session_usable(&invalid, None));
         }
     }
 
