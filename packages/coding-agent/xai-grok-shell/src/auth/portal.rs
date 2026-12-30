@@ -211,7 +211,7 @@ fn xai_access(cfg: &Config, entry: &ModelEntry) -> Result<Route> {
             .or_else(|| lookup_auth(&store, &policy.auth_scope()));
         if let Some(session) = session {
             return Ok(
-                if !is_expired(&session)
+                if xai_session_usable(&session)
                     && (session.auth_mode != AuthMode::ApiKey || !policy.api_key_auth_disabled())
                 {
                     Route::Ready
@@ -253,6 +253,23 @@ fn xai_access(cfg: &Config, entry: &ModelEntry) -> Result<Route> {
     provider_access(vec![API_KEY_SCOPE.into()], saved, saved.is_some())
 }
 
+/// Purpose: Let AuthManager refresh an expired OIDC session on the first request.
+/// Input: The host session. Output: Whether the probe can proceed without a login.
+fn xai_session_usable(session: &GrokAuth) -> bool {
+    if !is_expired(session) {
+        return true;
+    }
+    // oidc_token_exchange needs all three fields. The probe must not spend the token.
+    session.auth_mode == AuthMode::Oidc
+        && [
+            session.refresh_token.as_deref(),
+            session.oidc_issuer.as_deref(),
+            session.oidc_client_id.as_deref(),
+        ]
+        .into_iter()
+        .all(|field| field.is_some_and(|value| !value.trim().is_empty()))
+}
+
 fn scope_available(path: &Path, scopes: &[String]) -> Result<bool> {
     let store = read_auth_json_or_empty(path).context("Cannot check saved logins")?;
     Ok(!scopes.iter().any(|scope| store.contains_key(scope)))
@@ -262,6 +279,43 @@ fn scope_available(path: &Path, scopes: &[String]) -> Result<bool> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn portal_accepts_expired_xai_sessions_only_with_oidc_refresh_inputs() {
+        let session = GrokAuth {
+            auth_mode: AuthMode::Oidc,
+            expires_at: Some(chrono::DateTime::UNIX_EPOCH),
+            refresh_token: Some("fixture-refresh".into()),
+            oidc_issuer: Some("https://issuer.invalid".into()),
+            oidc_client_id: Some("fixture-client".into()),
+            ..GrokAuth::test_default()
+        };
+        assert!(xai_session_usable(&session));
+        for invalid in [
+            GrokAuth {
+                refresh_token: None,
+                ..session.clone()
+            },
+            GrokAuth {
+                refresh_token: Some(" ".into()),
+                ..session.clone()
+            },
+            GrokAuth {
+                oidc_issuer: None,
+                ..session.clone()
+            },
+            GrokAuth {
+                oidc_client_id: None,
+                ..session.clone()
+            },
+            GrokAuth {
+                auth_mode: AuthMode::ApiKey,
+                ..session
+            },
+        ] {
+            assert!(!xai_session_usable(&invalid));
+        }
+    }
 
     #[test]
     fn portal_key_merge_preserves_siblings_and_refuses_existing_scopes() -> Result<()> {
