@@ -118,10 +118,13 @@ clear the notice.
 
 ## Project hubs
 
+Run `/hub` to open the session's private `@work` hub. Press `H` in the browser
+to switch hubs. This only changes the view.
+
 Create a project with `/hub new api`. Use `/hub join api` in a second session.
-Both regular sessions and assistants can join several projects. Use `/hub`
-to see memberships and `/hub open api` to browse a project. Opening a hub
-only changes the view. DMs and mentions from all joined hubs can wake Main.
+Both regular sessions and assistants can join several projects. Use `/hub status`
+to see memberships and `/hub open api` to browse a project directly.
+DMs and mentions from all joined hubs can wake Main.
 
 Set `hub` on every `message_agents` call, including reads and inbox checks.
 Use the project name, `assistants` for the team, or `@work` for private

@@ -1,10 +1,13 @@
+//! Purpose: Route `/hub` to the browser or the shell.
+//! Input: The command arguments and the screen mode.
+//! Output: A browser action or a shell command.
+
+use xai_grok_shell::session::hub::{HUB_USAGE, parse_open_args};
+
 use crate::app::actions::Action;
 use crate::slash::ModeSupport;
 use crate::slash::command::{CommandExecCtx, CommandResult, SlashCommand};
 
-/// `/hub`: agent hubs. `/hub open [name] [#channel]` opens the hub browser in
-/// fullscreen mode. Every other subcommand, and `/hub open` in minimal mode,
-/// goes to the shell.
 pub struct HubCommand;
 
 impl SlashCommand for HubCommand {
@@ -13,11 +16,11 @@ impl SlashCommand for HubCommand {
     }
 
     fn description(&self) -> &str {
-        "Agent hubs: channels and DMs shared by agent threads"
+        "Open this session's private hub"
     }
 
     fn usage(&self) -> &str {
-        xai_grok_shell::session::hub::HUB_USAGE
+        HUB_USAGE
     }
 
     fn mode_support(&self) -> ModeSupport {
@@ -31,9 +34,13 @@ impl SlashCommand for HubCommand {
     fn run(&self, ctx: &mut CommandExecCtx, args: &str) -> CommandResult {
         let args = args.trim();
         let (command, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
-        if command == "open" && !ctx.screen_mode.is_minimal() {
+        if matches!(command, "" | "open") && !ctx.screen_mode.is_minimal() {
             let (hub, channel) = parse_open_args(rest);
-            return CommandResult::Action(Action::OpenHubBrowser { hub, channel });
+            // Only a status-bar click should infer a project from memberships.
+            return CommandResult::Action(Action::OpenHubBrowser {
+                hub: Some(hub.to_string()),
+                channel: channel.map(str::to_string),
+            });
         }
         if args.is_empty() {
             CommandResult::PassThrough("/hub".to_string())
@@ -43,37 +50,49 @@ impl SlashCommand for HubCommand {
     }
 }
 
-/// Split `/hub open` arguments into a hub name and a `#channel`, in any order.
-fn parse_open_args(rest: &str) -> (Option<String>, Option<String>) {
-    let mut hub = None;
-    let mut channel = None;
-    for word in rest.split_whitespace() {
-        if word.starts_with('#') {
-            channel.get_or_insert_with(|| word.to_string());
-        } else {
-            hub.get_or_insert_with(|| word.to_string());
-        }
-    }
-    (hub, channel)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::parse_open_args;
+    use super::*;
+    use crate::app::ScreenMode;
 
+    /// Purpose: Check hub selection in each screen mode.
+    /// Input: Commands with and without a hub name or channel.
+    /// Output: An explicit browser target or the original command for the shell.
     #[test]
-    fn open_args_take_a_hub_name_and_a_channel_in_any_order() {
-        let some = |s: &str| Some(s.to_string());
-        assert_eq!(parse_open_args(""), (None, None));
-        assert_eq!(parse_open_args("#build"), (None, some("#build")));
-        assert_eq!(parse_open_args("team"), (some("team"), None));
-        assert_eq!(
-            parse_open_args(" team #build "),
-            (some("team"), some("#build"))
-        );
-        assert_eq!(
-            parse_open_args("#build team"),
-            (some("team"), some("#build"))
-        );
+    fn hub_opens_work_unless_the_user_names_a_project() {
+        let mut ctx = CommandExecCtx {
+            models: &Default::default(),
+            session_id: None,
+            bundle_state: &Default::default(),
+            screen_mode: ScreenMode::Fullscreen,
+            billing_surface_visible: false,
+            usage_command_visible: false,
+            pager_state: Default::default(),
+        };
+        for (args, expected_hub, expected_channel) in [
+            ("", "@work", None),
+            ("open", "@work", None),
+            ("open #build", "@work", Some("#build")),
+            ("open team", "team", None),
+            ("open team #build", "team", Some("#build")),
+            ("open #build team", "team", Some("#build")),
+        ] {
+            let CommandResult::Action(Action::OpenHubBrowser { hub, channel }) =
+                HubCommand.run(&mut ctx, args)
+            else {
+                panic!("expected a hub browser for {args:?}");
+            };
+            assert_eq!(hub.as_deref(), Some(expected_hub));
+            assert_eq!(channel.as_deref(), expected_channel);
+        }
+        assert!(matches!(
+            HubCommand.run(&mut ctx, "join team"),
+            CommandResult::PassThrough(text) if text == "/hub join team"
+        ));
+        ctx.screen_mode = ScreenMode::Minimal;
+        assert!(matches!(
+            HubCommand.run(&mut ctx, ""),
+            CommandResult::PassThrough(text) if text == "/hub"
+        ));
     }
 }

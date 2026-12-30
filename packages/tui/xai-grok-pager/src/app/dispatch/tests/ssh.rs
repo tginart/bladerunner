@@ -497,6 +497,15 @@ async fn ssh_prevents_local_agent_model_edits() {
 }
 
 #[tokio::test]
+async fn ssh_hub_command_requests_the_remote_feed() {
+    let mut app = test_app_with_agent();
+    let _peer = resume_ssh(&mut app, Uuid::new_v4(), vec![]);
+    let effects = dispatch(Action::SendPrompt("/hub".into()), &mut app);
+    assert!(matches!(effects.as_slice(), [Effect::SendPrompt { text, .. }] if text == "/hub"));
+    assert!(!app.active_agent().unwrap().has_hub_browser());
+}
+
+#[tokio::test]
 async fn ssh_rejects_local_hub_browser_before_lookup() {
     let mut app = test_app_with_agent();
     resume_ssh(&mut app, Uuid::new_v4(), vec![]);
