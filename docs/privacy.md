@@ -10,6 +10,11 @@ unless `BLADERUNNER_HOME` is set. Saved credentials are in `credentials/`.
 Do not share this directory. Session files and logs can contain messages,
 source code, and tool output. Review and redact them before sharing.
 
+An [SSH portal](ssh.md#model-access) sends the conversation to the host you
+choose. A separate **Copy key via SCP** approval saves the selected model's
+provider key or Foundry personal token on that host. Only approve this for
+a host you trust. Removing the key locally does not remove the host's copy.
+
 Product telemetry is off by default. You or your administrator can enable it.
 Review what data it sends and where before enabling it.
 

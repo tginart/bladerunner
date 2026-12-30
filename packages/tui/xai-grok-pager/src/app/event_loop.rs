@@ -5217,6 +5217,7 @@ mod tests {
         app.pending_ssh = Some(crate::ssh::Request {
             host: "test".into(),
             approved: None,
+            model_consent: None,
             operation: crate::ssh::Operation::Portal(uuid::Uuid::new_v4()),
             remote_dir: None,
             local_dir: app.cwd.clone(),

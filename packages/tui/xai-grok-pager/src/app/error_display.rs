@@ -118,6 +118,29 @@ pub(crate) fn format_request_failure(
     }
 }
 
+/// Purpose: Distinguish a remote model failure from an SSH connection failure.
+/// Input: The SSH alias and an API error without an HTTP status.
+/// Output: A host-specific action without provider payloads or credentials.
+pub(super) fn ssh_model_failure(host: &str, raw: &str) -> FormattedRequestFailure {
+    let reason = if raw.starts_with("invalid client configuration:") {
+        "Invalid model configuration"
+    } else if raw.starts_with("stream error (invalid_request") {
+        "Model rejected the request"
+    } else if raw.starts_with("stream error (") {
+        "Model stream failed"
+    } else if raw == "request cancelled" {
+        "Model request cancelled"
+    } else {
+        "Model request failed"
+    };
+    FormattedRequestFailure {
+        status: None,
+        headline: format!("{reason} on {host}"),
+        detail: "Check the remote model with /model or open /ssh to return to this computer."
+            .into(),
+    }
+}
+
 /// Purpose: This function recovers transport errors from older untyped notifications.
 /// Input: The parsed kind, missing-kind flag, HTTP status, and raw error text.
 /// Output: A transport kind only when no explicit kind or status is present.

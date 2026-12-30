@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use crate::app::actions::Action;
 use crate::slash::command::{AppCtx, ArgItem, CommandExecCtx, CommandResult, SlashCommand};
 
-pub const USAGE: &str = "/ssh [new] HOST [DIR] · /ssh portal HOST [DIR] · /ssh local · /ssh detach\n\
+pub const USAGE: &str = "/ssh · Open the SSH menu\n\
+    /ssh [new] HOST [DIR] · /ssh portal HOST [DIR] · /ssh local · /ssh detach\n\
     /ssh list HOST · /ssh resume HOST ID · /ssh new local · /ssh check|install|login HOST";
 
 const HOST_COMMANDS: &[(&str, &str)] = &[
@@ -43,7 +44,7 @@ impl SlashCommand for SshCommand {
     }
 
     fn description(&self) -> &str {
-        "Start, portal or reconnect to a remote session"
+        "Open the SSH menu to start, copy or resume a chat"
     }
 
     fn usage(&self) -> &str {
@@ -51,10 +52,6 @@ impl SlashCommand for SshCommand {
     }
 
     fn takes_args(&self) -> bool {
-        true
-    }
-
-    fn args_required(&self) -> bool {
         true
     }
 
@@ -140,7 +137,8 @@ fn suggestions(query: &str, hosts: &[String]) -> Option<Vec<ArgItem>> {
         for &(name, help) in HOST_COMMANDS {
             let row = ArgItem::new(name, name, format!("{name} "), help);
             if name == query {
-                return Some(vec![row]);
+                // Enter opens the host picker. A space still starts inline completion.
+                return None;
             }
             if name.starts_with(query) {
                 items.push(row);
@@ -210,10 +208,7 @@ mod tests {
         assert_eq!(rows[0].insert_text, "mini");
         assert_eq!(rows[1].insert_text, "mini-lab");
         assert_eq!(rows.iter().filter(|row| row.display == "portal").count(), 1);
-        assert_eq!(
-            suggestions("portal", &hosts).unwrap()[0].insert_text,
-            "portal "
-        );
+        assert!(suggestions("portal", &hosts).is_none());
         for &(verb, _) in HOST_COMMANDS {
             let query = format!("{verb} mi");
             let rows = suggestions(&query, &hosts).unwrap();

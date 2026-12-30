@@ -10,23 +10,27 @@ use anyhow::{Context, Result, ensure};
 use uuid::Uuid;
 use xai_grok_shell::session::storage::jsonl::portal;
 
-use super::PROTOCOL;
+use super::credentials::Remedy;
 use super::setup::{Probe, Setup, Source};
+use super::{PROTOCOL, RemoteSession};
 
 // Session data uses a separate stream. Only control replies use this buffer.
-const MAX_REPLY_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_REPLY_BYTES: usize = 1024 * 1024;
 const SETUP: &str = r#"set -eu
 PATH="$PATH:$HOME/.bladerunner/bin:/opt/homebrew/bin:/usr/local/bin"
 export PATH
+enter_folder() {
+    dir=$1
+    case "$dir" in
+        '~') dir=$HOME ;;
+        '~/'*) dir=$HOME/${dir#??} ;;
+        -*) dir=./$dir ;;
+    esac
+    CDPATH='' cd "$dir"
+}
 "#;
-const LAUNCH: &str = r#"dir=$1
+const LAUNCH: &str = r#"enter_folder "$1"
 shift
-case "$dir" in
-    '~') dir=$HOME ;;
-    '~/'*) dir=$HOME/${dir#??} ;;
-    -*) dir=./$dir ;;
-esac
-CDPATH='' cd "$dir"
 exec "$cli" "$@""#;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -44,11 +48,13 @@ pub(crate) enum Operation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Progress {
     Checking,
+    CheckingModel,
+    CopyingKey,
     Downloading,
     Installing(u8),
     Preparing,
     Copying { copied: u64, total: u64 },
-    Opening,
+    Opening(Uuid),
 }
 
 #[derive(Debug, Clone)]
@@ -58,11 +64,14 @@ pub(crate) struct Request {
     pub remote_dir: Option<String>,
     pub local_dir: PathBuf,
     pub approved: Option<Source>,
+    pub model_consent: Option<super::credentials::Consent>,
 }
 
 pub(crate) enum Outcome {
     Message(String),
+    Sessions(Vec<RemoteSession>),
     NeedsSetup(Setup),
+    NeedsCredential(super::credentials::Prompt),
     Login(Connection),
     Load(Uuid, PathBuf),
     Connect(Command, PathBuf, Option<Uuid>, Connection),
@@ -100,16 +109,9 @@ impl Request {
             }
             Operation::List => {
                 let rows = ssh.exchange(LAUNCH, &[".", "ssh-portal", "list"], None)?;
-                let rows = String::from_utf8(rows)?;
-                let rows = rows.trim();
-                let rows = if rows.is_empty() {
-                    "No recent sessions"
-                } else {
-                    rows
-                };
-                return Ok(Outcome::Message(format!(
-                    "{host} · /ssh resume {host} ID\n{rows}"
-                )));
+                return Ok(Outcome::Sessions(parse_sessions(std::str::from_utf8(
+                    &rows,
+                )?)));
             }
             Operation::Login => return Ok(Outcome::Login(ssh)),
             _ => {}
@@ -127,28 +129,40 @@ impl Request {
                     |_| Ok(()),
                     |stdout| portal::receive(stdout, copy),
                 )?;
-                progress(Progress::Opening);
-                return Ok(Outcome::Load(
-                    portal::import(file, &self.local_dir)?,
-                    self.local_dir.clone(),
-                ));
+                let id = portal::import(file, &self.local_dir)?;
+                progress(Progress::Opening(id));
+                return Ok(Outcome::Load(id, self.local_dir.clone()));
             }
             Operation::Portal(source) => {
                 progress(Progress::Preparing);
-                let file = portal::export(source)?;
-                let reply = ssh.stream(
-                    LAUNCH,
-                    &[dir.unwrap_or("."), "ssh-portal", "import"],
-                    move |stdin| portal::send(file, stdin, copy),
-                    read_reply,
-                )?;
-                progress(Progress::Opening);
-                Some(
-                    std::str::from_utf8(&reply)?
-                        .trim()
-                        .parse()
-                        .context("Invalid remote session ID")?,
-                )
+                let (file, model) = portal::export_with_model(source)?;
+                progress(Progress::CheckingModel);
+                if let Some(mut prompt) = ssh.check_model(
+                    dir.unwrap_or("."),
+                    &model,
+                    self.model_consent.as_ref(),
+                    &progress,
+                )? {
+                    if matches!(prompt.action, Remedy::SignIn) && model.starts_with("openai-codex/")
+                    {
+                        prompt.action = Remedy::CodexLogin(ssh);
+                    }
+                    return Ok(Outcome::NeedsCredential(prompt));
+                }
+                let reply = ssh
+                    .stream(
+                        LAUNCH,
+                        &[dir.unwrap_or("."), "ssh-portal", "import"],
+                        move |stdin| portal::send(file, stdin, copy),
+                        read_reply,
+                    )
+                    .context("Could not save the chat. Check the remote folder and free space")?;
+                let id = std::str::from_utf8(&reply)?
+                    .trim()
+                    .parse()
+                    .context("Invalid remote session ID")?;
+                progress(Progress::Opening(id));
+                Some(id)
             }
             Operation::Resume(id) => {
                 resume_id = id.to_string();
@@ -158,7 +172,14 @@ impl Request {
             Operation::New => None,
             _ => unreachable!(),
         };
-        let cwd: PathBuf = serde_json::from_slice(&ssh.exchange(LAUNCH, &directory, None)?)?;
+        let folder = ssh.exchange(LAUNCH, &directory, None).with_context(|| {
+            if let Some(dir) = dir {
+                format!("Check that {dir} exists on {host}")
+            } else {
+                format!("Could not open the session folder on {host}")
+            }
+        })?;
+        let cwd: PathBuf = serde_json::from_slice(&folder)?;
         ensure!(
             cwd.is_absolute(),
             "Expected an absolute remote working directory"
@@ -177,13 +198,33 @@ impl Request {
     }
 }
 
+/// Purpose: Read the existing SSH v3 list without a change to the remote helper.
+/// Input: One UUID, folder and title per line. Older titles can span lines.
+/// Output: Selectable sessions. Only the UUID goes back to the remote host.
+fn parse_sessions(rows: &str) -> Vec<RemoteSession> {
+    let mut sessions = Vec::new();
+    for line in rows.lines() {
+        let Some((id, rest)) = line.split_once("  ") else {
+            continue;
+        };
+        let Ok(id) = id.parse() else { continue };
+        let (folder, title) = rest.split_once("  ").unwrap_or((rest, ""));
+        sessions.push(RemoteSession {
+            id,
+            folder: folder.replace(char::is_control, " "),
+            title: title.replace(char::is_control, " "),
+        });
+    }
+    sessions
+}
+
 /// Keep the SSH control socket private for the lifetime of the stream.
 pub(crate) struct Connection {
     pub(super) host: String,
     pub(super) private_backend: bool,
     compress: bool,
     #[cfg(unix)]
-    socket_dir: tempfile::TempDir,
+    pub(super) socket_dir: tempfile::TempDir,
 }
 
 impl Connection {
@@ -268,6 +309,12 @@ impl Connection {
             Ok::<_, anyhow::Error>(reply)
         });
         let status = child.wait()?;
+        if status.code() == Some(255) {
+            anyhow::bail!(
+                "SSH could not connect. Test access in a terminal with ssh -o BatchMode=yes {} hostname",
+                self.host
+            );
+        }
         let reply = transfer?;
         ensure!(
             status.success(),
@@ -335,6 +382,19 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn ssh_session_rows_keep_only_valid_ids_and_literal_titles() {
+        let id = Uuid::new_v4();
+        let rows = parse_sessions(&format!(
+            "login banner\n{id}  /my project  Title  with spaces\nmore text\n"
+        ));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, id);
+        assert_eq!(rows[0].folder, "/my project");
+        assert_eq!(rows[0].title, "Title  with spaces");
+        assert!(parse_sessions("").is_empty());
+    }
 
     #[test]
     fn ssh_backend_never_requests_a_terminal() -> Result<()> {

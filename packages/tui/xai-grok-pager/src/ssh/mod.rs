@@ -3,6 +3,8 @@
 //! Output: A leader-backed remote session or a local conversation to open.
 
 pub(crate) mod backend;
+pub(crate) mod credentials;
+pub(crate) mod folders;
 pub(crate) mod hosts;
 mod setup;
 mod transport;
@@ -19,6 +21,12 @@ pub(crate) use setup::{Setup, Source};
 pub(crate) use transport::{Connection, Operation, Outcome, Progress, Request};
 
 const PROTOCOL: &str = "bladerunner-ssh-v3";
+
+pub(crate) struct RemoteSession {
+    pub id: Uuid,
+    pub folder: String,
+    pub title: String,
+}
 
 pub(crate) fn validate_host(host: &str) -> Result<()> {
     ensure!(
@@ -38,6 +46,8 @@ pub(crate) fn validate_host(host: &str) -> Result<()> {
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum Helper {
     Probe,
+    ModelAccess { model: String },
+    InstallKey { model: String, scope: String },
     Import,
     Export { id: Uuid },
     Directory { id: Option<Uuid> },
@@ -51,6 +61,14 @@ impl Helper {
     pub async fn run(&self) -> Result<()> {
         match self {
             Self::Probe => println!("{PROTOCOL} {}", xai_grok_version::VERSION),
+            Self::ModelAccess { model } => {
+                let status = xai_grok_shell::auth::portal::access(model)
+                    .map_err(|_| anyhow::anyhow!("Cannot check model access"))?;
+                serde_json::to_writer(io::stdout().lock(), &status)?;
+            }
+            Self::InstallKey { model, scope } => {
+                credentials::receive_key(model, scope, io::stdin().lock())?
+            }
             Self::Export { id } => {
                 portal::send(portal::export(*id)?, io::stdout().lock(), |_, _| {})?
             }
@@ -78,8 +96,8 @@ impl Helper {
                         println!(
                             "{}  {}  {}",
                             session.info.id,
-                            session.info.cwd,
-                            session.display_title()
+                            session.info.cwd.replace(char::is_control, " "),
+                            session.display_title().replace(char::is_control, " ")
                         );
                     }
                 }

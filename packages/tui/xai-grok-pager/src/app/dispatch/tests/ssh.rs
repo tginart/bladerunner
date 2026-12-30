@@ -3,20 +3,124 @@
 
 use super::*;
 use crate::ssh::Operation;
+use crossterm::event::{Event as InputEvent, KeyCode, KeyEvent, KeyModifiers};
 use uuid::Uuid;
 
+fn press_ssh(app: &mut AppView, key: KeyCode) {
+    draw_ssh_panel(app);
+    let event = InputEvent::Key(KeyEvent::new(key, KeyModifiers::NONE));
+    if let crate::app::app_view::InputOutcome::Action(action) = app.handle_input(&event) {
+        let _ = dispatch(action, app);
+    }
+}
+
 #[test]
-fn home_keeps_session_ids_visible_until_dismissed() {
+fn ssh_home_menu_starts_a_remote_chat_without_a_saved_session() {
     let mut app = test_app();
+    let _ = dispatch(Action::Ssh(String::new()), &mut app);
+    let menu = draw_ssh_panel(&mut app).join("\n");
+    assert!(menu.contains("New remote chat"));
+    assert!(!menu.contains("Continue this chat"));
+    press_ssh(&mut app, KeyCode::Enter);
+    let _ = app.handle_input(&InputEvent::Paste("someone@example.org".into()));
+    press_ssh(&mut app, KeyCode::Enter);
+    assert!(app.pending_ssh.is_none());
+    press_ssh(&mut app, KeyCode::Enter);
+    let request = app.pending_ssh.unwrap();
+    assert_eq!(request.operation, Operation::New);
+    assert_eq!(request.host, "someone@example.org");
+    assert_eq!(request.remote_dir, None);
+}
+
+#[test]
+fn ssh_menu_requires_an_explicit_copy_and_preserves_literal_paths() {
+    let mut app = test_app_with_agent();
+    let source = Uuid::new_v4();
+    app.agents.get_mut(&AgentId(0)).unwrap().session.session_id = Some(source.to_string().into());
+    let _ = dispatch(Action::SendPrompt("/ssh".into()), &mut app);
+    let menu = draw_ssh_panel(&mut app).join("\n");
+    assert!(menu.contains("Continue this chat"));
+    press_ssh(&mut app, KeyCode::Enter);
+    let _ = app.handle_input(&InputEvent::Paste("me@work".into()));
+    press_ssh(&mut app, KeyCode::Enter);
+    let path = "~/project's files/$code";
+    let _ = app.handle_input(&InputEvent::Paste(path.into()));
+    let folder = draw_ssh_panel(&mut app).join("\n");
+    for text in ["me@work", "Copy & connect", "Files stay here", path] {
+        assert!(folder.contains(text), "{folder}");
+    }
+    assert!(app.pending_ssh.is_none());
+    press_ssh(&mut app, KeyCode::Enter);
+    let request = app.pending_ssh.unwrap();
+    assert_eq!(request.host, "me@work");
+    assert_eq!(request.operation, Operation::Portal(source));
+    assert_eq!(request.remote_dir.as_deref(), Some(path));
+}
+
+#[test]
+fn ssh_menu_back_and_invalid_hosts_never_start_a_connection() {
+    let mut app = test_app();
+    let _ = dispatch(Action::Ssh("new".into()), &mut app);
+    let _ = app.handle_input(&InputEvent::Paste("-oProxyCommand=bad".into()));
+    press_ssh(&mut app, KeyCode::Enter);
+    assert!(
+        draw_ssh_panel(&mut app)
+            .join("\n")
+            .contains("valid SSH host")
+    );
+    press_ssh(&mut app, KeyCode::Esc);
+    assert!(
+        draw_ssh_panel(&mut app)
+            .join("\n")
+            .contains("New remote chat")
+    );
+    press_ssh(&mut app, KeyCode::Esc);
+    assert!(app.ssh_setup.is_none() && app.pending_ssh.is_none());
+}
+
+#[test]
+fn ssh_resume_picker_binds_the_selected_uuid_and_host() {
     use crate::app::dispatch::ssh::{Event, receive};
-    let _ = dispatch(Action::Ssh("list dev".into()), &mut app);
+    use crate::ssh::{RemoteSession, backend::Response};
+    let mut app = test_app();
+    let _ = dispatch(Action::Ssh("resume dev".into()), &mut app);
     let request = app.pending_ssh.take().unwrap();
+    assert_eq!(request.operation, Operation::List);
+    app.ssh_busy = Some(app.active_view);
     let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let list = crate::ssh::backend::Response::Message("remote\nfirst-id\nsecond-id".into());
-    assert!(receive(&mut app, Event::Ready(request, Ok(list)), &events).is_empty());
-    assert!(matches!(app.welcome_doc_viewer,
-        Some(crate::views::modal::ActiveModal::DocViewer { content, .. })
-            if content.contains("first-id") && content.contains("second-id")));
+    let rows = ["First", "Second"].map(|title| RemoteSession {
+        id: Uuid::new_v4(),
+        folder: "/remote/project files".into(),
+        title: title.into(),
+    });
+    let id = rows[1].id;
+    let ready = Event::Ready(request, Ok(Response::Sessions(rows.into())));
+    let _ = receive(&mut app, ready, &events);
+    press_ssh(&mut app, KeyCode::Down);
+    let panel = draw_ssh_panel(&mut app).join("\n");
+    assert!(
+        panel.contains("Second") && panel.contains(&id.to_string()),
+        "{panel}"
+    );
+    assert!(panel.contains("Ask"));
+    press_ssh(&mut app, KeyCode::Enter);
+    let request = app.pending_ssh.unwrap();
+    assert_eq!(request.host, "dev");
+    assert_eq!(request.operation, Operation::Resume(id));
+}
+
+#[tokio::test]
+async fn ssh_remote_menu_can_detach_without_a_second_connection() {
+    let mut app = test_app_with_agent();
+    let _peer = resume_ssh(&mut app, Uuid::new_v4(), vec![]);
+    let _ = dispatch(Action::Ssh(String::new()), &mut app);
+    let menu = draw_ssh_panel(&mut app).join("\n");
+    assert!(menu.contains("Return with chat") && menu.contains("dev"));
+    assert!(!menu.contains("Sign in"));
+    press_ssh(&mut app, KeyCode::Down);
+    press_ssh(&mut app, KeyCode::Enter);
+    assert!(app.active_agent().unwrap().ssh_link.is_none());
+    assert!(app.pending_ssh.is_none());
 }
 
 #[test]
@@ -89,9 +193,8 @@ fn local_and_remote_new_sessions_use_separate_paths() {
 #[test]
 fn invalid_commands_never_connect() {
     for args in [
-        "",
-        "portal",
-        "list",
+        "portal dev dir extra",
+        "list dev extra",
         "resume host invalid",
         "new 'host",
         "-oProxyCommand=cmd",
@@ -189,6 +292,10 @@ fn ssh_failed_setup_preserves_the_original_session() {
     let request = app.pending_ssh.take().unwrap();
     let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
     app.ssh_busy = Some(app.active_view);
+    app.ssh_setup = Some(crate::app::ssh_setup::SshSetup::new(
+        app.active_view,
+        crate::app::ssh_setup::Stage::Busy(request.clone(), crate::ssh::Progress::Checking),
+    ));
     let _ = receive(
         &mut app,
         Event::Ready(request, Err(anyhow::anyhow!("unreachable"))),
@@ -198,6 +305,12 @@ fn ssh_failed_setup_preserves_the_original_session() {
     assert_eq!(app.active_session_id(), Some(id.as_str()));
     assert_eq!(app.agents.len(), 1);
     assert!(app.active_agent().unwrap().ssh_link.is_none());
+    let failure = draw_ssh_panel(&mut app).join("\n");
+    assert!(failure.contains("unreachable") && failure.contains("Retry"));
+    press_ssh(&mut app, KeyCode::Enter);
+    let retry = app.pending_ssh.unwrap();
+    assert_eq!(retry.host, "dev");
+    assert_eq!(retry.approved, None);
 }
 
 fn show_setup(app: &mut AppView, command: &str, installed: Option<&str>) -> Vec<String> {
@@ -242,7 +355,7 @@ fn ssh_release_download_animates_without_input() {
     show_setup(&mut app, "new mini", None);
     let panel = app.ssh_setup.as_mut().unwrap();
     assert!(!panel.tick());
-    let Stage::Confirm(setup) = &mut panel.stage else {
+    let Stage::Confirm(_, setup) = &mut panel.stage else {
         panic!("expected setup consent");
     };
     setup.source = crate::ssh::Source::Release;
@@ -289,7 +402,11 @@ async fn ssh_portal_progress_can_hide_without_dropping_the_copy_or_the_source() 
     let esc = crossterm::event::Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     let _ = app.handle_input(&esc);
     assert!(app.ssh_setup.is_none() && app.ssh_busy.is_some());
-    let _ = receive(&mut app, Event::Progress(Progress::Opening), &events);
+    let _ = receive(
+        &mut app,
+        Event::Progress(Progress::Opening(Uuid::new_v4())),
+        &events,
+    );
     assert!(app.ssh_setup.is_none());
     let _ = receive(
         &mut app,
@@ -298,6 +415,129 @@ async fn ssh_portal_progress_can_hide_without_dropping_the_copy_or_the_source() 
     );
     assert!(app.ssh_busy.is_none());
     assert_eq!(app.active_session_id(), Some(source.as_str()));
+}
+
+/// Purpose: Show the same credential prompt as a portal with a missing key.
+/// Input: A synthetic host response. Output: An unapproved portal in the original tab.
+fn show_credential_prompt(action: crate::ssh::credentials::Remedy) -> AppView {
+    use crate::app::dispatch::ssh::{Event, receive};
+    use crate::ssh::{backend::Response, credentials::Prompt};
+
+    let mut app = test_app_with_agent();
+    app.agents.get_mut(&AgentId(0)).unwrap().session.session_id =
+        Some(Uuid::new_v4().to_string().into());
+    let _ = dispatch(Action::Ssh("portal studio".into()), &mut app);
+    let request = app.pending_ssh.take().unwrap();
+    app.ssh_busy = Some(app.active_view);
+    let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let response = Response::NeedsCredential(Prompt {
+        model: "openai/gpt-5".into(),
+        action,
+    });
+    let _ = receive(&mut app, Event::Ready(request, Ok(response)), &events);
+    app
+}
+
+#[test]
+fn ssh_key_copy_requires_a_visible_explicit_action_and_expires_after_failure() {
+    use crate::app::dispatch::ssh::{Event, receive};
+    use crate::ssh::credentials::{Consent, Remedy};
+
+    let consent = Consent::for_key("studio", "openai/gpt-5", "platform/openai", "fixture-key");
+    let mut app = show_credential_prompt(Remedy::Copy(consent.clone()));
+    let copy = InputEvent::Key(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+    let _ = app.handle_input(&copy);
+    assert!(app.pending_ssh.is_none());
+    let panel = draw_ssh_panel(&mut app).join("\n");
+    for label in ["studio", "openai/gpt-5", "Copy key via SCP", "Recheck"] {
+        assert!(panel.contains(label), "{panel}");
+    }
+    assert!(!panel.contains("fixture-key"));
+    press_ssh(&mut app, KeyCode::Char('c'));
+    assert!(app.pending_ssh.is_none());
+    let _ = app.handle_input(&copy);
+    let request = app.pending_ssh.take().unwrap();
+    assert_eq!(request.model_consent, Some(consent));
+    app.ssh_busy = Some(app.active_view);
+    let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let failed = Event::Ready(request, Err(anyhow::anyhow!("SCP failed")));
+    let _ = receive(&mut app, failed, &events);
+    press_ssh(&mut app, KeyCode::Enter);
+    assert!(app.pending_ssh.unwrap().model_consent.is_none());
+}
+
+#[test]
+fn ssh_recheck_cancel_and_unverified_hosts_do_not_authorize_copy() {
+    use crate::ssh::credentials::{Consent, Remedy};
+
+    let copy = || {
+        Remedy::Copy(Consent::for_key(
+            "studio",
+            "openai/gpt-5",
+            "platform/openai",
+            "fixture-key",
+        ))
+    };
+    let mut app = show_credential_prompt(copy());
+    press_ssh(&mut app, KeyCode::Enter);
+    assert!(app.pending_ssh.unwrap().model_consent.is_none());
+    let mut app = show_credential_prompt(copy());
+    press_ssh(&mut app, KeyCode::Esc);
+    assert!(app.pending_ssh.is_none() && app.ssh_setup.is_none());
+    let mut app = show_credential_prompt(Remedy::SignIn);
+    assert!(!draw_ssh_panel(&mut app).join("\n").contains("Copy key"));
+    press_ssh(&mut app, KeyCode::Char('C'));
+    assert!(app.pending_ssh.is_none());
+    let mut app = show_credential_prompt(Remedy::Unverified);
+    press_ssh(&mut app, KeyCode::Enter);
+    let consent = app.pending_ssh.unwrap().model_consent.unwrap();
+    assert_eq!(consent, Consent::unchecked("studio", "openai/gpt-5".into()));
+    assert_ne!(
+        consent,
+        Consent::for_key("studio", "openai/gpt-5", "platform/openai", "fixture-key")
+    );
+}
+
+#[test]
+fn ssh_codex_device_login_keeps_the_portal_for_recheck() {
+    use crate::ssh::{Connection, credentials::Remedy};
+    let login = Connection::new("studio").unwrap();
+    let mut app = show_credential_prompt(Remedy::CodexLogin(login));
+    let panel = draw_ssh_panel(&mut app).join("\n");
+    assert!(panel.contains("Sign in to Codex") && !panel.contains("Copy key"));
+    press_ssh(&mut app, KeyCode::Enter);
+    assert!(app.pending_ssh_login.take().is_some());
+    assert!(app.pending_ssh.is_none());
+    press_ssh(&mut app, KeyCode::Enter);
+    let request = app.pending_ssh.unwrap();
+    assert_eq!(request.host, "studio");
+    assert!(request.model_consent.is_none());
+}
+
+#[test]
+fn ssh_open_copy_resumes_after_import_without_a_second_transfer() {
+    use crate::app::dispatch::ssh::{Event, receive};
+    use crate::app::ssh_setup::{SshSetup, Stage};
+    use crate::ssh::Progress;
+    let mut app = test_app_with_agent();
+    let source = Uuid::new_v4();
+    let saved = Uuid::new_v4();
+    app.agents.get_mut(&AgentId(0)).unwrap().session.session_id = Some(source.to_string().into());
+    let _ = dispatch(Action::Ssh("portal dev".into()), &mut app);
+    let request = app.pending_ssh.take().unwrap();
+    app.ssh_busy = Some(app.active_view);
+    app.ssh_setup = Some(SshSetup::new(
+        app.active_view,
+        Stage::Busy(request.clone(), Progress::Preparing),
+    ));
+    let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = receive(&mut app, Event::Progress(Progress::Opening(saved)), &events);
+    let failed = Event::Ready(request, Err(anyhow::anyhow!("Could not open chat")));
+    let _ = receive(&mut app, failed, &events);
+    let message = draw_ssh_panel(&mut app).join("\n");
+    assert!(message.contains("Chat saved on dev") && message.contains("Open copy"));
+    press_ssh(&mut app, KeyCode::Enter);
+    assert_eq!(app.pending_ssh.unwrap().operation, Operation::Resume(saved));
 }
 
 #[test]

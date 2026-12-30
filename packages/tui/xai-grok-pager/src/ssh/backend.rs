@@ -18,7 +18,9 @@ use crate::acp::{ConnectFlags, leader_bridge, permission_mode_request};
 
 pub(crate) enum Response {
     Message(String),
+    Sessions(Vec<super::RemoteSession>),
     NeedsSetup(super::Setup),
+    NeedsCredential(super::credentials::Prompt),
     Login(super::Connection),
     Attached(Box<Attached>),
 }
@@ -75,7 +77,9 @@ pub(crate) async fn open(
     let prepared = tokio::task::spawn_blocking(move || request.run(progress)).await??;
     let (tx, mut stream, cwd, id) = match prepared {
         Outcome::Message(message) => return Ok(Response::Message(message)),
+        Outcome::Sessions(rows) => return Ok(Response::Sessions(rows)),
         Outcome::NeedsSetup(setup) => return Ok(Response::NeedsSetup(setup)),
+        Outcome::NeedsCredential(prompt) => return Ok(Response::NeedsCredential(prompt)),
         Outcome::Login(ssh) => return Ok(Response::Login(ssh)),
         Outcome::Load(id, cwd) => (local, None, cwd, Some(id)),
         Outcome::Connect(command, cwd, id, connection) => {

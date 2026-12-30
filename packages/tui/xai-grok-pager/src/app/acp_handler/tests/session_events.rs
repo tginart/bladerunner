@@ -20,7 +20,7 @@
             percentage: 85,
             reason: "threshold".into(),
         };
-        assert!(apply_session_event(&update, &mut session, &mut scrollback, false));
+        assert!(apply_session_event(&update, &mut session, &mut scrollback, false, None));
         assert!(
             session.in_flight_prompt.is_none(),
             "compaction start implies server activity — cancel must not rewind prompt"
@@ -51,7 +51,7 @@
             let update = XaiSessionUpdate::AutoCompactFailed {
                 error: error.into(),
             };
-            assert!(apply_session_event(&update, &mut session, &mut scrollback, false));
+            assert!(apply_session_event(&update, &mut session, &mut scrollback, false, None));
             assert_eq!(
                 session.compact_held_prompt.as_ref().map(|p| p.text.as_str()),
                 Some("retry after login"),
@@ -74,7 +74,7 @@
         let update = XaiSessionUpdate::ImageDropped {
             notes: notes.clone(),
         };
-        let changed = apply_session_event(&update, &mut session, &mut scrollback, false);
+        let changed = apply_session_event(&update, &mut session, &mut scrollback, false, None);
         assert!(changed);
         assert_eq!(scrollback.len(), before + 1);
         let entry = scrollback.entries_mut().last().expect("entry pushed");
@@ -141,7 +141,7 @@
             max_retries: 3,
             reason: "rate limited".into(),
         };
-        apply_retry_state(&retry, &mut session, &mut scrollback, false);
+        apply_retry_state(&retry, &mut session, &mut scrollback, false, None);
         assert!(
             session.in_flight_prompt.is_none(),
             "RetryState bypasses session/update in_flight hook"
@@ -161,7 +161,7 @@
                 is_rate_limited: true,
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(
             session.rate_limited,
             "rate_limited flag must be set when is_rate_limited is true"
@@ -180,7 +180,7 @@
 
         let mut session = make_session(Some("s1"));
         let mut scrollback = ScrollbackState::new();
-        apply_retry_state(&empty, &mut session, &mut scrollback, false);
+        apply_retry_state(&empty, &mut session, &mut scrollback, false, None);
         match last_session_event(&scrollback) {
             Some(SessionEvent::RetryFailed { error, .. }) => {
                 assert_eq!(error, RATE_LIMITED_USER_MESSAGE_OAUTH);
@@ -203,7 +203,7 @@
 
         let mut session = make_session(Some("s1"));
         let mut scrollback = ScrollbackState::new();
-        apply_retry_state(&exhausted, &mut session, &mut scrollback, false);
+        apply_retry_state(&exhausted, &mut session, &mut scrollback, false, None);
         match last_session_event(&scrollback) {
             Some(SessionEvent::RetryFailed { error, .. }) => {
                 assert_eq!(error, body);
@@ -229,7 +229,7 @@
 
         let mut session = make_session(Some("s1"));
         let mut scrollback = ScrollbackState::new();
-        apply_retry_state(&rpm, &mut session, &mut scrollback, true);
+        apply_retry_state(&rpm, &mut session, &mut scrollback, true, None);
         match last_session_event(&scrollback) {
             Some(SessionEvent::RetryFailed { error, .. }) => {
                 assert_eq!(error, RATE_LIMITED_USER_MESSAGE_API_KEY);
@@ -251,7 +251,7 @@
                 is_rate_limited: false,
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(
             !session.rate_limited,
             "rate_limited flag must not be set when is_rate_limited is false"
@@ -283,7 +283,7 @@
                 is_rate_limited: true,
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(
             session.rate_limited,
             "free-usage keeps rate_limited (TurnFailed/toast suppression)"
@@ -314,7 +314,7 @@
             },
             &mut session,
             &mut scrollback,
-            false,
+            false, None,
         );
         match scrollback.last().map(|e| &e.block) {
             Some(RenderBlock::SessionEvent(ev)) => {
@@ -343,7 +343,7 @@
                 is_rate_limited: false,
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(
             session.credit_limit_blocked,
             "credit_limit_blocked must be set for credit-limit 403"
@@ -372,7 +372,7 @@
                 message: "status 403: run out of credits".into(),
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(
             session.credit_limit_blocked,
             "credit_limit_blocked must be set for credit-limit 403"
@@ -403,7 +403,7 @@
                         .into(),
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(
             session.credit_limit_blocked,
             "credit_limit_blocked must be set for pool 402 balance exhausted"
@@ -428,7 +428,7 @@
                 message: "internal server error".into(),
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(
             !session.credit_limit_blocked,
             "credit_limit_blocked must NOT be set for non-credit-limit errors"
@@ -481,7 +481,7 @@
                     .into(),
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(
             matches!(
                 last_session_event(&scrollback),
@@ -511,7 +511,7 @@
                 message: "Unauthorized (401) from https://proxy/v1/messages".into(),
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(
             session.in_flight_prompt.is_some(),
             "in_flight_prompt must be preserved on a recoverable auth failure"
@@ -532,7 +532,7 @@
                     .into(),
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(matches!(
             last_session_event(&scrollback),
             Some(SessionEvent::ReAuthRequired)
@@ -553,11 +553,29 @@
                     .into(),
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(matches!(
             last_session_event(&scrollback),
             Some(SessionEvent::RetryFailed { .. })
         ));
+    }
+
+    #[test]
+    fn ssh_model_failure_names_the_host_and_keeps_provider_details_private() {
+        let mut session = make_session(Some("s1"));
+        let mut scrollback = ScrollbackState::new();
+        let update = XaiSessionUpdate::RetryState(RetryState::Failed {
+            error_type: "api".into(),
+            message: "stream error (server_error): private details".into(),
+        });
+        assert!(apply_session_event(
+            &update, &mut session, &mut scrollback, false, Some("dev"),
+        ));
+        let Some(SessionEvent::RequestFailed { headline, detail, .. }) =
+            last_session_event(&scrollback) else { panic!("expected a model failure") };
+        assert!(headline.contains("dev") && headline.contains("stream"));
+        assert!(detail.contains("/model") && detail.contains("/ssh"));
+        assert!(!detail.contains("private"));
     }
 
     /// Non-auth terminal failures render the formatted RequestFailed banner
@@ -572,7 +590,7 @@
                 message: r#"API error (status 500 Internal Server Error): {"error":"upstream exploded"}"#.into(),
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         match last_session_event(&scrollback) {
             Some(SessionEvent::RequestFailed {
                 status,
@@ -602,7 +620,7 @@
             },
             &mut session,
             &mut scrollback,
-            false,
+            false, None,
         );
         match last_session_event(&scrollback) {
             Some(SessionEvent::RequestFailed {
@@ -632,7 +650,7 @@
                     .into(),
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(
             matches!(
                 last_session_event(&scrollback),
@@ -657,7 +675,7 @@
             },
             &mut session,
             &mut scrollback,
-            false,
+            false, None,
         );
         assert!(
             matches!(
@@ -683,7 +701,7 @@
                 message: "the prompt is too long for this model's context window".into(),
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(
             matches!(
                 last_session_event(&scrollback),
@@ -704,7 +722,7 @@
             elapsed_ms: Some(500),
             summary_preview: None,
         };
-        assert!(apply_session_event(&update, &mut session, &mut scrollback, false));
+        assert!(apply_session_event(&update, &mut session, &mut scrollback, false, None));
         assert_eq!(
             scrollback.len(),
             0,
@@ -741,7 +759,7 @@
             elapsed_ms: Some(500),
             summary_preview: None,
         };
-        assert!(apply_session_event(&update, &mut session, &mut scrollback, false));
+        assert!(apply_session_event(&update, &mut session, &mut scrollback, false, None));
         session.finish_turn(&mut scrollback,
         );
         match last_session_event(&scrollback) {
@@ -766,7 +784,7 @@
             elapsed_ms: Some(500),
             summary_preview: None,
         };
-        assert!(apply_session_event(&update, &mut session, &mut scrollback, false));
+        assert!(apply_session_event(&update, &mut session, &mut scrollback, false, None));
         match last_session_event(&scrollback) {
             Some(SessionEvent::CompactionCompleted { tokens_after, .. }) => {
                 assert_eq!(
@@ -794,7 +812,7 @@
         assert!(apply_session_event(
             &update,
             &mut agent.session,
-            &mut agent.scrollback, false));
+            &mut agent.scrollback, false, None));
 
         refresh_context_used(&mut agent, 66_000);
         confirm_context_used(&mut agent, 43_000);
@@ -823,7 +841,7 @@
         let mut session = make_session(Some("s1"));
         let mut scrollback = ScrollbackState::new();
         let update = XaiSessionUpdate::MemoryFlushStarted;
-        assert!(!apply_session_event(&update, &mut session, &mut scrollback, false));
+        assert!(!apply_session_event(&update, &mut session, &mut scrollback, false, None));
     }
 
     // ── handle_child_session_notification ──────────────────────────────
@@ -956,7 +974,7 @@
                 message: "incompatible history".into(),
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(
             session.model_incompatible,
             "encrypted_content_mismatch should set model_incompatible flag"
@@ -975,7 +993,7 @@
                 message: "bad request".into(),
             },
             &mut session,
-            &mut scrollback, false);
+            &mut scrollback, false, None);
         assert!(
             !session.model_incompatible,
             "non-encrypted_content error types must not set model_incompatible"
