@@ -269,9 +269,9 @@ pub(super) const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
     },
     BuiltinCommand {
         name: "hub",
-        description: "Join a hub where agent threads talk in channels and DMs",
+        description: "Show this session's private hub",
         argument_hint: Some(
-            "[list | new <name> | join <name> [as @handle] | leave | open [#channel] | channel <#name> | post <#channel|@handle> <text> | pin <#channel> <message_id> | unpin <#channel> <message_id> | pins <#channel> | archive <name>]",
+            "[open [hub] [#channel] | status | list | new <name> | join <name> | leave <name> | …]",
         ),
         aliases: &[],
         gate: BuiltinGate::AlwaysOn,

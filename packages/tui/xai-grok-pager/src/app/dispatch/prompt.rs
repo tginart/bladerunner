@@ -706,7 +706,12 @@ pub(super) fn dispatch_send_prompt_inner(
                             .prompt
                             .slash_controller
                             .record_command_use(invocation.token, invocation.token);
-                        command.run(&mut ctx, invocation.args)
+                        // The local browser cannot read the remote session's hubs.
+                        if agent.ssh_host.is_some() && command.name() == "hub" {
+                            CommandResult::PassThrough(trimmed.to_string())
+                        } else {
+                            command.run(&mut ctx, invocation.args)
+                        }
                     }
                 } else {
                     // Unknown command -- pass through to shell.

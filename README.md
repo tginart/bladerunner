@@ -220,16 +220,20 @@ for setup and startup.
 
 ## Hubs
 
-Agent threads can talk to each other in a hub, with channels and DMs. In one
-session, run `/hub new api`. In another, run `/hub join api`. Their agents can
-now post with the `message_agents` tool, and a DM or an `@handle` mention wakes an
-idle agent. In new hubs, channel posts wake only the agents you mention.
+Run `/hub` to open `@work`, the private hub for Main and its workers.
+Press `H` in the browser to switch to a shared project or back to this session.
+Switching views leaves memberships unchanged. In minimal mode and over SSH,
+`/hub` shows recent messages as text.
+
+To share a project across sessions, run `/hub new api` in one session and
+`/hub join api` in another. Run `/hub status` to see your memberships.
+Agents can post in channels and DMs with `message_agents`. A DM or an
+`@handle` mention wakes an idle agent.
 Use `@here` to wake everyone once, or `/hub here api on` to broadcast your
 channel posts in `api`. Check the setting with `/hub here api` and switch to
 mentions only with `/hub here api off`.
 
-Run `/hub` to see all your memberships. Main receives DMs and mentions from
-every joined hub. Its workers stay in the session's private `@work` hub.
+Main receives DMs and mentions from every joined hub. Its workers stay in `@work`.
 Use `/hub open api` to browse, `/hub post api #general hello` to post, and
 `/hub root api @handle` to transfer the project root role. A fork inherits
 project memberships. N-shot runs stay independent. Hubs live under `~/.bladerunner/hubs`.

@@ -1,4 +1,4 @@
-//! Controller for the hub browser overlay (`/hub open [name] [#channel]`).
+//! Controller for the hub browser overlay (`/hub` or `/hub open [name] [#channel]`).
 
 use anyhow::Context;
 use crossterm::event::{Event, KeyEventKind};
@@ -21,7 +21,8 @@ impl AgentView {
             self.show_toast("Use /ssh local to open the Hub browser");
             return;
         }
-        match self.load_hub_browser(hub, channel) {
+        let root = xai_grok_shell::session::hub::hubs_root();
+        match self.load_hub_browser(&root, hub, channel) {
             Ok(mut browser) => {
                 browser.composer.set_history(self.hub_post_history.clone());
                 browser.is_bot_thinking = self.is_bot_thinking_in(&browser.hub);
@@ -361,12 +362,12 @@ impl AgentView {
 
     fn load_hub_browser(
         &self,
+        root: &std::path::Path,
         hub: Option<&str>,
         channel: Option<&str>,
     ) -> anyhow::Result<HubBrowserState> {
-        let root = xai_grok_shell::session::hub::hubs_root();
         let (hub, show_picker) = match hub {
-            Some(name) if name != "@work" => (open_named_hub(&root, name)?, false),
+            Some(name) if name != "@work" => (open_named_hub(root, name)?, false),
             _ => {
                 let session_id = self
                     .session
@@ -374,9 +375,9 @@ impl AgentView {
                     .as_ref()
                     .context("the session has not started yet")?;
                 if hub == Some("@work") {
-                    (open_private_hub(&root, &session_id.0)?, false)
+                    (open_private_hub(root, &session_id.0)?, false)
                 } else {
-                    open_hub_of_session(&root, &session_id.0)?
+                    open_hub_of_session(root, &session_id.0)?
                 }
             }
         };
@@ -385,7 +386,7 @@ impl AgentView {
             return HubBrowserState::open_with_picker(hub, &person, channel);
         }
         let mut browser = HubBrowserState::open(hub, &person, channel)?;
-        browser.session_hub = self.private_hub_name(&root);
+        browser.session_hub = self.private_hub_name(root);
         Ok(browser)
     }
 }
@@ -412,7 +413,7 @@ fn finish_hub_pin_change(browser: &mut HubBrowserState, notice: String) {
     browser.notice = Some(notice);
 }
 
-/// Purpose: Open the sole project or offer a choice for several projects.
+/// Purpose: Handle a click on the status bar hub label.
 /// Input: The hubs root and session ID.
 /// Output: A view and a flag that requests the hub picker.
 fn open_hub_of_session(
@@ -545,8 +546,42 @@ mod tests {
         assert!(!view.has_hub_browser());
     }
 
+    /// Purpose: Check that the private view stays the same after each project join.
+    /// Input: A session with zero, one, then two projects.
+    /// Output: Only H opens the picker. A switch changes the view alone.
     #[test]
-    fn session_hub_opens_when_the_session_is_in_no_named_hub() {
+    fn work_hub_opens_directly_and_h_switches_projects() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let bus = AgentBus::new(root.path().into(), "root")?;
+        bus.register(MAIN_PEER_ID, "main", None);
+        let mut view = crate::test_util::make_agent_view(Some("root"), "/tmp");
+        for project in [None, Some("api"), Some("web")] {
+            if let Some(name) = project {
+                store::Hub::create(root.path(), name)?;
+                bus.add_membership(name, None, "worker")?;
+            }
+            let browser = view.load_hub_browser(root.path(), Some("@work"), None)?;
+            assert_eq!(browser.hub.dir(), bus.hub().dir());
+            assert!(browser.hub_picker.is_none());
+            view.hub_browser = Some(browser);
+        }
+        for key in [KeyCode::Char('H'), KeyCode::Down, KeyCode::Enter] {
+            view.handle_hub_browser_input(&key_event(key));
+        }
+        assert_eq!(view.hub_browser.as_ref().unwrap().hub.name(), "api");
+        for key in [KeyCode::Char('H'), KeyCode::Up, KeyCode::Enter] {
+            view.handle_hub_browser_input(&key_event(key));
+        }
+        assert_eq!(
+            view.hub_browser.as_ref().unwrap().hub.dir(),
+            bus.hub().dir()
+        );
+        assert_eq!(bus.memberships(), ["api", "web"]);
+        Ok(())
+    }
+
+    #[test]
+    fn status_bar_uses_project_count_to_choose_a_hub_or_picker() {
         let root = tempfile::tempdir().unwrap();
         let error = open_hub_of_session(root.path(), "root").unwrap_err();
         assert!(error.to_string().contains("no hub yet"), "{error}");

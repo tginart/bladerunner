@@ -16,13 +16,18 @@ use xai_grok_tools::implementations::grok_build::agent_hub::{
 
 use crate::util::grok_home::grok_home;
 
-pub const HUB_USAGE: &str = "/hub [list | new <name> [as @handle] | join <name> [as @handle] | root <hub> <handle> | leave <name> | open [hub] [#channel] | channel <hub> <#name> [purpose] | post <hub> <#channel|@handle> <text> [--image <path>]... | pin <hub> <#channel> <message_id> | unpin <hub> <#channel> <message_id> | pins <hub> <#channel> | here <hub> [on|off] | archive <name>]";
+pub const HUB_USAGE: &str = "/hub [open [hub] [#channel] | status | list | \
+    new <name> [as @handle] | join <name> [as @handle] | root <hub> <handle> | \
+    leave <name> | channel <hub> <#name> [purpose] | \
+    post <hub> <#channel|@handle> <text> [--image <path>]... | \
+    pin <hub> <#channel> <message_id> | unpin <hub> <#channel> <message_id> | \
+    pins <hub> <#channel> | here <hub> [on|off] | archive <name>]";
 /// Content-chunk meta key that marks a `/hub` reply. Its value is the card title.
 pub const HUB_CARD_META_KEY: &str = "hubCard";
 /// A raw delivery that needs its model wrapper again on replay.
 pub(crate) const HUB_DELIVERY_META_KEY: &str = "hubDelivery";
 const HUB_INTERJECTION_NOTE: &str = "A hub notification arrived while you were working.";
-/// Messages that `/hub open` shows.
+/// Messages that `/hub` and `/hub open` show in text mode.
 const FEED_MESSAGES: usize = 30;
 const MEMBERSHIP_HEADER: &str = "<system_header>\nYour message_agents hubs and handles\n";
 
@@ -154,7 +159,7 @@ pub fn run_command(bus: &AgentBus, args: &str, default_handle: &str) -> HubReply
         left.map(|name| format_leave_notice(name))
     };
     let title = match args.split_whitespace().next() {
-        None | Some("list" | "ls") => "hubs".into(),
+        Some("status" | "list" | "ls") => "hubs".into(),
         _ => joined.or(left).cloned().unwrap_or_else(|| "hub".into()),
     };
     HubReply {
@@ -493,7 +498,8 @@ fn dispatch(routes: &AgentBus, args: &str, default_handle: &str) -> Result<Strin
             })??;
             Ok(format!("@{handle} is the root of {}.", bus.hub_name()))
         }
-        "" => status(routes),
+        "" | "open" => feed(bus, rest),
+        "status" => status(routes),
         "list" | "ls" => list(&bus.hubs_root(), rest == "--archived"),
         "new" | "create" | "join" => {
             // `join` never makes a hub, so a typo cannot. `new` joins a hub that
@@ -545,7 +551,6 @@ fn dispatch(routes: &AgentBus, args: &str, default_handle: &str) -> Result<Strin
             let name = bus.create_channel(channel, purpose)?;
             Ok(format!("Created **#{name}**."))
         }
-        "open" => feed(bus, rest),
         "post" => {
             let (target, text) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
             let (text, images) = split_image_flags(text)?;
@@ -604,7 +609,10 @@ fn command_hub<'a>(routes: &AgentBus, command: &str, args: &'a str) -> Result<(A
     if memberships.is_empty() && private_shorthand {
         return Ok((routes.clone(), args));
     }
-    bail!("Use /hub {command} <hub> ... with a joined hub name or @work. See /hub for memberships.")
+    bail!(
+        "Use /hub {command} <hub> ... with a joined hub name or @work. \
+         See /hub status for memberships."
+    )
 }
 
 /// Purpose: Pin or unpin one channel message as the person.
@@ -689,10 +697,10 @@ fn status(bus: &AgentBus) -> Result<String> {
     if names.is_empty() {
         let hubs = list(&bus.hubs_root(), false)?;
         return Ok(format!(
-            "Main and its subagents share @work. `/hub open` shows it.\n\n{hubs}\n\nUse `/hub join <name>` or `/hub new <name>`."
+            "Main and its subagents share @work. `/hub` shows it.\n\n{hubs}\n\nUse `/hub join <name>` or `/hub new <name>`."
         ));
     }
-    let mut sections = vec!["**@work** · Private team · `/hub open @work`".to_string()];
+    let mut sections = vec!["**@work** · Private team · `/hub`".to_string()];
     for name in names {
         let project = bus.connection(MAIN_PEER_ID, &name)?;
         sections.push(format!("**{name}** · {}", project_status(&project)?));
@@ -775,10 +783,10 @@ fn plural(count: usize, noun: &str) -> String {
     }
 }
 
-/// Purpose: Show the latest messages of a hub, or of one of its channels.
-/// Input: The bus and the arguments: an optional hub name and an optional `#channel`.
-/// Output: Up to FEED_MESSAGES lines, oldest first. Read cursors do not move.
-fn feed(bus: &AgentBus, args: &str) -> Result<String> {
+/// Purpose: Choose the same hub for the browser and the text feed.
+/// Input: A hub name and a `#channel`, both optional, in either order.
+/// Output: The hub name and optional channel. The default hub is always `@work`.
+pub fn parse_open_args(args: &str) -> (&str, Option<&str>) {
     let mut name = None;
     let mut channel = None;
     for word in args.split_whitespace() {
@@ -788,14 +796,17 @@ fn feed(bus: &AgentBus, args: &str) -> Result<String> {
             name.get_or_insert(word);
         }
     }
+    (name.unwrap_or("@work"), channel)
+}
+
+/// Purpose: Show the latest messages of a hub, or of one of its channels.
+/// Input: The bus and the arguments: an optional hub name and an optional `#channel`.
+/// Output: Up to FEED_MESSAGES lines, oldest first. Read cursors do not move.
+fn feed(bus: &AgentBus, args: &str) -> Result<String> {
+    let (name, channel) = parse_open_args(args);
     let hub = match name {
-        Some("@work") => bus.hub(),
-        Some(name) => store::Hub::open(&bus.hubs_root(), name)?,
-        None => match bus.memberships().as_slice() {
-            [] => bus.hub(),
-            [only] => bus.connection(MAIN_PEER_ID, only)?.hub(),
-            _ => return status(bus),
-        },
+        "@work" => bus.hub(),
+        name => store::Hub::open(&bus.hubs_root(), name)?,
     };
     let meta = hub.meta()?;
     let messages = store::recent_messages(&hub, channel, FEED_MESSAGES)?;
@@ -1024,7 +1035,7 @@ mod tests {
         );
         let out = dispatch(&bus, "channel api #tasks hand-offs", "x").unwrap();
         assert_eq!(out, "Created **#tasks**.");
-        let out = dispatch(&bus, "", "x").unwrap();
+        let out = dispatch(&bus, "status", "x").unwrap();
         assert!(out.contains("You are **@backend**"), "{out}");
         assert!(out.contains("(</hub open api>)"), "{out}");
         assert!(out.contains("#tasks"), "{out}");
@@ -1048,8 +1059,8 @@ mod tests {
         );
         let out = dispatch(&bus, "leave api", "x").unwrap();
         assert!(out.contains("Left hub api"), "{out}");
-        let out = dispatch(&bus, "", "x").unwrap();
-        assert!(out.contains("`/hub open` shows it"), "{out}");
+        let out = dispatch(&bus, "status", "x").unwrap();
+        assert!(out.contains("`/hub` shows it"), "{out}");
     }
 
     #[test]
@@ -1354,6 +1365,29 @@ mod tests {
         }
     }
 
+    /// Purpose: Check that project memberships do not change the default feed.
+    /// Input: A private note and up to two projects with shared notes.
+    /// Output: Only an explicit project name selects a shared feed.
+    #[test]
+    fn default_feed_stays_private_after_project_joins() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let bus = bus_in(root.path(), "s1");
+        dispatch(&bus, "post @work #general private note", "x")?;
+        let private = dispatch(&bus, "open @work", "x")?;
+        assert!(private.contains("private note"));
+        for project in [None, Some("api"), Some("web")] {
+            if let Some(name) = project {
+                dispatch(&bus, &format!("new {name}"), "x")?;
+                dispatch(&bus, &format!("post {name} #general shared note"), "x")?;
+            }
+            assert_eq!(run_command(&bus, "", "x").markdown, private);
+            assert_eq!(dispatch(&bus, "open", "x")?, private);
+            assert!(dispatch(&bus, "open #general", "x")?.contains("private note"));
+        }
+        assert!(dispatch(&bus, "open api", "x")?.contains("shared note"));
+        Ok(())
+    }
+
     #[test]
     fn open_feed_and_post_with_image() {
         let root = tempfile::tempdir().unwrap();
@@ -1368,13 +1402,13 @@ mod tests {
         std::fs::write(&png, b"png").unwrap();
         let post = format!("post team #general look at this --image {}", png.display());
         dispatch(&bus, &post, "x").unwrap();
-        let feed = dispatch(&bus, "open #general", "x").unwrap();
+        let feed = dispatch(&bus, "open team #general", "x").unwrap();
         assert!(feed.contains("in #general"), "{feed}");
         assert!(feed.contains("· 1 image"), "{feed}");
         assert!(feed.contains("look at this"), "{feed}");
         assert!(dispatch(&bus, "open #nope", "x").is_err());
-        let other = dispatch(&bus, "open team #general", "x").unwrap();
-        assert_eq!(other, feed, "a named hub opens the same feed");
+        let other = dispatch(&bus, "open #general team", "x").unwrap();
+        assert_eq!(other, feed, "the channel can precede the hub name");
         assert!(dispatch(&bus, "open nope", "x").is_err());
         let list = list(root.path(), false).unwrap();
         assert!(list.contains("[team](</hub open team>)"), "{list}");
@@ -1556,12 +1590,12 @@ mod tests {
         let out = dispatch(&bus, "pins team #api", "x").unwrap();
         assert!(out.contains(&format!("`{api}`")), "{out}");
         assert!(out.contains("use REST"), "{out}");
-        let out = dispatch(&bus, "", "x").unwrap();
+        let out = dispatch(&bus, "status", "x").unwrap();
         assert!(
             out.contains("**#api** · 1 message, 1 unread, 1 pin"),
             "{out}"
         );
-        let feed = dispatch(&bus, "open #api", "x").unwrap();
+        let feed = dispatch(&bus, "open team #api", "x").unwrap();
         assert!(feed.contains(&format!("`{api}` · 📌")), "{feed}");
         assert!(
             team.inbox(MAIN_PEER_ID).unwrap().is_empty(),

@@ -1154,8 +1154,8 @@ pub enum Action {
     ToggleDesktop,
     OpenPullRequest(String),
     PullRequestControl(crate::views::pull_request::summary::Control),
-    /// Open the hub browser on a named hub (or this session's hub), optionally
-    /// on a `#channel`.
+    /// Open a named hub or this session's `@work` hub. The status bar passes
+    /// `None` to select a project or show the picker based on memberships.
     OpenHubBrowser {
         hub: Option<String>,
         channel: Option<String>,
