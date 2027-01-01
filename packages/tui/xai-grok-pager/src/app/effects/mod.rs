@@ -979,15 +979,15 @@ pub(crate) fn execute(
                 .then(|| cwd.to_path_buf());
             tasks.spawn(fetch_dashboard_sessions(tx, local_cwd));
         }
-        Effect::RefreshDashboardGitInfo { agent_cwds } => {
+        Effect::RefreshDashboardGitInfo { probes } => {
             tasks.spawn_blocking(move || {
                 let mut by_cwd = std::collections::HashMap::new();
                 let mut entries = Vec::new();
-                for (id, cwd) in agent_cwds {
-                    let info = by_cwd.entry(cwd.clone())
-                        .or_insert_with(|| crate::git_info::compute_cwd_git_info(&cwd));
+                for probe in probes {
+                    let info = by_cwd.entry(probe.cwd.clone())
+                        .or_insert_with(|| crate::git_info::compute_cwd_git_info(&probe.cwd));
                     if let Some(info) = info {
-                        entries.push((id, cwd, info.clone()));
+                        entries.push((probe, info.clone()));
                     }
                 }
                 TaskResult::DashboardGitInfoLoaded { entries }

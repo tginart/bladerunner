@@ -19,6 +19,11 @@ use ratatui::layout::Rect;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 impl AgentView {
+    pub(crate) fn advance_git_info_generation(&mut self) -> u64 {
+        self.git_info_generation = self.git_info_generation.wrapping_add(1);
+        self.git_info_generation
+    }
+
     /// Live mutation of the turn-summary display field. Always bumps
     /// [`Self::last_turn_summary_gen`] so a concurrent disk hydrate that
     /// captured an older generation cannot overwrite this write.
@@ -48,6 +53,7 @@ impl AgentView {
         {
             self.cancel_line_viewer();
         }
+        self.advance_git_info_generation();
         self.session.cwd = cwd.to_owned();
         self.prompt.file_search.retarget(cwd);
         self.prompt.suggestions.invalidate_draft();
@@ -264,6 +270,7 @@ impl AgentView {
             turn_paused_wall: std::time::Duration::ZERO,
             self_interjection_ids: std::collections::HashSet::new(),
             last_active_at: Some(Instant::now()),
+            git_info_generation: 0,
             current_branch: None,
             is_worktree: false,
             main_repo: None,

@@ -1336,8 +1336,8 @@ fn dashboard_peek_cycle_does_not_retire_the_nudge() {
 }
 /// Purpose: Run the Git effect without a live agent.
 /// Input: The app and the effects from the dashboard command.
-/// Output: The app receives the Git result through the normal dispatcher.
-async fn finish_dashboard_git_probe(app: &mut AppView, effects: Vec<Effect>) {
+/// Output: The result before the dispatcher applies it.
+async fn run_dashboard_git_probe(app: &AppView, effects: Vec<Effect>) -> TaskResult {
     use crate::app::effects::{SessionFlags, execute};
     let effect = effects
         .into_iter()
@@ -1354,9 +1354,76 @@ async fn finish_dashboard_git_probe(app: &mut AppView, effects: Vec<Effect>) {
         &progress_tx,
     );
     let result = tasks.join_next().await.unwrap().unwrap();
-    assert!(matches!(result, TaskResult::DashboardGitInfoLoaded { .. }));
+    assert!(matches!(
+        &result,
+        TaskResult::DashboardGitInfoLoaded { entries } if !entries.is_empty()
+    ));
+    result
+}
+
+async fn finish_dashboard_git_probe(app: &mut AppView, effects: Vec<Effect>) {
+    let result = run_dashboard_git_probe(app, effects).await;
     dispatch(Action::TaskComplete(result), app);
 }
+
+/// Purpose: Check that a live branch update takes priority over an older probe.
+/// Input: A completed Git probe and a notification for the same directory.
+/// Output: The agent retains the branch and worktree data from the notification.
+#[serial_test::serial(GROK_AGENT_DASHBOARD)]
+#[tokio::test]
+async fn dashboard_git_probe_cannot_overwrite_a_newer_notification() {
+    use xai_acp_lib::{AcpArgs, AcpClientMessage};
+    use xai_grok_workspace::session::git::GitHeadChanged;
+
+    let repo = crate::test_util::TempGitRepo::init("old");
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.session.cwd = repo.path.clone();
+    agent.set_dashboard_visible(true);
+    let effects = dispatch(Action::SendPrompt("/dashboard".into()), &mut app);
+    let result = run_dashboard_git_probe(&app, effects).await;
+
+    // Deliver the notification while the old result is still in the event queue.
+    let params = serde_json::value::to_raw_value(&GitHeadChanged {
+        session_id: "test-session".into(),
+        branch: Some("new".into()),
+        is_worktree: true,
+        main_repo: Some("main-repo".into()),
+    })
+    .unwrap();
+    let (response_tx, _rx) = tokio::sync::oneshot::channel();
+    let message = AcpClientMessage::ExtNotification(AcpArgs {
+        request: acp::ExtNotification::new("x.ai/git_head_changed", params.into()),
+        response_tx,
+    });
+    assert!(crate::app::acp_handler::handle(message, &mut app));
+    assert_eq!(app.agents[&id].current_branch.as_deref(), Some("new"));
+
+    dispatch(Action::TaskComplete(result), &mut app);
+    let agent = &app.agents[&id];
+    assert_eq!(agent.current_branch.as_deref(), Some("new"));
+    assert!(agent.is_worktree);
+    assert_eq!(agent.main_repo.as_deref(), Some("main-repo"));
+}
+
+#[serial_test::serial(GROK_AGENT_DASHBOARD)]
+#[tokio::test]
+async fn dashboard_git_probe_only_applies_the_latest_open() {
+    let repo = crate::test_util::TempGitRepo::init("main");
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    app.agents.get_mut(&id).unwrap().session.cwd = repo.path.clone();
+    let first = dispatch_open_dashboard(&mut app);
+    let _ = dispatch_exit_dashboard(&mut app);
+    let second = dispatch_open_dashboard(&mut app);
+
+    finish_dashboard_git_probe(&mut app, first).await;
+    assert!(app.agents[&id].current_branch.is_none());
+    finish_dashboard_git_probe(&mut app, second).await;
+    assert_eq!(app.agents[&id].current_branch.as_deref(), Some("main"));
+}
+
 #[serial_test::serial(GROK_AGENT_DASHBOARD)]
 #[tokio::test]
 async fn dashboard_open_or_merges_session_is_worktree_when_probe_is_plain() {

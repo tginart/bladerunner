@@ -536,10 +536,10 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
             vec![]
         }
         TaskResult::DashboardGitInfoLoaded { entries } => {
-            for (id, cwd, info) in entries {
-                // A session can move or be closed while its probe runs.
-                if let Some(agent) = app.agents.get_mut(&id)
-                    && agent.session.cwd == cwd
+            for (probe, info) in entries {
+                if let Some(agent) = app.agents.get_mut(&probe.agent_id)
+                    && agent.session.cwd == probe.cwd
+                    && agent.git_info_generation == probe.generation
                 {
                     agent.current_branch = info.branch;
                     agent.is_worktree = info.is_worktree || agent.session.is_worktree;

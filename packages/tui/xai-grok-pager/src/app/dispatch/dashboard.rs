@@ -16,7 +16,7 @@ use super::session::load::focus_if_session_already_open;
 use super::session::modal::dispatch_sessions_confirm_close;
 use super::turn::dispatch_cancel_turn;
 use super::voice::{merge_prompt_with_voice_interim, voice_stop_on_submit};
-use crate::app::actions::{Action, Effect};
+use crate::app::actions::{Action, DashboardGitProbe, Effect};
 use crate::app::agent::{AgentId, DeferredModelSwitch};
 use crate::app::agent_view::AgentView;
 use crate::app::app_view::{ActiveView, AppView, DashboardReturn, TrustState};
@@ -178,10 +178,14 @@ pub(super) fn dispatch_open_dashboard(app: &mut AppView) -> Vec<Effect> {
     }
     // Capture inputs only; filesystem and worktree database probes run off
     // the UI thread, once per distinct cwd. Existing labels render immediately.
-    let agent_cwds: Vec<(AgentId, std::path::PathBuf)> = app
+    let probes: Vec<_> = app
         .agents
-        .iter()
-        .map(|(id, a)| (*id, a.session.cwd.clone()))
+        .iter_mut()
+        .map(|(id, agent)| DashboardGitProbe {
+            agent_id: *id,
+            cwd: agent.session.cwd.clone(),
+            generation: agent.advance_git_info_generation(),
+        })
         .collect();
     // The previous "auto-attach popup overlay" path
     // showed BOTH the dashboard (as a top banner) AND the focused
@@ -211,8 +215,8 @@ pub(super) fn dispatch_open_dashboard(app: &mut AppView) -> Vec<Effect> {
     app.active_view = ActiveView::AgentDashboard;
     log_dashboard_opened(app);
     let mut effects: Vec<Effect> = app.request_dashboard_sessions().into_iter().collect();
-    if !agent_cwds.is_empty() {
-        effects.push(Effect::RefreshDashboardGitInfo { agent_cwds });
+    if !probes.is_empty() {
+        effects.push(Effect::RefreshDashboardGitInfo { probes });
     }
     effects
 }

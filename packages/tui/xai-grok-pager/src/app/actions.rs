@@ -1571,6 +1571,16 @@ pub struct BtwDraft {
     pub prompt: crate::views::prompt_widget::StashedPrompt,
 }
 
+/// Purpose: Identify the Git request that can still update a dashboard row.
+/// Input: The agent, its directory, and its Git generation at dashboard open.
+/// Output: The same identity travels with the result from the worker.
+#[derive(Debug)]
+pub struct DashboardGitProbe {
+    pub agent_id: AgentId,
+    pub cwd: std::path::PathBuf,
+    pub generation: u64,
+}
+
 /// Async side effect produced by [`super::dispatch::dispatch`]. The event
 /// loop spawns these into a `JoinSet`; completions come back through
 /// [`TaskResult`] as `Action::TaskComplete`.
@@ -1733,7 +1743,7 @@ pub enum Effect {
     FetchDashboardSessions,
     /// Refresh metadata without delaying the first dashboard frame.
     RefreshDashboardGitInfo {
-        agent_cwds: Vec<(AgentId, std::path::PathBuf)>,
+        probes: Vec<DashboardGitProbe>,
     },
     FetchProjects(Vec<std::path::PathBuf>),
     SaveProjectEdit(super::project_sidebar::Edit),
@@ -2759,7 +2769,7 @@ pub enum TaskResult {
         sessions: Vec<crate::app::roster::RosterEntry>,
     },
     DashboardGitInfoLoaded {
-        entries: Vec<(AgentId, std::path::PathBuf, crate::git_info::CwdGitInfo)>,
+        entries: Vec<(DashboardGitProbe, crate::git_info::CwdGitInfo)>,
     },
     ProjectsLoaded(Result<super::project_sidebar::History, String>),
     ProjectEditSaved(Result<super::project_sidebar::Preferences, String>),

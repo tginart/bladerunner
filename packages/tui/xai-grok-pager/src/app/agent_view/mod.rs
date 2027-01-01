@@ -1027,6 +1027,8 @@ pub struct AgentView {
     /// agents that have never run a turn still show a sensible
     /// relative time.
     pub last_active_at: Option<Instant>,
+    /// A live notification or a new probe supersedes earlier dashboard probes.
+    pub(crate) git_info_generation: u64,
     pub current_branch: Option<String>,
     pub is_worktree: bool,
     pub main_repo: Option<String>,
