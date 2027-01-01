@@ -283,19 +283,38 @@ impl JsonlStorageAdapter {
             .map_err(io::Error::other)
     }
     fn list_sessions_sync(&self, cwd: Option<&str>) -> io::Result<Vec<Summary>> {
-        let session_dirs = self.scan_session_dirs(cwd)?;
+        Ok(Self::read_summaries(self.scan_session_dirs(cwd)?))
+    }
+
+    /// Purpose: Apply the same authority rules as a separate list for each cwd.
+    /// Input: A snapshot of the full tree and the requested directories.
+    /// Output: Each valid directory contributes its own sorted page.
+    pub(crate) fn list_sessions_for_cwds(
+        view: &super::relocation::RelocationView,
+        cwds: &[String],
+    ) -> Vec<Summary> {
         let mut summaries = Vec::new();
-        for session_dir in session_dirs {
-            let summary_path = session_dir.join(super::SUMMARY_FILE);
-            match std::fs::read(&summary_path) {
-                Ok(bytes) => {
-                    if let Ok(summary) = serde_json::from_slice::<Summary>(&bytes)
-                        && !summary.is_hidden()
-                    {
-                        summaries.push(summary);
-                    }
-                }
-                Err(_) => continue,
+        for result in view.session_dirs_for_cwds(cwds) {
+            match result {
+                Ok(dirs) => summaries.extend(Self::read_summaries(dirs)),
+                // A broken journal in one cwd must not hide its siblings.
+                Err(error) => tracing::warn!(%error, "cannot list session directory"),
+            }
+        }
+        summaries
+    }
+
+    /// Purpose: Read visible summaries without a history replay.
+    /// Input: Authoritative session directories.
+    /// Output: Readable summaries in activity order, with session ID as the tie break.
+    fn read_summaries(session_dirs: Vec<PathBuf>) -> Vec<Summary> {
+        let mut summaries = Vec::with_capacity(session_dirs.len());
+        for dir in session_dirs {
+            if let Ok(bytes) = std::fs::read(dir.join(super::SUMMARY_FILE))
+                && let Ok(summary) = serde_json::from_slice::<Summary>(&bytes)
+                && !summary.is_hidden()
+            {
+                summaries.push(summary);
             }
         }
         summaries.sort_by_cached_key(|s| {
@@ -304,7 +323,7 @@ impl JsonlStorageAdapter {
                 s.info.id.0.to_string(),
             )
         });
-        Ok(summaries)
+        summaries
     }
     /// List the N most recently modified session summaries across all
     /// workspaces.
@@ -315,6 +334,13 @@ impl JsonlStorageAdapter {
     /// this reduces cold-boot `workspace_list` from ~3s to ~200ms.
     /// Final order among candidates uses `last_active_at` else `updated_at`.
     pub async fn list_sessions_recent(&self, limit: usize) -> io::Result<Vec<Summary>> {
+        let adapter = self.clone();
+        tokio::task::spawn_blocking(move || adapter.list_sessions_recent_sync(limit))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    fn list_sessions_recent_sync(&self, limit: usize) -> io::Result<Vec<Summary>> {
         let session_dirs = self.scan_session_dirs(None)?;
         let mut candidates: Vec<(PathBuf, std::time::SystemTime)> =
             Vec::with_capacity(session_dirs.len());
@@ -323,31 +349,14 @@ impl JsonlStorageAdapter {
             if let Ok(meta) = std::fs::metadata(&summary_path)
                 && let Ok(mtime) = meta.modified()
             {
-                candidates.push((summary_path, mtime));
+                candidates.push((session_dir, mtime));
             }
         }
         candidates.sort_unstable_by(|a, b| b.1.cmp(&a.1));
         candidates.truncate(limit);
-        let mut summaries = Vec::with_capacity(candidates.len());
-        for (summary_path, _) in candidates {
-            match std::fs::read(&summary_path) {
-                Ok(bytes) => {
-                    if let Ok(summary) = serde_json::from_slice::<Summary>(&bytes)
-                        && !summary.is_hidden()
-                    {
-                        summaries.push(summary);
-                    }
-                }
-                Err(_) => continue,
-            }
-        }
-        summaries.sort_by_cached_key(|s| {
-            (
-                std::cmp::Reverse(s.last_active_at.unwrap_or(s.updated_at)),
-                s.info.id.0.to_string(),
-            )
-        });
-        Ok(summaries)
+        Ok(Self::read_summaries(
+            candidates.into_iter().map(|(dir, _)| dir).collect(),
+        ))
     }
     async fn append_jsonl<T: serde::Serialize>(&self, path: PathBuf, data: &T) -> io::Result<()> {
         self.append_jsonl_with_durability(path, data, AppendDurability::Buffered)

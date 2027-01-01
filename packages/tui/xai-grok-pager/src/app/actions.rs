@@ -1731,6 +1731,10 @@ pub enum Effect {
     /// FleetView roster. Issued while the dashboard is open and NOT in leader
     /// mode so the dashboard shows idle sessions instead of being empty.
     FetchDashboardSessions,
+    /// Refresh metadata without delaying the first dashboard frame.
+    RefreshDashboardGitInfo {
+        agent_cwds: Vec<(AgentId, std::path::PathBuf)>,
+    },
     FetchProjects(Vec<std::path::PathBuf>),
     SaveProjectEdit(super::project_sidebar::Edit),
     /// Load card detail for a specific session (lazy, reads chat history from disk).
@@ -2743,16 +2747,19 @@ pub enum TaskResult {
     RosterLoaded {
         sessions: Vec<crate::app::roster::RosterEntry>,
     },
-    /// Leader session roster fetch failed (silent — no error modal).
+    /// Dashboard list fetch failed (silent; preserve last successful rows).
     RosterFailed {
         error: String,
     },
     /// Local on-disk session list loaded for the dashboard (non-leader
     /// fallback). Entries are pre-converted to `RosterEntry` (activity
     /// `Dormant`) so they reuse the roster-row rendering path. A fetch
-    /// failure yields an empty list (silent — the next poll retries).
+    /// failure preserves the previous list (silent — the next poll retries).
     DashboardSessionsLoaded {
         sessions: Vec<crate::app::roster::RosterEntry>,
+    },
+    DashboardGitInfoLoaded {
+        entries: Vec<(AgentId, std::path::PathBuf, crate::git_info::CwdGitInfo)>,
     },
     ProjectsLoaded(Result<super::project_sidebar::History, String>),
     ProjectEditSaved(Result<super::project_sidebar::Preferences, String>),

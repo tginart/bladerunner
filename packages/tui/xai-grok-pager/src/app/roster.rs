@@ -96,9 +96,23 @@ pub struct RosterChanged {
 /// `x.ai/sessions/changed` broadcast. Mirrors how `Effect::FetchSessionList`
 /// unwraps `result` for `x.ai/session/list`.
 pub fn parse_roster_list_response(body: &str) -> Option<RosterListResponse> {
-    let value: serde_json::Value = serde_json::from_str(body).ok()?;
-    let payload = value.get("result").unwrap_or(&value);
-    serde_json::from_value::<RosterListResponse>(payload.clone()).ok()
+    serde_json::from_value(parse_dashboard_list(body)?).ok()
+}
+
+/// Purpose: Distinguish a valid empty page from a failed refresh.
+/// Input: A bare session list or an ACP result envelope.
+/// Output: The list payload if it contains a sessions array and no error.
+pub(super) fn parse_dashboard_list(body: &str) -> Option<serde_json::Value> {
+    let mut value: serde_json::Value = serde_json::from_str(body).ok()?;
+    if value.get("error").is_some_and(|error| !error.is_null()) {
+        return None;
+    }
+    let payload = match value.get_mut("result") {
+        Some(result) => result.take(),
+        None => value,
+    };
+    payload.get("sessions")?.as_array()?;
+    Some(payload)
 }
 
 #[cfg(test)]
@@ -187,6 +201,18 @@ mod tests {
         assert!(e.resident);
         assert_eq!(e.last_change_unix_ms, 1_725_000_000_123);
         assert_eq!(e.origin.kind, "local");
+    }
+
+    #[test]
+    fn roster_list_response_rejects_errors_and_preserves_valid_empty_list() {
+        assert!(parse_roster_list_response(r#"{"error":{"message":"timeout"}}"#).is_none());
+        assert!(parse_roster_list_response(r#"{"result":{}}"#).is_none());
+        assert!(
+            parse_roster_list_response(r#"{"result":{"sessions":[]}}"#)
+                .unwrap()
+                .sessions
+                .is_empty()
+        );
     }
 
     /// A bare `{ "sessions": [...] }` body (no `result` envelope) must still

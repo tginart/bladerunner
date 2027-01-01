@@ -213,7 +213,7 @@ impl WorktreeMode {
     }
 }
 use super::PagerTerminal;
-use super::actions::Action;
+use super::actions::{Action, Effect};
 use super::agent::AgentId;
 use super::agent_view::{AgentView, AppRenderParams, McpInitProgress};
 use super::bundle::BundleState;
@@ -765,7 +765,7 @@ pub struct AppView {
     /// [`crate::app::roster::RosterEntry`] (activity `Dormant`) so they reuse
     /// the existing roster-row rendering / attach path. Empty in leader mode.
     pub dashboard_local_sessions: Vec<crate::app::roster::RosterEntry>,
-    /// Whether the dashboard is currently loading local sessions (non-leader mode).
+    /// One dashboard list request is in flight (leader or local fallback).
     pub dashboard_sessions_loading: bool,
     /// Server-authoritative shared prompt queues, keyed by `sessionId`
     /// Reconciled from `x.ai/queue/changed` broadcasts so
@@ -2342,6 +2342,19 @@ impl AppView {
     /// Remove a leader roster entry by `session_id`.
     pub fn remove_roster_entry(&mut self, sid: &str) {
         self.leader_roster.retain(|e| e.session_id != sid);
+    }
+    /// Open and poll share this single-flight gate. Keep the last successful
+    /// list visible during refresh and never enqueue a second list RPC.
+    pub(crate) fn request_dashboard_sessions(&mut self) -> Option<Effect> {
+        if self.dashboard_sessions_loading {
+            return None;
+        }
+        self.dashboard_sessions_loading = true;
+        Some(if self.leader_mode {
+            Effect::FetchRoster
+        } else {
+            Effect::FetchDashboardSessions
+        })
     }
     /// The roster source the dashboard renders alongside locally-hosted
     /// agents. In leader mode this is the live leader roster (FleetView). With

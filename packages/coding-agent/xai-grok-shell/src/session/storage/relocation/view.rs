@@ -43,6 +43,41 @@ impl RelocationView {
                 })
         })
     }
+    /// Purpose: Group unique session paths once for a multi-worktree request.
+    /// Input: The requested cwd spellings in lookup order.
+    /// Output: One result per cwd. A journal error affects only its own cwd.
+    pub(crate) fn session_dirs_for_cwds(&self, cwds: &[String]) -> Vec<Result<Vec<PathBuf>>> {
+        // A live move requires exact journal cwd checks, even for a missing
+        // directory. Keep the single-cwd authority checks on the same snapshot.
+        if cwds.len() <= 1 || !self.journals.is_empty() {
+            return cwds
+                .iter()
+                .map(|cwd| self.session_dirs(Some(cwd)))
+                .collect();
+        }
+
+        let mut by_parent: HashMap<&Path, Vec<&PathBuf>> = HashMap::new();
+        for paths in self.persisted_candidates.values() {
+            // Resolve uniqueness across the entire tree before the cwd filter.
+            if let [path] = paths.as_slice()
+                && let Some(parent) = path.parent()
+            {
+                by_parent.entry(parent).or_default().push(path);
+            }
+        }
+        cwds.iter()
+            .map(|cwd| {
+                let parent = self
+                    .sessions_root
+                    .join(xai_grok_config::encode_cwd_dirname(cwd));
+                let paths = by_parent
+                    .get(parent.as_path())
+                    .map_or(&[][..], Vec::as_slice);
+                Ok(paths.iter().copied().cloned().collect())
+            })
+            .collect()
+    }
+
     pub(crate) fn session_dirs(&self, cwd: Option<&str>) -> Result<Vec<PathBuf>> {
         let cwd_parent = cwd.map(|cwd| {
             self.sessions_root

@@ -2050,11 +2050,10 @@ pub(crate) async fn run(
         None
     };
 
-    // Leader-mode roster poll (FleetView dashboard). Only fires while the
-    // dashboard is open AND we're connected via a leader. Armed to fire
-    // immediately at loop start so an already-open dashboard refreshes
-    // without waiting a full interval.
+    // The leader reports live changes. The fallback includes a registry
+    // search and only tracks idle history.
     const ROSTER_POLL_INTERVAL: Duration = Duration::from_secs(1);
+    const HISTORY_POLL_INTERVAL: Duration = Duration::from_secs(5);
     let mut roster_poll_at: Option<Instant> = Some(Instant::now());
 
     // n-shot groups: track the shots of every open group and start the
@@ -3226,15 +3225,17 @@ pub(crate) async fn run(
                 // idle-session list so the dashboard still shows idle sessions.
                 let dashboard_open = matches!(app.active_view, ActiveView::AgentDashboard);
                 if dashboard_open {
-                    let eff = if leader_status_rx.is_some() {
-                        Effect::FetchRoster
-                    } else {
-                        Effect::FetchDashboardSessions
-                    };
-                    if process_effects(vec![eff], &mut tasks, &mut app, &progress_tx) {
+                    if let Some(eff) = app.request_dashboard_sessions()
+                        && process_effects(vec![eff], &mut tasks, &mut app, &progress_tx)
+                    {
                         break;
                     }
-                    roster_poll_at = Some(Instant::now() + ROSTER_POLL_INTERVAL);
+                    let interval = if app.leader_mode {
+                        ROSTER_POLL_INTERVAL
+                    } else {
+                        HISTORY_POLL_INTERVAL
+                    };
+                    roster_poll_at = Some(Instant::now() + interval);
                 }
             }
 

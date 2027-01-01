@@ -590,6 +590,59 @@ fn hinted_replay_skips_non_authoritative_source_while_journal_exists() {
     );
 }
 
+/// Purpose: Check the batch against independent scoped reads.
+/// Input: Two requested directories, a duplicate outside the scope, and symlinks.
+/// Output: Only real, unique sessions appear in each requested directory.
+#[test]
+fn batch_session_dirs_preserve_scope_order_and_global_uniqueness() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let a = create_source(home, "/a", "one", 0);
+    let b = create_source(home, "/b", "two", 0);
+    create_source(home, "/a", "duplicate", 0);
+    create_source(home, "/outside", "duplicate", 0);
+    create_source(home, "/outside", "other", 0);
+    fs::create_dir_all(session_dir(home, "/b", "one").join("images")).unwrap();
+    let link = session_dir(home, "/a", "link");
+    std::os::unix::fs::symlink(&b, link).unwrap();
+    let stub = session_dir(home, "/b", "stub");
+    fs::create_dir_all(&stub).unwrap();
+    std::os::unix::fs::symlink(a.join("summary.json"), stub.join("summary.json")).unwrap();
+
+    let view = RelocationView::load(home).unwrap();
+    let cwds = ["/b".into(), "/missing".into(), "/a".into(), "/b".into()];
+    let groups = view.session_dirs_for_cwds(&cwds);
+    assert_eq!(groups.len(), cwds.len());
+    for (cwd, group) in cwds.iter().zip(groups) {
+        assert_eq!(group.unwrap(), view.session_dirs(Some(cwd)).unwrap());
+    }
+    let rows = crate::session::storage::JsonlStorageAdapter::list_sessions_for_cwds(&view, &cwds);
+    let ids: Vec<_> = rows.iter().map(|s| s.info.id.0.as_ref()).collect();
+    assert_eq!(ids, ["two", "one", "two"]);
+}
+
+#[test]
+fn batch_session_dirs_respect_journal_authority_and_isolate_errors() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    create_source(home, "/a", "moved", 0);
+    let ready = RelocationJournal::test_new("moved", "/a", "/b", RelocationPhase::Ready);
+    let target = create_valid_target(home, &ready);
+    journal::write(home, &ready, None).unwrap();
+    let missing = RelocationJournal::test_new("absent", "/a", "/c", RelocationPhase::Ready);
+    journal::write(home, &missing, None).unwrap();
+
+    let view = RelocationView::load(home).unwrap();
+    let cwds = ["/a".into(), "/b".into(), "/c".into()];
+    let mut groups = view.session_dirs_for_cwds(&cwds).into_iter();
+    assert!(groups.next().unwrap().unwrap().is_empty());
+    assert_eq!(groups.next().unwrap().unwrap(), vec![target]);
+    assert!(groups.next().unwrap().is_err());
+    let rows = crate::session::storage::JsonlStorageAdapter::list_sessions_for_cwds(&view, &cwds);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].info.cwd, "/b");
+}
+
 #[test]
 fn cwd_scoped_storage_view_ignores_unrelated_malformed_authority() {
     let temp = tempfile::tempdir().unwrap();

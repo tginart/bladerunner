@@ -12,6 +12,7 @@ use xai_grok_shell::sampling::error::{
 };
 use xai_grok_shell::session::ExtMethodResult;
 use xai_grok_shell::session::unified_list::ListScope;
+const DASHBOARD_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// Floor for the session create/load RPCs.
 const SESSION_RPC_FLOOR: std::time::Duration = std::time::Duration::from_secs(180);
 /// Headroom over the agent-side `.envrc` budget for the rest of session setup.
@@ -727,15 +728,13 @@ pub(super) fn parse_session_picker_entries(
     payload: &serde_json::Value,
 ) -> Vec<crate::app::app_view::SessionPickerEntry> {
     use crate::app::app_view::SessionPickerEntry;
-    let entries: Vec<serde_json::Value> = payload
-        .get("sessions")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+    let Some(entries) = payload.get("sessions").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
     let now = chrono::Utc::now();
     let cutoff = now - chrono::Duration::days(30);
-    entries
-        .into_iter()
+    let mut rows: Vec<SessionPickerEntry> = entries
+        .iter()
         .filter_map(|v| {
             let id = v
                 .get("sessionId")
@@ -870,15 +869,20 @@ pub(super) fn parse_session_picker_entries(
                     return None;
                 }
             }
-            if e.source == "remote"
-                && xai_grok_shell::session::resolve_local_session_any_cwd(&e.id)
-                    .is_some()
-            {
-                e.source = "local".to_string();
-            }
             Some(e)
         })
-        .collect()
+        .collect();
+    let remote_ids: Vec<_> = rows.iter()
+        .filter(|row| row.source == "remote")
+        .map(|row| row.id.as_str())
+        .collect();
+    let local_ids = xai_grok_shell::session::persistence::local_session_ids(&remote_ids);
+    for row in &mut rows {
+        if row.source == "remote" && local_ids.contains(&row.id) {
+            row.source = "local".to_string();
+        }
+    }
+    rows
 }
 /// Convert a resume-picker session into a dormant dashboard roster row.
 ///
@@ -908,6 +912,51 @@ pub(super) fn session_picker_entry_to_roster(
         },
     }
 }
+/// Purpose: Fetch one dashboard page without a wait on the UI thread.
+/// Input: The ACP sender and a local cwd, or no cwd for the leader roster.
+/// Output: Fresh rows or a failure that leaves the last page visible.
+pub(super) async fn fetch_dashboard_sessions(
+    tx: AcpAgentTx,
+    local_cwd: Option<std::path::PathBuf>,
+) -> TaskResult {
+    let (method, params) = match &local_cwd {
+        Some(cwd) => (
+            "x.ai/session/list",
+            serde_json::json!({"cwd": cwd.to_string_lossy(), "limit": 30}),
+        ),
+        None => ("x.ai/sessions/list", serde_json::json!({})),
+    };
+    let request = acp::ExtRequest::new(
+        method,
+        serde_json::value::to_raw_value(&params).expect("serialize list params").into(),
+    );
+    let failed = |error| TaskResult::RosterFailed { error };
+    let response = match tokio::time::timeout(DASHBOARD_LIST_TIMEOUT, acp_send(request, &tx)).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => return failed(sanitize_user_error(&error.to_string())),
+        Err(_) => return failed(format!("{method} timed out")),
+    };
+    if local_cwd.is_none() {
+        return match crate::app::roster::parse_roster_list_response(response.0.get()) {
+            Some(roster) => TaskResult::RosterLoaded { sessions: roster.sessions },
+            None => failed("invalid leader roster".into()),
+        };
+    }
+    // Local title fallbacks and remote ID resolution may need disk access.
+    tokio::task::spawn_blocking(move || {
+        let Some(payload) = crate::app::roster::parse_dashboard_list(response.0.get()) else {
+            return failed("invalid dashboard list".into());
+        };
+        let sessions = parse_session_picker_entries(&payload)
+            .iter()
+            .map(session_picker_entry_to_roster)
+            .collect();
+        TaskResult::DashboardSessionsLoaded { sessions }
+    })
+    .await
+    .unwrap_or_else(|error| failed(error.to_string()))
+}
+
 pub(super) async fn send_logout(tx: &AcpAgentTx) {
     let req = acp::ExtRequest::new(
         "x.ai/auth/logout",

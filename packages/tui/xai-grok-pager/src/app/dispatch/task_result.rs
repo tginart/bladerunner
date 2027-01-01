@@ -518,7 +518,7 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
             vec![]
         }
         TaskResult::RosterFailed { error } => {
-            tracing::debug!(error = %error, "leader roster fetch failed");
+            tracing::debug!(error = %error, "dashboard session fetch failed");
             app.dashboard_sessions_loading = false;
             vec![]
         }
@@ -533,6 +533,20 @@ fn dispatch_task_result_inner(result: TaskResult, app: &mut AppView) -> Vec<Effe
         TaskResult::DashboardSessionsLoaded { sessions } => {
             app.dashboard_local_sessions = sessions;
             app.dashboard_sessions_loading = false;
+            vec![]
+        }
+        TaskResult::DashboardGitInfoLoaded { entries } => {
+            for (id, cwd, info) in entries {
+                // A session can move or be closed while its probe runs.
+                if let Some(agent) = app.agents.get_mut(&id)
+                    && agent.session.cwd == cwd
+                {
+                    agent.current_branch = info.branch;
+                    agent.is_worktree = info.is_worktree || agent.session.is_worktree;
+                    agent.main_repo = info.main_repo;
+                    agent.worktree_label = info.worktree_label;
+                }
+            }
             vec![]
         }
         TaskResult::CardDetailLoaded {
