@@ -742,6 +742,7 @@ pub struct MvpAgent {
     /// `build_roster`. Lets the synchronous roster deltas reuse both instead
     /// of emitting empty ones — `resident_roster_entry` can't read disk.
     resident_roster_titles: RefCell<RosterDisplayCache>,
+    roster_summary_cache: crate::agent::roster::RosterSummaryCache,
     pub(crate) initialize_request: OnceLock<acp::InitializeRequest>,
     pub(crate) gateway: GatewaySender,
     /// Agent configuration. LEADER-SAFE(init-once): never mutated after construction.

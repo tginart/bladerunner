@@ -16,7 +16,7 @@ use super::session::load::focus_if_session_already_open;
 use super::session::modal::dispatch_sessions_confirm_close;
 use super::turn::dispatch_cancel_turn;
 use super::voice::{merge_prompt_with_voice_interim, voice_stop_on_submit};
-use crate::app::actions::{Action, Effect};
+use crate::app::actions::{Action, DashboardGitProbe, Effect};
 use crate::app::agent::{AgentId, DeferredModelSwitch};
 use crate::app::agent_view::AgentView;
 use crate::app::app_view::{ActiveView, AppView, DashboardReturn, TrustState};
@@ -176,27 +176,17 @@ pub(super) fn dispatch_open_dashboard(app: &mut AppView) -> Vec<Effect> {
         d.set_voice_visible(app.voice_mode_enabled);
         d.set_restricted_commands(&app.tier_restricted_commands);
     }
-    // Refresh each local agent's git context (branch / worktree / label)
-    // from disk so the row subtitles show the LATEST branch and worktree
-    // name, not a value that may have gone stale since the last
-    // `git_head_changed` notification. Runs on open (a deliberate user
-    // action), never per frame; `compute_cwd_git_info` returns `None` for
-    // non-repo cwds so existing values are left intact rather than cleared.
-    let agent_cwds: Vec<(AgentId, std::path::PathBuf)> = app
+    // Capture inputs only; filesystem and worktree database probes run off
+    // the UI thread, once per distinct cwd. Existing labels render immediately.
+    let probes: Vec<_> = app
         .agents
-        .iter()
-        .map(|(id, a)| (*id, a.session.cwd.clone()))
+        .iter_mut()
+        .map(|(id, agent)| DashboardGitProbe {
+            agent_id: *id,
+            cwd: agent.session.cwd.clone(),
+            generation: agent.advance_git_info_generation(),
+        })
         .collect();
-    for (id, cwd) in agent_cwds {
-        if let Some(info) = crate::git_info::compute_cwd_git_info(&cwd)
-            && let Some(agent) = app.agents.get_mut(&id)
-        {
-            agent.current_branch = info.branch;
-            agent.is_worktree = info.is_worktree || agent.session.is_worktree;
-            agent.main_repo = info.main_repo;
-            agent.worktree_label = info.worktree_label;
-        }
-    }
     // The previous "auto-attach popup overlay" path
     // showed BOTH the dashboard (as a top banner) AND the focused
     // agent (as a bottom popup) on every `/dashboard` open. The
@@ -224,11 +214,11 @@ pub(super) fn dispatch_open_dashboard(app: &mut AppView) -> Vec<Effect> {
     configure_dashboard_state(app);
     app.active_view = ActiveView::AgentDashboard;
     log_dashboard_opened(app);
-    app.dashboard_sessions_loading = true;
-    if app.leader_mode {
-        return vec![Effect::FetchRoster];
+    let mut effects: Vec<Effect> = app.request_dashboard_sessions().into_iter().collect();
+    if !probes.is_empty() {
+        effects.push(Effect::RefreshDashboardGitInfo { probes });
     }
-    vec![Effect::FetchDashboardSessions]
+    effects
 }
 
 /// Helper: produce a closure that answers "does this DashboardRowId

@@ -547,6 +547,7 @@ pub(super) fn handle_git_head_changed(notif: &acp::ExtNotification, app: &mut Ap
             params.main_repo.clone(),
             params.is_worktree,
         );
+        agent.advance_git_info_generation();
         agent.current_branch = params.branch;
         agent.is_worktree = params.is_worktree;
         agent.main_repo = params.main_repo;
@@ -567,6 +568,7 @@ pub(super) fn handle_git_head_changed(notif: &acp::ExtNotification, app: &mut Ap
                 params.main_repo.clone(),
                 params.is_worktree,
             );
+            child_view.advance_git_info_generation();
             child_view.current_branch = params.branch;
             child_view.is_worktree = params.is_worktree;
             child_view.main_repo = params.main_repo;

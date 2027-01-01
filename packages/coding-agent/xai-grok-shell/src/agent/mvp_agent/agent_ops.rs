@@ -2405,6 +2405,7 @@ impl MvpAgent {
             activity,
             session_registry: SessionRegistry::default(),
             resident_roster_titles: RefCell::new(HashMap::new()),
+            roster_summary_cache: Default::default(),
             initialize_request: OnceLock::new(),
             gateway,
             launch_cwd: std::env::current_dir()

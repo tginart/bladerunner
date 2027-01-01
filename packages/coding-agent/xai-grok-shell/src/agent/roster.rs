@@ -12,6 +12,9 @@
 //! The wire shape is intentionally small and current-state only — no event
 //! fold or materialized snapshot is required (the snapshot is deferred).
 
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use serde::{Deserialize, Serialize};
 use xai_grok_sampling_types::ReasoningEffort;
 
@@ -99,6 +102,42 @@ pub struct RosterChanged {
 pub const SESSIONS_LIST_METHOD: &str = "x.ai/sessions/list";
 pub const SESSIONS_CHANGED_METHOD: &str = "x.ai/sessions/changed";
 
+/// Purpose: Share a short-lived disk snapshot among clients of one leader.
+/// Input: The latest successful summary scan.
+/// Output: An immutable snapshot. The agent reads live activity separately.
+#[derive(Default)]
+pub(crate) struct RosterSummaryCache {
+    cached: tokio::sync::Mutex<Option<(Instant, Arc<[Summary]>)>>,
+}
+
+impl RosterSummaryCache {
+    /// Purpose: Coalesce concurrent scans, including retries after a disk failure.
+    /// Input: The refresh interval and an async summary reader.
+    /// Output: Fresh summaries, or the previous snapshot on error.
+    pub(crate) async fn get_or_refresh<F, Fut>(&self, ttl: Duration, load: F) -> Arc<[Summary]>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = std::io::Result<Vec<Summary>>>,
+    {
+        // Hold the async lock across the scan so all waiters share its result.
+        let mut cached = self.cached.lock().await;
+        if let Some((when, rows)) = cached.as_ref()
+            && when.elapsed() < ttl
+        {
+            return Arc::clone(rows);
+        }
+        let rows = match load().await {
+            Ok(rows) => Arc::from(rows),
+            Err(error) => {
+                tracing::debug!(%error, "dashboard summary refresh failed");
+                cached.take().map(|(_, rows)| rows).unwrap_or_default()
+            }
+        };
+        *cached = Some((Instant::now(), Arc::clone(&rows)));
+        rows
+    }
+}
+
 /// Merge live `resident` rows with on-disk `summaries` into the sorted roster.
 /// Pure, so it is unit-testable without disk or a live actor.
 ///
@@ -108,17 +147,17 @@ pub const SESSIONS_CHANGED_METHOD: &str = "x.ai/sessions/changed";
 /// dedups them. Hidden summaries are excluded.
 pub(crate) fn merge_roster(
     mut entries: Vec<RosterEntry>,
-    summaries: Vec<Summary>,
+    summaries: &[Summary],
 ) -> Vec<RosterEntry> {
-    let mut by_id: std::collections::HashMap<String, Summary> = summaries
-        .into_iter()
+    let mut by_id: std::collections::HashMap<&str, &Summary> = summaries
+        .iter()
         .filter(|s| !s.is_hidden())
-        .map(|s| (s.info.id.0.to_string(), s))
+        .map(|s| (s.info.id.0.as_ref(), s))
         .collect();
 
     // Backfill resident rows; remove the summary so it isn't re-emitted below.
     for entry in &mut entries {
-        let Some(summary) = by_id.remove(&entry.session_id) else {
+        let Some(summary) = by_id.remove(entry.session_id.as_str()) else {
             continue;
         };
         if let Some(title) = summary.display_title_opt() {
@@ -193,12 +232,52 @@ mod merge_roster_tests {
         }
     }
 
+    #[tokio::test]
+    async fn roster_cache_coalesces_and_refreshes_without_erasing_on_failure() {
+        use std::cell::Cell;
+        let cache = RosterSummaryCache::default();
+        let reads = Cell::new(0);
+        let ttl = Duration::from_secs(3);
+        let load = || async {
+            reads.set(reads.get() + 1);
+            tokio::task::yield_now().await;
+            Ok(vec![summary("first", Some("Cached"), 1)])
+        };
+        let (a, b) = tokio::join!(
+            cache.get_or_refresh(ttl, load),
+            cache.get_or_refresh(ttl, load)
+        );
+        assert_eq!(reads.get(), 1, "concurrent dashboard polls share one scan");
+        assert!(Arc::ptr_eq(&a, &b));
+        let warm = cache.get_or_refresh(ttl, load).await;
+        assert_eq!(warm[0].info.id.0.as_ref(), "first");
+        assert_eq!(reads.get(), 1, "warm poll performs zero disk reads");
+        let stale = cache
+            .get_or_refresh(Duration::ZERO, || async {
+                Err(std::io::Error::other("transient"))
+            })
+            .await;
+        assert!(Arc::ptr_eq(&a, &stale));
+        assert!(Arc::ptr_eq(&a, &cache.get_or_refresh(ttl, load).await));
+        assert_eq!(
+            reads.get(),
+            1,
+            "a failed scan must not trigger a retry storm"
+        );
+        let fresh = cache
+            .get_or_refresh(Duration::ZERO, || async {
+                Ok(vec![summary("second", None, 2)])
+            })
+            .await;
+        assert_eq!(fresh[0].info.id.0.as_ref(), "second");
+    }
+
     #[test]
     fn idle_resident_adopts_persisted_title_and_last_active() {
         let now = 9_000;
         let out = merge_roster(
             vec![resident("a", RosterActivity::Idle, now)],
-            vec![summary("a", Some("Fix the roster"), 1_234)],
+            &[summary("a", Some("Fix the roster"), 1_234)],
         );
         assert_eq!(out.len(), 1, "resident must not be duplicated as dormant");
         assert_eq!(out[0].title.as_deref(), Some("Fix the roster"));
@@ -213,7 +292,7 @@ mod merge_roster_tests {
         let now = 9_000;
         let out = merge_roster(
             vec![resident("a", RosterActivity::Working, now)],
-            vec![summary("a", Some("Busy turn"), 1_234)],
+            &[summary("a", Some("Busy turn"), 1_234)],
         );
         assert_eq!(out[0].title.as_deref(), Some("Busy turn"));
         assert_eq!(out[0].last_change_unix_ms, now, "Working stays 'now'");
@@ -222,7 +301,7 @@ mod merge_roster_tests {
     #[test]
     fn new_resident_without_summary_stays_titleless_now() {
         let now = 9_000;
-        let out = merge_roster(vec![resident("a", RosterActivity::Idle, now)], vec![]);
+        let out = merge_roster(vec![resident("a", RosterActivity::Idle, now)], &[]);
         assert_eq!(out[0].title, None);
         assert_eq!(out[0].last_change_unix_ms, now);
     }
@@ -231,7 +310,7 @@ mod merge_roster_tests {
     fn blank_persisted_title_leaves_row_untitled() {
         let out = merge_roster(
             vec![resident("a", RosterActivity::Idle, 9_000)],
-            vec![summary("a", Some("   "), 1_234)],
+            &[summary("a", Some("   "), 1_234)],
         );
         assert_eq!(out[0].title, None, "blank title normalizes to None");
         assert_eq!(out[0].last_change_unix_ms, 1_234);
@@ -241,7 +320,7 @@ mod merge_roster_tests {
     fn dormant_sessions_are_emitted_and_sorted_after_residents() {
         let out = merge_roster(
             vec![resident("live", RosterActivity::Idle, 5_000)],
-            vec![
+            &[
                 summary("live", Some("Live one"), 4_000),
                 summary("old", Some("Dormant one"), 1_000),
                 summary("new", Some("Newer dormant"), 8_000),
@@ -262,7 +341,7 @@ mod merge_roster_tests {
     fn duplicate_summaries_are_deduped() {
         let out = merge_roster(
             vec![],
-            vec![
+            &[
                 summary("dup", Some("First"), 1_000),
                 summary("dup", Some("Second"), 2_000),
             ],
@@ -274,7 +353,7 @@ mod merge_roster_tests {
     fn hidden_summaries_are_excluded() {
         let mut hidden = summary("sub", Some("Subagent"), 5_000);
         hidden.session_kind = Some("subagent".into());
-        let out = merge_roster(vec![], vec![hidden]);
+        let out = merge_roster(vec![], &[hidden]);
         assert!(out.is_empty(), "hidden/subagent summaries are dropped");
     }
 
@@ -282,7 +361,7 @@ mod merge_roster_tests {
     fn dormant_row_carries_persisted_reasoning_effort() {
         let mut s = summary("dorm", Some("Dormant"), 1_000);
         s.reasoning_effort = Some(ReasoningEffort::Xhigh);
-        let out = merge_roster(vec![], vec![s]);
+        let out = merge_roster(vec![], &[s]);
         assert_eq!(out[0].reasoning_effort, Some(ReasoningEffort::Xhigh));
     }
 
@@ -294,7 +373,7 @@ mod merge_roster_tests {
         live.reasoning_effort = Some(ReasoningEffort::High);
         let mut s = summary("a", Some("Title"), 1_234);
         s.reasoning_effort = Some(ReasoningEffort::Low);
-        let out = merge_roster(vec![live], vec![s]);
+        let out = merge_roster(vec![live], &[s]);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].reasoning_effort, Some(ReasoningEffort::High));
     }
@@ -308,7 +387,7 @@ mod merge_roster_tests {
 
         let out = merge_roster(
             vec![resident("a", RosterActivity::Idle, 9_000)],
-            vec![with, dormant, summary("c", None, 3)],
+            &[with, dormant, summary("c", None, 3)],
         );
 
         let by_id = |id: &str| out.iter().find(|e| e.session_id == id).unwrap();
@@ -330,7 +409,7 @@ mod merge_roster_tests {
     fn last_turn_summary_cleared_disk_clears_resident_row() {
         let mut entry = resident("a", RosterActivity::Idle, 9_000);
         entry.last_turn_summary = Some("Stale cached".into());
-        let out = merge_roster(vec![entry], vec![summary("a", None, 1)]);
+        let out = merge_roster(vec![entry], &[summary("a", None, 1)]);
         assert_eq!(out[0].last_turn_summary, None);
     }
 

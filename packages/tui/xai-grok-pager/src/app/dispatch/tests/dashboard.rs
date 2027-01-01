@@ -1334,8 +1334,99 @@ fn dashboard_peek_cycle_does_not_retire_the_nudge() {
         "the dashboard peek must not retire (or attribute) the nudge",
     );
 }
-#[test]
-fn dashboard_open_or_merges_session_is_worktree_when_probe_is_plain() {
+/// Purpose: Run the Git effect without a live agent.
+/// Input: The app and the effects from the dashboard command.
+/// Output: The result before the dispatcher applies it.
+async fn run_dashboard_git_probe(app: &AppView, effects: Vec<Effect>) -> TaskResult {
+    use crate::app::effects::{SessionFlags, execute};
+    let effect = effects
+        .into_iter()
+        .find(|e| matches!(e, Effect::RefreshDashboardGitInfo { .. }))
+        .expect("dashboard open must schedule git metadata rather than blocking");
+    let (progress_tx, _progress_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut tasks = tokio::task::JoinSet::new();
+    execute(
+        effect,
+        &mut tasks,
+        &app.acp_tx,
+        &app.cwd,
+        &SessionFlags::default(),
+        &progress_tx,
+    );
+    let result = tasks.join_next().await.unwrap().unwrap();
+    assert!(matches!(
+        &result,
+        TaskResult::DashboardGitInfoLoaded { entries } if !entries.is_empty()
+    ));
+    result
+}
+
+async fn finish_dashboard_git_probe(app: &mut AppView, effects: Vec<Effect>) {
+    let result = run_dashboard_git_probe(app, effects).await;
+    dispatch(Action::TaskComplete(result), app);
+}
+
+/// Purpose: Check that a live branch update takes priority over an older probe.
+/// Input: A completed Git probe and a notification for the same directory.
+/// Output: The agent retains the branch and worktree data from the notification.
+#[serial_test::serial(GROK_AGENT_DASHBOARD)]
+#[tokio::test]
+async fn dashboard_git_probe_cannot_overwrite_a_newer_notification() {
+    use xai_acp_lib::{AcpArgs, AcpClientMessage};
+    use xai_grok_workspace::session::git::GitHeadChanged;
+
+    let repo = crate::test_util::TempGitRepo::init("old");
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.session.cwd = repo.path.clone();
+    agent.set_dashboard_visible(true);
+    let effects = dispatch(Action::SendPrompt("/dashboard".into()), &mut app);
+    let result = run_dashboard_git_probe(&app, effects).await;
+
+    // Deliver the notification while the old result is still in the event queue.
+    let params = serde_json::value::to_raw_value(&GitHeadChanged {
+        session_id: "test-session".into(),
+        branch: Some("new".into()),
+        is_worktree: true,
+        main_repo: Some("main-repo".into()),
+    })
+    .unwrap();
+    let (response_tx, _rx) = tokio::sync::oneshot::channel();
+    let message = AcpClientMessage::ExtNotification(AcpArgs {
+        request: acp::ExtNotification::new("x.ai/git_head_changed", params.into()),
+        response_tx,
+    });
+    assert!(crate::app::acp_handler::handle(message, &mut app));
+    assert_eq!(app.agents[&id].current_branch.as_deref(), Some("new"));
+
+    dispatch(Action::TaskComplete(result), &mut app);
+    let agent = &app.agents[&id];
+    assert_eq!(agent.current_branch.as_deref(), Some("new"));
+    assert!(agent.is_worktree);
+    assert_eq!(agent.main_repo.as_deref(), Some("main-repo"));
+}
+
+#[serial_test::serial(GROK_AGENT_DASHBOARD)]
+#[tokio::test]
+async fn dashboard_git_probe_only_applies_the_latest_open() {
+    let repo = crate::test_util::TempGitRepo::init("main");
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    app.agents.get_mut(&id).unwrap().session.cwd = repo.path.clone();
+    let first = dispatch_open_dashboard(&mut app);
+    let _ = dispatch_exit_dashboard(&mut app);
+    let second = dispatch_open_dashboard(&mut app);
+
+    finish_dashboard_git_probe(&mut app, first).await;
+    assert!(app.agents[&id].current_branch.is_none());
+    finish_dashboard_git_probe(&mut app, second).await;
+    assert_eq!(app.agents[&id].current_branch.as_deref(), Some("main"));
+}
+
+#[serial_test::serial(GROK_AGENT_DASHBOARD)]
+#[tokio::test]
+async fn dashboard_open_or_merges_session_is_worktree_when_probe_is_plain() {
     let repo = crate::test_util::TempGitRepo::init("main");
     let mut app = test_app_with_agent();
     let id = AgentId(0);
@@ -1347,7 +1438,10 @@ fn dashboard_open_or_merges_session_is_worktree_when_probe_is_plain() {
         agent.current_branch = Some("stale".into());
     }
     app.active_view = ActiveView::Agent(id);
-    let _ = dispatch_open_dashboard(&mut app);
+    let effects = dispatch_open_dashboard(&mut app);
+    assert!(matches!(app.active_view, ActiveView::AgentDashboard));
+    // The first frame is ready before the filesystem work begins.
+    finish_dashboard_git_probe(&mut app, effects).await;
     let agent = &app.agents[&id];
     assert!(
         agent.is_worktree,
@@ -1355,8 +1449,9 @@ fn dashboard_open_or_merges_session_is_worktree_when_probe_is_plain() {
     );
     assert_eq!(agent.current_branch.as_deref(), Some("main"));
 }
-#[test]
-fn dashboard_open_clears_stale_agent_is_worktree_when_probe_and_session_false() {
+#[serial_test::serial(GROK_AGENT_DASHBOARD)]
+#[tokio::test]
+async fn dashboard_open_clears_stale_agent_is_worktree_when_probe_and_session_false() {
     let repo = crate::test_util::TempGitRepo::init("main");
     let mut app = test_app_with_agent();
     let id = AgentId(0);
@@ -1368,7 +1463,10 @@ fn dashboard_open_clears_stale_agent_is_worktree_when_probe_and_session_false() 
         agent.current_branch = Some("stale".into());
     }
     app.active_view = ActiveView::Agent(id);
-    let _ = dispatch_open_dashboard(&mut app);
+    let effects = dispatch_open_dashboard(&mut app);
+    assert!(matches!(app.active_view, ActiveView::AgentDashboard));
+    // The first frame is ready before the filesystem work begins.
+    finish_dashboard_git_probe(&mut app, effects).await;
     let agent = &app.agents[&id];
     assert!(
         !agent.is_worktree,
@@ -1376,8 +1474,9 @@ fn dashboard_open_clears_stale_agent_is_worktree_when_probe_and_session_false() 
     );
     assert_eq!(agent.current_branch.as_deref(), Some("main"));
 }
-#[test]
-fn dashboard_open_detects_standalone_grok_worktree() {
+#[serial_test::serial(GROK_AGENT_DASHBOARD)]
+#[tokio::test]
+async fn dashboard_open_detects_standalone_grok_worktree() {
     let main = crate::test_util::TempGitRepo::init("main-only");
     let clone = main.standalone_clone("wt-branch");
     let mut app = test_app_with_agent();
@@ -1391,7 +1490,10 @@ fn dashboard_open_detects_standalone_grok_worktree() {
         agent.main_repo = None;
     }
     app.active_view = ActiveView::Agent(id);
-    let _ = dispatch_open_dashboard(&mut app);
+    let effects = dispatch_open_dashboard(&mut app);
+    assert!(matches!(app.active_view, ActiveView::AgentDashboard));
+    // The first frame is ready before the filesystem work begins.
+    finish_dashboard_git_probe(&mut app, effects).await;
     let agent = &app.agents[&id];
     assert!(agent.is_worktree);
     assert_eq!(agent.current_branch.as_deref(), Some("wt-branch"));
@@ -1400,6 +1502,21 @@ fn dashboard_open_detects_standalone_grok_worktree() {
         Some(crate::test_util::collapsed_path_display(&main.path).as_str())
     );
 }
+#[serial_test::serial(GROK_AGENT_DASHBOARD)]
+#[tokio::test]
+async fn dashboard_git_probe_ignores_a_session_that_changed_cwd() {
+    let repo = crate::test_util::TempGitRepo::init("old");
+    let mut app = test_app_with_agent();
+    let id = AgentId(0);
+    app.agents.get_mut(&id).unwrap().session.cwd = repo.path.clone();
+    let effects = dispatch_open_dashboard(&mut app);
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.session.cwd = repo.path.join("moved");
+    agent.current_branch = Some("new".into());
+    finish_dashboard_git_probe(&mut app, effects).await;
+    assert_eq!(app.agents[&id].current_branch.as_deref(), Some("new"));
+}
+
 /// Leader-mode independence: opening the dashboard works even when NOT in
 /// leader mode. The dashboard renders local sessions regardless; leader
 /// mode only adds the roster poll. Every entry point funnels through
@@ -1479,6 +1596,106 @@ fn dashboard_open_with_leader_fetches_roster_not_local_sessions() {
         "leader open must show Loading sessions until RosterLoaded",
     );
 }
+/// Purpose: Check the slash command, the ACP request, and the result reducer together.
+/// Input: A test app, a temporary repository, and a synthetic page.
+/// Output: The dashboard opens before the response and keeps the page on failure.
+#[serial_test::serial(GROK_AGENT_DASHBOARD)]
+#[tokio::test]
+async fn slash_dashboard_opens_before_the_list_and_keeps_rows_on_error() {
+    use crate::app::effects::{SessionFlags, execute};
+    use xai_acp_lib::AcpAgentMessage;
+    use xai_grok_shell::session::ExtMethodResult;
+
+    let repo = crate::test_util::TempGitRepo::init("main");
+    let mut app = test_app_with_agent();
+    app.leader_mode = false;
+    app.cwd = repo.path.clone();
+    let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+    agent.session.cwd = repo.path.clone();
+    agent.set_dashboard_visible(true);
+    let effects = dispatch(Action::SendPrompt("/dashboard".into()), &mut app);
+    assert!(matches!(app.active_view, ActiveView::AgentDashboard));
+    assert!(app.dashboard_sessions_loading);
+    assert!(app.request_dashboard_sessions().is_none());
+    let first = effects
+        .into_iter()
+        .find(|e| matches!(e, Effect::FetchDashboardSessions))
+        .unwrap();
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (progress_tx, _progress_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut tasks = tokio::task::JoinSet::new();
+    let page = serde_json::json!({"sessions": [{
+        "sessionId": "dashboard-fixture",
+        "cwd": repo.path,
+        "summary": "Synthetic title",
+        "updatedAt": chrono::Utc::now(),
+        "source": "remote",
+        "lastTurnSummary": "Synthetic status"
+    }]});
+    let mut effect = Some(first);
+    for response in [
+        ExtMethodResult::success(page),
+        ExtMethodResult::failure("offline"),
+    ] {
+        execute(
+            effect.take().unwrap(),
+            &mut tasks,
+            &tx,
+            &app.cwd,
+            &SessionFlags::default(),
+            &progress_tx,
+        );
+        let AcpAgentMessage::ExtMethod(args) = rx.recv().await.unwrap() else {
+            panic!("expected the dashboard list RPC");
+        };
+        assert_eq!(args.request.method.as_ref(), "x.ai/session/list");
+        let req: serde_json::Value = serde_json::from_str(args.request.params.get()).unwrap();
+        assert_eq!(req, serde_json::json!({"cwd": repo.path, "limit": 30}));
+        args.response_tx
+            .send(Ok(response.to_ext_response().unwrap()))
+            .unwrap();
+        let result = tasks.join_next().await.unwrap().unwrap();
+        dispatch(Action::TaskComplete(result), &mut app);
+        assert!(!app.dashboard_sessions_loading);
+        let rows = app.dashboard_roster();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title.as_deref(), Some("Synthetic title"));
+        assert_eq!(
+            rows[0].last_turn_summary.as_deref(),
+            Some("Synthetic status")
+        );
+        assert_eq!(rows[0].origin.kind, "remote");
+        effect = app.request_dashboard_sessions();
+    }
+}
+
+#[serial_test::serial(GROK_AGENT_DASHBOARD)]
+#[test]
+fn dashboard_poll_and_reopen_share_one_request_and_keep_cached_rows() {
+    let mut app = test_app_with_agent();
+    app.leader_mode = true;
+    app.leader_roster = vec![idle_roster_entry("cached", "Cached agent")];
+    let effects = dispatch_open_dashboard(&mut app);
+    assert!(effects.iter().any(|e| matches!(e, Effect::FetchRoster)));
+    assert!(app.request_dashboard_sessions().is_none());
+    app.active_view = ActiveView::Agent(AgentId(0));
+    let effects = dispatch_open_dashboard(&mut app);
+    assert!(!effects.iter().any(|e| matches!(e, Effect::FetchRoster)));
+    assert_eq!(app.dashboard_roster()[0].session_id, "cached");
+    dispatch(
+        Action::TaskComplete(TaskResult::RosterFailed {
+            error: "timeout".into(),
+        }),
+        &mut app,
+    );
+    assert_eq!(app.dashboard_roster()[0].session_id, "cached");
+    assert!(matches!(
+        app.request_dashboard_sessions(),
+        Some(Effect::FetchRoster)
+    ));
+}
+
 #[test]
 fn roster_loaded_clears_dashboard_sessions_loading() {
     let mut app = test_app();

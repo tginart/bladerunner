@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::agent::session_registry_client::{SessionRecord, SessionRegistryClient};
-use crate::session::persistence::{Summary, list_summaries};
+use crate::session::persistence::{Summary, list_summaries, list_summaries_for_cwds};
 use xai_grok_workspace::session::git::normalize_repo_url;
 
 pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -145,42 +145,35 @@ pub(crate) async fn fetch_lanes(
     query: Option<&str>,
     limit: usize,
 ) -> SessionLanes {
-    let cwd_owned = cwd.map(String::from);
-    // `merge` truncates before any caller-side filter runs.
-    let exact_keys = match (scope, cwd_owned.as_deref()) {
-        (CwdScope::Only, Some(c)) => cwd_match_keys(c),
-        _ => Vec::new(),
-    };
-
     let local_fut = async {
-        // Aggregate sessions from worktree sibling CWDs when possible
-        let cwds = if let Some(ref c) = cwd_owned {
-            match scope {
-                CwdScope::Only => exact_keys.clone(),
-                CwdScope::WithSiblings | CwdScope::RelaxIfEmpty => {
-                    crate::session::worktree::candidate_worktree_cwds_for_same_repo(
-                        std::path::Path::new(c),
-                    )
-                    .unwrap_or_else(|_| vec![c.clone()])
-                }
-            }
-        } else {
-            vec![]
+        let Some(cwd) = cwd else {
+            return (list_summaries(None).await, Vec::new());
         };
-        let mut all = Vec::new();
-        if cwds.is_empty() {
-            // No CWD or worktree lookup failed — list all
-            if let Ok(v) = list_summaries(cwd_owned.as_deref()).await {
-                all.extend(v);
+        // Git and the worktree DB can block. Let the registry search start
+        // while the blocking pool resolves sibling directories.
+        let directory = cwd.to_owned();
+        let cwds = tokio::task::spawn_blocking(move || match scope {
+            CwdScope::Only => cwd_match_keys(&directory),
+            CwdScope::WithSiblings | CwdScope::RelaxIfEmpty => {
+                crate::session::worktree::candidate_worktree_cwds_for_same_repo(Path::new(
+                    &directory,
+                ))
+                .unwrap_or_else(|_| vec![directory])
             }
+        })
+        .await
+        .expect("session directory lookup panicked");
+        let exact_keys = if matches!(scope, CwdScope::Only) {
+            cwds.clone()
         } else {
-            for c in &cwds {
-                if let Ok(v) = list_summaries(Some(c)).await {
-                    all.extend(v);
-                }
-            }
-        }
-        all
+            Vec::new()
+        };
+        let local = if cwds.is_empty() {
+            list_summaries(Some(cwd)).await
+        } else {
+            list_summaries_for_cwds(cwds).await
+        };
+        (local, exact_keys)
     };
 
     let remote_fut = async {
@@ -203,18 +196,23 @@ pub(crate) async fn fetch_lanes(
     };
 
     let repo_urls_fut = async {
-        if matches!(scope, CwdScope::Only) {
+        let Some(cwd) = cwd.filter(|_| !matches!(scope, CwdScope::Only)) else {
             return Vec::new();
-        }
-        cwd.map(|c| {
-            xai_grok_workspace::session::git::resolve_normalized_remote_urls(std::path::Path::new(
-                c,
-            ))
+        };
+        let path = std::path::PathBuf::from(cwd);
+        tokio::task::spawn_blocking(move || {
+            xai_grok_workspace::session::git::resolve_normalized_remote_urls(&path)
         })
-        .unwrap_or_default()
+        .await
+        .expect("session repository lookup panicked")
     };
 
-    let (mut local, mut remote, repo_urls) = tokio::join!(local_fut, remote_fut, repo_urls_fut);
+    let ((local, exact_keys), mut remote, repo_urls) =
+        tokio::join!(local_fut, remote_fut, repo_urls_fut);
+    let mut local = local.unwrap_or_else(|error| {
+        tracing::warn!(%error, "local session list failed");
+        Vec::new()
+    });
     // Every narrowing happens before `merge`, which truncates, and before the
     // caller paginates: a row dropped later would leave a hole in a sized page.
     if matches!(scope, CwdScope::Only) {
@@ -265,6 +263,9 @@ pub fn merge(
     let mut by_id: HashMap<String, MergedSession> =
         HashMap::with_capacity(remote.len() + local.len());
 
+    // Old summaries can lack a worktree label. One DB lookup per distinct
+    // cwd suffices, including a negative result for an untracked worktree.
+    let mut worktree_labels = HashMap::new();
     let query_lower = query.map(|q| q.to_lowercase());
     for s in local {
         if let Some(ref q) = query_lower
@@ -282,9 +283,12 @@ pub fn merge(
             .and_then(|p| std::path::Path::new(p).file_name())
             .and_then(|n| n.to_str())
             .map(String::from);
-        let worktree_label = s
-            .worktree_label
-            .or_else(|| crate::session::worktree::lookup_worktree_label(&s.info.cwd));
+        let worktree_label = s.worktree_label.or_else(|| {
+            worktree_labels
+                .entry(s.info.cwd.clone())
+                .or_insert_with(|| crate::session::worktree::lookup_worktree_label(&s.info.cwd))
+                .clone()
+        });
         by_id.insert(
             id.clone(),
             MergedSession {

@@ -973,42 +973,25 @@ pub(crate) fn execute(
                     }
                 });
         }
-        Effect::FetchRoster => {
+        Effect::FetchRoster | Effect::FetchDashboardSessions => {
             let tx = acp_tx.clone();
-            tasks
-                .spawn(async move {
-                    let request = acp::ExtRequest::new(
-                        "x.ai/sessions/list",
-                        serde_json::value::to_raw_value(&serde_json::json!({}))
-                            .expect("serialize roster list params")
-                            .into(),
-                    );
-                    match acp_send(request, &tx).await {
-                        Ok(resp) => {
-                            let parsed = crate::app::roster::parse_roster_list_response(
-                                resp.0.get(),
-                            );
-                            match parsed {
-                                Some(r) => {
-                                    TaskResult::RosterLoaded {
-                                        sessions: r.sessions,
-                                    }
-                                }
-                                None => {
-                                    tracing::warn!("failed to parse x.ai/sessions/list response");
-                                    TaskResult::RosterFailed {
-                                        error: "parse error".to_string(),
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            TaskResult::RosterFailed {
-                                error: sanitize_user_error(&format!("{e}")),
-                            }
-                        }
+            let local_cwd = matches!(effect, Effect::FetchDashboardSessions)
+                .then(|| cwd.to_path_buf());
+            tasks.spawn(fetch_dashboard_sessions(tx, local_cwd));
+        }
+        Effect::RefreshDashboardGitInfo { probes } => {
+            tasks.spawn_blocking(move || {
+                let mut by_cwd = std::collections::HashMap::new();
+                let mut entries = Vec::new();
+                for probe in probes {
+                    let info = by_cwd.entry(probe.cwd.clone())
+                        .or_insert_with(|| crate::git_info::compute_cwd_git_info(&probe.cwd));
+                    if let Some(info) = info {
+                        entries.push((probe, info.clone()));
                     }
-                });
+                }
+                TaskResult::DashboardGitInfoLoaded { entries }
+            });
         }
         Effect::FetchProjects(folders) => {
             tasks.spawn(async move {
@@ -1021,49 +1004,6 @@ pub(crate) fn execute(
                 let result = crate::app::project_sidebar::save(edit);
                 TaskResult::ProjectEditSaved(result.map_err(|e| e.to_string()))
             });
-        }
-        Effect::FetchDashboardSessions => {
-            let tx = acp_tx.clone();
-            let cwd = cwd.to_path_buf();
-            tasks
-                .spawn(async move {
-                    let params = serde_json::json!({
-                    "cwd": cwd.to_string_lossy(),
-                    "limit": 30,
-                });
-                    let request = acp::ExtRequest::new(
-                        "x.ai/session/list",
-                        serde_json::value::to_raw_value(&params)
-                            .expect("serialize session list params")
-                            .into(),
-                    );
-                    match acp_send(request, &tx).await {
-                        Ok(resp) => {
-                            let wrapper: serde_json::Value = serde_json::from_str(
-                                    resp.0.get(),
-                                )
-                                .unwrap_or_default();
-                            if wrapper.get("error").is_some() {
-                                return TaskResult::DashboardSessionsLoaded {
-                                    sessions: vec![],
-                                };
-                            }
-                            let payload = wrapper.get("result").unwrap_or(&wrapper);
-                            let sessions = parse_session_picker_entries(payload)
-                                .iter()
-                                .map(session_picker_entry_to_roster)
-                                .collect();
-                            TaskResult::DashboardSessionsLoaded {
-                                sessions,
-                            }
-                        }
-                        Err(_) => {
-                            TaskResult::DashboardSessionsLoaded {
-                                sessions: vec![],
-                            }
-                        }
-                    }
-                });
         }
         Effect::RestoreAndLoadSession { agent_id, session_id, session_cwd: _ } => {
             use xai_grok_shell::agent::session_registry_client::SessionRegistryClient;

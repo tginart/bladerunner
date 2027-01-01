@@ -740,8 +740,38 @@ fn resolve_local_session_any_cwd_in_root(
     session_id: &str,
     sessions_root: &Path,
 ) -> Result<Option<String>, crate::session::storage::relocation::RelocationError> {
-    let Some(session_path) = storage_view(sessions_root)?.find_persisted_session_dir(session_id)?
-    else {
+    local_cwd_in_view(&storage_view(sessions_root)?, session_id)
+}
+
+/// Purpose: Check the remote page for local copies with one storage scan.
+/// Input: Session IDs from the remote registry.
+/// Output: IDs with an unambiguous local directory and a known cwd.
+pub fn local_session_ids(ids: &[&str]) -> std::collections::HashSet<String> {
+    let mut local = std::collections::HashSet::new();
+    if ids.is_empty() {
+        return local;
+    }
+    let view = match RelocationView::load(&grok_home()) {
+        Ok(view) => view,
+        Err(error) => {
+            tracing::debug!(%error, "cannot check remote sessions for local copies");
+            return local;
+        }
+    };
+    for &id in ids {
+        match local_cwd_in_view(&view, id) {
+            Ok(Some(_)) => {
+                local.insert(id.to_owned());
+            }
+            Ok(None) => {}
+            Err(error) => tracing::debug!(%error, "cannot resolve local session"),
+        }
+    }
+    local
+}
+
+fn local_cwd_in_view(view: &RelocationView, session_id: &str) -> RelocationResult<Option<String>> {
+    let Some(session_path) = view.find_persisted_session_dir(session_id)? else {
         return Ok(None);
     };
     Ok(session_path
@@ -3732,12 +3762,26 @@ pub(crate) async fn load_light(
     Ok((persisted_info, handle))
 }
 
-/// List session summaries, optionally filtered by cwd (absolute path string).
-/// Returns summaries sorted by `last_active_at` (else `updated_at`) descending.
 fn recover_session_relocations_in(root: &Path) -> crate::session::storage::relocation::Result<()> {
     crate::session::storage::relocation::RelocationStorage::new(root.into()).recover_all()
 }
 
+/// Purpose: Share one recovery pass and one authoritative snapshot across worktrees.
+/// Input: The requested directory names in lookup order.
+/// Output: Visible summaries in directory order, newest first within each directory.
+pub(super) async fn list_summaries_for_cwds(cwds: Vec<String>) -> io::Result<Vec<Summary>> {
+    let home = grok_home();
+    tokio::task::spawn_blocking(move || {
+        recover_session_relocations_in(&home).map_err(io::Error::other)?;
+        let view = RelocationView::load(&home).map_err(io::Error::other)?;
+        Ok(JsonlStorageAdapter::list_sessions_for_cwds(&view, &cwds))
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+/// List session summaries, optionally filtered by cwd (absolute path string).
+/// Returns summaries sorted by `last_active_at` (else `updated_at`) descending.
 pub async fn list_summaries(cwd: Option<&str>) -> io::Result<Vec<Summary>> {
     let root_dir = crate::util::grok_home::grok_home();
     let recovery_root = root_dir.clone();

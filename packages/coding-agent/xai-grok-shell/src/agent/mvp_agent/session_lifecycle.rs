@@ -408,11 +408,15 @@ impl MvpAgent {
     /// Full roster: resident actors plus recent on-disk sessions; resident
     /// wins an id collision.
     pub(crate) async fn build_roster(&self) -> Vec<crate::agent::roster::RosterEntry> {
+        let summaries = self
+            .roster_summary_cache
+            .get_or_refresh(std::time::Duration::from_secs(3), || {
+                crate::session::persistence::list_recent_summaries(200)
+            })
+            .await;
+        // Snapshot live activity after the disk wait, not before it.
         let resident = self.resident_roster_entries();
-        let summaries = crate::session::persistence::list_recent_summaries(200)
-            .await
-            .unwrap_or_default();
-        let entries = crate::agent::roster::merge_roster(resident, summaries);
+        let entries = crate::agent::roster::merge_roster(resident, &summaries);
         self.cache_resident_titles(&entries);
         entries
     }
