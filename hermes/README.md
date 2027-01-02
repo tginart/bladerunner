@@ -276,6 +276,18 @@ services, OAuth clients or accounts. The Linux launcher checks the packaged
 runtime's measured glibc requirement independently of the coding CLI's 2.17
 floor. It reports the Node.js requirement separately for WhatsApp.
 
+## Background monitors
+
+A model can call Bladerunner’s `monitor` tool in an ACP session. Output from
+the command can wake the model after the original turn ends. The dashboard
+only receives replies for an active turn. A later monitor reply can consume
+model tokens without appearing in the chat, even after a reload.
+
+Use the terminal for an interactive monitor that needs follow-up messages.
+For a long-running stream, the gateway can run [configured watches](#move-from-assistants).
+Each watch event starts separate work. A watch does not post back into the
+original chat.
+
 ## Recovery
 
 Hermes records each prompt before dispatch. Stable source message IDs
