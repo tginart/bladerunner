@@ -27,12 +27,6 @@ pub enum Command {
     },
     /// Check terminal, clipboard, color, and input support without starting Bladerunner
     Doctor(crate::doctor_cmd::DoctorArgs),
-    /// Open NAME, list assistants, or manage background operation.
-    Assistant {
-        /// NAME | list | chief NAME | directory NAME PATH | retry | startup login|boot|off
-        #[arg(value_name = "ARG",num_args = 0..=3)]
-        args: Vec<String>,
-    },
     /// Manage running leader processes
     Leader(LeaderMgmtArgs),
     /// Sign out and clear cached credentials
@@ -478,6 +472,9 @@ pub struct AgentArgs {
     /// Start a new agent even when config enables leader mode.
     #[arg(long, conflicts_with = "leader")]
     pub no_leader: bool,
+    /// Let a dedicated stdio client supply memory, skills and scheduled work.
+    #[arg(long, requires = "no_leader", conflicts_with = "agent_profile")]
+    pub client_managed_context: bool,
     #[command(flatten)]
     pub headless: HeadlessArgs,
     /// Override the CLI chat proxy base URL.
@@ -589,6 +586,7 @@ pub struct LeaderArgs {
     name = "bladerunner",
     version = env!("VERSION_WITH_COMMIT"),
     about = "Bladerunner coding agent",
+    after_help = "  hermes       Run the bundled personal agent (bladerunner hermes --help)",
     disable_version_flag = true,
     next_display_order = None,
     help_template = "\

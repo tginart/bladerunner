@@ -225,6 +225,7 @@ pub struct SubagentSessionResources {
 /// values. The builder converts these into type-erased `Resources` entries
 /// internally, so callers never touch `Resources` directly.
 pub struct SessionContext {
+    pub client_managed_context: bool,
     /// Terminal backend for shell execution (bash, kill_task, task_output).
     pub backend: Arc<dyn TerminalBackend>,
     /// Async file system abstraction (read_file, search_replace).
@@ -1225,20 +1226,21 @@ impl ToolRegistryBuilder {
         }
         let renderer_arc = Arc::new(renderer.clone());
         resources.insert(renderer);
-        let (scheduler_cmd_rx, scheduler_cancel_token) =
-            if let Some(parent_handle) = ctx.parent_scheduler_handle {
-                resources.insert(parent_handle);
-                (None, None)
-            } else {
-                let (scheduler_cmd_tx, scheduler_cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-                let cancel_token = tokio_util::sync::CancellationToken::new();
-                resources.insert(
-                    crate::implementations::grok_build::scheduler::types::SchedulerHandle(
-                        scheduler_cmd_tx,
-                    ),
-                );
-                (Some(scheduler_cmd_rx), Some(cancel_token))
-            };
+        let (scheduler_cmd_rx, scheduler_cancel_token) = if ctx.client_managed_context {
+            (None, None)
+        } else if let Some(parent_handle) = ctx.parent_scheduler_handle {
+            resources.insert(parent_handle);
+            (None, None)
+        } else {
+            let (scheduler_cmd_tx, scheduler_cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+            let cancel_token = tokio_util::sync::CancellationToken::new();
+            resources.insert(
+                crate::implementations::grok_build::scheduler::types::SchedulerHandle(
+                    scheduler_cmd_tx,
+                ),
+            );
+            (Some(scheduler_cmd_rx), Some(cancel_token))
+        };
         let shared_resources = resources.into_shared();
         if let (Some(cmd_rx), Some(cancel_token)) = (scheduler_cmd_rx, &scheduler_cancel_token) {
             let actor = crate::implementations::grok_build::scheduler::actor::SchedulerActor {
@@ -2200,6 +2202,7 @@ mod tests {
             notification_handle: crate::notification::ToolNotificationHandle::noop(),
             owner_session_id: None,
             subagent: None,
+            client_managed_context: false,
             parent_scheduler_handle: None,
             skills: vec![],
             state_path: tmp.path().join("state.json"),

@@ -4,7 +4,6 @@
 //! `handle_input()` and `draw()` methods. The event loop calls these
 //! and knows nothing about input routing, overlays, or view internals.
 use super::ScreenMode;
-use super::assistant_home::{AssistantHome, AssistantRow};
 use crate::acp::model_state::ModelState;
 use crate::actions::{ActionId, ActionRegistry, When};
 use crate::appearance::AppearanceConfig;
@@ -597,7 +596,6 @@ fn is_official_xai_model(model_id: &str) -> bool {
 pub(crate) fn is_api_key_label(s: &str) -> bool {
     s.trim().to_ascii_lowercase().replace([' ', '_', '-'], "") == "apikey"
 }
-
 /// Pending re-exec into another screen mode (see `/minimal` / `/fullscreen`).
 #[derive(Debug, Clone)]
 pub struct ScreenModeRelaunch {
@@ -744,8 +742,6 @@ pub struct AppView {
     /// `event_loop::run` from `connection.leader_status_rx.is_some()`;
     /// defaults to `false` (non-leader, dashboard hidden).
     pub leader_mode: bool,
-    pub assistant_incompatible: bool,
-    /// The local --no-memory flag also blocks direct note writes in the pager.
     pub no_memory: bool,
     /// App-level credit balance used to show the usage warning on the
     /// welcome screen before any agent session exists.
@@ -860,8 +856,6 @@ pub struct AppView {
     pub welcome_menu_index: Option<usize>,
     /// Hit-test rects for welcome menu items (populated during render).
     pub welcome_menu_rects: Vec<ratatui::layout::Rect>,
-    pub(crate) assistant_home: AssistantHome,
-    pub assistant_picker: Option<super::assistant_picker::AssistantPicker>,
     /// Whether the welcome menu currently includes a "Changelog" row (above
     /// Quit). Set during render; the input handler uses it to size the menu and
     /// map the extra row to the release-notes action.
@@ -1598,8 +1592,6 @@ impl AppView {
             minimal_state: crate::minimal_api::MinimalState::default(),
             welcome_menu_index: None,
             welcome_menu_rects: Vec::new(),
-            assistant_home: Default::default(),
-            assistant_picker: None,
             welcome_show_changelog_action: false,
             welcome_import_banner_rect: None,
             last_mouse_pos: None,
@@ -1748,7 +1740,6 @@ impl AppView {
             has_external_auth_provider: false,
             tier_restricted_commands: Vec::new(),
             leader_mode: false,
-            assistant_incompatible: false,
             no_memory: false,
             credit_balance: None,
             auto_topup: None,
@@ -2710,11 +2701,6 @@ impl AppView {
             }
             _ => None,
         };
-        if !matches!(ev, Event::Resize(..))
-            && let Some(picker) = &mut self.assistant_picker
-        {
-            return picker.input(ev);
-        }
         let hover_changed = self.tooltips.update(pointer, arrived_at);
         let outcome = self.route_input(ev, arrived_at, paste_provenance);
         if hover_changed && matches!(outcome, InputOutcome::Unchanged) {
@@ -2916,12 +2902,10 @@ impl AppView {
                     new_worktree_dialog: &mut self.new_worktree_dialog,
                     menu_index: &mut self.welcome_menu_index,
                     menu_rects: &self.welcome_menu_rects,
-                    assistant_rows: &self.assistant_home.rows,
                     menu_count: if zdr_blocked {
                         2
                     } else {
-                        3 + self.assistant_home.rows.len()
-                            + if self.has_claude_import { 1 } else { 0 }
+                        3 + if self.has_claude_import { 1 } else { 0 }
                             + if self.welcome_show_changelog_action {
                                 1
                             } else {
@@ -3653,7 +3637,6 @@ struct WelcomeInputCtx<'a> {
     new_worktree_dialog: &'a mut Option<NewWorktreeDialogState>,
     menu_index: &'a mut Option<usize>,
     menu_rects: &'a [ratatui::layout::Rect],
-    assistant_rows: &'a [AssistantRow],
     menu_count: usize,
     prompt_rect: Option<&'a ratatui::layout::Rect>,
     import_banner_rect: Option<&'a ratatui::layout::Rect>,
@@ -3749,7 +3732,7 @@ impl WelcomeInputCtx<'_> {
         }
     }
 
-    /// Purpose: Complete SSH destinations before Home sends text to the chief.
+    /// Purpose: Complete SSH destinations before Home submits the prompt.
     /// Input: One key from the focused prompt. Output: True if the menu consumed the key.
     fn handle_ssh_menu(&mut self, key: KeyCode) -> bool {
         if self.prompt.text() == "/ssh" && matches!(key, KeyCode::Enter | KeyCode::Tab) {
@@ -4278,16 +4261,6 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
                 ctx.prompt.set_text("");
                 return InputOutcome::Action(action);
             }
-            if matches!(ctx.prompt.text().trim(), "/assistants" | "/chief") {
-                ctx.prompt.set_text("");
-                return InputOutcome::Action(Action::Assistant("team", String::new()));
-            }
-            if let Some(chief) = ctx.assistant_rows.first() {
-                if ctx.prompt.text().trim().is_empty() {
-                    return chief.action();
-                }
-                return InputOutcome::Action(Action::Assistant("send-chief", chief.name.clone()));
-            }
             return InputOutcome::Action(Action::NewSession);
         }
         if matches!(ctx.auth_state, AuthState::Done) {
@@ -4298,33 +4271,6 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
             }
             if key!('w', CONTROL).matches(key) && ctx.cwd_has_git_ancestor {
                 return InputOutcome::Action(Action::OpenNewWorktreeDialog);
-            }
-            if key!('a', CONTROL).matches(key) {
-                return InputOutcome::Action(Action::Assistant("team", String::new()));
-            }
-            if let Some(chief) = ctx.assistant_rows.first() {
-                if key!('g', CONTROL).matches(key) {
-                    return chief.action();
-                }
-                if key!('n', CONTROL).matches(key) {
-                    return InputOutcome::Action(Action::NewSession);
-                }
-                if key!(Esc).matches(key) && !*ctx.prompt_focused {
-                    *ctx.menu_index = None;
-                    *ctx.prompt_focused = true;
-                    return InputOutcome::Changed;
-                }
-                if *ctx.prompt_focused
-                    && ctx.prompt.text().is_empty()
-                    && let Some(outcome) = handle_menu_nav(key, ctx.menu_index, ctx.menu_count)
-                {
-                    *ctx.prompt_focused = false;
-                    return outcome;
-                }
-                if !*ctx.prompt_focused && crate::input::key::is_text_input_key(key) {
-                    *ctx.prompt_focused = true;
-                    *ctx.menu_index = None;
-                }
             }
             if key!('s', CONTROL).matches(key) {
                 return InputOutcome::Action(Action::FetchSessionList);
@@ -4345,8 +4291,7 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
         if matches!(ctx.auth_state, AuthState::Done) && crate::input::key::is_shift_tab(key) {
             return InputOutcome::ActionThenForward(Action::NewSession);
         }
-        if ctx.assistant_rows.is_empty()
-            && *ctx.prompt_focused
+        if *ctx.prompt_focused
             && matches!(ctx.auth_state, AuthState::Done)
             && let KeyCode::Char(ch) = key.code
             && (crate::input::key::is_text_input_key(key)
@@ -4375,11 +4320,8 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
             if key!(Enter).matches(key)
                 && let Some(idx) = *ctx.menu_index
             {
-                if let Some(row) = ctx.assistant_rows.get(idx) {
-                    return row.action();
-                }
                 return dispatch_menu_action(
-                    idx - ctx.assistant_rows.len(),
+                    idx,
                     ctx.has_claude_import,
                     ctx.show_changelog_action,
                     ctx.changelog_markdown.as_deref(),
@@ -4493,7 +4435,7 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
                 if !ctx.has_access || ctx.is_zdr_blocked {
                     return InputOutcome::Unchanged;
                 }
-                if !ctx.assistant_rows.is_empty() {
+                if text.starts_with("/ssh") || ctx.prompt.text().starts_with("/ssh") {
                     *ctx.prompt_focused = true;
                     *ctx.menu_index = None;
                     ctx.prompt.handle_paste(text);
@@ -4534,10 +4476,6 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
                         if !ctx.has_access {
                             return dispatch_access_gate_menu_action(i);
                         }
-                        if let Some(row) = ctx.assistant_rows.get(i) {
-                            return row.action();
-                        }
-                        let i = i - ctx.assistant_rows.len();
                         if ctx.has_claude_import
                             && i == 0
                             && mouse.column >= rect.x + rect.width.saturating_sub(4)
@@ -5220,10 +5158,6 @@ impl AppView {
                         links.clear();
                         setup.draw(buf, view_area);
                         None
-                    } else if let Some(picker) = &mut self.assistant_picker {
-                        links.clear();
-                        picker.draw(buf, view_area);
-                        None
                     } else {
                         cursor
                     }
@@ -5266,11 +5200,7 @@ impl AppView {
                                 )
                             })
                             .or(self.announcement.as_ref());
-                        self.assistant_home
-                            .refresh(!self.welcome_prompt.text().is_empty());
                         let welcome_params = crate::views::welcome::WelcomeRenderParams {
-                            chief: self.assistant_home.chief.as_ref(),
-                            assistant_rows: &self.assistant_home.rows,
                             prompt_focus: if self.welcome_prompt_focused {
                                 WelcomePromptFocus::Focused
                             } else {
@@ -5968,7 +5898,6 @@ impl AppView {
     fn is_scroll_blocking_modal_open(&self) -> bool {
         let cloud_modal_open = false;
         self.ssh_setup.is_some()
-            || self.assistant_picker.is_some()
             || matches!(self.active_view, ActiveView::Agent(id) if self.agents.get(&id).is_some_and(|a| a.extensions_modal.is_some() || a.active_modal.is_some()))
             || self.import_claude_modal.is_some()
             || self.new_worktree_dialog.is_some()
@@ -6968,8 +6897,6 @@ pub(crate) mod tests {
             welcome_tip_typing_dismissed: false,
             welcome_menu_index: None,
             welcome_menu_rects: Vec::new(),
-            assistant_home: Default::default(),
-            assistant_picker: None,
             welcome_show_changelog_action: false,
             welcome_import_banner_rect: None,
             last_mouse_pos: None,
@@ -7049,7 +6976,6 @@ pub(crate) mod tests {
             has_external_auth_provider: false,
             tier_restricted_commands: Vec::new(),
             leader_mode: true,
-            assistant_incompatible: false,
             no_memory: false,
             credit_balance: None,
             auto_topup: None,
@@ -10252,45 +10178,11 @@ pub(crate) mod tests {
         let outcome = app.handle_input(&key_event(KeyCode::Char('n'), KeyModifiers::NONE));
         assert!(matches!(outcome, InputOutcome::Unchanged));
     }
-    fn welcome_with_chief() -> AppView {
+    #[test]
+    fn welcome_ssh_menu_completes_before_dispatch() {
         let mut app = test_app();
         app.auth_state = AuthState::Done;
         app.welcome_prompt_focused = true;
-        app.assistant_home.rows.push(AssistantRow {
-            name: "Ada".into(),
-            command: "assistants",
-            label: "Talk to Ada".into(),
-            key: "ctrl+g",
-        });
-        app
-    }
-
-    #[test]
-    fn welcome_chief_keeps_text_and_paste_until_enter() {
-        let mut app = welcome_with_chief();
-        let typed = app.handle_input(&key_event(KeyCode::Char('h'), KeyModifiers::NONE));
-        assert!(matches!(typed, InputOutcome::Changed));
-        let _ = app.handle_input(&Event::Paste("ello\nAda".into()));
-        assert_eq!(app.welcome_prompt.text(), "hello\nAda");
-        let sent = app.handle_input(&key_event(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(matches!(sent,
-            InputOutcome::Action(Action::Assistant("send-chief", name)) if name == "Ada"));
-    }
-
-    #[test]
-    fn welcome_assistants_command_never_goes_to_the_chief() {
-        let mut app = welcome_with_chief();
-        app.welcome_prompt.set_text("/assistants");
-        assert!(matches!(
-            app.handle_input(&key_event(KeyCode::Enter, KeyModifiers::NONE)),
-            InputOutcome::Action(Action::Assistant("team", _))
-        ));
-        assert!(app.welcome_prompt.text().is_empty());
-    }
-
-    #[test]
-    fn welcome_ssh_menu_completes_before_chief_dispatch() {
-        let mut app = welcome_with_chief();
         let press =
             |app: &mut AppView, code| app.handle_input(&key_event(code, KeyModifiers::NONE));
         let _ = app.handle_input(&Event::Paste("/ssh".into()));
@@ -10315,28 +10207,6 @@ pub(crate) mod tests {
         assert!(matches!(press(&mut app, KeyCode::Enter),
             InputOutcome::Action(Action::Ssh(args)) if args == "new user@box ~/app"));
         assert!(app.welcome_prompt.text().is_empty());
-    }
-
-    #[test]
-    fn welcome_chief_shortcuts_and_menu_have_distinct_destinations() {
-        let mut app = welcome_with_chief();
-        let ctrl = |ch| key_event(KeyCode::Char(ch), KeyModifiers::CONTROL);
-        assert!(matches!(app.handle_input(&ctrl('g')),
-            InputOutcome::Action(Action::Assistant("assistants", name)) if name == "Ada"));
-        assert!(matches!(
-            app.handle_input(&ctrl('n')),
-            InputOutcome::Action(Action::NewSession)
-        ));
-        assert!(matches!(
-            app.handle_input(&ctrl('a')),
-            InputOutcome::Action(Action::Assistant("team", _))
-        ));
-        let _ = app.handle_input(&key_event(KeyCode::Down, KeyModifiers::NONE));
-        assert_eq!(app.welcome_menu_index, Some(0));
-        assert!(
-            matches!(app.handle_input(&key_event(KeyCode::Enter, KeyModifiers::NONE)),
-            InputOutcome::Action(Action::Assistant("assistants", name)) if name == "Ada")
-        );
     }
 
     #[test]

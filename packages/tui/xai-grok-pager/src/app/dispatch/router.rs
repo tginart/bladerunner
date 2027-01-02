@@ -215,9 +215,6 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
     app.reconcile_foreign_resume_launch();
     let effects = match action {
         Action::Ssh(args) => super::ssh::dispatch_ssh(app, &args),
-        Action::Assistant(command, name) => {
-            super::assistant::dispatch_assistant(app, command, &name)
-        }
         Action::Quit | Action::QuitConfirmed => {
             if let Some(tx) = &app.voice_cmd_tx {
                 let _ = tx.try_send(xai_grok_voice::VoiceCommand::Shutdown);

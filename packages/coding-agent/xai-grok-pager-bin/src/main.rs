@@ -1169,6 +1169,13 @@ async fn run_agent_command(
         .map_err(|e| anyhow::anyhow!("Failed to load config: {}", e))?;
     let mut agent_config = AgentConfig::new_from_toml_cfg(&raw_config)
         .map_err(|e| anyhow::anyhow!("Failed to create agent config: {}", e))?;
+    if agent_args.client_managed_context {
+        anyhow::ensure!(
+            agent_args.no_leader && matches!(agent_args.mode, Some(AgentCmd::Stdio)),
+            "--client-managed-context requires --no-leader and stdio"
+        );
+        agent_config.client_managed_context = true;
+    }
     agent_config.default_model_override = agent_args.model.clone();
     agent_config.reasoning_effort_override = agent_args
         .reasoning_effort
@@ -1208,7 +1215,7 @@ async fn run_agent_command(
         cli_web_search_provider: web_search,
         cli_session_summary_model: None,
         cli_experimental_memory: false,
-        cli_no_memory: false,
+        cli_no_memory: agent_args.client_managed_context,
         disable_web_search,
         todo_gate: false,
         laziness_debug_log: None,
@@ -2047,7 +2054,14 @@ fn run_auth_helper(helper: &xai_grok_pager::app::cli::AuthHelperCommand) -> i32 
     }
 }
 
+#[cfg(unix)]
+mod hermes;
 fn main() {
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("hermes")) {
+        eprintln!("bladerunner hermes: {:#}", hermes::launch().unwrap_err());
+        std::process::exit(1);
+    }
     #[cfg(unix)]
     if let Some(code) = xai_grok_pager::views::desktop::maybe_run_host() {
         std::process::exit(code);
@@ -2161,80 +2175,6 @@ fn main() {
         std::process::exit(1);
     }
 }
-/// Purpose: Dispatch assistant management before the normal resume path.
-/// Input: The command arguments. Output: An optional saved session to attach.
-async fn assistant_command(
-    words: &[String],
-    args: &PagerArgs,
-) -> Result<Option<xai_grok_shell::assistant::Assistant>> {
-    use xai_grok_shell::assistant::{self, service};
-    let words: Vec<_> = words.iter().map(String::as_str).collect();
-    if !matches!(
-        words.as_slice(),
-        [] | ["list"] | ["chief", _] | ["demote", ..] | ["startup", _]
-    ) {
-        anyhow::ensure!(
-            args.sandbox.as_deref().is_none_or(|mode| mode == "off")
-                && args.allow_rules.is_empty()
-                && args.deny_rules.is_empty()
-                && !args.no_memory
-                && !args.disable_web_search
-                && !args.no_leader,
-            "The leader cannot preserve these launch flags"
-        );
-    }
-    match words.as_slice() {
-        [] | ["list"] => println!("{}", assistant::summary()?),
-        ["service"] => service::run().await?,
-        ["service", "detached"] => service::run_detached().await?,
-        ["start"] | ["retry"] => service::start()?,
-        ["chief", name] => assistant::designate(name)?,
-        ["demote", name, rest @ ..] => assistant::demote(
-            &assistant::named(name)?.id,
-            rest.first().copied().unwrap_or(""),
-        )?,
-        ["directory", name, path] => {
-            assistant::change_directory(name, std::path::Path::new(path))?;
-            service::start()?;
-        }
-        ["startup", mode] => println!("{}", assistant::startup::configure(mode)?),
-        ["promote", name, id] => {
-            let a = assistant::promote(
-                id,
-                name,
-                &std::env::current_dir()?,
-                args.yolo,
-                args.permission_mode_flag.as_deref() == Some("auto"),
-            )?;
-            let startup = service::activate(&a).await?;
-            println!(
-                "{} · {} · {}",
-                a.name,
-                if a.chief {
-                    "Chief of Staff"
-                } else {
-                    "Assistant"
-                },
-                a.status()
-            );
-            if let Some(notice) = startup {
-                println!("{notice}");
-            }
-        }
-        [name] | [name, "from-home", _] => {
-            let a = assistant::named(name)?;
-            if a.active {
-                a.check_launch_mode(args.yolo, args.permission_mode_flag.as_deref())?;
-                a.check_folder()?;
-                service::start()?;
-            }
-            return Ok(Some(a));
-        }
-        _ => anyhow::bail!("See bladerunner assistant --help"),
-    }
-    Ok(None)
-}
-
 async fn async_main(args: PagerArgs) -> Result<()> {
     // Record the main runtime handle so sync call sites with no runtime
     // context (e.g. the Kimi bearer resolver on a plain std thread) can run
@@ -2282,39 +2222,7 @@ async fn async_main(args: PagerArgs) -> Result<()> {
     if let Some(Command::Wrap(ref wrap_args)) = args.command {
         return xai_grok_pager::wrap_cmd::run(wrap_args);
     }
-    if let Some(Command::Assistant { args: words }) = &args.command {
-        let Some(a) = assistant_command(words, &args).await? else {
-            return Ok(());
-        };
-        if let [_, source, token] = words.as_slice()
-            && source == "from-home"
-        {
-            args.prompt = Some(a.take_home_message(token)?);
-        }
-        args.command = None;
-        args.resume_session = Some(a.id);
-        args.cwd = Some(a.cwd.clone());
-        std::env::set_current_dir(&a.cwd)?;
-    }
     args.pin_local_resume_target()?;
-    if let Some(id) = args.session_to_resume()
-        && let Some(a) = xai_grok_shell::assistant::profile(id)?
-    {
-        if a.active {
-            a.check_launch_mode(args.yolo, args.permission_mode_flag.as_deref())?;
-            anyhow::ensure!(
-                !args.no_leader
-                    && !args.no_memory
-                    && !args.disable_web_search
-                    && args.sandbox.as_deref().is_none_or(|mode| mode == "off")
-                    && args.allow_rules.is_empty()
-                    && args.deny_rules.is_empty(),
-                "An active assistant requires its leader and saved permission mode"
-            );
-            // The leader restores the profile on session/load. Keep /new at launch defaults.
-            args.leader = true;
-        }
-    }
     let saved_profile = args.saved_resume_profile();
     let sandbox_profile_arg = match args.startup_sandbox_profile(saved_profile.as_deref()) {
         xai_grok_pager::app::cli::SandboxStartup::Apply(profile) => profile,
@@ -2428,7 +2336,7 @@ async fn async_main(args: PagerArgs) -> Result<()> {
                     .map_err(|e| anyhow::anyhow!("Failed to create agent config: {e}"))?;
                 return xai_grok_pager::models::list_available_models(&agent_config).await;
             }
-            Command::SshPortal { .. } | Command::Assistant { .. } => {
+            Command::SshPortal { .. } => {
                 unreachable!("handled before resume")
             }
             Command::Leader(leader_args) => {

@@ -16,6 +16,10 @@ name = "bladerunner"
 path = "src/main.rs"
 
 [dependencies]
+flate2.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
 # The pager library (all application logic + the public API main.rs drives).
 xai-grok-pager = { path = "../../tui/xai-grok-pager", default-features = false }
 # Optional scrollback-native render mode, wired in via the fn-pointer seam.
@@ -83,7 +87,6 @@ serial_test = { workspace = true }
 # `PagerArgs::try_parse_from` in the CLI-parsing unit tests (needs the
 # `clap::Parser` trait in scope).
 clap = { workspace = true, features = ["derive"] }
-tempfile = { workspace = true }
 
 [features]
 default = [

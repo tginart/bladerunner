@@ -5,7 +5,7 @@
 //! the ACP sender, then use [`info`], [`warn`], [`error`], [`debug`]
 //! from anywhere.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use agent_client_protocol as acp;
 use tokio::runtime::Handle;
@@ -14,11 +14,7 @@ use xai_grok_telemetry::unified_log::{
     ClientLogEntry, LOG_METHOD, LogLevel, LogNotificationParams, LogSource,
 };
 
-static ACP_TX: Mutex<Option<AcpAgentTx>> = Mutex::new(None);
-
-pub(crate) fn replace_sender(tx: AcpAgentTx) {
-    *ACP_TX.lock().unwrap() = Some(tx);
-}
+static ACP_TX: OnceLock<AcpAgentTx> = OnceLock::new();
 static BUFFER: Mutex<Vec<ClientLogEntry>> = Mutex::new(Vec::new());
 
 /// Initialize the unified log forwarder with the ACP sender.
@@ -28,7 +24,7 @@ static BUFFER: Mutex<Vec<ClientLogEntry>> = Mutex::new(Vec::new());
 /// seconds so events are delivered promptly without manual flush calls.
 /// Entries buffered before this call will be picked up on the first tick.
 pub fn init(tx: AcpAgentTx) {
-    replace_sender(tx);
+    let _ = ACP_TX.set(tx);
     tokio::spawn(async {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -57,7 +53,7 @@ fn push_entry(lvl: LogLevel, msg: &str, sid: Option<&str>, ctx: Option<serde_jso
         buf.push(entry);
         // Auto-flush when we have a reasonable batch, but only if the ACP
         // sender is ready -- otherwise keep buffering until an explicit flush().
-        if buf.len() >= 16 && ACP_TX.lock().unwrap().is_some() {
+        if buf.len() >= 16 && ACP_TX.get().is_some() {
             let entries: Vec<ClientLogEntry> = buf.drain(..).collect();
             drop(buf);
             send_entries(entries);
@@ -78,9 +74,7 @@ fn build_notification(entries: Vec<ClientLogEntry>) -> Option<acp::ExtNotificati
 }
 
 fn send_entries(entries: Vec<ClientLogEntry>) {
-    let Some(tx) = ACP_TX.lock().unwrap().clone() else {
-        return;
-    };
+    let Some(tx) = ACP_TX.get() else { return };
     let Some(notification) = build_notification(entries) else {
         return;
     };
@@ -89,6 +83,7 @@ fn send_entries(entries: Vec<ClientLogEntry>) {
     let Ok(handle) = Handle::try_current() else {
         return;
     };
+    let tx = tx.clone();
     handle.spawn(async move {
         let _ = xai_acp_lib::acp_send(notification, &tx).await;
     });
@@ -118,13 +113,11 @@ pub async fn flush_blocking() {
         }
         buf.drain(..).collect::<Vec<_>>()
     };
-    let Some(tx) = ACP_TX.lock().unwrap().clone() else {
-        return;
-    };
+    let Some(tx) = ACP_TX.get() else { return };
     let Some(notification) = build_notification(entries) else {
         return;
     };
-    let _ = xai_acp_lib::acp_send(notification, &tx).await;
+    let _ = xai_acp_lib::acp_send(notification, tx).await;
 }
 
 /// Log an info-level entry.

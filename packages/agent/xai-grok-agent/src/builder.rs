@@ -79,6 +79,7 @@ pub struct AgentBuilder {
     custom_system_prompt: Option<String>,
     compaction_policy: CompactionPolicy,
     reminder_policy: ReminderPolicy,
+    client_managed_context: bool,
     memory_enabled: bool,
     memory_global_path: Option<String>,
     memory_workspace_path: Option<String>,
@@ -226,6 +227,7 @@ impl AgentBuilder {
             custom_system_prompt: None,
             compaction_policy: CompactionPolicy::default(),
             reminder_policy: ReminderPolicy::default(),
+            client_managed_context: false,
             memory_enabled: false,
             memory_global_path: None,
             memory_workspace_path: None,
@@ -349,6 +351,10 @@ impl AgentBuilder {
     }
     pub fn with_compaction_policy(mut self, policy: CompactionPolicy) -> Self {
         self.compaction_policy = policy;
+        self
+    }
+    pub fn with_client_managed_context(mut self, enabled: bool) -> Self {
+        self.client_managed_context = enabled;
         self
     }
     pub fn with_memory_enabled(mut self, enabled: bool) -> Self {
@@ -682,6 +688,29 @@ impl AgentBuilder {
     /// This is the full 10-step build process from the architecture doc.
     pub async fn build(mut self) -> Result<Agent, AgentBuildError> {
         let mut definition = self.resolve_definition();
+        if self.client_managed_context {
+            definition.discover_skills = false;
+            definition.inherit_skills = false;
+            definition.skills.clear();
+            self.preloaded_skills = None;
+            self.memory_enabled = false;
+            // Apply the same clamp after every model switch and child rebuild.
+            definition
+                .session_tools_denylist
+                .get_or_insert_default()
+                .extend(
+                    [
+                        "memory_search",
+                        "memory_get",
+                        "skill",
+                        "load_skill",
+                        "scheduler_create",
+                        "scheduler_list",
+                        "scheduler_delete",
+                    ]
+                    .map(String::from),
+                );
+        }
         let working_dir_str = self.working_directory.to_str().unwrap_or(".").to_string();
         let skill_info = if let Some(preloaded) = self.preloaded_skills.take() {
             preloaded
@@ -1065,6 +1094,7 @@ impl AgentBuilder {
                 notification_handle: self.notification_handle.clone(),
                 owner_session_id: self.owner_session_id.clone(),
                 subagent: None,
+                client_managed_context: self.client_managed_context,
                 parent_scheduler_handle: self.parent_scheduler_handle.take(),
                 skills: skill_info.clone(),
                 state_path,
@@ -1205,6 +1235,7 @@ impl AgentBuilder {
                     .to_string(),
             ),
             is_non_interactive: self.is_non_interactive,
+            client_managed_context: self.client_managed_context,
             system_prompt_label: self.system_prompt_label,
         };
         let system_prompt = prompt_context
@@ -1577,11 +1608,18 @@ mod tests {
                 std::collections::HashMap::from([("model".to_string(), "child_model".to_string())]),
             )]),
         );
-        let rendered = renderer
-            .render(&task_model_guidance(&["alpha".to_string()]))
-            .expect("model guidance should render");
-        assert!(rendered.contains("Omit `child_model` to inherit the parent model"));
-        assert!(!rendered.contains("params.task.model"));
+        for slugs in [vec![], vec!["alpha".to_string()]] {
+            let rendered = renderer
+                .render(&task_model_guidance(&slugs))
+                .expect("model guidance should render");
+            // The instruction can start a sentence or follow a conditional clause.
+            assert!(
+                rendered
+                    .to_ascii_lowercase()
+                    .contains("omit `child_model` to inherit the parent model")
+            );
+            assert!(!rendered.contains("params.task.model"));
+        }
     }
     #[test]
     fn child_task_description_is_concise() {

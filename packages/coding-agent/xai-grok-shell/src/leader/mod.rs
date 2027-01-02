@@ -75,10 +75,6 @@ pub use server::{
     LeaderServerControlState, LeaderServerMetadata, ServerError, ServerHandle, run_leader_server,
     spawn_leader_server,
 };
-pub(crate) use server::{
-    extract_interaction_resolved_tool_call_id, extract_interaction_tool_call_id,
-    extract_session_id, is_interaction_request,
-};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -538,17 +534,15 @@ fn reachable_leader_pids(leaders: &[LeaderDescriptor]) -> Vec<(u32, String)> {
 /// (captured in unified.jsonl) so operators can attribute eviction kills; the `tracing`
 /// lines are kept for local debug. Errors are logged, never fatal.
 pub async fn kill_stale_reachable_leaders(reason: &'static str) {
-    let targets = reachable_leader_pids(&discover_leaders().await);
-    // Discovery cannot tell which leader owns an assistant. Avoid an automatic
-    // kill unless the registry confirms that all sessions are regular.
-    match crate::assistant::list() {
-        Ok(profiles) if profiles.iter().any(|a| a.active) => return,
-        Err(error) => {
-            warn!(%error, "cannot verify assistant ownership, skip leader cleanup");
-            return;
-        }
-        Ok(_) => {}
+    // Another installation can still own an active legacy session during migration.
+    if crate::util::grok_home::grok_home()
+        .join("assistants/registry.json")
+        .try_exists()
+        .unwrap_or(true)
+    {
+        return;
     }
+    let targets = reachable_leader_pids(&discover_leaders().await);
     let discovered = targets.len();
     crate::unified_log::info(
         "leader.startup_kill.begin",

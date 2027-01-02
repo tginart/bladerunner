@@ -86,8 +86,6 @@ pub const SCHEDULER_BACKGROUND_LOOPS_META_KEY: &str = "x.ai/schedulerBackgroundL
 /// and should be stored/managed by the caller.
 #[derive(Clone)]
 pub struct SessionHandle {
-    /// Profile revision that this actor loaded. None for ordinary sessions.
-    pub assistant_generation: Option<u64>,
     pub context_window_selection: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub cmd_tx: mpsc::UnboundedSender<SessionCommand>,
     /// Persistence channel shared with the actor (used by extension handlers).
@@ -97,6 +95,7 @@ pub struct SessionHandle {
     /// Shared with the session actor so external cancellation paths can target
     /// subagents launched by the active turn only.
     pub current_prompt_id: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    pub(crate) client_references: crate::session::client_context::References,
     /// Open blocking reverse-requests (permission / question / plan-approval),
     /// keyed by `tool_call_id`. Mirrors `current_prompt_id`: the same `Arc` is
     /// shared with the session actor, which inserts on issue and removes on
@@ -292,7 +291,8 @@ impl SessionHandle {
         }
         rx.await.unwrap_or(Err("session actor died".to_string()))
     }
-    /// Checks turns, queued inputs, background commands and workflows.
+    /// Returns `true` if the session has work in flight: a running turn or
+    /// queued inputs (`running_task.is_some() || !pending_inputs.is_empty()`).
     ///
     /// Used by the leader's idle-unload decision on client disconnect.
     /// Falls back to `true` (conservative: keep the session resident, never

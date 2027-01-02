@@ -1776,7 +1776,14 @@ pub(super) fn detect_plan_mode_change(update: &acp::SessionUpdate, agent: &mut A
     let was_active = agent.plan_mode_active;
     let now_active = mode.is_plan();
     agent.plan_mode_active = now_active;
-    agent.plan_mode_pending = None;
+    // A late Plan reply must not cancel the exit that is still in flight.
+    // Consume this exception once so later tool-driven changes remain authoritative.
+    let late_entry = std::mem::take(&mut agent.superseded_plan_entry)
+        && now_active
+        && agent.plan_mode_pending == Some(false);
+    if !late_entry {
+        agent.plan_mode_pending = None;
+    }
     if was_active != now_active {
         tracing::info!(
             mode_id = %cmu.current_mode_id.0,

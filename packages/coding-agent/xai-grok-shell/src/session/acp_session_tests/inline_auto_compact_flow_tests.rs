@@ -102,6 +102,7 @@ async fn create_test_actor(
         attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
         chat_state_handle,
         unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
+        client_references: Default::default(),
         current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
         deadline: crate::session::acp_session::deadline::SessionDeadline::new(Default::default()),
         pending_interactions: std::sync::Arc::new(std::sync::Mutex::new(
@@ -609,6 +610,7 @@ async fn create_test_actor_with_memory(
         attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
         chat_state_handle,
         unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
+        client_references: Default::default(),
         current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
         deadline: crate::session::acp_session::deadline::SessionDeadline::new(Default::default()),
         pending_interactions: std::sync::Arc::new(std::sync::Mutex::new(
@@ -1417,6 +1419,7 @@ async fn test_e2e_idle_resume_refreshes_model_metadata() {
                 attach_non_interactive: std::rc::Rc::new(std::cell::Cell::new(false)),
                 chat_state_handle,
                 unattributed_background_usage: std::sync::atomic::AtomicBool::new(false),
+                client_references: Default::default(),
                 current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
                 deadline: crate::session::acp_session::deadline::SessionDeadline::new(
                     Default::default(),

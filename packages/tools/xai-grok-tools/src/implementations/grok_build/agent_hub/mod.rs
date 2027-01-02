@@ -67,7 +67,6 @@ const GONE_STATUS: &str = "gone";
 pub enum AgentHubOp {
     #[default]
     List,
-    Assign,
     Send,
     Inbox,
     Wait,
@@ -84,7 +83,7 @@ pub struct AgentHubInput {
     #[serde(default)]
     pub hub: Option<String>,
     #[schemars(
-        description = "List your memberships (no hub) or a hub's members and channels, send or reply, check the inbox, wait, read, search, create a channel, or assign work."
+        description = "List your memberships (no hub) or a hub's members and channels, send or reply, check the inbox, wait, read, search, or create a channel."
     )]
     pub op: AgentHubOp,
     #[serde(default)]
@@ -158,7 +157,6 @@ impl AgentHubInput {
         match self.op {
             AgentHubOp::List if self.lists_memberships() => "Hub: list memberships".into(),
             AgentHubOp::List => format!("Hub: list members in {}", target(&self.hub)),
-            AgentHubOp::Assign => format!("Delegate to {}", target(&self.to)),
             AgentHubOp::Send => match &self.reply_to {
                 Some(parent) => format!("Hub: reply to {parent}"),
                 None => format!("Hub: message {} in {}", target(&self.to), target(&self.hub)),
@@ -341,12 +339,11 @@ impl crate::types::tool_metadata::ToolMetadata for AgentHubTool {
     fn description_template(&self) -> &str {
         r#"Talk with other agents in your hub: channels and DMs, like Slack.
 
-Main and its subagents share the private `@work` hub. Only Main can also join named project hubs and the `assistants` team hub. DMs and mentions can reach Main from all joined hubs.
+Main and its subagents share the private `@work` hub. Only Main can also join named project hubs. DMs and mentions can reach Main from all joined hubs.
 
 Always specify `hub`, even for `@work`, except to list your memberships or reply to a message.
 Use `{"op":"list"}` to see only your hubs and handles. Use `{"op":"list","hub":"api"}` for the members and channels of api.
 For a new message, set `hub` and `to`. For a reply, use `send` with `replyTo` and `text`. The message ID determines the hub and conversation.
-Only the Chief of Staff may use `assign` in the assistants hub. Set `to` to one assistant handle and `text` to a task within the user's instructions. The recipient uses its own permissions.
 
 Ops:
 - list: with `hub`, show active members (@handle, label, status) and channels with unread and pin counts. Set `includeGone` to true to also show members marked `gone`.
@@ -462,7 +459,6 @@ impl xai_tool_runtime::Tool for AgentHubTool {
         };
         let out = match input.op {
             AgentHubOp::List => run_list(&bus, &self_id, &input),
-            AgentHubOp::Assign => assign(&bus, &self_id, &input),
             AgentHubOp::Send => run_send(&bus, &self_id, &input),
             AgentHubOp::Inbox | AgentHubOp::Wait => {
                 let limit = input
@@ -560,48 +556,6 @@ fn peer_status(member: &Member, presence: Option<&Presence>) -> &'static str {
     }
 }
 
-/// Purpose: Accept explicit work only from the current Chief of Staff.
-/// Input: A tool call on the team connection. Output: A task for one assistant.
-/// Note: Check the sender and recipient under the same lock as the insert.
-fn assign(bus: &AgentBus, id: &str, input: &AgentHubInput) -> anyhow::Result<AgentHubOutput> {
-    let sender = bus.session_id();
-    let to = input
-        .to
-        .as_deref()
-        .and_then(store::normalize_handle)
-        .ok_or_else(|| anyhow::anyhow!("assign requires one assistant handle"))?;
-    let task = input.text.as_deref().unwrap_or("").trim();
-    anyhow::ensure!(
-        !task.is_empty() && task.len() <= 8192,
-        "assign requires task text up to 8 KiB"
-    );
-    bus.hub().update_meta(|meta| -> anyhow::Result<()> {
-        anyhow::ensure!(
-            id == MAIN_PEER_ID
-                && meta.assistants
-                && !meta.archived
-                && meta.root_session_id.as_ref() == Some(&sender),
-            "only the Chief of Staff can delegate in the assistants hub"
-        );
-        let target = meta
-            .member(&to)
-            .filter(|m| m.active)
-            .and_then(|m| m.session_id.clone())
-            .ok_or_else(|| anyhow::anyhow!("not an active assistant"))?;
-        anyhow::ensure!(target != sender, "choose another assistant");
-        let reserved = usize::from(meta.assignments_in_flight.contains_key(&target));
-        let queue = meta.assignments.entry(target).or_default();
-        anyhow::ensure!(queue.len() + reserved < 32, "assistant queue full");
-        queue.push(task.into());
-        Ok(())
-    })??;
-    Ok(AgentHubOutput {
-        ok: true,
-        summary: format!("Queued for @{to}"),
-        ..Default::default()
-    })
-}
-
 /// Purpose: List active hub members and channels.
 /// Input: The bus, the caller ID, and the list options.
 /// Output: The summary and peer rows include gone members only on request.
@@ -629,11 +583,7 @@ fn run_list(
                     MemberKind::Agent
                         if m.session_id.is_some() && m.session_id == meta.root_session_id =>
                     {
-                        if meta.assistants {
-                            "Chief of Staff".into()
-                        } else {
-                            "root".into()
-                        }
+                        "root".into()
                     }
                     MemberKind::Agent => m.label.clone(),
                 },
@@ -911,48 +861,6 @@ impl From<AgentHubOutput> for crate::types::output::ToolOutput {
 
 #[cfg(test)]
 mod tool_tests {
-    #[test]
-    fn only_the_current_chief_can_assign() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let team = store::Hub::assistants(root, "ada-id").unwrap();
-        team.update_meta(|meta| {
-            for name in ["ada", "jules"] {
-                meta.members.push(store::Member {
-                    session_id: Some(format!("{name}-id")),
-                    label: "main".into(),
-                    handle: name.into(),
-                    kind: MemberKind::Agent,
-                    active: true,
-                    disconnected: false,
-                    joined_ms: 0,
-                    pid: None,
-                });
-            }
-        })
-        .unwrap();
-        let ada = AgentBus::new(root.into(), "ada-id").unwrap();
-        ada.add_membership("assistants", None, "ada").unwrap();
-        let input = AgentHubInput {
-            op: AgentHubOp::Assign,
-            hub: Some("assistants".into()),
-            to: Some("@jules".into()),
-            text: Some("Investigate".into()),
-            ..Default::default()
-        };
-        assert!(assign(&ada, MAIN_PEER_ID, &input).is_err());
-        let connection = ada.connection(MAIN_PEER_ID, "assistants").unwrap();
-        assert!(assign(&connection, "worker", &input).is_err());
-        assign(&connection, MAIN_PEER_ID, &input).unwrap();
-        assert_eq!(
-            team.meta().unwrap().assignments["jules-id"],
-            ["Investigate"]
-        );
-        team.update_meta(|meta| meta.root_session_id = Some("jules-id".into()))
-            .unwrap();
-        assert!(assign(&connection, MAIN_PEER_ID, &input).is_err());
-    }
-
     use super::*;
     use crate::types::resources::{Resources, SharedResources};
     use crate::types::tool_metadata::test_ctx;
@@ -1025,7 +933,6 @@ mod tool_tests {
                 AgentHubOp::Wait,
                 AgentHubOp::Send,
                 AgentHubOp::Channel,
-                AgentHubOp::Assign,
             ] {
                 for hub in [None, Some("  ".into())] {
                     let input = AgentHubInput {

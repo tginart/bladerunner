@@ -506,7 +506,6 @@ pub(super) fn render_version_badge(
 #[allow(clippy::too_many_arguments)]
 fn render_prompt_and_version(
     layout: &WelcomeLayout,
-    recipient: Option<&str>,
     content_width: u16,
     buf: &mut Buffer,
     theme: &Theme,
@@ -551,17 +550,8 @@ fn render_prompt_and_version(
         };
         crate::tips::render::render_tip(tip_inset, buf, tip_text);
     }
-    let prompt_result = prompt::render_prompt(
-        prompt_centered,
-        buf,
-        focus,
-        prompt,
-        info,
-        2,
-        2,
-        compact,
-        recipient,
-    );
+    let prompt_result =
+        prompt::render_prompt(prompt_centered, buf, focus, prompt, info, 2, 2, compact);
 
     if let Some(pending) = &pending_hint {
         let key_style = Style::default()
@@ -639,8 +629,6 @@ pub struct WelcomeRenderParams<'a> {
     pub selected: Option<usize>,
     pub team_name: Option<&'a str>,
     pub has_access: bool,
-    pub(crate) chief: Option<&'a crate::app::assistant_home::Briefing>,
-    pub(crate) assistant_rows: &'a [crate::app::assistant_home::AssistantRow],
     pub has_claude_import: bool,
     pub mouse_pos: Option<(u16, u16)>,
     pub is_zdr_blocked: bool,
@@ -937,7 +925,6 @@ fn render_welcome_blocked(
             2,
             2,
             compact,
-            None,
         )
         .1
     } else {
@@ -1819,9 +1806,6 @@ fn render_welcome_done(
         // Insert the import row at the top when there are pending `.claude/`
         // settings to import — it's the most actionable item right now.
         let mut items: Vec<(&str, &str)> = Vec::with_capacity(5);
-        for row in p.assistant_rows {
-            items.push((row.key, &row.label));
-        }
         if p.has_claude_import {
             // The trailing "[x]" is a clickable dismiss affordance — the
             // welcome screen mouse handler treats clicks on the rightmost
@@ -1856,11 +1840,10 @@ fn render_welcome_done(
     #[cfg(not(feature = "local-workspace"))]
     let workspace_picker_rows = 0u16;
 
-    let chief = p.chief.filter(|_| p.has_access && !show_picker);
     let menu_height = if show_picker {
         0
     } else {
-        menu_items.len() as u16 + workspace_picker_rows + menu::briefing_height(chief)
+        menu_items.len() as u16 + workspace_picker_rows
     };
 
     // Session picker height: 1 row per entry (no dividers), scrollable.
@@ -1948,7 +1931,6 @@ fn render_welcome_done(
             buf,
             theme,
             menu_items,
-            chief,
             p.selected,
             p.mouse_pos,
             p.announcement,
@@ -2001,12 +1983,11 @@ fn render_welcome_done(
             menu_area
         };
         (
-            menu::render_home_menu(
+            render_menu(
                 menu_area,
                 buf,
                 theme,
                 menu_items,
-                chief,
                 p.selected,
                 p.mouse_pos,
                 MENU_MIN_WIDTH,
@@ -2272,12 +2253,9 @@ fn render_welcome_done(
             Some((text, critical)) => (Some(text), critical),
             None => (None, false),
         };
-        // The Chief has its own model and permission mode. Home's defaults
-        // apply only to new sessions, so show the recipient on the draft.
-        let recipient = chief.map(|c| format!("To {}", c.name));
         let usage_info = PromptInfo {
-            model_name: recipient.as_deref().unwrap_or(p.model_name),
-            flags: if chief.is_some() { &[] } else { p.flags },
+            model_name: p.model_name,
+            flags: p.flags,
             multiline: false,
             usage_warning: usage_warning_text.as_deref(),
             usage_warning_critical,
@@ -2285,7 +2263,6 @@ fn render_welcome_done(
 
         render_prompt_and_version(
             &layout,
-            chief.map(|c| c.name.as_str()),
             content_area.width,
             buf,
             theme,
@@ -3050,8 +3027,6 @@ mod tests {
             selected: None,
             team_name: None,
             has_access: true,
-            chief: None,
-            assistant_rows: &[],
             has_claude_import: false,
             mouse_pos: None,
             is_zdr_blocked: false,
@@ -3098,66 +3073,6 @@ mod tests {
         let mut picker = PickerState::default();
         render_welcome(area, &mut buf, params, &mut prompt, &mut picker);
         buffer_text(&buf)
-    }
-
-    #[test]
-    fn chief_briefing_leaves_menu_and_prompt_available() {
-        use crate::app::assistant_home::{AssistantRow, Briefing};
-        let rows = [
-            AssistantRow {
-                label: "Talk to Ada".into(),
-                key: "ctrl+g",
-                command: "assistants",
-                name: "Ada".into(),
-            },
-            AssistantRow {
-                label: "View assistants".into(),
-                key: "ctrl+a",
-                command: "team",
-                name: "Ada".into(),
-            },
-            AssistantRow {
-                label: "New session".into(),
-                key: "ctrl+n",
-                command: "new",
-                name: String::new(),
-            },
-        ];
-        let chief = Briefing {
-            name: "Ada".into(),
-            status: "Online".into(),
-            lines: vec!["Build passed.".into(), "Two reviews ready.".into()],
-        };
-        let mut params = render_params(&AuthState::Done, &TrustState::Done, None);
-        params.chief = Some(&chief);
-        params.assistant_rows = &rows;
-        params.prompt_focus = WelcomePromptFocus::Focused;
-        for (width, height) in [(120, 45), (72, 34), (45, 24)] {
-            let area = Rect::new(0, 0, width, height);
-            let mut buf = Buffer::empty(area);
-            let mut prompt = PromptWidget::new();
-            let mut picker = PickerState::default();
-            let result = render_welcome(area, &mut buf, &params, &mut prompt, &mut picker);
-            let text = buffer_text(&buf);
-            for part in [
-                "Ada · Chief of Staff",
-                "Online",
-                "Build passed.",
-                "Two reviews ready.",
-                "Message Ada",
-            ] {
-                assert!(
-                    text.contains(part),
-                    "missing {part} at {width}x{height}\n{text}"
-                );
-            }
-            assert_eq!(result.menu_rects.len(), 6, "{text}");
-            assert!(result.prompt_rect.is_some());
-            assert!(
-                text.contains("Talk to Ada") && text.contains("ctrl+n"),
-                "{text}"
-            );
-        }
     }
 
     #[test]
@@ -3820,9 +3735,8 @@ mod tests {
 
     #[test]
     fn hero_box_inactive_on_short_terminal() {
-        // 16 rows is one short of the 17 the box needs (11 box + 1 flex gap +
-        // 5 fixed-below), so it falls back to the stacked layout.
-        let area = Rect::new(0, 0, 90, 16);
+        let minimum = hero_box::min_content_height(0, 4, 0, 0);
+        let area = Rect::new(0, 0, 90, minimum - 1);
         let layout = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: area,
             menu_height: 4,
@@ -3830,17 +3744,15 @@ mod tests {
         });
         assert!(
             !layout.has_hero_box(),
-            "hero box should be inactive at 90x16 (needs 17 rows)"
+            "a terminal one row below the minimum must use the stacked layout"
         );
     }
 
     #[test]
     fn hero_box_inactive_when_warning_would_overflow() {
-        // Regression: the box is forced to the full 7-row logo, so even a
-        // 3-item menu needs 11 box rows. A startup warning (error_height = 2)
-        // pushes the total past height 19, so the gate must fall back to the
-        // stacked layout instead of overflowing by a row.
-        let area = Rect::new(0, 0, 90, 19);
+        // Leave room for the warning but not for its separator.
+        let minimum = hero_box::min_content_height(0, 3, 0, 0);
+        let area = Rect::new(0, 0, 90, minimum + 2);
         let with_warning = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: area,
             error_height: 2,
@@ -3891,15 +3803,13 @@ mod tests {
 
     #[test]
     fn hero_box_does_not_overflow_with_tall_menu() {
-        // A 6-item menu makes the box 2 rows taller than the default-4 box, so
-        // the centering pad (derived from the default box) must be clamped or
-        // the box gets pushed down and the version row clips at exactly
-        // min_content_height. 19 == min_content_height(0, 6, 0, 0): a 13-row box
-        // + 1 flex gap + 5 fixed-below.
-        let area = Rect::new(0, 0, 100, 19);
+        // Force the menu column to exceed the logo and exercise the centering clamp.
+        let menu_height = logo::full_logo_line_count().max(7) - 1;
+        let minimum = hero_box::min_content_height(0, menu_height, 0, 0);
+        let area = Rect::new(0, 0, 100, minimum);
         let layout = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: area,
-            menu_height: 6,
+            menu_height,
             ..Default::default()
         });
         assert!(
@@ -3922,9 +3832,6 @@ mod tests {
 
     #[test]
     fn hero_box_height_accounts_for_borders_and_padding() {
-        // At h >= 26, logo07 is used (7 lines). With menu_height=3:
-        // right_col = 2 + 0 + 0 + 1 + 3 = 6, inner = max(7, 6) = 7.
-        // hero_box_height = 2 (borders) + 2 (v_pad) + 7 = 11.
         let area = Rect::new(0, 0, 100, 50);
         let layout = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: area,
@@ -3932,7 +3839,9 @@ mod tests {
             ..Default::default()
         });
         assert!(layout.has_hero_box());
-        assert_eq!(layout.hero_box.height, 11);
+        // The menu column has three header rows and three actions.
+        let inner_height = logo::full_logo_line_count().max(6);
+        assert_eq!(layout.hero_box.height, inner_height + 4);
     }
 
     #[test]
@@ -4009,20 +3918,20 @@ mod tests {
 
     #[test]
     fn hero_box_announcement_clamped_when_tight() {
-        // A real announcement can't disable the hero box: the slot is clamped to
-        // whatever still fits (the renderer trails a `…`), so the box stays
-        // active rather than falling back to the stacked layout.
-        let area = Rect::new(0, 0, 100, 17);
+        // Let only one announcement row fit, even with a tall logo.
+        let menu_height = logo::full_logo_line_count().max(4);
+        let minimum = hero_box::min_content_height(0, menu_height, 0, 0);
+        let area = Rect::new(0, 0, 100, minimum + 1);
         let a = long_ann();
         let without = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: area,
-            menu_height: 3,
+            menu_height,
             ..Default::default()
         });
         assert!(without.has_hero_box());
         let with_ann = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: area,
-            menu_height: 3,
+            menu_height,
             announcement: Some(&a),
             ..Default::default()
         });
@@ -4030,33 +3939,34 @@ mod tests {
             with_ann.has_hero_box(),
             "announcement clamps to fit instead of disabling the box"
         );
-        assert!(with_ann.hero_info.height > 0);
+        assert_eq!(with_ann.hero_info.height, 1);
         assert!(
-            hero_box::min_content_height(0, 3, 0, with_ann.hero_info.height) <= area.height,
+            hero_box::min_content_height(0, menu_height, 0, with_ann.hero_info.height)
+                <= area.height,
             "clamped slot must keep the box within the area"
         );
     }
 
     #[test]
     fn hero_box_keeps_one_bottom_pad_below_actions() {
-        // With a changelog/announcement the subtitle is hidden, but there's
-        // still exactly one padding row between the actions and the bottom
-        // border. (menu=4 + info=3 fills the inner, so the menu reaches the pad.)
+        // The menu must fill the column so the bottom gap measures only the padding.
+        let menu_height = logo::full_logo_line_count().max(4);
         let area = Rect::new(0, 0, 100, 50);
         let a = long_ann();
         let no_info = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: area,
-            menu_height: 4,
+            menu_height,
             ..Default::default()
         });
         let with_info = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: area,
-            menu_height: 4,
+            menu_height,
             announcement: Some(&a),
             ..Default::default()
         });
         assert_eq!(no_info.hero_subtitle.height, 1);
         assert_eq!(with_info.hero_subtitle.height, 0);
+        assert_eq!(with_info.hero_menu.height, menu_height);
         let menu_bottom = with_info.hero_menu.y + with_info.hero_menu.height;
         let border_bottom = with_info.hero_box.y + with_info.hero_box.height - 1;
         assert_eq!(

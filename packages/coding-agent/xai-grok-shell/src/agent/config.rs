@@ -1606,6 +1606,9 @@ pub struct Config {
     /// CLI `--no-memory` flag. Stored for `ConfigReloader` hot-reload re-resolution.
     #[serde(skip)]
     pub cli_no_memory: bool,
+    /// Only the local stdio launcher can set this policy.
+    #[serde(skip)]
+    pub client_managed_context: bool,
     /// Original CLI `--subagents` tri-state, preserved for re-resolution
     /// when remote settings settings are refreshed on /new.
     #[serde(skip)]
@@ -1998,6 +2001,7 @@ impl Default for Config {
             path_not_found_hints: false,
             cli_experimental_memory: false,
             cli_no_memory: false,
+            client_managed_context: false,
             cli_subagents: None,
             memory_config: None,
             managed_mcps_enabled: true,

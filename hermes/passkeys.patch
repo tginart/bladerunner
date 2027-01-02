@@ -1,0 +1,91 @@
+--- a/plugins/dashboard_auth/basic/__init__.py
++++ b/plugins/dashboard_auth/basic/__init__.py
+@@ -188,6 +188,16 @@
+         self._revoked_path = get_hermes_home() / _REVOKED_PATH
+         self._revoked: dict[str, int] = {}
+         self._unsaved_revoked = process_unsaved_revocations(hermes_home_key())
++
++    def passkey_handle(self, domain: str) -> bytes:
++        """Bind the passkey to this site and the current owner credential."""
++        return hmac.digest(self._secret, b"bladerunner-passkey-v1:" + domain.encode(), "sha256")
++
++    def passkey_session(self, domain: str, verified_handle: bytes) -> Session:
++        """Use the same expiry, renewal and revocation rules as password sign-in."""
++        if not hmac.compare_digest(verified_handle, self.passkey_handle(domain)):
++            raise InvalidCredentialsError("Passkey owner changed")
++        return self._mint_session(self._username)
+
+     # ---- password login ----------------------------------------------------
+
+--- a/hermes_cli/dashboard_auth/middleware.py
++++ b/hermes_cli/dashboard_auth/middleware.py
+@@ -47,6 +47,7 @@
+ _GATE_PUBLIC_PREFIXES: tuple[str, ...] = (
+     "/auth/login", "/auth/callback", "/auth/native/authorize", "/auth/native/token",
+     "/auth/native/refresh", "/auth/native/logout", "/auth/password-login", "/auth/logout", "/login",
++    "/auth/passkey/options", "/auth/passkey/sign-in",
+     "/api/auth/providers", "/api/mcp/oauth/callback/",
+     # A saved gateway's sign-in redirect: its one-use state is the credential (gateway_connections_oauth).
+     "/webapp/gateway-connections/oauth/callback",
+--- a/hermes_cli/dashboard_auth/body_limit.py
++++ b/hermes_cli/dashboard_auth/body_limit.py
+@@ -24,7 +24,7 @@
+     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+         if (scope["type"] != "http" or scope["method"] != "POST"
+                 or not scope["path"].startswith("/auth/")
+-                or not _path_is_public(scope["path"])):
++                or not (_path_is_public(scope["path"]) or scope["path"] == "/auth/passkey/register")):
+             await self.app(scope, receive, send)
+             return
+
+--- a/hermes_cli/dashboard_auth/routes.py
++++ b/hermes_cli/dashboard_auth/routes.py
+@@ -302,6 +302,9 @@
+         return HTMLResponse(render_private_launch_html(surface(request.app.state)), headers=_NO_STORE)
+     # ``next=`` is set by the gate's redirect but /login is reachable directly.
+     next_path = _validate_post_login_target(request.query_params.get("next", ""))
++    from hermes_cli.dashboard_auth import passkeys
++    if passkeys.enabled(request):
++        return passkeys.page(request, next_path)
+     return HTMLResponse(
+         render_login_html(next_path=next_path, prefix=_prefix(request)), headers=_NO_STORE)
+
+@@ -592,6 +595,7 @@
+     username: str
+     password: str
+     next: str = ""
++    enroll_passkey: bool = False
+
+
+ @router.post("/auth/password-login", name="auth_password_login")
+@@ -605,6 +609,9 @@
+     401, store unreachable 503, rate limited 429.
+     """
+     _refuse_private_launch_browser_login(request, allow_native=True)
++    if body.enroll_passkey:
++        from hermes_cli.dashboard_auth import passkeys
++        passkeys.check_enrollment(request, body.provider)
+     if _password_rate_limited(_client_ip(request)):
+         _login_failure(request, body.provider, "rate_limited")
+         raise _http(429, "Too many login attempts. Try again shortly.")
+@@ -637,7 +644,10 @@
+         raise _http(503, f"Provider unreachable: {e}")
+     target, native = _complete_login(
+         request, body.provider, session, broker_state=broker_state, next_raw=body.next)
+-    resp = JSONResponse({"ok": True, "next": target})
++    if body.enroll_passkey and not native:
++        resp = passkeys.offer(request, session, target)
++    else:
++        resp = JSONResponse({"ok": True, "next": target})
+     if native:
+         _clear_pkce(resp, request)
+     else:
+--- a/hermes_cli/web_server.py
++++ b/hermes_cli/web_server.py
+@@ -979,4 +979,6 @@
+ from hermes_cli.dashboard_auth.routes import router as _dashboard_auth_router
+
+ app.include_router(_dashboard_auth_router)
++from hermes_cli.dashboard_auth.passkeys import router as _passkey_router
++app.include_router(_passkey_router)
+ mount_spa(app)

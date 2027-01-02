@@ -2543,7 +2543,8 @@ impl MvpAgent {
     ///   on reconnect — and crucially does **not** finalize the cloud replica
     ///   (the session remains resumable via `session/load`).
     ///
-    /// `session_has_live_work` also checks background tasks and workers.
+    /// The "live work" check is the coarse PR-2 stub (`session_has_live_work`);
+    /// the full `SessionActivity` signal lands in PR-4.
     pub(super) async fn handle_evict_sessions(
         &self,
         params: &serde_json::value::RawValue,
@@ -2618,7 +2619,10 @@ impl MvpAgent {
                 );
                 continue;
             }
-            if self.unload_idle_session(&id) {
+            self.request_session_shutdown(&id);
+            if self.take_session(&id).is_some() {
+                self.session_registry.clear_resident(&id);
+                self.set_session_live_state(&id, SessionLiveState::Dormant);
                 unloaded += 1;
                 tracing::debug!(session_id = %id.0, "idle session unloaded to disk on disconnect");
             }
@@ -3439,6 +3443,22 @@ impl MvpAgent {
             serde_json::json!({ "options": config_options }),
         );
         meta.insert("x.ai/sessionDetail".to_string(), serde_json::json!(detail));
+        if self.cfg.borrow().client_managed_context
+            && let Some(handle) = self.resident_handle(session_id)
+        {
+            let permissions = &handle.permission_handle;
+            let mode = if permissions.is_yolo_mode() {
+                "always-approve"
+            } else if permissions.is_auto_mode() {
+                "auto"
+            } else {
+                "ask"
+            };
+            meta.insert("x.ai/clientContext".into(), serde_json::json!({
+                "version": 1, "memory": false, "skillDiscovery": false,
+                "scheduler": false, "permissionMode": mode
+            }));
+        }
         if let Some(background_loops) = self
             .resident_handle(session_id)
             .map(|handle| handle.scheduler_background_loops)
@@ -3944,7 +3964,7 @@ impl MvpAgent {
     ) -> Result<(), acp::Error> {
         let SessionSpawnOptions {
             command_sandbox_pinned,
-            mut session_info,
+            session_info,
             cwd,
             mcp_servers,
             initial_client_mcp_servers,
@@ -4058,10 +4078,7 @@ impl MvpAgent {
             std::sync::Arc::new(runner)
         };
         let mut startup_hints = startup_hints_from_meta(session_meta, init.meta.as_ref());
-        startup_hints.no_memory = self.cfg.borrow().cli_no_memory;
-        // A relocated assistant keeps its history key, but all runtime consumers
-        // (hooks, MCP, workflows, watches and workers) need the live workspace.
-        startup_hints.set_workspace(&mut session_info, cwd.as_str());
+        startup_hints.client_managed_context = self.cfg.borrow().client_managed_context;
         let hunk_plan = plan_hunk_tracking(
             init
                 .client_capabilities
@@ -4126,9 +4143,7 @@ impl MvpAgent {
         let loc_aggregate_rx = match hunk_event_rx {
             Some((hunk_event_rx, loc_cancel)) if loc_tracking_enabled => {
                 let (loc_agg_tx, loc_agg_rx) = tokio::sync::mpsc::unbounded_channel();
-                let loc_path = crate::session::persistence::session_dir(
-                    startup_hints.history_info(&session_info),
-                )
+                let loc_path = crate::session::persistence::session_dir(&session_info)
                     .join("hunk_records.jsonl");
                 let loc_writer = xai_hunk_tracker::JsonlHunkRecordWriter::new(loc_path);
                 let loc_ctx = xai_hunk_tracker::LocSinkContext {
@@ -4295,6 +4310,9 @@ impl MvpAgent {
         let skills = self.cfg.borrow().skills.clone();
         let compat = self.cfg.borrow().compat_resolved;
         let acp_agent_profile = parse_agent_profile_from_meta(session_meta);
+        if startup_hints.client_managed_context && acp_agent_profile.is_none() {
+            return Err(acp::Error::invalid_params().data("A valid client agentProfile is required"));
+        }
         let session_default_agent_profile = acp_agent_profile
             .as_ref()
             .map(|d| d.name.clone());

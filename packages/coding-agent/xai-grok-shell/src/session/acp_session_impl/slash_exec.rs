@@ -60,12 +60,6 @@ impl SessionActor {
                 // would mis-report a turn-on (event, telemetry, and the log line)
                 // that never happened.
                 let actual = self.permissions.is_yolo_mode();
-                crate::assistant::remember_mode(
-                    &self.session_info.id.0,
-                    actual,
-                    self.permissions.is_auto_mode(),
-                )
-                .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
                 if let Some(actual) = yolo_toggle_report(was, actual) {
                     self.emit_event(crate::session::events::Event::YoloToggled { enabled: actual });
                     xai_grok_telemetry::session_ctx::log_event(
@@ -384,7 +378,7 @@ impl SessionActor {
                 let ctx = &info.context;
                 let context_pct = xai_token_estimation::usage_percentage(ctx.used, ctx.total);
 
-                let summary_path = crate::session::persistence::session_dir(self.history_info())
+                let summary_path = crate::session::persistence::session_dir(&self.session_info)
                     .join("summary.json");
                 let title = tokio::task::spawn_blocking(move || {
                     std::fs::read_to_string(&summary_path)
@@ -804,21 +798,12 @@ impl SessionActor {
                     enabled,
                     "memory toggle via /memory slash command",
                 );
-                let msg = if enabled && self.startup_hints.no_memory {
-                    "Memory is disabled by --no-memory for this run.".to_owned()
-                } else if enabled && !self.memory.is_enabled() {
+                let msg = if enabled && !self.memory.is_enabled() {
                     if let Some(ref params) = self.memory.backend_params {
-                        let storage = match crate::assistant::memory_storage(
-                            &self.session_info.id.0,
+                        let storage = crate::session::memory::MemoryStorage::new(
                             std::path::Path::new(&self.session_info.cwd),
-                        ) {
-                            Ok(storage) => storage,
-                            Err(e) => {
-                                self.send_host_turn_slash_command_output(&e.to_string())
-                                    .await;
-                                return ok_end_turn(0, None);
-                            }
-                        };
+                            None,
+                        );
                         if let Err(e) = storage.ensure_initialized() {
                             tracing::warn!(error = %e, "failed to initialize memory storage on re-enable");
                             format!("Memory could not be enabled: {e}")

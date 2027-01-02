@@ -1,0 +1,208 @@
+--- a/agent/conversation_loop.py
++++ b/agent/conversation_loop.py
+@@ -1621,6 +1621,10 @@
+         s.thinking_spinner = stop_thinking_spinner(agent, s.thinking_spinner)
+         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
+         return _finalize_from_state(agent, s)
++    if agent.api_mode == "bladerunner_acp":
++        from bladerunner_acp import run_turn
++        s.thinking_spinner = stop_thinking_spinner(agent, s.thinking_spinner)
++        return run_turn(agent, s)
+     return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
+
+
+--- a/agent/turn_facade.py
++++ b/agent/turn_facade.py
+@@ -188,7 +188,11 @@
+                 try:
+                     if lease is not None:
+                         lease.start()
+-                    result = run_conversation(
++                    execute = run_conversation
++                    if getattr(self, "api_mode", None) == "bladerunner_acp":
++                        from bladerunner_acp import guarded_turn
++                        execute = guarded_turn(run_conversation)
++                    result = execute(
+                         self, user_message, system_message, conversation_history, effective_task_id,
+                         stream_callback, persist_user_message,
+                         persist_user_timestamp=persist_user_timestamp,
+--- a/agent/agent_init.py
++++ b/agent/agent_init.py
+@@ -275,6 +275,7 @@
+ _EXPLICIT_API_MODES = {
+     "chat_completions", "codex_responses", "anthropic_messages", "bedrock_converse",
+     "codex_app_server",
++    "bladerunner_acp",
+ }
+
+
+@@ -902,6 +903,10 @@
+     # responses.stream()). One provider/model timeout up front so every path applies it.
+     agent._anthropic_client = None
+     agent._is_anthropic_oauth = False
++    if agent.api_mode == "bladerunner_acp":
++        agent.client = None
++        agent._client_kwargs = {}
++        return
+     _provider_timeout = get_provider_request_timeout(agent.provider, agent.model)
+     if agent.api_mode == "anthropic_messages":
+         _init_anthropic_client(agent, api_key, base_url, _provider_timeout)
+--- a/agent/turn_context_compaction.py
++++ b/agent/turn_context_compaction.py
+@@ -140,6 +140,8 @@
+         messages=messages, active_system_prompt=active_system_prompt,
+         conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,
+     )
++    if getattr(agent, "api_mode", None) == "bladerunner_acp":
++        return out
+     # A Stop during the idle pass skips preflight; the loop's first iteration ends the turn interrupted.
+     if _idle_compaction(agent, out, system_message, user_message, effective_task_id):
+         return out
+--- a/agent/interrupt_control.py
++++ b/agent/interrupt_control.py
+@@ -439,6 +439,8 @@
+
+ def _ic_codex_method(agent, name: str):
+     """Codex app-server owns its model/tool loop; return its ``name`` hook or None."""
++    if getattr(agent, "api_mode", None) == "bladerunner_acp":
++        return getattr(getattr(agent, "_bladerunner_session", None), name, None)
+     if getattr(agent, "api_mode", None) != "codex_app_server":
+         return None
+     method = getattr(getattr(agent, "_codex_session", None), name, None)
+--- a/agent/codex_runtime.py
++++ b/agent/codex_runtime.py
+@@ -803,7 +803,13 @@
+                             and turn.error is None and not getattr(turn, "completion_unconfirmed", False))
+     adjudicate = _measured_thread(turn) or getattr(turn, "context_window_exceeded", False) or confirmed_usage_less
+     usage_result = _record_codex_app_server_usage(agent, turn, messages=messages, adjudicate=adjudicate)
+-    # Skill nudge check AFTER iters were incremented (same as chat_completions).
++    return _finish_external_turn(agent, turn, messages, original_user_message,
++                                 should_review_memory, final_response, usage_result)
++
++
++def _finish_external_turn(agent, turn, messages, original_user_message,
++                          should_review_memory, final_response, usage_result):
++    """Apply Hermes memory and skill triggers after the external turn commits."""
+     should_review_skills = (0 < agent._skill_nudge_interval <= agent._iters_since_skill
+                             and "skill_manage" in agent.valid_tool_names)
+     if not turn.interrupted:  # an interrupted turn keeps its reviews due, as in turn_finalizer
+@@ -817,6 +823,9 @@
+             original_user_message=original_user_message, final_response=final_response, interrupted=False, messages=messages,
+         ))
+     # Background review fork: only when a trigger tripped AND a real final response exists.
++    # A background fork cannot inherit the parent ACP session or the full coding toolbox.
++    if getattr(agent, "api_mode", None) == "bladerunner_acp":
++        return usage_result
+     if turn.final_text and not turn.interrupted and (should_review_memory or should_review_skills):
+         _call_guarded(getattr(agent, "_spawn_background_review", None), "background review spawn raised", kwargs=dict(
+             messages_snapshot=list(messages), review_memory=should_review_memory, review_skills=should_review_skills,
+--- a/run_agent.py
++++ b/run_agent.py
+@@ -994,6 +994,9 @@
+         self._close_request_clients("cache_evict")
+         # The Codex app-server child is an LLM client, not session tool state: the evicted instance is popped
+         # from the cache and a rebuilt agent spawns its own child, so an unclosed one leaks for the gateway's life.
++        if getattr(self, "_bladerunner_session", None) is not None:
++            _quietly(self._bladerunner_session.close)
++            self._bladerunner_session = None
+         _quietly(self._close_codex_session)
+         if getattr(self, "_memory_manager", None) is not None:
+             _quietly(self._memory_manager.release_soft)
+@@ -1021,6 +1024,9 @@
+         _quietly(release_for_agent, self)
+         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
+         self._close_request_clients("agent_close")
++        if getattr(self, "_bladerunner_session", None) is not None:
++            _quietly(self._bladerunner_session.close)
++            self._bladerunner_session = None
+         _quietly(self._close_codex_session)
+         # Free conversation history proactively: callers may still hold the closed agent. The DB-flush
+         # settled-prefix snapshot and the streamed-text accumulator are shadow copies of the same transcript;
+--- a/hermes_cli/runtime_provider.py
++++ b/hermes_cli/runtime_provider.py
+@@ -1412,6 +1412,14 @@
+     from hermes_cli.left_core_migration import recover_for_provider
+     recover_for_provider(requested_provider)  # a provider whose plugin left core: install it before resolving
+     _raise_if_provider_disabled(requested_provider)
++    if requested_provider == "bladerunner":
++        if explicit_base_url or explicit_api_key not in (None, "", "no-key-required"):
++            raise ValueError("Bladerunner uses local agent authentication")
++        from bladerunner_acp import profile
++        cfg = profile()
++        return _runtime("bladerunner", "bladerunner_acp", "", "no-key-required",
++                        source="local", requested_provider="bladerunner",
++                        command=cfg.binary, args=list(cfg.args))
+     # Same alias expansion the auxiliary client applies, so ``provider: openai`` means one thing on
+     # every path (background review, curator, MoA slots, delegation) instead of "Unknown provider".
+     # The pre-expansion name is what the codex_app_server overlay judges: ``openai`` is eligible,
+--- a/persistence/workers/vocabulary.py
++++ b/persistence/workers/vocabulary.py
+@@ -74,6 +74,7 @@
+
+ #: The ``model_config`` keys a worker may patch (``patch_session_sidecars`` and a compaction's ``model_config_patch``).
+ SIDECAR_KEYS = frozenset({
++    "bladerunner_acp",
+     USAGE_ANCHOR_MODEL_CONFIG_KEY, CONTEXT_ROUTE_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY,
+     PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY,
+     WORKTREES_MODEL_CONFIG_KEY, FALLBACK_PROBE_AT_MODEL_CONFIG_KEY, CODEX_THREAD_ID_MODEL_CONFIG_KEY,
+--- a/hermes_constants.py
++++ b/hermes_constants.py
+@@ -817,6 +817,8 @@
+     executable paths remain caller-owned. Discovery never installs, probes,
+     repairs, or activates the retired ``HERMES_HOME/node`` layout.
+     """
++    if command == "node" and os.getenv("BLADERUNNER_HERMES_NODE"):
++        return os.environ["BLADERUNNER_HERMES_NODE"]
+     command = str(command)
+     if any(sep in command for sep in ("/", "\\")):
+         if sys.platform == "win32":
+@@ -852,6 +854,10 @@
+
+ def with_hermes_node_path(env: dict[str, str] | None = None) -> dict[str, str]:
+     """Compose installed PM npm and its Node dependency without provisioning."""
++    if node := os.getenv("BLADERUNNER_HERMES_NODE"):
++        local = dict(os.environ if env is None else env)
++        local["PATH"] = str(Path(node).parent) + os.pathsep + local.get("PATH", "")
++        return local
+     from pm import env_for
+
+     return env_for("npm", base_env=env)
+--- a/cron/scheduler.py
++++ b/cron/scheduler.py
+@@ -2314,6 +2314,13 @@
+
+ def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup, *, workdir, session_id, session_db, persistence=None):
+     runtime = setup.runtime
++    if runtime.get("api_mode") == "bladerunner_acp":
++        from bladerunner_acp import profile
++        from pathlib import Path
++        if job.get("enabled_toolsets") is not None and not job.get(TOOLSETS_DEFAULTED):
++            raise ValueError("Bladerunner cannot enforce a per-job toolset allowlist")
++        if workdir and Path(workdir).resolve() != profile().workspace:
++            raise ValueError("Bladerunner jobs require the profile workspace")
+     pr = _cfg.get("provider_routing") or {}
+     return AIAgent(
+         model=setup.model,
+@@ -2445,6 +2452,9 @@
+             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
+             worker_state=_worker_state)
+         final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
++        if getattr(agent, "api_mode", None) == "bladerunner_acp" and final_response:
++            from bladerunner_acp.gateway import update_briefing
++            update_briefing(job_id, final_response)
+         if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
+                 and _cron_failure_marker_error(final_response) is None):
+             # Pre-agent provider switch (#74349) rides with the delivered report; silence and the
+--- a/gateway/run_bootstrap.py
++++ b/gateway/run_bootstrap.py
+@@ -1216,7 +1216,9 @@
+                 # gateway (chat -q, TUI) only uses the native WebSocket; it mounts on first request.
+                 from gateway.run_api import warm_gateway_dashboard
+                 warm_gateway_dashboard(runner)
+-            await wait_gateway_runtime(runner)
++            from bladerunner_acp.gateway import profile_services
++            async with profile_services():
++                await wait_gateway_runtime(runner)
+         finally:
+             try:
+                 await runner.stop()

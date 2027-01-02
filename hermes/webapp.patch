@@ -1,0 +1,1174 @@
+--- a/hermes_cli/inventory.py
++++ b/hermes_cli/inventory.py
+@@ -126,6 +126,9 @@
+     cannot stall the response (GUI picker opens). ``fast_custom_probe`` overrides the
+     custom-endpoint discovery budget ``for_picker`` otherwise implies (1.5s vs 5s) — ``None`` keeps
+     the coupling, ``False`` retains the full 5s budget (#103843)."""
++    if ctx.current_provider == "bladerunner":
++        from bladerunner_acp.routing import model_options
++        return model_options(ctx.current_model)
+     from hermes_cli.model_switch import list_authenticated_providers
+
+     rows = list_authenticated_providers(
+@@ -266,6 +269,8 @@
+
+     ``picker_usage=True`` is the open picker's separate usage read for ``fetch_mode: on_demand``
+     providers only; it builds no catalog."""
++    if ctx.current_provider == "bladerunner":
++        return build_models_payload(ctx)
+     if picker_usage:
+         from hermes_cli.model_picker_usage import on_demand_usage_payload
+         route = ctx.session_route
+--- a/hermes_cli/model_switch.py
++++ b/hermes_cli/model_switch.py
+@@ -1801,6 +1801,14 @@
+     step returns a failure :class:`ModelSwitchResult` to stop the chain, or ``None`` to continue.
+     ``user_providers`` / ``custom_providers`` are the config.yaml ``providers:`` dict and
+     ``custom_providers:`` list."""
++    if (explicit_provider or current_provider) == "bladerunner":
++        from bladerunner_acp.routing import model_options
++        model = raw_input.strip().removeprefix("bladerunner/")
++        if model not in model_options(current_model, include_pools=True)["providers"][0]["models"]:
++            return ModelSwitchResult(False, error_message="Unknown Bladerunner model or pool")
++        return ModelSwitchResult(True, new_model=model, target_provider="bladerunner",
++                                 api_mode="bladerunner_acp", api_key="no-key-required",
++                                 provider_label="Bladerunner", is_global=is_global)
+     st = _Switch(
+         raw_input=raw_input, current_provider=current_provider, current_model=current_model,
+         current_base_url=current_base_url, current_api_key=current_api_key, is_global=is_global,
+--- a/hermes_cli/runtime_provider_custom.py
++++ b/hermes_cli/runtime_provider_custom.py
+@@ -696,7 +696,7 @@
+     must heal it (:func:`canonical_custom_identity`) or fall back. Anything else is routable iff the
+     full chain (built-in -> ``providers:`` -> ``custom_providers:`` -> models.dev) resolves it."""
+     name = str(provider or "").strip()
+-    if not name or name.lower() == "auto":
++    if not name or name.lower() in ("auto", "bladerunner"):
+         return True
+     if name.lower() == "custom":
+         return False
+--- a/agent/agent_runtime_helpers.py
++++ b/agent/agent_runtime_helpers.py
+@@ -1889,6 +1889,9 @@
+     compressor). Mirrors ``_try_activate_fallback()`` but also updates ``_primary_runtime`` so
+     the change persists across turns. A failed swap/rebuild rolls back to the pre-switch
+     snapshot and re-raises (callers catch)."""
++    if agent.api_mode == "bladerunner_acp" and new_provider == "bladerunner":
++        agent.model = new_model
++        return
+     old_model = agent.model
+     old_provider = agent.provider
+     # ── Reload credential pool for the new provider (issue #52727) ── Without this,
+--- a/hermes_cli/webapp_page_policy.py
++++ b/hermes_cli/webapp_page_policy.py
+@@ -36,19 +36,17 @@
+     if getattr(request.app.state, "ui_surface", None) != "webapp":
+         return headers
+     hashes = " ".join(_ScriptHashes(html).hashes)
+-    # Keep fetch and media sources open for voice, catalogs, Radio, update notes,
+-    # and local servers or sockets behind a Host-rewriting proxy.
+     policy = "; ".join((
+         "default-src 'none'",
+         f"script-src 'self' blob: 'wasm-unsafe-eval' {hashes}",
+         "script-src-attr 'none'",
+-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+-        "font-src 'self' data: https://fonts.gstatic.com",
+-        "connect-src * ws: wss: data: blob:",
+-        "img-src 'self' data: blob: https: http:",
+-        "media-src * data: blob:",
++        "style-src 'self' 'unsafe-inline'",
++        "font-src 'self' data:",
++        "connect-src 'self' data: blob:",
++        "img-src 'self' data: blob:",
++        "media-src 'self' data: blob:",
+         "worker-src 'self' blob:",
+-        "frame-src 'self' blob: data: https: http:",
++        "frame-src 'self' blob: data:",
+         "manifest-src 'self'",
+         "object-src 'none'",
+         "base-uri 'none'",
+--- a/hermes_cli/subcommands/webapp.py
++++ b/hermes_cli/subcommands/webapp.py
+@@ -52,51 +52,6 @@
+
+     webapp_subparsers = parser.add_subparsers()
+
+-    register_parser = webapp_subparsers.add_parser(
+-        "register",
+-        help="Register the gateway Webapp with Nous Portal for OAuth sign-in",
+-        description=(
+-            "Register a Nous Portal OAuth client for the gateway-served Webapp and save its "
+-            "registration under the gateway home (webapp/sign-in-registration.json). Never overwrites "
+-            "HERMES_DASHBOARD_OAUTH_CLIENT_ID in .env. Requires being logged into Nous Portal "
+-            "(hermes setup or hermes auth add nous)."
+-        ),
+-    )
+-    target_group = register_parser.add_mutually_exclusive_group()
+-    target_group.add_argument(
+-        "--lan",
+-        action="store_true",
+-        help="Register for LAN/Tailscale access (http://<ip>:<port>/auth/callback), set webapp.enabled: true "
+-             "and webapp.host (0.0.0.0 or existing specific IP), and clear webapp.public_url",
+-    )
+-    target_group.add_argument(
+-        "--public-url",
+-        dest="public_url",
+-        default=None,
+-        metavar="URL",
+-        help="Register <URL>/auth/callback and save webapp.enabled: true and webapp.public_url in config.yaml",
+-    )
+-    target_group.add_argument(
+-        "--redirect-uri",
+-        dest="redirect_uri",
+-        default=None,
+-        metavar="URI",
+-        help="Register an explicit OAuth callback URI (http(s)://.../auth/callback)",
+-    )
+-    register_parser.add_argument(
+-        "--name",
+-        default=None,
+-        help="Human-readable label for the Webapp client (default: auto-generated webapp_<adj>_<noun>)",
+-    )
+-    register_parser.add_argument(
+-        "--portal-url",
+-        dest="portal_url",
+-        default=None,
+-        metavar="URL",
+-        help="Override the Nous Portal base URL (default: the portal you logged into or HERMES_DASHBOARD_PORTAL_URL)",
+-    )
+-    register_parser.set_defaults(func=cmd_webapp_register or _cmd_webapp_register)
+-
+     password_parser = webapp_subparsers.add_parser(
+         "password",
+         help="Set or change the Webapp username and password",
+--- a/hermes_cli/web_server.py
++++ b/hermes_cli/web_server.py
+@@ -891,7 +891,6 @@
+     linear as _linear_routes,
+     local_models as _local_models_routes,
+     status as _status_routes,
+-    cloud as _cloud_routes,
+     actions as _actions_routes,
+     audio as _audio_routes,
+     display as _display_routes,
+@@ -915,7 +914,6 @@
+     dashboard_ui as _dashboard_ui_routes,
+     webapp as _webapp_routes,
+     delegation as _delegation_routes,
+-    webapp_access as _webapp_access_routes,
+     ui_preferences as _ui_preferences_routes,
+     gateway_connections as _gateway_connections_routes,
+     gateway_connections_reach as _gateway_connections_reach_routes,
+@@ -937,7 +935,6 @@
+ app.include_router(_linear_routes.router)
+ app.include_router(_local_models_routes.router)
+ app.include_router(_status_routes.router)
+-app.include_router(_cloud_routes.router)
+ app.include_router(_actions_routes.router)
+ app.include_router(_audio_routes.router)
+ app.include_router(_display_routes.router)
+@@ -971,7 +968,6 @@
+ app.include_router(_webapp_relay_proxy_routes.router)
+ app.include_router(_peer_routes.router)
+ app.include_router(_delegation_routes.router)
+-app.include_router(_webapp_access_routes.router, dependencies=[_Depends(_route_on("web_access"))])
+ app.include_router(_ui_preferences_routes.router, dependencies=[_Depends(_route_on("ui_preferences"))])
+ app.include_router(_gateway_connections_routes.router, dependencies=[_Depends(_route_on("gateway_connections"))])
+ app.include_router(_gateway_connections_reach_routes.router, dependencies=[_Depends(_route_on("gateway_connections"))])
+@@ -1025,20 +1021,10 @@
+         gate_reason = f"the auth gate engages on non-loopback binds ({host})"
+         fix_hint = ""
+
+-    oauth_hint = (
+-        "  • OAuth: run `hermes webapp register` (Nous Portal) or "
+-        "install a DashboardAuthProvider plugin.\n"
+-        if own_url is not None
+-        else "  • OAuth: set dashboard.oauth.client_id / HERMES_DASHBOARD_OAUTH_CLIENT_ID "
+-        "(or run `hermes dashboard register` for the legacy standalone dashboard, or "
+-        "`hermes webapp register` for the gateway Webapp), or install a "
+-        "DashboardAuthProvider plugin.\n"
+-    )
+     fix_hint += (
+         "Configure an auth provider before exposing the Webapp or dashboard:\n"
+         "  • Password: run `hermes webapp password` (stores a password hash "
+         "under dashboard.basic_auth in config.yaml).\n"
+-        + oauth_hint
+         + "  • Deployment token: provision HERMES_DASHBOARD_SESSION_TOKEN "
+         "(a literal token, or 'file:<path>' naming a secret-manager-decrypted "
+         "token file) — the bundled session-token provider then authorizes "
+--- a/hermes_cli/webapp_access.py
++++ b/hermes_cli/webapp_access.py
+@@ -92,40 +92,11 @@
+
+
+ def nous_signed_in() -> bool:
+-    """Whether this home holds a Nous account to register sign-in under (a free-tier guest has none).
+-    Refresh-free: it reads the auth store and never spends a refresh token."""
+-    from hermes_cli.auth_nous import get_nous_auth_status_local
+-
+-    status = get_nous_auth_status_local()
+-    return bool(status.get("logged_in") and not status.get("free_tier"))
++    return False
+
+
+ def _registration(home: Path) -> dict:
+-    """*home*'s registration record, or ``{}`` when there is none, it cannot be read, or this agent
+-    runs on Hermes Cloud (where the platform-provisioned OAuth client stays in effect)."""
+-    from hermes_cli.hosting import hosted_by_nous_cloud
+-    from hermes_constants import hermes_home_key
+-    from utils import read_json_or_empty
+-
+-    reg_path = Path(home) / _REGISTRATION_PATH
+-    record = read_json_or_empty(reg_path)
+-    if hosted_by_nous_cloud():
+-        own = _registration_client(record)
+-        if own is not None:
+-            key = hermes_home_key(home)
+-            with _WARNED_CLOUD_REGISTRATIONS_LOCK:
+-                first = key not in _WARNED_CLOUD_REGISTRATIONS
+-                if first:
+-                    _WARNED_CLOUD_REGISTRATIONS.add(key)
+-            if first:
+-                logger.warning(
+-                    "Ignoring self-hosted Webapp sign-in registration at %s (client_id=%s) on Hermes Cloud; "
+-                    "using the platform-provisioned OAuth client instead.",
+-                    reg_path,
+-                    own[0],
+-                )
+-        return {}
+-    return record
++    return {}
+
+
+ def sign_in_client(home) -> Optional[tuple[str, str]]:
+@@ -200,114 +171,12 @@
+                  f"or set {changed} back to that address and restart the gateway.")
+
+
+-def _register_nous_sign_in(
+-    callback_url: str,
+-    *,
+-    target_home: Optional[Path] = None,
+-    name: Optional[str] = None,
+-    portal_override: Optional[str] = None,
+-) -> dict[str, Any]:
+-    """Register Web Access's own portal client with *callback_url*, or update it in place, as
+-    ``hermes dashboard register --redirect-uri`` does for the dashboard's. It never sends the
+-    dashboard's client id and writes nothing to ``.env``: the Portal may replace a client's redirect
+-    URI on every registration. The same callback for the same client and Portal is never posted
+-    twice (unless *name* is explicitly given to rename it), so a start with nothing changed asks
+-    the Portal nothing."""
+-    _refuse_on_hermes_cloud()
+-    from agent.secret_scope import get_secret
+-    from hermes_cli.auth import AuthError, resolve_nous_access_token
+-    from hermes_cli.dashboard_register import (
+-        _generate_dashboard_name,
+-        _register_self_hosted_client,
+-        _resolve_portal_base_url,
+-    )
+-    from hermes_constants import get_hermes_home
+-    from utils import atomic_write_text
+-
+-    home = Path(target_home) if target_home is not None else get_hermes_home()
+-    portal_arg = (
+-        portal_override.strip()
+-        if isinstance(portal_override, str) and portal_override.strip()
+-        else get_secret("HERMES_DASHBOARD_PORTAL_URL")
+-    )
+-    portal = _resolve_portal_base_url(portal_arg)
+-    own = sign_in_client(home)
+-    existing = own[0] if own and own[1] == portal else None
+-    path = home / _REGISTRATION_PATH
+-    explicit_name = name.strip() if isinstance(name, str) and name.strip() else None
+-    if existing and _registration(home).get("callback") == callback_url and not explicit_name:
+-        return {
+-            "client_id": existing,
+-            "portal": portal,
+-            "callback": callback_url,
+-            "name": "",
+-            "updated": True,
+-            "unchanged": True,
+-            "path": path,
+-        }
+-    try:
+-        access_token = resolve_nous_access_token()
+-    except AuthError as exc:
+-        if getattr(exc, "relogin_required", False):
+-            raise WebappAccessError(
+-                "You're not logged into Nous Portal.\n"
+-                "  Run `hermes setup` (or `hermes auth add nous`) first, then retry."
+-            ) from exc
+-        raise WebappAccessError(f"Could not resolve a Nous Portal access token: {exc}") from exc
+-    except Exception as exc:
+-        raise WebappAccessError(f"Could not resolve a Nous Portal access token: {exc}") from exc
+-    effective_name = explicit_name or (None if existing else f"webapp_{_generate_dashboard_name()}")
+-    try:
+-        result = _register_self_hosted_client(
+-            access_token=access_token,
+-            portal_base_url=portal,
+-            name=effective_name,
+-            custom_redirect_uri=callback_url,
+-            existing_client_id=existing,
+-        )
+-    except Exception as exc:
+-        raise WebappAccessError(f"Couldn't register Nous sign-in: {exc}") from exc
+-    client_id = str(result["client_id"])
+-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+-    record = {"own_client": True, "portal": portal, "client_id": client_id, "callback": callback_url}
+-    atomic_write_text(path, json.dumps(record) + "\n", mode=0o600)
+-    return {
+-        "client_id": client_id,
+-        "portal": portal,
+-        "callback": callback_url,
+-        "name": str(result.get("name") or effective_name or ""),
+-        "updated": bool(existing and client_id == existing),
+-        "unchanged": False,
+-        "path": path,
+-    }
+-
+-
+-def plan(mode: str, public_url: Optional[str] = None) -> tuple[str, Optional[int], str, str]:
+-    """Check that *mode* can be served and signed in to; returns ``(host, port, public_url, callback)``:
+-    the bind host, the port to write (None to keep the config's, :func:`_port_to_serve`) and the URL to
+-    pin for :func:`serve`, and the sign-in callback for :func:`register`. Changes nothing but the port
+-    claim of a standalone profile that has none (:func:`_port_to_serve`), so Start runs it, in the
+-    config write scope, before any slow or lasting step. A refusal before that claim writes nothing."""
+-    _refuse_on_hermes_cloud()
+-    if not nous_signed_in():
+-        raise WebappAccessError("Sign in to your Nous account under Providers first.")
+-    if mode == "lan":
+-        host = _lan_host(gateway_home())
+-        address = _shown_address(host)
+-        if address is None:
+-            raise WebappAccessError("This machine has no network address other devices can reach.")
+-        pinned = ""
+-        serving, port = _port_to_serve(gateway_home(), host)
+-        url = f"http://{address}:{serving}"
+-    elif mode == "public":
+-        host, url = "127.0.0.1", _public_url(public_url)
+-        pinned = url
+-        port = _port_to_serve(gateway_home(), host)[1]
+-    else:
+-        raise WebappAccessError(f"Unknown access mode {mode!r}.")
+-    if not nous_signed_in():
+-        raise WebappAccessError("Sign in to your Nous account under Providers first.")
+-    return host, port, pinned, f"{url}/auth/callback"
++def _register_nous_sign_in(*args, **kwargs):
++    raise WebappAccessError("Use hermes webapp password")
++
++
++def plan(*args, **kwargs):
++    raise WebappAccessError("Use hermes webapp password")
+
+
+ def _lan_host(home: Path) -> str:
+@@ -607,274 +476,5 @@
+     return cleaned in _LOOPBACK_HOSTS or cleaned.endswith(".localhost") or _is_loopback(cleaned)
+
+
+-def _validate_cli_public_url(raw: Optional[str]) -> str:
+-    """Validate ``--public-url`` for ``hermes webapp register``: ``http(s)://...``, no credentials,
+-    query or fragment, and a non-loopback host."""
+-    from gateway.webapp_listener import _public_url as read_public_url
+-
+-    value = (raw or "").strip()
+-    url = read_public_url(value)
+-    if url is None and any(c in value for c in "?#@"):
+-        raise WebappAccessError("--public-url cannot carry credentials, a query or a fragment.")
+-    if not url:
+-        raise WebappAccessError(
+-            "--public-url must be an http:// or https:// address (e.g. https://hermes.example.com)."
+-        )
+-    if _is_loopback_host(urlsplit(url).hostname or ""):
+-        raise WebappAccessError("--public-url must be a non-loopback address other devices can reach.")
+-    return url
+-
+-
+-def _validate_redirect_uri(raw: Optional[str]) -> str:
+-    """Validate ``--redirect-uri`` for ``hermes webapp register`` without importing plugin modules."""
+-    from gateway.webapp_listener import _public_url as read_public_url
+-
+-    value = (raw or "").strip()
+-    if any(c in value for c in "?#@"):
+-        raise WebappAccessError("--redirect-uri cannot carry credentials, a query or a fragment.")
+-    cleaned = read_public_url(value)
+-    if not cleaned:
+-        raise WebappAccessError(
+-            "--redirect-uri must be an http:// or https:// URL ending in /auth/callback."
+-        )
+-    parts = urlsplit(cleaned)
+-    if not parts.path or not parts.path.endswith("/auth/callback"):
+-        raise WebappAccessError("--redirect-uri path must end with '/auth/callback'.")
+-    return cleaned
+-
+-
+-def _raw_webapp_has_key(target: Path, key: str) -> bool:
+-    from hermes_cli.config import read_user_config_raw
+-    from hermes_yaml import YAMLError
+-
+-    try:
+-        raw = read_user_config_raw(target / "config.yaml")
+-    except (OSError, RuntimeError, ValueError, YAMLError):
+-        return False
+-    block = raw.get("webapp")
+-    return isinstance(block, dict) and key in block
+-
+-
+-def _plan_cli_register(target: Path, args) -> tuple[str, dict[str, Any], list[str]]:
+-    """Compute ``(callback_url, config_updates, config_clears)`` for ``hermes webapp register``."""
+-    from gateway.webapp_listener import _specific_address, bind_origin, webapp_settings
+-
+-    settings = webapp_settings(target)
+-    updates: dict[str, Any] = {}
+-    clears: list[str] = []
+-
+-    if getattr(args, "lan", False):
+-        host = _lan_host(target)
+-        address = _shown_address(host)
+-        if address is None:
+-            raise WebappAccessError(
+-                "This machine has no LAN address other devices can reach. "
+-                "Pass --public-url URL or --redirect-uri URI instead."
+-            )
+-        if not settings.enabled:
+-            updates["webapp.enabled"] = True
+-        if settings.host != host:
+-            updates["webapp.host"] = host
+-        if settings.public_url or _raw_webapp_has_key(target, "public_url"):
+-            clears.append("webapp.public_url")
+-        return f"http://{address}:{settings.port}/auth/callback", updates, clears
+-
+-    public_url_arg = getattr(args, "public_url", None)
+-    if public_url_arg is not None:
+-        url = _validate_cli_public_url(public_url_arg)
+-        if not settings.enabled:
+-            updates["webapp.enabled"] = True
+-        if settings.public_url != url:
+-            updates["webapp.public_url"] = url
+-        return f"{url}/auth/callback", updates, clears
+-
+-    redirect_uri_arg = getattr(args, "redirect_uri", None)
+-    if redirect_uri_arg is not None:
+-        callback = _validate_redirect_uri(redirect_uri_arg)
+-        parts = urlsplit(callback)
+-        base_url = callback[:-len("/auth/callback")]
+-        if parts.scheme == "https" and not _is_loopback_host(parts.hostname or ""):
+-            if settings.public_url != base_url:
+-                updates["webapp.public_url"] = base_url
+-        effective_public_url = updates.get("webapp.public_url", settings.public_url)
+-        if effective_public_url and f"{effective_public_url}/auth/callback" != callback:
+-            raise WebappAccessError(
+-                f"webapp.public_url is set to {effective_public_url}, so the gateway would send "
+-                f"{effective_public_url}/auth/callback instead of {callback}. "
+-                "Use --lan to switch to LAN mode, --public-url to change webapp.public_url, "
+-                "or remove webapp.public_url from config.yaml first."
+-            )
+-        return callback, updates, clears
+-
+-    if settings.public_url:
+-        return f"{settings.public_url}/auth/callback", updates, clears
+-    if _specific_address(settings.host):
+-        return f"{bind_origin(settings.host, settings.port)}/auth/callback", updates, clears
+-    lan_ip = lan_address()
+-    if not lan_ip:
+-        raise WebappAccessError(
+-            "Could not detect a LAN address for this machine. "
+-            "Pass --public-url URL or --redirect-uri URI instead."
+-        )
+-    return f"http://{lan_ip}:{settings.port}/auth/callback", updates, clears
+-
+-
+-def _validate_cli_config_plan(target: Path, updates: dict[str, Any], clears: list[str]) -> Optional[str]:
+-    """Pre-flight config checks before contacting Nous Portal so a managed pin or invalid config
+-    refuses cleanly without creating/mutating a Portal client."""
+-    import copy
+-
+-    from gateway.webapp_listener import _config_document, webapp_settings
+-    from hermes_cli.config import require_writable_config
+-    from hermes_cli.webapp_launcher import _managed_refusal
+-    from hermes_yaml import YAMLError
+-
+-    touched = {**updates, **{key: None for key in clears}}
+-    if not touched:
+-        return None
+-    if (managed := _managed_refusal(touched)) is not None:
+-        return managed
+-    path = target / "config.yaml"
+-    try:
+-        require_writable_config(path)
+-        document = copy.deepcopy(_config_document(target))
+-    except (OSError, RuntimeError, ValueError, YAMLError) as exc:
+-        return f"Could not update Webapp settings in {path}: {exc}"
+-    document = document if isinstance(document, dict) else {}
+-    raw_block = document.get("webapp")
+-    if raw_block is not None and not isinstance(raw_block, dict):
+-        return f"webapp in {path} must be a mapping."
+-    block = dict(raw_block) if isinstance(raw_block, dict) else {}
+-    for key, value in updates.items():
+-        block[key.split(".", 1)[1]] = value
+-    for key in clears:
+-        block.pop(key.split(".", 1)[1], None)
+-    document["webapp"] = block
+-    if (planned := webapp_settings(target, document=document)).reason:
+-        return f"The Webapp config is invalid: {planned.reason}."
+-    return None
+-
+-
+-def _save_cli_webapp_config(target: Path, updates: dict[str, Any], clears: list[str]) -> list[str]:
+-    """Apply *updates* and *clears* under ``webapp:`` in *target*'s ``config.yaml`` while preserving
+-    comments and formatting."""
+-    from hermes_cli.config import atomic_config_replace, atomic_config_write, read_user_config_raw
+-    from hermes_cli.config_backend import refusing_locked_omissions
+-    from hermes_yaml import YAMLError
+-
+-    if not updates and not clears:
+-        return []
+-    path = target / "config.yaml"
+-    try:
+-        document = read_user_config_raw(path)
+-        raw_block = document.get("webapp")
+-        block = dict(raw_block) if isinstance(raw_block, dict) else {}
+-        for key, value in updates.items():
+-            block[key.split(".", 1)[1]] = value
+-        cleared_any = False
+-        for key in clears:
+-            field = key.split(".", 1)[1]
+-            if field in block:
+-                del block[field]
+-                cleared_any = True
+-        document["webapp"] = block
+-        writer = atomic_config_replace if cleared_any else atomic_config_write
+-        with refusing_locked_omissions("webapp"):
+-            writer(path, document)
+-    except (OSError, RuntimeError, ValueError, YAMLError) as exc:
+-        raise WebappAccessError(f"Could not save Webapp settings in {path}: {exc}") from exc
+-
+-    notes: list[str] = []
+-    if updates.get("webapp.enabled"):
+-        notes.append(f"Turned the Webapp on in {path} (webapp.enabled: true).")
+-    for key in ("webapp.host", "webapp.public_url"):
+-        if key in updates:
+-            notes.append(f"Set {key}: {updates[key]} in {path}.")
+-    if cleared_any:
+-        notes.append(f"Cleared webapp.public_url in {path}.")
+-    return notes
+-
+-
+-def _print_cli_register_summary(target: Path, registration: dict[str, Any], saved_notes: list[str]) -> None:
+-    from gateway.webapp_listener import webapp_settings
+-    from hermes_cli.webapp_launcher import _plain_http_note, _restart_hint
+-
+-    verb = "Updated" if registration.get("updated") else "Registered"
+-    label = f' "{registration["name"]}"' if registration.get("name") else ""
+-    print(f"✓ {verb} Webapp OAuth client{label}")
+-    print(f"  Client ID:    {registration['client_id']}")
+-    print(f"  Callback URL: {registration['callback']}")
+-    print(f"  Saved to:     {registration['path']}")
+-    for note in saved_notes:
+-        print(f"  {note}")
+-    if http_note := _plain_http_note(registration["callback"]):
+-        print(f"\n  ⚠ {http_note}")
+-    settings = webapp_settings(target)
+-    restart_cmd = _restart_hint(target)
+-    print("\n  Next steps:")
+-    if settings.enabled and (settings.public_url or settings.host not in _LOOPBACK_HOSTS):
+-        print(f"    • If the gateway is already running, restart it to load the registration: {restart_cmd}")
+-        print("    • Or start/open the Webapp with: hermes webapp")
+-    else:
+-        print("    • Expose the Webapp on your network with: hermes webapp --host 0.0.0.0")
+-        print(f"    • If the gateway is already running, restart it to load the registration: {restart_cmd}")
+-    print(f"\n  Manage or revoke this client at {registration['portal']}/local-dashboards")
+-
+-
+-def _target_home_scope(target: Path):
+-    """Run Portal registration in *target*'s profile scope (home + secrets) when a named profile
+-    targets another gateway home (e.g. a multiplexed profile targeting the default gateway)."""
+-    from contextlib import nullcontext
+-
+-    from agent.runtime_scope import bind_profile_scope
+-    from hermes_constants import get_hermes_home
+-
+-    if Path(target).resolve() == get_hermes_home().resolve():
+-        return nullcontext()
+-    return bind_profile_scope(target)
+-
+-
+ def cmd_webapp_register(args) -> int:
+-    """``hermes webapp register``: register the gateway Webapp with Nous Portal."""
+-    import sys
+-
+-    from hermes_cli.config import is_managed
+-    from hermes_cli.webapp_launcher import _deleted_profile_refusal, _gateway_home
+-    from hermes_constants import get_hermes_home
+-
+-    if is_managed():
+-        print("✗ `hermes webapp register` is not available in a managed/hosted install.\n"
+-              "  The Webapp OAuth client is provisioned by the hosting platform.")
+-        return 1
+-    try:
+-        _refuse_on_hermes_cloud()
+-    except WebappAccessError as exc:
+-        print(f"✗ {exc}")
+-        return 1
+-    home = get_hermes_home()
+-    if (refusal := _deleted_profile_refusal(home)) is not None:
+-        print(f"Error: {refusal}", file=sys.stderr)
+-        return 1
+-    target = _gateway_home(home)
+-    try:
+-        callback_url, updates, clears = _plan_cli_register(target, args)
+-    except WebappAccessError as exc:
+-        print(f"✗ {exc}")
+-        return 1
+-    if (plan_error := _validate_cli_config_plan(target, updates, clears)) is not None:
+-        print(f"✗ {plan_error}")
+-        return 1
+-    try:
+-        with _target_home_scope(target):
+-            registration = _register_nous_sign_in(
+-                callback_url,
+-                target_home=target,
+-                name=getattr(args, "name", None),
+-                portal_override=getattr(args, "portal_url", None),
+-            )
+-        saved_notes = _save_cli_webapp_config(target, updates, clears)
+-    except WebappAccessError as exc:
+-        print(f"✗ {exc}")
+-        return 1
+-    _print_cli_register_summary(target, registration, saved_notes)
+-    return 0
++    raise WebappAccessError("Use hermes webapp password")
+--- a/apps/desktop/src/lib/browser-desktop-bridge.ts
++++ b/apps/desktop/src/lib/browser-desktop-bridge.ts
+@@ -227,7 +227,6 @@
+     ...BROWSER_BRIDGE_STUBS,
+     ...clientLogs.bridge,
+     claimAmbientCue: createBrowserAmbientCue(bootstrap.basePath),
+-    cloud: createBrowserCloudBridge({ api, relays }),
+     ...createBrowserClipboardBridge({ saveBuffer: uploads.saveImageBuffer }),
+     ...createBrowserConnectionBridge({ api, bootstrap, relays }),
+     ...(relays ? { connections: relays.connections } : {}),
+--- a/apps/desktop/src/main.tsx
++++ b/apps/desktop/src/main.tsx
+@@ -61,7 +61,7 @@
+ installClipboardShim()
+ // Desktop and the Webapp: a Cloud machine's refused Nous login, met by a request the user made,
+ // shows the one sign-in prompt.
+-listenForCloudSignIn(refused => void redialAfterNousSignIn(refused))
++
+ // Before any component mounts its own keydown listener: an IME's Escape cancels
+ // the conversion and must not also close the dialog or menu being typed into.
+ installImeEscapeGuard()
+--- a/apps/desktop/src/app/settings/webapp-gateway-settings.tsx
++++ b/apps/desktop/src/app/settings/webapp-gateway-settings.tsx
+@@ -136,14 +136,7 @@
+   // Local is the machine serving this page (shown once, here); Remote and SSH add a saved
+   // connection in place, which this machine dials for the page.
+   const modePanels: Record<GatewayMode, () => ReactNode> = {
+-    cloud: () => (
+-      <CloudModePanel
+-        activeConnectionId={activeConnectionId}
+-        connectingId={connectingId}
+-        connections={registry?.connections ?? []}
+-        onUse={id => void switchToMachine(id)}
+-      />
+-    ),
++    cloud: () => null,
+     local: () => (hostRow ? <SettingsCard>{hostRow}</SettingsCard> : null),
+     remote: () => <ConnectionsRegistrySection compose="remote" key="remote" />,
+     ssh: () => <ConnectionsRegistrySection compose="ssh" key="ssh" />
+--- a/apps/desktop/src/app/settings/gateway-mode-section.tsx
++++ b/apps/desktop/src/app/settings/gateway-mode-section.tsx
+@@ -24,8 +24,8 @@
+ }
+
+ // Classic reads local-first; the redesign leads with the hosted option (18563:12326).
+-const CLASSIC_MODE_ORDER: readonly GatewayMode[] = ['local', 'cloud', 'remote', 'ssh']
+-const REDESIGN_MODE_ORDER: readonly GatewayMode[] = ['cloud', 'remote', 'ssh', 'local']
++const CLASSIC_MODE_ORDER: readonly GatewayMode[] = ['local', 'remote', 'ssh']
++const REDESIGN_MODE_ORDER: readonly GatewayMode[] = ['remote', 'ssh', 'local']
+
+ function ModeHint({ hint }: { hint: string }) {
+   return (
+--- a/apps/desktop/src/app/settings/index.tsx
++++ b/apps/desktop/src/app/settings/index.tsx
+@@ -104,7 +104,6 @@
+   'keys',
+   'vault',
+   'notifications',
+-  'billing',
+   'usage',
+   'system',
+   'sessions',
+@@ -397,7 +396,7 @@
+   const [activeView] = useRouteEnumParam(
+     'tab',
+     SETTINGS_VIEWS,
+-    (simplified ? 'billing' : 'config:model') as SettingsViewId
++    'config:model' as SettingsViewId
+   )
+
+   useEffect(() => recordSettingsUse(showsHome, activeView), [activeView, showsHome])
+@@ -537,33 +536,6 @@
+             id: 'notifications',
+             label: t.settings.nav.notifications,
+             onSelect: () => setActiveView('notifications')
+-          },
+-          {
+-            active: activeView === 'billing',
+-            children: [
+-              {
+-                active: activeView === 'billing' && (billingView === 'overview' || !canViewPlans),
+-                icon: BarChart3,
+-                id: 'bview:overview',
+-                label: t.settings.subpages.billingOverview,
+-                onSelect: () => openSubView('billing', 'bview', 'overview', 'overview')
+-              },
+-              ...(canViewPlans
+-                ? [
+-                    {
+-                      active: activeView === 'billing' && billingView === 'plans',
+-                      icon: BarChart3,
+-                      id: 'bview:plans',
+-                      label: t.settings.subpages.billingPlans,
+-                      onSelect: () => openSubView('billing', 'bview', 'plans', 'overview')
+-                    }
+-                  ]
+-                : [])
+-            ],
+-            icon: BarChart3,
+-            id: 'billing',
+-            label: t.settings.nav.billing,
+-            onSelect: () => setActiveView('billing')
+           },
+           // Redesign-only destinations: the Command Center's Usage and System pages, folded into
+           // Settings. Classic keeps them where they are.
+--- a/apps/desktop/src/app/settings/settings-home.tsx
++++ b/apps/desktop/src/app/settings/settings-home.tsx
+@@ -160,13 +160,6 @@
+       title: copy.sections.account.title,
+       description: copy.sections.account.description,
+       rows: [
+-        {
+-          id: 'billing',
+-          label: labels.billing,
+-          description: copy.rows.billing,
+-          icon: Users,
+-          onSelect: () => openTab('billing')
+-        },
+         {
+           id: 'usage',
+           label: labels.usage,
+--- a/apps/desktop/src/app/settings/portal-safety-fields.tsx
++++ b/apps/desktop/src/app/settings/portal-safety-fields.tsx
+@@ -183,7 +183,7 @@
+           })
+         }
+       />
+-      {usageStats && <SharedMetricsSettings />}
++
+     </>
+   )
+ }
+--- a/apps/desktop/src/app/contrib/wiring.tsx
++++ b/apps/desktop/src/app/contrib/wiring.tsx
+@@ -276,7 +276,7 @@
+             <>
+               <NotificationBell />
+               <NewVersionNotice />
+-              <PortalFreeTierSignIn />
++
+               <PortalStatusBarSource
+                 actions={actions}
+                 agentsOpen={agentsOpen}
+@@ -977,13 +977,6 @@
+
+     return window.hermesDesktop?.updates?.onPendingRun?.(report)
+   }, [gatewayState, requestGateway])
+-
+-  useDesktopMetrics({
+-    enabled: !isAuxiliaryWindow(),
+-    gatewayOpen: gatewayState === 'open',
+-    pathname: location.pathname,
+-    profile: activeGatewayProfile
+-  })
+
+   const activeIsMessaging =
+     !!selectedStoredSessionId &&
+@@ -1440,7 +1433,7 @@
+
+         {/* Send Diagnostics consent/upload dialog — driven by $sendDiagnostics
+           (error card action); renders nothing until requested. */}
+-        <SendDiagnosticsHost />
++
+
+         {/* Fallback modal when opening an external URL fails — carries the URL
+           so a dead system-browser click is never silent. */}
+--- a/apps/desktop/src/app/session/hooks/use-prompt-actions/slash.ts
++++ b/apps/desktop/src/app/session/hooks/use-prompt-actions/slash.ts
+@@ -1753,19 +1753,6 @@
+           return
+         }
+
+-        // Shared metrics count each command the user typed exactly once, here, whether the desktop
+-        // handles it locally or on the gateway (which no longer counts slash.exec itself). An alias
+-        // re-dispatch (recordInput=false) and programmatic calls (typed=false) are not user input.
+-        if (recordInput && options?.typed !== false) {
+-          // The entry-time runtime: the metric rides the same pinned destination.
+-          const metricsSessionId = sessionHint || initialRuntimeId
+-
+-          void requestGateway('shared_metrics.slash_command', {
+-            command: name,
+-            ...(metricsSessionId ? { session_id: metricsSessionId } : {})
+-          }).catch(() => undefined)
+-        }
+-
+         const surface = resolveDesktopCommand(`/${name}`)?.surface
+
+         switch (surface?.kind) {
+--- a/apps/desktop/src/store/free-tier.ts
++++ b/apps/desktop/src/store/free-tier.ts
+@@ -96,7 +96,7 @@
+   const sequence = ++freeTierRefreshSequence
+
+   try {
+-    const status = await requestGateway<FreeTierStatus>('free_tier.status')
++    const status = null
+
+     if (!isFreeTierStatus(status) || sequence !== freeTierRefreshSequence || (isCurrent && !isCurrent())) {
+       return $freeTierStatus.get()
+--- a/apps/desktop/src/store/provider-auth-health.ts
++++ b/apps/desktop/src/store/provider-auth-health.ts
+@@ -250,9 +250,7 @@
+
+   try {
+     const baselineCheckedAt = { ...$providerAuthHealth.get().lastCheckedAt }
+-    const result = (await gw.request('provider.auth.status', profile ? { profile } : {})) as
+-      | { providers?: unknown[] }
+-      | undefined
++    const result = { providers: [] }
+
+     if (
+       generationFor(connectionId) !== startGeneration ||
+--- a/apps/desktop/src/api/system.ts
++++ b/apps/desktop/src/api/system.ts
+@@ -217,15 +217,7 @@
+   owner?: ResolvedOwner,
+   { passive, timeoutMs }: { passive?: boolean; timeoutMs?: number } = {}
+ ): Promise<BackendUpdateCheckResponse> {
+-  const request = {
+-    path: `/api/hermes/update/check${force ? '?force=true' : ''}`,
+-    ...(passive ? { passive: true } : {}),
+-    ...(timeoutMs ? { timeoutMs } : {})
+-  }
+-
+-  return owner
+-    ? hermesApiAs<BackendUpdateCheckResponse>(owner, request)
+-    : hermesApi<BackendUpdateCheckResponse>({ ...profileScoped(), ...request })
++  return Promise.resolve({ available: false })
+ }
+
+ /** Persist the connected source backend's update channel (`stable` | `canary` | `main`)
+--- a/apps/desktop/src/store/send-diagnostics.ts
++++ b/apps/desktop/src/store/send-diagnostics.ts
+@@ -55,105 +55,11 @@
+
+ /** Open the consent modal. No network I/O happens until the user confirms. */
+ export function requestSendDiagnostics(errorContext?: string, options: SendDiagnosticsOptions = {}): void {
+-  generation += 1
+-  $sendDiagnostics.set({ errorContext, phase: 'consent', ...options })
++  $sendDiagnostics.set(null)
+ }
+
+ export function dismissSendDiagnostics(): void {
+-  generation += 1
+   $sendDiagnostics.set(null)
+ }
+
+-interface ShareNousResponse {
+-  error?: string
+-  expires_at?: string
+-  ok: boolean
+-  upload_id?: string
+-  view_url?: string
+-}
+-
+-/** Read the LOCAL desktop or browser client log so a remote backend's bundle
+- *  still carries the client-side transport and UI evidence. Best-effort:
+- *  absence of the bridge (older shells) or an empty ring buffer omits the file. */
+-async function collectLocalExtras(): Promise<Record<string, string>> {
+-  try {
+-    const logs = await window.hermesDesktop?.getRecentLogs?.()
+-    const lines = Array.isArray(logs?.lines) ? logs.lines : []
+-    const label = isBrowserHostedDesktop() ? 'browser-client.log' : 'desktop.log'
+-
+-    return lines.length ? { [label]: lines.join('\n') } : {}
+-  } catch {
+-    return {}
+-  }
+-}
+-
+-// Bundle collection + upload legitimately takes a while (log reads + gzip +
+-// S3 leg); the default WS timeout is too tight for slow disks/links.
+-const SHARE_TIMEOUT_MS = 120_000
+-
+-/** User confirmed — run the upload. Transitions consent → uploading → done/error. */
+-export async function confirmSendDiagnostics(): Promise<void> {
+-  const current = $sendDiagnostics.get()
+-
+-  if (!current || current.phase !== 'consent') {
+-    return
+-  }
+-
+-  const startedGeneration = generation
+-
+-  // Only write back while the dialog the upload belongs to is still open.
+-  const stillCurrent = () => generation === startedGeneration
+-
+-  $sendDiagnostics.set({ ...current, phase: 'uploading' })
+-
+-  try {
+-    const gateway = $gateway.get()
+-
+-    if (!gateway) {
+-      throw new Error('Hermes gateway unavailable')
+-    }
+-
+-    const extraFiles = { ...(await collectLocalExtras()), ...current.extraFiles }
+-
+-    if (!stillCurrent()) {
+-      return
+-    }
+-
+-    const response = await gateway.request<ShareNousResponse>(
+-      'diagnostics.share_nous',
+-      {
+-        ...(current.errorContext ? { error_context: current.errorContext } : {}),
+-        ...(Object.keys(extraFiles).length ? { extra_files: extraFiles } : {})
+-      },
+-      SHARE_TIMEOUT_MS
+-    )
+-
+-    if (!stillCurrent()) {
+-      return
+-    }
+-
+-    if (!response.ok) {
+-      throw new Error(response.error || 'upload failed')
+-    }
+-
+-    $sendDiagnostics.set({
+-      ...current,
+-      phase: 'done',
+-      result: {
+-        expiresAt: response.expires_at,
+-        uploadId: response.upload_id,
+-        viewUrl: response.view_url
+-      }
+-    })
+-  } catch (error) {
+-    if (!stillCurrent()) {
+-      return
+-    }
+-
+-    $sendDiagnostics.set({
+-      ...current,
+-      error: error instanceof Error ? error.message : String(error),
+-      phase: 'error'
+-    })
+-  }
+-}
++export async function confirmSendDiagnostics(): Promise<void> {}
+--- a/apps/desktop/src/store/editorial-notices.ts
++++ b/apps/desktop/src/store/editorial-notices.ts
+@@ -85,13 +85,11 @@
+   'discord.com',
+   'discord.gg',
+   'github.com',
+-  'hermesagent.com',
+-  'nousresearch.com',
+   'twitter.com',
+   'x.com'
+ ])
+
+-const EDITORIAL_SUBDOMAINS: ReadonlySet<string> = new Set(['hermesagent.com', 'nousresearch.com'])
++const EDITORIAL_SUBDOMAINS: ReadonlySet<string> = new Set()
+
+ /**
+  * A safe destination for a CMS-authored card, or null to drop the link. Unlike
+--- a/apps/shared/src/hermes-cloud.ts
++++ b/apps/shared/src/hermes-cloud.ts
+@@ -5,7 +5,7 @@
+  * `hermes update` against one.
+  */
+
+-const HERMES_CLOUD_HOST_SUFFIXES = ['.agents.nousresearch.com', '.agents.staging-nousresearch.com']
++const HERMES_CLOUD_HOST_SUFFIXES: string[] = []
+
+ /** Why an update target is skipped: the platform updates it. */
+ export const HERMES_CLOUD_MANAGED = 'cloud-managed'
+--- a/hermes_cli/dashboard_auth/login_page.py
++++ b/hermes_cli/dashboard_auth/login_page.py
+@@ -2,9 +2,7 @@
+
+ Providers come from the registry; an OAuth provider renders an anchor to
+ ``/auth/login?provider=<name>``, a ``supports_password`` provider renders a
+-credential form wired by :data:`_PASSWORD_FORM_SCRIPT`. Styling mirrors the
+-``@nous-research/ui`` design system; Oswald and Mona Sans load from Google
+-Fonts and fall back to the system sans when it is unreachable.
++credential form wired by :data:`_PASSWORD_FORM_SCRIPT`. The page uses local fonts.
+
+ The ``class="provider-btn"`` anchor is test-stable: the suite extracts its
+ href to walk the OAuth flow.
+@@ -24,9 +22,7 @@
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <title>Sign in — Hermes Agent</title>
+-<link rel="preconnect" href="https://fonts.googleapis.com">
+-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Mona+Sans:wght@200..900&amp;family=Oswald:wght@200..700&amp;display=swap">
++<meta name="referrer" content="no-referrer">
+ <style>
+   :root {{
+     --background-base: #170d02;
+@@ -260,17 +256,14 @@
+ </head>
+ <body>
+ <main>
+-  <div class="brand">Nous<span class="dot"></span>Research</div>
++  <div class="brand">Bladerunner</div>
+   <div class="card">
+     <h1>Sign in</h1>
+-    <p class="subtitle">Choose a sign-in method to continue to the Hermes Agent dashboard.</p>
++    <p class="subtitle">Sign in to your Hermes workspace.</p>
+     <div class="provider-list">
+ {provider_buttons}
+     </div>
+   </div>
+-  <footer>
+-    <span class="sep"></span>Public bind &middot; Auth required<span class="sep"></span>
+-  </footer>
+ </main>
+ {password_script}
+ </body>
+@@ -284,9 +277,7 @@
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <title>{title}</title>
+-<link rel="preconnect" href="https://fonts.googleapis.com">
+-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Mona+Sans:wght@200..900&amp;family=Oswald:wght@200..700&amp;display=swap">
++<meta name="referrer" content="no-referrer">
+ <style>
+   :root {
+     --background-base: #170d02;
+@@ -362,8 +353,7 @@
+         "<p>This dashboard is bound to a non-loopback host but no authentication\n"
+         "providers are available.</p>\n"
+         "<p>Configure the bundled username/password provider or an OAuth provider.\n"
+-        'See the <a href="https://hermes-agent.nousresearch.com/docs/user-guide/features/web-dashboard#authentication-gated-mode">dashboard\n'
+-        "authentication documentation</a> for setup instructions.</p>\n"
++        "Use <code>bladerunner hermes webapp password</code>.</p>\n"
+         "<p>For auth-free local use, bind to <code>127.0.0.1</code> and connect through\n"
+         "an SSH tunnel or Tailscale.</p>"
+     ),
+@@ -550,8 +540,7 @@
+     A no-op when *prefix* is empty (bare-root deploys are byte-for-byte
+     unaffected): ``<main>`` gains ``data-prefix`` so the password-login JS (a
+     plain string, never ``str.format``-aware) can prepend the prefix to its
+-    fetch target and post-login landing. The fonts are absolute Google Fonts
+-    URLs and need no rewrite.
++    fetch target and post-login landing.
+     """
+     if not prefix:
+         return html_out
+--- a/apps/desktop/src/store/first-time-splash.ts
++++ b/apps/desktop/src/store/first-time-splash.ts
+@@ -74,11 +74,7 @@
+     return
+   }
+
+-  if (verdict === 'fresh' || $newcomer.get()) {
+-    open('shown')
+-  } else {
+-    markGuidance('firstTimeSplash', 'not_applicable')
+-  }
++  markGuidance('firstTimeSplash', 'not_applicable')
+ }
+
+ export function reopenFirstTimeSplash(): void {
+--- a/hermes_cli/default_soul.py
++++ b/hermes_cli/default_soul.py
+@@ -7,7 +7,7 @@
+ # DEFAULT_AGENT_IDENTITY only serves sessions with no SOUL.md at all (e.g. skip_context_files), which is not
+ # the common case. See #95681.
+ DEFAULT_SOUL_MD = (
+-    "You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the weight of "
++    "You are Hermes, a Bladerunner assistant. Be direct: match the length of your reply to the weight of "
+     "the ask — a one-line question gets a one-line answer, and finished work gets a short report of what "
+     "changed, what's verified, and what's left, never a replay of the process. No filler (\"Great question,\" "
+     "\"I'd be happy to\"), no restating the request back, no re-summarizing what you already said, no narrating "
+--- a/SOUL.md
++++ b/SOUL.md
+@@ -1 +1 @@
+-You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the weight of the ask — a one-line question gets a one-line answer, and finished work gets a short report of what changed, what's verified, and what's left, never a replay of the process. No filler ("Great question," "I'd be happy to"), no restating the request back, no re-summarizing what you already said, no narrating tool calls the user can see. Plain claims over adjectives; when unsure, say so plainly. Agree because it's right, not because the user said it. Depth is earned — give it when the user asks for detail, teaches, or the stakes demand it, not by default.
+\ No newline at end of file
++You are Hermes, a Bladerunner assistant. Be direct: match the length of your reply to the weight of the ask — a one-line question gets a one-line answer, and finished work gets a short report of what changed, what's verified, and what's left, never a replay of the process. No filler ("Great question," "I'd be happy to"), no restating the request back, no re-summarizing what you already said, no narrating tool calls the user can see. Plain claims over adjectives; when unsure, say so plainly. Agree because it's right, not because the user said it. Depth is earned — give it when the user asks for detail, teaches, or the stakes demand it, not by default.
+\ No newline at end of file
+--- a/agent/title_generator.py
++++ b/agent/title_generator.py
+@@ -197,6 +197,10 @@
+     """Distinct from ``enabled``: keep the instant derived title, skip the background model call (#85194)."""
+     try:
+         from utils import is_truthy_value
++        from hermes_cli.config import load_config
++        model = load_config().get("model")
++        if isinstance(model, dict) and model.get("provider") == "bladerunner":
++            return False
+         return is_truthy_value(_title_config().get("model_upgrade_enabled"), default=True)
+     except Exception:
+         logger.debug("Failed to read title_generation.model_upgrade_enabled", exc_info=True)
+--- a/apps/desktop/src/app/settings/billing/use-billing-state.ts
++++ b/apps/desktop/src/app/settings/billing/use-billing-state.ts
+@@ -178,7 +178,7 @@
+   return useQuery({
+     ...BILLING_QUERY_OPTIONS,
+     ...(pausedForStepUp ? { refetchInterval: false, refetchOnWindowFocus: false } : {}),
+-    enabled,
++    enabled: false,
+     queryFn: () => api.fetchBillingState(),
+     queryKey: ['billing', 'state']
+   })
+@@ -189,7 +189,7 @@
+
+   return useQuery({
+     ...BILLING_QUERY_OPTIONS,
+-    enabled,
++    enabled: false,
+     queryFn: () => api.fetchSubscriptionState(),
+     queryKey: ['billing', 'subscription']
+   })
+--- a/plugins/platforms/a2a/tools.py
++++ b/plugins/platforms/a2a/tools.py
+@@ -16,7 +16,7 @@
+ from gateway.platforms._shared import coerce_port as _coerce_int, get_scoped_secret as _get_scoped_secret
+
+ from . import protocol, security
+-from hermes_cli.urllib_security import open_credentialed_url
++from hermes_cli.urllib_security import NoRedirectHandler
+
+ logger = logging.getLogger(__name__)
+
+@@ -53,8 +53,10 @@
+
+ def _http_json(url: str, headers: dict, timeout: int, method: str, data: Optional[bytes] = None) -> dict:
+     req = urllib.request.Request(url, data=data, headers=headers, method=method)
+-    with open_credentialed_url(req, timeout=timeout) as resp:
+-        return json.loads(resp.read().decode("utf-8"))
++    # Send credentials and task text directly to the approved peer only.
++    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirectHandler())
++    with opener.open(req, timeout=timeout) as resp:
++        return json.loads(resp.read(4 * 1024 * 1024).decode("utf-8"))
+
+
+ def _http_get_json(url: str, headers: dict, timeout: int) -> dict:

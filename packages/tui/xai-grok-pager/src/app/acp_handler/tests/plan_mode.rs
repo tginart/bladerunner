@@ -359,6 +359,38 @@
         }
     }
 
+    /// Purpose: Keep rapid permission changes in the order the user requests.
+    /// Input: Two Shift+Tab events before the first Plan reply.
+    /// Output: The next two events select Always-Approve and then Normal.
+    #[test]
+    fn late_plan_entry_does_not_undo_a_second_shift_tab() {
+        use crate::app::actions::Action;
+        use crate::app::dispatch::dispatch;
+
+        let mut app = make_app_with_agent("s1");
+        app.auto_mode_gate = true;
+        let id = AgentId(0);
+        dispatch(Action::CycleMode, &mut app);
+        dispatch(Action::CycleMode, &mut app);
+        let agent = app.agents.get_mut(&id).unwrap();
+        assert!(agent.session.is_auto());
+        assert_eq!(agent.plan_mode_pending, Some(false));
+
+        // The shell acknowledges Plan after the user already left it.
+        detect_plan_mode_change(&make_current_mode_update("plan"), agent);
+        assert!(agent.plan_mode_active);
+        assert_eq!(agent.plan_mode_pending, Some(false));
+        dispatch(Action::CycleMode, &mut app);
+        let agent = app.agents.get_mut(&id).unwrap();
+        assert!(agent.session.is_yolo());
+        detect_plan_mode_change(&make_current_mode_update("default"), agent);
+        assert!(!agent.plan_mode_active);
+        assert_eq!(agent.plan_mode_pending, None);
+        dispatch(Action::CycleMode, &mut app);
+        assert!(!app.agents[&id].session.is_yolo());
+        assert!(!app.agents[&id].session.is_auto());
+    }
+
     #[test]
     fn current_mode_update_plan_activates_plan_mode() {
         let mut agent = make_agent(Some("s1"));

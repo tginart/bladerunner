@@ -287,9 +287,6 @@ impl AgentBus {
                 .iter()
                 .find(|m| m.active && m.session_id.as_ref() == Some(id))
                 .map(|m| m.handle.clone());
-            if meta.assistants && saved.is_none() {
-                bail!("Use /promote to join the assistants hub")
-            }
             if meta.root_session_id.is_none() {
                 meta.root_session_id = meta
                     .members
@@ -332,9 +329,6 @@ impl AgentBus {
             .ok_or_else(|| anyhow::anyhow!("not in hub {name}"))?;
         let id = &g.root_session_id;
         bus.hub().update_meta(|meta| -> Result<()> {
-            if meta.assistants {
-                bail!("Use /demote to leave the assistants hub")
-            }
             for m in &mut meta.members {
                 if m.session_id.as_ref() == Some(id) {
                     m.active = false;
@@ -388,9 +382,6 @@ impl AgentBus {
         for bus in connections {
             let (hub, handle, _) = bus.peer_context(id)?;
             let meta = hub.meta()?;
-            if !can_receive(&meta, &handle) {
-                continue;
-            }
             for conv in agent_convs(&hub, &meta, &handle)? {
                 let mut matched = false;
                 hub.scan_from_offset(&conv, 0, None, None, |message| {
@@ -484,21 +475,11 @@ impl AgentBus {
                 None => g.handle_base_for(&id, &label),
             };
             let session_id = g.session_id_for(&id);
-            let handle = match g.hub.update_meta(|meta| {
-                // Only a promotion can restore a demoted assistant's membership.
-                if meta.assistants
-                    && (meta.archived
-                        || !meta
-                            .members
-                            .iter()
-                            .any(|m| m.active && m.session_id.as_deref() == Some(&session_id)))
-                {
-                    return None;
-                }
-                Some(reserve_member(meta, &base, &label, &session_id))
-            }) {
-                Ok(Some(handle)) => handle,
-                Ok(None) => return,
+            let handle = match g
+                .hub
+                .update_meta(|meta| reserve_member(meta, &base, &label, &session_id))
+            {
+                Ok(handle) => handle,
                 Err(e) => {
                     tracing::warn!(error = %e, hub = g.hub.name(), "agent_hub: register failed");
                     return;
@@ -1008,9 +989,6 @@ impl AgentBus {
             open_with_suggestion(&hubs_root, name)?
         };
         let meta = hub.meta()?;
-        if meta.assistants {
-            bail!("use /promote to join the assistants hub")
-        }
         if meta.archived {
             bail!("hub {name:?} is archived");
         }
@@ -1354,10 +1332,6 @@ fn deliver(hub: &Hub, targets: &[(String, PeerWakeFn)]) -> Result<bool> {
             continue;
         }
         let meta = hub.meta()?;
-        // The roster can change while the watcher reads the channel logs.
-        if !can_receive(&meta, handle) {
-            continue;
-        }
         let agents_only = pending
             .iter()
             .all(|m| member_kind(&meta, &m.from) == MemberKind::Agent);
@@ -1388,11 +1362,6 @@ fn deliver(hub: &Hub, targets: &[(String, PeerWakeFn)]) -> Result<bool> {
     Ok(has_backlog)
 }
 
-// A separate CLI process can demote an assistant after the watcher took its snapshot.
-fn can_receive(meta: &HubMeta, handle: &str) -> bool {
-    !meta.assistants || (!meta.archived && meta.member(handle).is_some_and(Member::is_live))
-}
-
 /// Purpose: Read one page of DMs and mentions in conversation order.
 /// Input: The hub, recipient handle, and maximum message count.
 /// Output: The page and any cursor changes. Leave the first excess message unread.
@@ -1400,9 +1369,6 @@ fn can_receive(meta: &HubMeta, handle: &str) -> bool {
 fn collect_pending(hub: &Hub, handle: &str, limit: usize) -> Result<(InboxPage, Option<Cursors>)> {
     let meta = hub.meta()?;
     let mut page = InboxPage::default();
-    if !can_receive(&meta, handle) {
-        return Ok((page, None));
-    }
     let joined_ms = meta.member(handle).map(|m| m.joined_ms).unwrap_or(0);
     let before = hub.cursors(handle)?;
     let mut cursors = before.clone();
@@ -3787,49 +3753,6 @@ mod tests {
         let meta = hub.meta().unwrap();
         assert!(meta.member("worker").unwrap().is_live());
         assert_eq!(meta.member("worker").unwrap().joined_ms, joined_ms);
-    }
-
-    #[test]
-    fn demotion_stops_assistant_wakes_even_with_a_live_watcher() {
-        let root = tempfile::tempdir().unwrap();
-        let hub = Hub::assistants(root.path(), "chief").unwrap();
-        hub.update_meta(|meta| {
-            reserve_member(meta, "chief", "main", "chief");
-            reserve_member(meta, "ada", "main", "worker");
-        })
-        .unwrap();
-        let bus = session_bus(root.path(), "worker");
-        let (tx, rx) = std::sync::mpsc::channel();
-        let wake: PeerWakeFn = Arc::new(move |body, _| tx.send(body).unwrap());
-        bus.register(MAIN_PEER_ID, "main", Some(wake.clone()));
-        bus.add_membership("assistants", None, "ada").unwrap();
-        let team = bus.connection(MAIN_PEER_ID, "assistants").unwrap();
-        let (_, targets) = team.lock().delivery_snapshot();
-        post_as_person(&hub, "user", "#general", "@here before", &[]).unwrap();
-        deliver(&hub, &targets).unwrap();
-        assert!(rx.try_recv().unwrap().contains("@here before"));
-
-        hub.update_meta(|meta| {
-            let ada = meta.members.iter_mut().find(|m| m.handle == "ada").unwrap();
-            ada.active = false;
-            ada.disconnected = true;
-        })
-        .unwrap();
-        post_as_person(&hub, "user", "#general", "@here after", &[]).unwrap();
-        deliver(&hub, &targets).unwrap();
-        assert!(rx.try_recv().is_err());
-        assert!(team.inbox(MAIN_PEER_ID).unwrap().is_empty());
-        bus.register(MAIN_PEER_ID, "main", Some(wake));
-        assert!(!hub.meta().unwrap().member("ada").unwrap().active);
-        assert_eq!(
-            texts(
-                &collect_pending(&hub, "chief", INBOX_PAGE_SIZE)
-                    .unwrap()
-                    .0
-                    .messages
-            ),
-            vec!["@here before", "@here after"]
-        );
     }
 
     #[test]

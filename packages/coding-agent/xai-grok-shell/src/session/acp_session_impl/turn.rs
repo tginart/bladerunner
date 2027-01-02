@@ -867,12 +867,15 @@ impl SessionActor {
             self.transcribe_user_images(user_message, &user_images)
                 .await?
         } else {
-            let session_dir =
-                crate::session::persistence::ensure_owner_only_session_dir(self.history_info())
-                    .map_err(|e| {
-                        acp::Error::internal_error()
-                            .data(format!("failed to create session dir: {e}"))
-                    })?;
+            let session_dir = crate::session::persistence::ensure_owner_only_session_dir(
+                &crate::session::info::Info {
+                    id: self.session_info.id.clone(),
+                    cwd: self.session_info.cwd.clone(),
+                },
+            )
+            .map_err(|e| {
+                acp::Error::internal_error().data(format!("failed to create session dir: {e}"))
+            })?;
             crate::session::image_describe::persist_and_prepend_image_files(
                 &session_dir,
                 &user_images
@@ -2603,6 +2606,9 @@ impl SessionActor {
             // Box request/response: ConversationRequest holds the full item
             // history + tool specs and is live across the sampler await.
             let mut request = Box::new(request);
+            if let Some(text) = self.client_references.for_prompt(req_id) {
+                request.items.push(ConversationItem::system_reminder(text));
+            }
             request.x_grok_session_id = Some(self.session_info.id.to_string());
             request.x_grok_turn_idx =
                 Some(self.chat_state_handle.get_prompt_index().await.to_string());

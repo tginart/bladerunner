@@ -148,6 +148,8 @@ pub struct PromptContext {
     /// stdio / generic-ACP).
     #[serde(default)]
     pub is_non_interactive: bool,
+    #[serde(default)]
+    pub client_managed_context: bool,
     /// Identity in the primary grok-build system prompt (`You are <label>…`).
     /// Not the UI picker name. Defaults to [`DEFAULT_SYSTEM_PROMPT_LABEL`].
     #[serde(default = "default_system_prompt_label")]
@@ -210,6 +212,7 @@ impl Default for PromptContext {
             working_directory: None,
             current_date: None,
             is_non_interactive: false,
+            client_managed_context: false,
             system_prompt_label: default_system_prompt_label(),
         }
     }
@@ -265,6 +268,7 @@ impl PromptContext {
             "working_directory": self.working_directory.as_deref().unwrap_or(""),
             "current_date": self.current_date.as_deref().unwrap_or(""),
             "is_non_interactive": self.is_non_interactive,
+            "client_managed_context": self.client_managed_context,
             "system_prompt_label": self.system_prompt_label.as_str(),
             "scratch_dir": scratch_dir(),
         })
@@ -344,6 +348,7 @@ mod tests {
             working_directory: None,
             current_date: None,
             is_non_interactive: false,
+            client_managed_context: false,
             system_prompt_label: default_system_prompt_label(),
         }
     }
@@ -664,6 +669,7 @@ mod tests {
             working_directory: None,
             current_date: None,
             is_non_interactive: false,
+            client_managed_context: false,
             system_prompt_label: default_system_prompt_label(),
         }
     }

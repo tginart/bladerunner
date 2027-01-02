@@ -1119,6 +1119,7 @@ async fn file_toolset_override_e2e_to_finalized_toolset() {
         notification_handle: ToolNotificationHandle::noop(),
         owner_session_id: None,
         subagent: None,
+        client_managed_context: false,
         parent_scheduler_handle: None,
         skills: vec![],
         state_path: tmp.path().join("state.json"),
@@ -1179,10 +1180,10 @@ fn make_test_handle(
         hunk_cancel,
     );
     crate::session::SessionHandle {
-        assistant_generation: None,
         context_window_selection: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         cmd_tx,
         persistence_tx,
+        client_references: Default::default(),
         current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
         pending_interactions: std::sync::Arc::new(std::sync::Mutex::new(
             std::collections::HashMap::new(),

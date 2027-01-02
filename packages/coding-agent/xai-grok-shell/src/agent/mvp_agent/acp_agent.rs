@@ -488,6 +488,10 @@ impl acp::Agent for MvpAgent {
                     let metadata = parse_json_object_env("GROK_AGENT_METADATA");
                     serde_json::json!({
                     "grokShell": true,
+                    "x.ai/clientContext": {
+                        "version": 1,
+                        "turnContext": self.cfg.borrow().client_managed_context
+                    },
                     // Re-deriving this precedence client-side has regressed OIDC
                     // refresh, so clients consume the agent's choice from here.
                     "defaultAuthMethodId": default_auth_method_id_wire,
@@ -1444,6 +1448,11 @@ impl acp::Agent for MvpAgent {
         mut arguments: acp::PromptRequest,
     ) -> Result<acp::PromptResponse, acp::Error> {
         use crate::session::plan_mode::PromptMode;
+        let references = arguments.meta.as_mut().and_then(|m| m.remove("x.ai/turnContext"));
+        let managed = self.cfg.borrow().client_managed_context;
+        if !managed && references.is_some() {
+            return Err(acp::Error::invalid_params().data("Client context is disabled"));
+        }
         if let Some(meta) = arguments.meta.as_ref() {
             xai_file_utils::trace_context::link_current_span_to_meta(
                 &serde_json::Value::Object(meta.clone()),
@@ -1574,6 +1583,11 @@ impl acp::Agent for MvpAgent {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let _references = if managed {
+            Some(handle.client_references.reserve(&prompt_id, references)?)
+        } else {
+            None
+        };
         let turn_number = self.allocate_turn_number(&arguments.session_id);
         tracing::Span::current().record("turn_number", turn_number);
         tracing::info!("Setting up prompt tracing");
@@ -2709,7 +2723,7 @@ impl acp::Agent for MvpAgent {
                 crate::extensions::auth::handle(self, &args).await
             }
             "x.ai/session/permission_mode" | "x.ai/session/info" | "x.ai/session/close" | "x.ai/session/list"
-            | crate::assistant::DEMOTE_METHOD | "x.ai/sessions/list" => {
+            | "x.ai/sessions/list" => {
                 crate::agent::handlers::session::handle(self, &args).await
             }
             "x.ai/workspaces/list" => {
@@ -3109,10 +3123,6 @@ impl acp::Agent for MvpAgent {
                 let mut updated_sessions = 0;
                 self.session_registry
                     .for_each_resident_mut(|_, handle| {
-                        // Legacy broadcasts must never change a saved assistant.
-                        if handle.assistant_generation.is_some() {
-                            return;
-                        }
                         updated_sessions
                             += apply_yolo_mode_to_matching_sessions(
                                 std::iter::once(handle),
@@ -3146,11 +3156,7 @@ impl acp::Agent for MvpAgent {
                 let mut updated = 0;
                 self.session_registry
                     .for_each_resident_mut(|_, h| {
-                        // A policy kill switch only clears Auto and omits yolo_mode.
-                        let policy_clear = !enabled && yolo_signal.is_none();
-                        if (h.assistant_generation.is_some() && !policy_clear)
-                            || !matches_sender(h)
-                        {
+                        if !matches_sender(h) {
                             return;
                         }
                         if h

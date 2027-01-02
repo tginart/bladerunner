@@ -90,7 +90,7 @@ pub fn inherit_membership(
     inherit_membership_in(&hubs_root(), parent_session_id, child_session_id)
 }
 
-/// Purpose: Copy project memberships without the parent's assistant role.
+/// Purpose: Copy project memberships.
 /// Input: The hubs directory and both session ids.
 /// Output: The first inherited project and handle, if any.
 fn inherit_membership_in(
@@ -102,9 +102,6 @@ fn inherit_membership_in(
     let mut first = None;
     for (hub_name, parent_handle) in memberships {
         let hub = store::Hub::open(root, &hub_name)?;
-        if hub.meta()?.assistants {
-            continue;
-        }
         let handle = hub.update_meta(|meta| {
             reserve_member(
                 meta,
@@ -471,9 +468,6 @@ fn dispatch(routes: &AgentBus, args: &str, default_handle: &str) -> Result<Strin
                 .ok_or_else(|| anyhow::anyhow!("Use /hub root <hub> @handle"))?;
             let id = routes.session_id();
             bus.hub().update_meta(|meta| -> Result<()> {
-                if meta.assistants {
-                    bail!("Use /chief NAME")
-                }
                 if meta.is_session_hub() {
                     bail!("The work hub belongs to this session")
                 }
@@ -499,12 +493,6 @@ fn dispatch(routes: &AgentBus, args: &str, default_handle: &str) -> Result<Strin
             // `join` never makes a hub, so a typo cannot. `new` joins a hub that
             // already exists, so `--hub-create` works on every start.
             let (name, handle) = parse_name_and_handle(rest)?;
-            if name == "assistants"
-                && !store::Hub::open(&bus.hubs_root(), &name)
-                    .is_ok_and(|h| h.meta().is_ok_and(|m| !m.assistants))
-            {
-                bail!("Use /promote to join the assistants hub")
-            }
             let create = if command == "join" {
                 false
             } else {
@@ -571,9 +559,6 @@ fn dispatch(routes: &AgentBus, args: &str, default_handle: &str) -> Result<Strin
             let hub = store::Hub::open(&bus.hubs_root(), rest)?;
             let id = routes.session_id();
             hub.update_meta(|meta| -> Result<()> {
-                if meta.assistants {
-                    bail!("Use /demote to leave the assistants hub")
-                }
                 if meta.root_session_id.as_ref() != Some(&id) {
                     bail!("Only the hub root can archive this hub")
                 }
@@ -984,13 +969,9 @@ mod tests {
         dispatch(&other, "new api", "dev")?;
         let bus = bus_in(root.path(), "parent");
         dispatch(&bus, "join api", "dev")?;
-        let team = store::Hub::assistants(root.path(), "parent")?;
-        team.update_meta(|meta| reserve_member(meta, "ada", "main", "parent"))?;
-        bus.add_membership("assistants", None, "ada")?;
         bus.register("worker", "tester", None);
         let main = membership_reminder(&bus, MAIN_PEER_ID).unwrap();
         assert!(main.contains("api as @dev-2"));
-        assert!(main.contains("assistants as @ada"));
         assert_eq!(
             bus.membership_summary("worker").unwrap(),
             "- @work as @worker"
@@ -1005,7 +986,6 @@ mod tests {
         let fix = stale_notice_correction(&child, &history).unwrap();
         assert!(fix.contains("api as @dev-2-fork"));
         assert!(fix.contains("@work as @Main"));
-        assert!(!fix.contains("assistants"));
         Ok(())
     }
 
@@ -1245,22 +1225,6 @@ mod tests {
         inherit_membership_in(root.path(), "parent", "child")?;
         dispatch(&parent, "archive second", "ada")?;
 
-        let child = connect_in(root.path().into(), "child")?;
-        assert_eq!(child.memberships(), ["project"]);
-        assert!(child.is_session_hub());
-        Ok(())
-    }
-
-    #[test]
-    fn fork_does_not_replace_the_assistants_hub_with_a_shared_project() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let parent = bus_in(root.path(), "parent");
-        dispatch(&parent, "new project", "ada")?;
-        let team = store::Hub::assistants(root.path(), "parent")?;
-        team.update_meta(|meta| reserve_member(meta, "ada", "main", "parent"))?;
-        parent.add_membership("assistants", None, "ada")?;
-
-        inherit_membership_in(root.path(), "parent", "child")?;
         let child = connect_in(root.path().into(), "child")?;
         assert_eq!(child.memberships(), ["project"]);
         assert!(child.is_session_hub());
