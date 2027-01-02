@@ -19486,8 +19486,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/views/welcome/mod.rs",
-      "bytes": 164642,
-      "sha256": "aa0572b11bc49d07b4be25c5b78dcc5a78b3212b8e223cd3a34cb9bced05f2a4",
+      "bytes": 164225,
+      "sha256": "2120aa5859a07c33ae1429a1f9d12131cf06b72477e5a073610a1004b28fa6b0",
       "mode": "0644"
     },
     {
