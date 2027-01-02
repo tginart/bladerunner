@@ -66,10 +66,10 @@
 -    destructive: '#b3293d',
 +    background: '#ffffff',
 +    foreground: '#161616',
-+    card: '#f7f7f7',
++    card: '#f2f2f2',
 +    cardForeground: '#161616',
 +    muted: '#eeeeee',
-+    mutedForeground: '#636363',
++    mutedForeground: '#494949',
 +    popover: '#ffffff',
 +    popoverForeground: '#161616',
 +    primary: '#171717',
@@ -78,8 +78,8 @@
 +    secondaryForeground: '#333333',
 +    accent: '#ececec',
 +    accentForeground: '#161616',
-+    border: '#dedede',
-+    input: '#c8c8c8',
++    border: '#c5c5c5',
++    input: '#828282',
 +    ring: '#202020',
 +    destructive: '#202020',
      destructiveForeground: '#ffffff',
@@ -87,24 +87,24 @@
 -    sidebarBorder: '#d8d8d8',
 -    userBubble: '#e5e5e5',
 -    userBubbleBorder: '#d8d8d8'
-+    sidebarBackground: '#f7f7f7',
-+    sidebarBorder: '#e2e2e2',
-+    userBubble: '#f1f1f1',
-+    userBubbleBorder: '#e5e5e5'
++    sidebarBackground: '#f2f2f2',
++    sidebarBorder: '#c2c2c2',
++    userBubble: '#e7e7e7',
++    userBubbleBorder: '#bfbfbf'
    },
    darkColors: {
 -    background: '#07071a',
 +    background: '#0c0c0c',
      foreground: '#f2f2f2',
 -    card: '#131325',
-+    card: '#161616',
++    card: '#202020',
      cardForeground: '#f2f2f2',
 -    muted: '#1c1c20',
 -    mutedForeground: '#a1a1ab',
 -    popover: '#0d0d1e',
 +    muted: '#202020',
-+    mutedForeground: '#a0a0a0',
-+    popover: '#1b1b1b',
++    mutedForeground: '#cccccc',
++    popover: '#282828',
      popoverForeground: '#f2f2f2',
 -    primary: '#8585ff',
 -    primaryForeground: '#0e0e10',
@@ -112,10 +112,10 @@
 -    secondaryForeground: '#f2f2f2',
 -    accent: '#242429',
 +    primary: '#f2f2f2',
-+    primaryForeground: '#101010',
-+    secondary: '#242424',
++    primaryForeground: '#181818',
++    secondary: '#303030',
 +    secondaryForeground: '#ebebeb',
-+    accent: '#242424',
++    accent: '#393939',
      accentForeground: '#f2f2f2',
 -    border: '#29292f',
 -    input: '#383840',
@@ -126,15 +126,15 @@
 -    sidebarBorder: '#171727',
 -    userBubble: '#131325',
 -    userBubbleBorder: '#131325'
-+    border: '#2a2a2a',
-+    input: '#393939',
++    border: '#484848',
++    input: '#838383',
 +    ring: '#e6e6e6',
 +    destructive: '#eaeaea',
 +    destructiveForeground: '#151515',
-+    sidebarBackground: '#101010',
-+    sidebarBorder: '#242424',
-+    userBubble: '#1c1c1c',
-+    userBubbleBorder: '#303030'
++    sidebarBackground: '#181818',
++    sidebarBorder: '#393939',
++    userBubble: '#303030',
++    userBubbleBorder: '#585858'
    },
    typography: {
      fontSans: `"Mona Sans", ${THAI_SANS_FALLBACK}, system-ui, sans-serif, ${EMOJI_FALLBACK}`,
@@ -153,7 +153,7 @@
        --ui-bg-chrome: var(--theme-background-seed);
        --ui-bg-elevated: var(--theme-elevated-seed);
 -      --portal-skin-window: #ededed;
-+      --portal-skin-window: #f7f7f7;
++      --portal-skin-window: #f2f2f2;
      }
      :root.dark {
 -      --portal-skin-window: #0a0a1a;

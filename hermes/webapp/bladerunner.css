@@ -9,22 +9,34 @@
   --br-paper: var(--theme-background-seed);
   --br-panel: var(--theme-card-seed);
   --br-rule: var(--dt-border);
-  --br-dim: #646464;
-  --br-rim: #d1d1d1;
-  --br-hover: color-mix(in srgb, var(--br-ink) 5%, transparent);
-  --br-current: color-mix(in srgb, var(--br-ink) 9%, transparent);
+  --br-secondary: #303030;
+  --br-dim: #494949;
+  --br-rim: #828282;
+  --br-hover: color-mix(in srgb, var(--br-ink) 8%, transparent);
+  --br-current: color-mix(in srgb, var(--br-ink) 15%, transparent);
   --br-shadow: 0 1px 3px #00000009, 0 10px 32px -14px #0002;
   --br-menu-shadow: 0 2px 6px #00000008, 0 12px 38px -10px #0002;
   --br-prompt: #fff;
   --br-mono: var(--dt-font-chosen, var(--dt-font-mono));
 
   &.dark {
-    --br-dim: #a0a0a0;
-    --br-rim: #353535;
+    --br-secondary: #e4e4e4;
+    --br-dim: #cccccc;
+    --br-rim: #838383;
     --br-shadow: 0 1px 2px #0004, 0 10px 36px -12px #0005;
     --br-menu-shadow: 0 8px 32px #0006;
-    --br-prompt: #171717;
+    --br-prompt: #222222;
   }
+
+  /* Solid foregrounds retain their contrast on selected rows and floating panels. */
+  --portal-text-secondary: var(--br-secondary);
+  --portal-text-tertiary: var(--br-dim);
+  --portal-text-quaternary: var(--br-dim);
+  --portal-text-chrome: var(--br-secondary);
+  --portal-text-quiet-opacity: 0.85;
+  --ui-text-secondary: var(--br-secondary);
+  --ui-text-tertiary: var(--br-dim);
+  --ui-text-quaternary: var(--br-dim);
 
   /* Neutralize the base layers separately from the selected accent. */
   --portal-raw-blue: var(--br-ink);
@@ -104,7 +116,7 @@
   --portal-sidebar-agent-texture-opacity: 0;
   --portal-sidebar-agent-subtitle: var(--br-dim);
   --portal-sidebar-agent-subtitle-open: var(--br-dim);
-  --portal-sidebar-row-selected: var(--br-hover);
+  --portal-sidebar-row-selected: var(--br-current);
   --portal-sidebar-row-selected-ink: var(--br-ink);
   --portal-sidebar-row-selected-rule: transparent;
   --portal-sidebar-row-selected-shadow: none;
@@ -119,15 +131,31 @@
 
   --portal-font-display: var(--portal-font-body);
   --portal-weight-display: 610;
-  --portal-weight-regular: 445;
-  --portal-weight-medium: 530;
+  --portal-type-body-size: 1rem;
+  --portal-type-ui-size: 1rem;
+  --portal-settings-row-label-size: 1rem;
+  --portal-type-section-size: 1rem;
+  --portal-type-meta-size: 0.875rem;
+  --portal-type-caption-size: 0.875rem;
+  --portal-type-micro-size: 0.8125rem;
+  --portal-type-chip-size: 0.8125rem;
+  --portal-type-keycap-size: 0.75rem;
+  --portal-type-composer-size: 1.0625rem;
+  --portal-type-composer-line: 1.5rem;
+  --portal-type-compact-size: 0.9375rem;
+  --conversation-text-base-size: 0.9375rem;
+  --conversation-caption-base-size: 0.875rem;
+  --conversation-base-line-height: 1.375rem;
+  --conversation-caption-base-line-height: 1.25rem;
+  --portal-weight-regular: 500;
+  --portal-weight-medium: 560;
   --portal-weight-semibold: 600;
   --portal-tracking-display: -0.042em;
   --portal-tracking-title: -0.036em;
   --portal-type-display-xl-size: clamp(1.625rem, 2.6vw, 2rem);
   --portal-type-display-lg-size: 1.5rem;
   --portal-type-display-md-size: 1.75rem;
-  --portal-sidebar-wordmark-size: 1.375rem;
+  --portal-sidebar-wordmark-size: 1.5rem;
   --portal-sidebar-wordmark-line: 1.875rem;
   --portal-sidebar-head-top: 1.45rem;
   --portal-sidebar-head-start: 1.4rem;
@@ -150,10 +178,11 @@
 }
 
 /* The icon sheet uses luminance so the same artwork follows the text color. */
-:root[data-shell='portal'] [data-slot='global-nav'] {
+:root[data-shell='portal'][data-hermes-mode] [data-slot='global-nav'] {
   .portal-nav-row-icon {
-    width: 1.125rem;
-    height: 1.125rem;
+    width: 1.375rem;
+    height: 1.375rem;
+    margin-inline: calc(-0.0625rem * (1 - var(--nav-p)));
     flex-shrink: 0;
   }
 
@@ -202,8 +231,14 @@
   }
 
   button.portal-nav-wing-badge:hover { background: var(--portal-nav-fill-hover); }
-  .portal-nav-row { border-radius: 0.45rem; }
-  .portal-nav-row[aria-current='page'] { font-weight: 600; }
+  .portal-nav-row {
+    height: 2.625rem;
+    border-radius: 0.5rem;
+  }
+  .portal-nav-row[aria-current='page'] {
+    font-weight: 650;
+    box-shadow: inset 3px 0 currentColor;
+  }
 }
 
 /* Keep the same workspace measurements, drag handles and keyboard targets. */
@@ -232,7 +267,7 @@
   .agent-management-role,
   .agent-management-machine {
     font-family: var(--br-mono);
-    font-size: 0.6875rem;
+    font-size: 0.8125rem;
     line-height: 1.5;
     letter-spacing: 0.035em;
     font-weight: 500;
@@ -259,7 +294,18 @@
     opacity: 0.24;
   }
 
-  .portal-session-title { font-style: normal; font-weight: 500; }
+  .portal-session-title { font-style: normal; font-weight: 530; }
+  .portal-agent-name { font-weight: 620; }
+  button[data-size='icon-titlebar']:enabled,
+  .portal-sidebar button[data-size='icon-xs']:enabled { color: var(--br-secondary); }
+  .portal-nav-search-btn, .portal-composer-voice button:enabled {
+    color: var(--br-secondary);
+  }
+
+  @media (max-height: 36rem) and (pointer: fine) {
+    [data-slot='global-nav'] .portal-nav-row { height: 2.125rem; }
+  }
+
   .portal-card,
   .agent-sheet-card,
   .settings-home-banner {
@@ -277,14 +323,35 @@
     padding-inline: 0.5em;
   }
 
+  .agent-model-policy,
+  .agent-model-row [data-testid='agent-effort'] label,
+  :is(.agent-model-policy, .agent-sheet-card:has(.agent-model-row),
+      [data-slot='dropdown-menu-content']) .text-xs {
+    font-size: 0.875rem;
+    line-height: 1.4;
+  }
+
+  [data-slot='dropdown-menu-content'] .text-sm {
+    font-size: 1rem;
+    line-height: 1.375;
+  }
+
+  .agent-model-policy [data-testid='routing-pill'],
   .agent-model-policy select,
   .agent-model-row select {
+    font-size: 0.9375rem;
     background-color: var(--br-paper);
     border: 1px solid var(--br-rim);
     border-radius: 0.4375rem;
     padding-block: 0.28rem;
     color: var(--br-ink);
   }
+
+  @media (pointer: coarse) {
+    .agent-model-policy select, .agent-model-row select { font-size: 1rem; }
+  }
+
+  .agent-choice-option:not([data-selected]) .agent-choice-radio { border-color: var(--br-rim); }
 
   input[type='radio'], input[type='checkbox'] { accent-color: var(--portal-surface-brand); }
 
@@ -339,6 +406,8 @@
 
   .discovery-landing-subtitle {
     color: var(--br-dim);
+    font-size: 1rem;
+    line-height: 1.5;
     text-wrap: balance;
   }
 
@@ -383,11 +452,32 @@
     box-shadow: inset 0 0 0 1px var(--br-dim), var(--br-shadow);
   }
 
-  .portal-composer-model :is([data-testid='model-pill'], [data-testid='routing-pill'],
-    [data-testid='reasoning-pill']) {
-    font-size: 0.8125rem;
-    letter-spacing: -0.01em;
-    border-radius: 0.5rem;
+  .portal-composer-model {
+    gap: 0.375rem;
+
+    :is([data-testid='model-pill'], [data-testid='routing-pill'],
+      [data-testid='reasoning-pill']) {
+      color: var(--br-ink);
+      font-size: 0.9375rem;
+      letter-spacing: 0;
+      min-height: 2.25rem;
+      border-radius: 0.625rem !important;
+      background-color: var(--br-hover);
+      box-shadow: inset 0 0 0 1px var(--br-rule);
+    }
+
+    button:enabled:is(:hover, [aria-expanded='true'], [data-state='open']) {
+      background-color: var(--br-current);
+      color: var(--br-ink);
+      box-shadow: inset 0 0 0 1px var(--br-rim);
+    }
+  }
+
+  :is([data-slot='aui_thread-content'], [data-room-transcript]) {
+    --conversation-text-base-size: 1rem;
+    --conversation-tool-base-size: 0.875rem;
+    --conversation-caption-base-size: 0.875rem;
+    --conversation-base-line-height: 1.25rem;
   }
 
   [data-slot='composer-rich-input'] { caret-color: var(--br-ink); }
@@ -408,12 +498,20 @@
     }
 
     [data-slot='code-card-body'] {
-      font-size: calc(0.8125rem * var(--conversation-text-scale, 1));
+      font-size: calc(0.9375rem * var(--chat-text-scale, 1));
       line-height: 1.6;
     }
 
     /* Preserve syntax contrast and original colors in attachments and images. */
     pre.shiki { filter: grayscale(1); }
+  }
+}
+
+@container portal-composer (max-width: 36rem) {
+  :root[data-shell='portal'][data-hermes-mode]:not([data-custom-skin])
+    [data-portal-composer] .portal-composer-body:has([data-testid='routing-pill'])
+    .portal-composer-model button[data-testid] {
+    font-size: 0.875rem;
   }
 }
 
@@ -498,8 +596,8 @@
   .portal-section-head > h2,
   .catalog-section-heading > h2 {
     font-family: var(--br-mono);
-    font-size: 0.75rem;
-    font-weight: 500;
+    font-size: 0.875rem;
+    font-weight: 560;
     letter-spacing: 0.035em;
     color: var(--br-dim);
     text-transform: uppercase;
@@ -508,11 +606,46 @@
   @media (hover: none), (pointer: coarse), (max-width: 40rem) {
     /* Reserve room for the machine label beside the compact actions. */
     .portal-sidebar {
-      --portal-sidebar-inset: 1.45rem;
+      --portal-sidebar-inset: 0.875rem;
+      --portal-sidebar-agent-inset: 0;
+      --portal-sidebar-gutter:
+        calc(var(--portal-sidebar-inset) - var(--portal-sidebar-bleed));
       --portal-device-status-slot: 2rem;
     }
     .portal-machine-status .portal-status-value { opacity: 0; }
     .portal-machine-status .portal-status-more { opacity: 1; }
     .portal-nav-row { min-height: 2.75rem; }
+
+    [data-narrow-overlay='sessions'] {
+      .portal-machine-name,
+      .portal-agent-subtitle {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.25;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+      }
+
+      .portal-machine-name { font-size: 0.9375rem; }
+      @media (max-width: 23.5rem) {
+        .portal-sidebar {
+          --portal-sidebar-head-start: 0.75rem;
+          --portal-sidebar-head-end: 0.75rem;
+        }
+
+        [data-slot='gateway-heading'],
+        [data-slot='agent-heading'] {
+          flex-wrap: wrap;
+          justify-content: space-between;
+          row-gap: 0;
+        }
+
+        .portal-machine-row, .portal-agent-chat {
+          flex: 1 0 100%;
+          min-height: 2.75rem;
+        }
+      }
+    }
   }
 }

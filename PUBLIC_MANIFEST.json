@@ -1271,7 +1271,7 @@
     {
       "path": "hermes/appearance.patch",
       "bytes": 12925,
-      "sha256": "6fbc6c33a7dab18797d28ca1a0f268c58f781d4e6f687e912b8d3e2e5c2b76ad",
+      "sha256": "c20d6ab8cf8afab9c16a7b50972c5fa8186ce96883b1ac91ca4329945b6ad186",
       "mode": "0644"
     },
     {
@@ -1426,8 +1426,8 @@
     },
     {
       "path": "hermes/passkeys/login.html",
-      "bytes": 11876,
-      "sha256": "cd23caf3a888281d365981cf1b91ec8375bbe6bb6a5f7280a7c8397aa86131c7",
+      "bytes": 11860,
+      "sha256": "1d3ff21bc630d6bef09a045cda39fe353eb1e125169562e25199a981be163c1c",
       "mode": "0644"
     },
     {
@@ -1438,8 +1438,8 @@
     },
     {
       "path": "hermes/tests/dashboard.cjs",
-      "bytes": 19083,
-      "sha256": "9fcab9da020a6579b1fbe2a7d08fe4b765a050963d72ade74e23812b0caa9ce7",
+      "bytes": 20446,
+      "sha256": "365d671e883ee0cc1317e9a19b4fa2ea9adb7b2437d074acb1c477ddd3bb8de9",
       "mode": "0644"
     },
     {
@@ -1528,8 +1528,8 @@
     },
     {
       "path": "hermes/webapp/bladerunner.css",
-      "bytes": 17462,
-      "sha256": "8ea75b654fb701e6cfffa582d86a056d75d8f9053718bd162a709653d7a2f9ae",
+      "bytes": 21709,
+      "sha256": "44839adbfea53ec33bf00e8af1620deb311d958490a3b6d68b5bff5873551604",
       "mode": "0644"
     },
     {

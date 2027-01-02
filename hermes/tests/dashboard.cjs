@@ -386,6 +386,13 @@ async function checkSkin(page, mode) {
         await image.decode()
         const color = key => style.getPropertyValue(key).trim().toLowerCase()
         return {
+            labelSize: parseFloat(getComputedStyle(
+                document.querySelector(".portal-nav-row-label")
+            ).fontSize),
+            iconSize: rail.getBoundingClientRect().width,
+            secondary: color("--br-dim"),
+            field: color("--br-prompt"),
+            edge: color("--br-rim"),
             canvas: color("--theme-background-seed"),
             ink: color("--theme-foreground"),
             sheet: [image.naturalWidth, image.naturalHeight],
@@ -394,9 +401,33 @@ async function checkSkin(page, mode) {
     })
     assert.equal(result.canvas, mode === "dark" ? "#0c0c0c" : "#ffffff")
     assert.equal(result.ink, mode === "dark" ? "#f2f2f2" : "#161616")
+    assert(result.labelSize >= 16, "Navigation labels are too small")
+    assert(result.iconSize >= 20, "Navigation icons are too small")
+    assert(contrast(result.secondary, result.field) >= 7, "Faint placeholder")
+    assert(contrast(result.edge, result.field) >= 3, "Faint composer outline")
     assert.equal(result.sheet[0], result.sheet[1])
     assert(result.sheet[0] >= 192)
     assert(!result.overflow)
+}
+
+/**
+ * Purpose: Measure the contrast of two opaque colors in the default grayscale skin.
+ * Input: Two hex colors with three or six digits.
+ * Output: The ratio of the lighter luminance to the darker luminance.
+ */
+function contrast(a, b) {
+    const luminance = hex => {
+        const digits = hex.slice(1)
+        const rgb = digits.length === 3 ? digits.replace(/./g, digit => digit + digit) : digits
+        assert.match(rgb, /^([0-9a-f]{2})\1\1$/)
+        const value = parseInt(rgb.slice(0, 2), 16) / 255
+        const linear = value <= 0.04045
+            ? value / 12.92
+            : ((value + 0.055) / 1.055) ** 2.4
+        return linear + 0.05
+    }
+    const ratio = luminance(a) / luminance(b)
+    return Math.max(ratio, 1 / ratio)
 }
 
 main().catch(error => {
