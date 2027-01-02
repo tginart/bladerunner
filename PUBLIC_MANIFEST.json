@@ -15760,8 +15760,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/acp_handler/session_notification.rs",
-      "bytes": 75607,
-      "sha256": "839d5265fc414eb5463e55994593c3205f57aa61350541aa699dfaa1d25e50bb",
+      "bytes": 75942,
+      "sha256": "d6217c1a5c18c9ea14882c708fa2f664ab30583cb3c567431bc918573fc1379d",
       "mode": "0644"
     },
     {
@@ -15862,8 +15862,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/acp_handler/tests/plan_mode.rs",
-      "bytes": 16098,
-      "sha256": "90cd719de0d1a06ec3026ebfd520c4f12e8f5d38247b08bf1738481e671e769a",
+      "bytes": 17556,
+      "sha256": "9e277c144999a7d6c96f5dc6c74845b2e609bb54da15efda28577420ad38cf10",
       "mode": "0644"
     },
     {
@@ -16018,8 +16018,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/agent_view/mod.rs",
-      "bytes": 180033,
-      "sha256": "abcf8649233c9f31169ff0b8f8f34f78f4cfa82ed8958447eb187d7de9b242ed",
+      "bytes": 180152,
+      "sha256": "d2f60d21bb64db705aafa607084dfdec8cb3b71c2697768de6ba911241ea3f41",
       "mode": "0644"
     },
     {
@@ -16114,8 +16114,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/agent_view/session.rs",
-      "bytes": 88467,
-      "sha256": "881e3c922e1f74a4136229188e191c93efefff46deeed7096a42914da2a7a5f5",
+      "bytes": 88509,
+      "sha256": "342198bab59db0e05f6a2a693a5a47d7348f7a28ef0110e5e11002c1691469b8",
       "mode": "0644"
     },
     {
@@ -16252,8 +16252,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/dispatch/modes.rs",
-      "bytes": 45731,
-      "sha256": "65ca010aed8df79656f4a275928478c1fc05564cb176f1334d5429e12c309e22",
+      "bytes": 45895,
+      "sha256": "8de6e052eb2f1771c1a020673ad96be106650066491903f549ec4d9279d3637e",
       "mode": "0644"
     },
     {
@@ -16360,8 +16360,8 @@
     },
     {
       "path": "packages/tui/xai-grok-pager/src/app/dispatch/ssh.rs",
-      "bytes": 25717,
-      "sha256": "45f44d4c5bc1361387a59ba059d1d3db0ff32766aa023811f0004eed2ac517c3",
+      "bytes": 25758,
+      "sha256": "a52fcfa244e1f63fa004a03e0803bb9f3634cf681c1b9c6c1ed2c502da4e598b",
       "mode": "0644"
     },
     {

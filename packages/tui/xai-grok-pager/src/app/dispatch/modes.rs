@@ -792,6 +792,11 @@ fn dispatch_cycle_mode_inner(app: &mut AppView) -> Vec<Effect> {
     let in_plan = agent.plan_mode_pending.unwrap_or(agent.plan_mode_active);
     let in_yolo = agent.session.is_yolo();
 
+    // Every live transition out of Plan sends a second ACP request.
+    if in_plan && !agent.plan_mode_active {
+        agent.superseded_plan_entry = true;
+    }
+
     match (in_plan, in_auto, in_yolo) {
         // Normal → Plan
         (false, false, false) => {

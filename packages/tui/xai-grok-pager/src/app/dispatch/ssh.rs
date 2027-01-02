@@ -382,6 +382,7 @@ fn install(
     // A portal imports a fresh session. Only the destination can confirm Plan mode.
     agent.plan_mode_active = false;
     agent.plan_mode_pending = None;
+    agent.superseded_plan_entry = false;
     agent.deferred_session_mode = None;
     agent.deferred_permission_mode = None;
     agent.agents_modal = None;

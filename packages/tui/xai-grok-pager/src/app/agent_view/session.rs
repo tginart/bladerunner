@@ -401,6 +401,7 @@ impl AgentView {
             question_scroll_region: None,
             plan_mode_active: false,
             plan_mode_pending: None,
+            superseded_plan_entry: false,
             deferred_session_mode: None,
             deferred_permission_mode: None,
             mode_replay_in_flight: false,
