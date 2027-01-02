@@ -373,10 +373,17 @@ local standard I/O.
 The integration follows the [whole-turn design](../docs/hermes-acp-runtime.md).
 `build.py` verifies the [pinned upstream source](https://github.com/NousResearch/hermes-agent/tree/b75a06d8ae6be0285858e741ccbdb9eb6242167e),
 applies `upstream.patch`, `local.patch`, `network.patch`, `webapp.patch`,
-`contacts.patch`, `passkeys.patch`, `catalog.patch` and `layout.patch`, then adds `bladerunner_acp/` and
-`passkeys/`. It verifies the pinned Yubico FIDO2 wheel by SHA-256 and
-resolves host artifacts from the upstream lock files.
-See [the upstream license](LICENSE.hermes).
+`contacts.patch`, `passkeys.patch`, `catalog.patch`, `layout.patch` and
+`appearance.patch`, then adds `bladerunner_acp/` and `passkeys/`. It verifies
+the pinned Yubico FIDO2 wheel by SHA-256 and resolves host artifacts from
+the upstream lock files.
+
+Hermes uses the [MIT license](LICENSE.hermes). Keep the copyright and
+permission notices with redistributed copies. The build checks the pinned
+license and includes it at `bundled/hermes/LICENSE.hermes`. If you enable
+Google OAuth, use your own client ID. The bundled interpreters and other
+dependencies have separate licenses.
+
 Build on Apple Silicon macOS or x86_64 Linux with Python 3.14, uv, curl,
 Git and the normal Bladerunner Rust toolchain. On Linux install a C/C++
 compiler and GNU binutils. Set `CC=gcc CXX=g++` if Clang is unavailable.
