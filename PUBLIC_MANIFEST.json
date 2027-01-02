@@ -1450,8 +1450,8 @@
     },
     {
       "path": "hermes/tests/smoke.py",
-      "bytes": 15171,
-      "sha256": "e90fc7c34bfbb3741826405d007dc9c3cd146a6374ac0e98356a8b176588a04b",
+      "bytes": 15471,
+      "sha256": "c41e1d2f794cb1b7f548ab648b4f2e19f82e082135c630329cf1b02634589dab",
       "mode": "0644"
     },
     {
@@ -4198,8 +4198,8 @@
     },
     {
       "path": "packages/coding-agent/xai-grok-shell/src/agent/init.rs",
-      "bytes": 11616,
-      "sha256": "85508ae15d41950a3791a4fe5c027ea690ebb69a86ccfe5c3d68cd716dcee927",
+      "bytes": 11843,
+      "sha256": "b46578cd63c3c561f2aead65eb45e2a93623e6b8284186adfb575f335930052a",
       "mode": "0644"
     },
     {

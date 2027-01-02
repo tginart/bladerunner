@@ -183,7 +183,11 @@ fn init_process(cfg: &AgentConfig, auth_manager: &AuthManager) {
             crate::builtin::purge_stale_extracted_skills(&grok_home);
         }
 
-        crate::extensions::marketplace::purge_default_skills_installs(&grok_home);
+        // The ACP client owns skills and restarts its child on config.toml writes.
+        // The one-time marketplace migration writes to that file even on a fresh home.
+        if !cfg.client_managed_context {
+            crate::extensions::marketplace::purge_default_skills_installs(&grok_home);
+        }
 
         // At boot remote_settings may still be None (fetches are backgrounded),
         // so only an env opt-in fires here; the gate is re-evaluated once

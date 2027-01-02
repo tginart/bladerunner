@@ -100,7 +100,8 @@ def exercise(root: Path, server: HTTPServer) -> None:
         "telemetry:\n  shared_metrics:\n    enabled: true\n    send: true\n"
         f"    endpoint: http://127.0.0.1:{server.server_port}/telemetry\n"
     )
-    (child / "config.toml").write_text(f"""
+    config = child / "config.toml"
+    config.write_text(f"""
 [models]
 default = "local-smoke"
 allowed_models = ["local-smoke"]
@@ -115,6 +116,8 @@ supports_reasoning_effort = true
 reasoning_efforts = ["low", "medium", "high"]
 reasoning_effort = "low"
 """)
+    initial_mtime_ns = config.stat().st_mtime_ns
+
     from approval import gate
     from approval.context import set_current_session_key
     from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -164,6 +167,10 @@ reasoning_effort = "low"
             str(server.calls[-1]["messages"][-1])[:480],
         )
         assert first["final_response"] == "fixture reply", first["final_response"]
+        # Hermes replaces the ACP child if the profile changes, even during startup.
+        assert config.stat().st_mtime_ns == initial_mtime_ns, (
+            "ACP startup rewrote the client-managed model configuration"
+        )
         assert any(marker in str(req["messages"]) for req in server.calls)
         agent._bladerunner_event = ""
 
