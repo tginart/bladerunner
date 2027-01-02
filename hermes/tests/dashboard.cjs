@@ -51,6 +51,7 @@ async function main() {
         assert.equal((await manifest.json()).start_url, "./")
         assert.equal(await page.locator('link[rel="manifest"]').count(), 1)
         await page.waitForLoadState("networkidle")
+        await checkSkin(page, "dark")
         await checkComposer(page, button)
         const catalog = await checkModelMenu(page, button)
         await checkLayouts(page, button)
@@ -240,6 +241,18 @@ async function checkAppearance(page) {
     }
     await choose("light")
     await painted("light")
+    await checkSkin(page, "light")
+    const desktop = page.viewportSize()
+    await page.setViewportSize({width: 320, height: 568})
+    const modes = page.locator(".appearance-thumbs:visible").first()
+    await modes.waitFor()
+    const fits = await modes.evaluate(group => {
+        const card = group.closest(".global-settings-card")
+        return card.scrollWidth <= card.clientWidth + 1 &&
+            group.scrollWidth <= group.clientWidth + 1
+    })
+    assert(fits, "Color mode previews overflow the smallest phone layout")
+    await page.setViewportSize(desktop)
     await page.reload()
     await page.getByRole("button", {name: "Settings", exact: true}).first().waitFor()
     await painted("light")
@@ -354,6 +367,36 @@ async function checkSettingsPages(page, button) {
         await check()
     }
     await button("Settings").click()
+}
+
+/**
+ * Purpose: Verify the default shell and its contrast after the mode changes.
+ * Input: The isolated page and the selected light or dark mode.
+ * Output: A test failure if the skin, rail sheet or palette is absent.
+ */
+async function checkSkin(page, mode) {
+    const result = await page.evaluate(async () => {
+        const style = getComputedStyle(document.documentElement)
+        const rail = document.querySelector(".portal-nav-row-icon")
+        const mask = getComputedStyle(rail).maskImage
+        const asset = mask.match(/url\(["']?([^"')]+)/)?.[1]
+        if (!asset) throw new Error("Missing navigation artwork")
+        const image = new Image()
+        image.src = asset
+        await image.decode()
+        const color = key => style.getPropertyValue(key).trim().toLowerCase()
+        return {
+            canvas: color("--theme-background-seed"),
+            ink: color("--theme-foreground"),
+            sheet: [image.naturalWidth, image.naturalHeight],
+            overflow: document.documentElement.scrollWidth > innerWidth + 1
+        }
+    })
+    assert.equal(result.canvas, mode === "dark" ? "#0c0c0c" : "#ffffff")
+    assert.equal(result.ink, mode === "dark" ? "#f2f2f2" : "#161616")
+    assert.equal(result.sheet[0], result.sheet[1])
+    assert(result.sheet[0] >= 192)
+    assert(!result.overflow)
 }
 
 main().catch(error => {

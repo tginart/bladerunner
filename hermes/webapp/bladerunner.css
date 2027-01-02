@@ -1,0 +1,518 @@
+/*
+ * Purpose: Match the terminal's monochrome surfaces and typography.
+ * Input: The existing skin, appearance mode and density attributes.
+ * Output: Shared roles for the workspace, menus, sheets and chat.
+ * Explicit accent, font and artwork choices stay with the profile.
+ */
+:root[data-shell='portal'][data-hermes-mode]:not([data-custom-skin]) {
+  --br-ink: var(--theme-foreground);
+  --br-paper: var(--theme-background-seed);
+  --br-panel: var(--theme-card-seed);
+  --br-rule: var(--dt-border);
+  --br-dim: #646464;
+  --br-rim: #d1d1d1;
+  --br-hover: color-mix(in srgb, var(--br-ink) 5%, transparent);
+  --br-current: color-mix(in srgb, var(--br-ink) 9%, transparent);
+  --br-shadow: 0 1px 3px #00000009, 0 10px 32px -14px #0002;
+  --br-menu-shadow: 0 2px 6px #00000008, 0 12px 38px -10px #0002;
+  --br-prompt: #fff;
+  --br-mono: var(--dt-font-chosen, var(--dt-font-mono));
+
+  &.dark {
+    --br-dim: #a0a0a0;
+    --br-rim: #353535;
+    --br-shadow: 0 1px 2px #0004, 0 10px 36px -12px #0005;
+    --br-menu-shadow: 0 8px 32px #0006;
+    --br-prompt: #171717;
+  }
+
+  /* Neutralize the base layers separately from the selected accent. */
+  --portal-raw-blue: var(--br-ink);
+  --portal-orb-mask-blue: #181818;
+  --portal-raw-navy: var(--br-paper);
+  --portal-raw-blue-ink-dark: var(--br-ink);
+  --portal-raw-elevated-dark: #191919;
+  --portal-raw-floating-dark: #1d1d1d;
+  --portal-raw-thumb-canvas-dark: #101010;
+  --portal-raw-thumb-dark-preview: #222;
+  --portal-raw-thumb-canvas-light: #f8f8f8;
+  --portal-raw-badge-neutral-strong: #2a2a2a;
+  --portal-raw-badge-neutral-ink: #e8e8e8;
+  --portal-raw-badge-neutral-tint: #ededed;
+  --portal-raw-badge-neutral-ink-strong: #393939;
+
+  &:not([data-portal-accent]) {
+    --portal-raw-accent: var(--br-ink);
+    --portal-raw-accent-on: var(--br-paper);
+    --portal-text-brand: var(--br-ink);
+    --portal-surface-brand-hover: color-mix(in srgb, var(--br-ink) 86%, var(--br-paper));
+    --portal-surface-brand-pressed: color-mix(in srgb, var(--br-ink) 76%, var(--br-paper));
+    --portal-surface-brand-selected: var(--br-current);
+    --portal-focus-ring-color: var(--br-ink);
+    --portal-tray-unread-icon: var(--br-ink);
+    --portal-tray-unread-bg: var(--br-current);
+    --ui-selection-background: color-mix(in srgb, var(--br-ink) 21%, transparent);
+  }
+
+  --portal-surface-canvas: var(--portal-skin-window);
+  --portal-surface-stage: var(--br-paper);
+  --portal-page-background: var(--br-paper);
+  --portal-page-sidebar-background: var(--theme-sidebar-seed);
+  --portal-surface-chrome: var(--br-hover);
+  --portal-surface-chrome-hover: var(--br-current);
+  --portal-surface-card: var(--br-panel);
+  --portal-surface-collection: var(--br-panel);
+  --portal-surface-card-inline: var(--br-panel);
+  --portal-surface-control: var(--br-hover);
+  --portal-surface-control-hover: var(--br-current);
+  --portal-surface-field: var(--br-hover);
+  --portal-surface-floating: var(--theme-elevated-seed);
+  --portal-surface-floating-hover: var(--br-current);
+  --portal-surface-row-hover: var(--br-hover);
+  --portal-settings-card: var(--br-panel);
+  --portal-settings-divider: var(--br-rule);
+  --portal-stroke-hairline: var(--br-rule);
+  --portal-stroke-field: var(--br-rim);
+  --portal-stroke-edge: var(--br-rule);
+  --portal-stroke-floating: var(--br-rim);
+  --portal-stroke-floating-menu: var(--br-rim);
+  --portal-shadow-floating: var(--br-menu-shadow);
+  --portal-shadow-workspace: none;
+  --portal-shadow-workspace-highlight: none;
+  --portal-status-online: var(--br-ink);
+  --portal-status-chip-fill: var(--br-hover);
+  --portal-badge-online-fill: var(--br-current);
+  --portal-badge-ok-fill: var(--br-current);
+  --portal-badge-ok-ink: var(--br-ink);
+  --portal-loading-subtitle: var(--br-dim);
+  --portal-surface-tint: transparent;
+  --portal-composer-fill: var(--br-prompt);
+  --portal-composer-cta-fill: var(--br-ink);
+  --portal-composer-cta-ink: var(--br-paper);
+
+  --portal-sidebar-background: var(--theme-sidebar-seed);
+  --portal-sidebar-panel-background: var(--theme-sidebar-seed);
+  --portal-sidebar-card: transparent;
+  --portal-sidebar-machine-fill: transparent;
+  --portal-sidebar-agent-fill: linear-gradient(var(--br-panel), var(--br-panel));
+  --portal-sidebar-agent-fill-open: linear-gradient(var(--br-hover), var(--br-hover));
+  --portal-sidebar-agent-fill-bot: linear-gradient(var(--br-current), var(--br-current));
+  --portal-sidebar-agent-rule: var(--br-rule);
+  --portal-sidebar-agent-rule-open: var(--br-rule);
+  --portal-sidebar-agent-rule-bot: var(--br-rule);
+  --portal-sidebar-agent-shadow: none;
+  --portal-sidebar-agent-texture-opacity: 0;
+  --portal-sidebar-agent-subtitle: var(--br-dim);
+  --portal-sidebar-agent-subtitle-open: var(--br-dim);
+  --portal-sidebar-row-selected: var(--br-hover);
+  --portal-sidebar-row-selected-ink: var(--br-ink);
+  --portal-sidebar-row-selected-rule: transparent;
+  --portal-sidebar-row-selected-shadow: none;
+  --portal-sidebar-action: var(--br-hover);
+  --portal-sidebar-action-key: transparent;
+  --portal-sidebar-count-fill: var(--br-current);
+  --portal-sidebar-green: var(--br-ink);
+  --portal-nav-fill-selected: var(--br-current);
+  --portal-nav-fill-hover: var(--br-hover);
+  --portal-nav-ink: var(--portal-text-secondary);
+  --portal-nav-ink-active: var(--br-ink);
+
+  --portal-font-display: var(--portal-font-body);
+  --portal-weight-display: 610;
+  --portal-weight-regular: 445;
+  --portal-weight-medium: 530;
+  --portal-weight-semibold: 600;
+  --portal-tracking-display: -0.042em;
+  --portal-tracking-title: -0.036em;
+  --portal-type-display-xl-size: clamp(1.625rem, 2.6vw, 2rem);
+  --portal-type-display-lg-size: 1.5rem;
+  --portal-type-display-md-size: 1.75rem;
+  --portal-sidebar-wordmark-size: 1.375rem;
+  --portal-sidebar-wordmark-line: 1.875rem;
+  --portal-sidebar-head-top: 1.45rem;
+  --portal-sidebar-head-start: 1.4rem;
+  --portal-sidebar-head-end: 1.2rem;
+  --portal-sidebar-inset: 1.75rem;
+  --portal-radius-frame: 0.75rem;
+  --portal-radius-chip: 0.3125rem;
+  --portal-radius-control: 0.4375rem;
+  --portal-radius-card: 0.625rem;
+  --portal-radius-floating: 0.75rem;
+  --portal-radius-tile: 0.75rem;
+  --portal-radius-panel: 0.75rem;
+  --portal-radius-settings-card: 0.75rem;
+  --portal-radius-connector-card: 0.75rem;
+  --portal-radius-composer: 1rem;
+  --portal-motion-fast: 120ms;
+  --portal-nav-handle-hover: var(--br-dim);
+  --artwork-panel-noise: linear-gradient(transparent);
+  --artwork-stage-noise: linear-gradient(transparent);
+}
+
+/* The icon sheet uses luminance so the same artwork follows the text color. */
+:root[data-shell='portal'] [data-slot='global-nav'] {
+  .portal-nav-row-icon {
+    width: 1.125rem;
+    height: 1.125rem;
+    flex-shrink: 0;
+  }
+
+  @supports (mask-mode: luminance) {
+    .portal-nav-row:is([data-nav-spot='chat'], [data-nav-spot='profiles'],
+      [data-nav-spot='capabilities'], [data-nav-spot='artifacts'], [data-nav-spot='cron'],
+      [data-nav-spot='inbox'], [data-nav-spot='notifications'], [data-slot='global-nav-settings'],
+      :has(.codicon-plug)) .portal-nav-row-icon {
+      background-color: currentColor;
+      mask: url('./navigation.png') var(--glyph-position) / 500% 500% no-repeat;
+      mask-mode: luminance;
+
+      > * { visibility: hidden; }
+    }
+    [data-nav-spot='chat'] { --glyph-position: 10% 10.5%; }
+    [data-nav-spot='profiles'] { --glyph-position: 50% 8.5%; }
+    [data-nav-spot='capabilities'] { --glyph-position: 90.5% 9.7%; }
+    .portal-nav-row:has(.codicon-plug) { --glyph-position: 9.7% 50%; }
+    [data-nav-spot='artifacts'] { --glyph-position: 50% 50%; }
+    [data-nav-spot='cron'] { --glyph-position: 90.4% 50%; }
+    [data-nav-spot='inbox'] { --glyph-position: 9.8% 90.3%; }
+    [data-nav-spot='notifications'] { --glyph-position: 50% 89.8%; }
+    [data-slot='global-nav-settings'] { --glyph-position: 90.4% 90.2%; }
+  }
+
+  .portal-nav-wing-badge {
+    width: 1.75rem;
+    height: 1.75rem;
+    color: var(--portal-text-primary);
+    background: transparent;
+    margin-inline: -0.25rem;
+  }
+
+  .portal-nav-wing-glyph {
+    width: 100%;
+    height: 100%;
+    mask-size: contain;
+    transform: translate(-50%, -50%);
+  }
+
+  .portal-nav-brand {
+    font-family: var(--portal-font-body);
+    font-size: 1.0625rem;
+    font-weight: 640;
+    letter-spacing: -0.035em;
+  }
+
+  button.portal-nav-wing-badge:hover { background: var(--portal-nav-fill-hover); }
+  .portal-nav-row { border-radius: 0.45rem; }
+  .portal-nav-row[aria-current='page'] { font-weight: 600; }
+}
+
+/* Keep the same workspace measurements, drag handles and keyboard targets. */
+:root[data-shell='portal'][data-hermes-mode]:not([data-custom-skin]) {
+  .portal-sidebar-wordmark,
+  .portal-page-header-title,
+  .agent-sheet-title {
+    font-family: var(--portal-font-display);
+    font-weight: var(--portal-weight-display);
+    letter-spacing: -0.04em;
+    text-wrap: balance;
+  }
+
+  .portal-sidebar-wordmark { font-size: var(--portal-sidebar-wordmark-size); }
+  .portal-page-header-title { font-size: var(--portal-type-display-xl-size); }
+  .agent-sheet-title { font-size: 1.5rem; }
+  .portal-page-header-description,
+  .portal-page-description,
+  .portal-page-breadcrumb { color: var(--br-dim); }
+
+  .portal-section-label,
+  .portal-section-head,
+  .portal-section-count,
+  .portal-kbd,
+  .portal-status-value,
+  .agent-management-role,
+  .agent-management-machine {
+    font-family: var(--br-mono);
+    font-size: 0.6875rem;
+    line-height: 1.5;
+    letter-spacing: 0.035em;
+    font-weight: 500;
+  }
+
+  .portal-section-label,
+  .agent-management-role { text-transform: uppercase; }
+
+  .portal-sidebar-content,
+  .portal-agent-chat,
+  .portal-machine-agents,
+  .portal-new-session { box-shadow: none; }
+
+  .portal-new-session {
+    border-radius: 0.5rem;
+    background: var(--br-paper);
+    box-shadow: inset 0 0 0 1px var(--br-rim), 0 1px 2px #00000008;
+  }
+
+  .portal-agent-outline rect { stroke: var(--br-rim); }
+
+  .portal-page-hero {
+    filter: grayscale(1);
+    opacity: 0.24;
+  }
+
+  .portal-session-title { font-style: normal; font-weight: 500; }
+  .portal-card,
+  .agent-sheet-card,
+  .settings-home-banner {
+    border-radius: var(--portal-radius-card);
+    box-shadow: inset 0 0 0 1px var(--br-rule);
+  }
+
+  .portal-card,
+  .agent-sheet-card { background-color: var(--br-panel); }
+
+  .agent-management-machine {
+    background: var(--br-current);
+    color: var(--br-ink);
+    border-color: var(--br-rule);
+    padding-inline: 0.5em;
+  }
+
+  .agent-model-policy select,
+  .agent-model-row select {
+    background-color: var(--br-paper);
+    border: 1px solid var(--br-rim);
+    border-radius: 0.4375rem;
+    padding-block: 0.28rem;
+    color: var(--br-ink);
+  }
+
+  input[type='radio'], input[type='checkbox'] { accent-color: var(--portal-surface-brand); }
+
+  :is([data-slot='dropdown-menu-content'], [data-slot='popover-content'],
+    [data-slot='context-menu-content'], [data-slot='select-content']) {
+    border-radius: var(--portal-radius-floating);
+    border-color: var(--br-rim);
+    box-shadow: var(--br-menu-shadow);
+  }
+
+  :is([data-slot='dropdown-menu-content'], [data-slot='context-menu-content'])
+    [role^='menuitem'] { border-radius: 0.4rem; }
+
+  /* Preserve the connection lifecycle and use the same emblem during handoff. */
+  .portal-connecting-wing {
+    position: relative;
+    width: min(5rem, 16svh);
+    aspect-ratio: 1;
+    margin-block-end: 1rem;
+  }
+
+  .portal-connecting-canvas { opacity: 0; }
+
+  .portal-connecting-wing::after,
+  .discovery-landing-heading::before {
+    content: '';
+    display: block;
+    width: 100%;
+    aspect-ratio: 1;
+    background: var(--br-ink);
+    mask: url('/icon-192.png') center / contain no-repeat;
+    mask-mode: luminance;
+  }
+
+  .portal-connecting-wing::after { position: absolute; inset: 0; }
+
+  .discovery-landing-heading {
+    align-items: center;
+    text-align: center;
+    padding-inline: 0.25rem;
+  }
+
+  .discovery-landing-heading::before {
+    width: clamp(3.5rem, 8vh, 4.75rem);
+    margin-block-end: 0.6rem;
+  }
+
+  .discovery-landing-greeting[data-moment] .discovery-welcome-title {
+    font: 575 clamp(1.5rem, 2.6vw, 2rem) / 1.2 var(--portal-font-display);
+    letter-spacing: -0.045em;
+  }
+
+  .discovery-landing-subtitle {
+    color: var(--br-dim);
+    text-wrap: balance;
+  }
+
+  .conn-logo-tile { filter: grayscale(1); }
+
+  /* Keep every mode visible when the settings column is narrow. */
+  .appearance-thumbs {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .appearance-thumb {
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+    flex: 0 1 5.75rem;
+  }
+  .appearance-thumb-art { max-width: 100%; }
+
+  @media (max-width: 30rem) {
+    .agent-directory-header .portal-page-header-actions,
+    .agent-directory-header .portal-page-header-actions > div,
+    .agent-directory-header .portal-page-header-actions button {
+      width: 100%;
+    }
+  }
+
+  .portal-composer-edge { visibility: hidden; }
+  [data-slot='composer-surface'] > .portal-composer-edge + [aria-hidden] { inset: 1px; }
+
+  [data-redesigned-composer] [data-slot='composer-surface'] {
+    background: var(--br-prompt);
+    border-radius: var(--portal-radius-composer);
+    box-shadow: inset 0 0 0 1px var(--br-rim), var(--br-shadow);
+    transition: box-shadow 150ms ease;
+  }
+
+  [data-portal-composer] .portal-composer-shell {
+    border-radius: var(--portal-radius-composer);
+    box-shadow: none;
+  }
+
+  [data-redesigned-composer] [data-slot='composer-surface']:focus-within {
+    box-shadow: inset 0 0 0 1px var(--br-dim), var(--br-shadow);
+  }
+
+  .portal-composer-model :is([data-testid='model-pill'], [data-testid='routing-pill'],
+    [data-testid='reasoning-pill']) {
+    font-size: 0.8125rem;
+    letter-spacing: -0.01em;
+    border-radius: 0.5rem;
+  }
+
+  [data-slot='composer-rich-input'] { caret-color: var(--br-ink); }
+  [data-slot='aui_user-bubble-actions'] .composer-human-message {
+    border-radius: 0.875rem;
+    background-color: var(--theme-bubble-seed);
+    box-shadow: inset 0 0 0 1px var(--dt-user-bubble-border);
+    padding: 0.625rem 0.875rem;
+  }
+
+  [data-slot='aui_assistant-message-content'] {
+    --dt-line-height: 1.62;
+
+    [data-slot='code-card'] {
+      background: var(--br-panel);
+      border-radius: 0.625rem;
+      box-shadow: inset 0 0 0 1px var(--br-rule);
+    }
+
+    [data-slot='code-card-body'] {
+      font-size: calc(0.8125rem * var(--conversation-text-scale, 1));
+      line-height: 1.6;
+    }
+
+    /* Preserve syntax contrast and original colors in attachments and images. */
+    pre.shiki { filter: grayscale(1); }
+  }
+}
+
+/* A draft and the controls never compete for horizontal space. Preserve the
+   existing narrow card, voice, attachment and dictation layouts. */
+@container portal-composer (width > 36rem) {
+  :root[data-shell='portal'] [data-portal-composer]
+    .portal-composer-body:not([data-voice-active], [data-dictating]) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'q q q'
+      'chips chips chips'
+      'field field field'
+      'add . tools';
+    row-gap: 0.25rem;
+    padding: 0.25rem;
+
+    .portal-composer-tools {
+      grid-column: 2 / -1;
+      justify-content: space-between;
+      padding-inline-start: 0.125rem;
+    }
+
+    .portal-composer-actions { margin-inline-start: auto; }
+  }
+}
+
+@media (max-height: 36rem) {
+  :root[data-shell='portal'][data-hermes-mode]:not([data-custom-skin]) .discovery-landing-heading::before {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  :root[data-shell='portal'] .portal-nav-row-icon {
+    mask: none !important;
+    background: none !important;
+    > * { visibility: visible !important; }
+  }
+}
+
+/* Reuse the rail artwork for empty collections. No extra content or controls. */
+:root[data-shell='portal']:not([data-custom-skin]) {
+  .library-stage { --glyph-position: 50% 50%; }
+  .routines-stage { --glyph-position: 90.4% 50%; }
+  .inbox-stage { --glyph-position: 9.8% 90.3%; }
+
+  :is(.library-stage, .routines-stage, .inbox-stage) [data-slot='empty-state'] {
+    padding-block: clamp(1.5rem, 6vh, 3rem);
+    border-radius: var(--portal-radius-card);
+    background: var(--br-panel);
+    box-shadow: inset 0 0 0 1px var(--br-rule);
+    text-wrap: balance;
+  }
+
+  @supports (mask-mode: luminance) {
+    :is(.library-stage, .routines-stage, .inbox-stage)
+      [data-slot='empty-state-title']::before {
+      content: '';
+      display: block;
+      margin: 0 auto 1rem;
+      width: 1.875rem;
+      aspect-ratio: 1;
+      background-color: var(--br-dim);
+      mask: url('./navigation.png') var(--glyph-position) / 500% 500% no-repeat;
+      mask-mode: luminance;
+    }
+  }
+
+  [data-slot='empty-state-title'] {
+    font-size: 1rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+
+  [data-slot='empty-state-description'] {
+    color: var(--br-dim);
+    max-width: 44ch;
+    margin-inline: auto;
+  }
+
+  .portal-section-head > h2,
+  .catalog-section-heading > h2 {
+    font-family: var(--br-mono);
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0.035em;
+    color: var(--br-dim);
+    text-transform: uppercase;
+  }
+
+  @media (hover: none), (pointer: coarse), (max-width: 40rem) {
+    /* Reserve room for the machine label beside the compact actions. */
+    .portal-sidebar {
+      --portal-sidebar-inset: 1.45rem;
+      --portal-device-status-slot: 2rem;
+    }
+    .portal-machine-status .portal-status-value { opacity: 0; }
+    .portal-machine-status .portal-status-more { opacity: 1; }
+    .portal-nav-row { min-height: 2.75rem; }
+  }
+}

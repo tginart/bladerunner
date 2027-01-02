@@ -1,0 +1,395 @@
+--- a/apps/desktop/index.html
++++ b/apps/desktop/index.html
+@@ -4,12 +4,7 @@
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
+     <meta name="color-scheme" content="dark light" />
+-    <meta name="theme-color" content="#0a0a0a" />
+-    <!-- The redesign's two faces (fonts/*.ttf, @font-face in app/redesign/tokens/type.css). Preloaded
+-         so the first portal paint already has them instead of swapping them in a beat later; Vite
+-         rewrites a link href like any other HTML asset reference, so these follow the hashed build
+-         assets. -->
+-    <link rel="preload" as="font" type="font/ttf" href="/src/fonts/Oswald.ttf" crossorigin />
++    <meta name="theme-color" content="#090909" />
+     <link rel="preload" as="font" type="font/ttf" href="/src/fonts/MonaSans.ttf" crossorigin />
+     <link rel="icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png" />
+     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+@@ -40,7 +35,7 @@
+           const hasMode = localStorage.getItem('hermes-desktop-mode-v1') ||
+             localStorage.getItem('hermes-desktop-profile-modes-v1')
+           if (!bg || (!hasMode && scheme === 'light')) {
+-            bg = '#111111'
++            bg = '#090909'
+             scheme = 'dark'
+           }
+           document.documentElement.style.backgroundColor = bg
+--- a/apps/desktop/src/main.tsx
++++ b/apps/desktop/src/main.tsx
+@@ -2,6 +2,7 @@
+ import './styles.css'
+ // The redesign's tokens: after styles.css, whose `:root.dark` rules they tie on specificity.
+ import './app/redesign/tokens/index.css'
++import './bladerunner.css'
+ // Install the loopback browser host before any store/App modules evaluate.
+ // Electron preload remains authoritative when its bridge already exists.
+ import './lib/browser-desktop-bridge-install'
+--- a/apps/desktop/src/themes/portal.ts
++++ b/apps/desktop/src/themes/portal.ts
+@@ -1,61 +1,59 @@
+ import { EMOJI_FALLBACK, THAI_SANS_FALLBACK } from './font-stacks'
+ import type { DesktopTheme } from './types'
+
+-// Portal /ds primitives and Figma Brand rev, adapted to readable desktop pairs.
+-// Dark mode's primary is the lighter blue that reads as text on the navy canvas.
+ export const portalTheme: DesktopTheme = {
+   name: 'portal',
+   label: 'Bladerunner',
+   description: 'Default Bladerunner theme',
+   colors: {
+-    background: '#f2f2f2',
+-    foreground: '#171719',
+-    card: '#fafafa',
+-    cardForeground: '#171719',
+-    muted: '#e8e8e8',
+-    mutedForeground: '#62626b',
+-    popover: '#fafafa',
+-    popoverForeground: '#171719',
+-    primary: '#0000f2',
+-    primaryForeground: '#f2f2f2',
+-    secondary: '#e5e5e5',
+-    secondaryForeground: '#303037',
+-    accent: '#e8e8e8',
+-    accentForeground: '#171719',
+-    border: '#d8d8d8',
+-    input: '#c5c5c5',
+-    ring: '#0000f2',
+-    destructive: '#b3293d',
++    background: '#ffffff',
++    foreground: '#161616',
++    card: '#f7f7f7',
++    cardForeground: '#161616',
++    muted: '#eeeeee',
++    mutedForeground: '#636363',
++    popover: '#ffffff',
++    popoverForeground: '#161616',
++    primary: '#171717',
++    primaryForeground: '#ffffff',
++    secondary: '#eaeaea',
++    secondaryForeground: '#333333',
++    accent: '#ececec',
++    accentForeground: '#161616',
++    border: '#dedede',
++    input: '#c8c8c8',
++    ring: '#202020',
++    destructive: '#202020',
+     destructiveForeground: '#ffffff',
+-    sidebarBackground: '#eeeeee',
+-    sidebarBorder: '#d8d8d8',
+-    userBubble: '#e5e5e5',
+-    userBubbleBorder: '#d8d8d8'
++    sidebarBackground: '#f7f7f7',
++    sidebarBorder: '#e2e2e2',
++    userBubble: '#f1f1f1',
++    userBubbleBorder: '#e5e5e5'
+   },
+   darkColors: {
+-    background: '#07071a',
++    background: '#0c0c0c',
+     foreground: '#f2f2f2',
+-    card: '#131325',
++    card: '#161616',
+     cardForeground: '#f2f2f2',
+-    muted: '#1c1c20',
+-    mutedForeground: '#a1a1ab',
+-    popover: '#0d0d1e',
++    muted: '#202020',
++    mutedForeground: '#a0a0a0',
++    popover: '#1b1b1b',
+     popoverForeground: '#f2f2f2',
+-    primary: '#8585ff',
+-    primaryForeground: '#0e0e10',
+-    secondary: '#202024',
+-    secondaryForeground: '#f2f2f2',
+-    accent: '#242429',
++    primary: '#f2f2f2',
++    primaryForeground: '#101010',
++    secondary: '#242424',
++    secondaryForeground: '#ebebeb',
++    accent: '#242424',
+     accentForeground: '#f2f2f2',
+-    border: '#29292f',
+-    input: '#383840',
+-    ring: '#8585ff',
+-    destructive: '#f0949e',
+-    destructiveForeground: '#0e0e10',
+-    sidebarBackground: '#0a0a1a',
+-    sidebarBorder: '#171727',
+-    userBubble: '#131325',
+-    userBubbleBorder: '#131325'
++    border: '#2a2a2a',
++    input: '#393939',
++    ring: '#e6e6e6',
++    destructive: '#eaeaea',
++    destructiveForeground: '#151515',
++    sidebarBackground: '#101010',
++    sidebarBorder: '#242424',
++    userBubble: '#1c1c1c',
++    userBubbleBorder: '#303030'
+   },
+   typography: {
+     fontSans: `"Mona Sans", ${THAI_SANS_FALLBACK}, system-ui, sans-serif, ${EMOJI_FALLBACK}`,
+@@ -63,20 +61,14 @@
+     lineHeight: '1.5',
+     letterSpacing: '0'
+   },
+-  // Palette surfaces only; brand marks and the flat-overlay look belong to the redesigned shell
+-  // (app/redesign/tokens/color.css), so they follow the shell rather than this skin.
+-  // `--portal-skin-window` is the redesigned shell's window canvas (rails and band): dark is the pages'
+-  // and Variation 1's navy #0a0a1a (895/856, 147:7470), light Brand rev's #ededed. The panels are
+-  // derived from it and from the background above (#07071a, the stage). Nothing outside the
+-  // redesign reads it.
+   customCSS: `
+     :root {
+       --ui-bg-chrome: var(--theme-background-seed);
+       --ui-bg-elevated: var(--theme-elevated-seed);
+-      --portal-skin-window: #ededed;
++      --portal-skin-window: #f7f7f7;
+     }
+     :root.dark {
+-      --portal-skin-window: #0a0a1a;
++      --portal-skin-window: #090909;
+     }
+   `
+ }
+--- a/apps/desktop/src/app/chat/sidebar/simplified-global-nav.tsx
++++ b/apps/desktop/src/app/chat/sidebar/simplified-global-nav.tsx
+@@ -241,8 +241,8 @@
+       aria-hidden
+       className="portal-nav-wing-glyph"
+       style={{
+-        WebkitMaskImage: `url(/blade.svg)`,
+-        maskImage: `url(/blade.svg)`
++        WebkitMaskImage: `url(/icon-192.png)`,
++        maskImage: `url(/icon-192.png)`
+       }}
+     />
+   )
+--- a/apps/desktop/src/lib/connector-tools.ts
++++ b/apps/desktop/src/lib/connector-tools.ts
+@@ -42,7 +42,7 @@
+   statusReason?: string
+ }
+
+-export const connectorIconUrl = (_slug: string): string => '/blade.svg'
++export const connectorIconUrl = (_slug: string): string => '/icon-192.png'
+
+ export function connectorText(value: ToolCallMessagePart['result']): string | undefined {
+   return typeof value === 'string' ? value : undefined
+--- a/apps/desktop/src/app/discovery/first-time-copy.ts
++++ b/apps/desktop/src/app/discovery/first-time-copy.ts
+@@ -169,7 +169,7 @@
+       back: 'Back',
+       color: 'Color',
+       colors: {
+-        blue: 'Blue',
++        blue: 'Monochrome',
+         violet: 'Violet',
+         pink: 'Pink',
+         red: 'Red',
+@@ -332,7 +332,7 @@
+       back: 'Retour',
+       color: 'Couleur',
+       colors: {
+-        blue: 'Bleu',
++        blue: 'Monochrome',
+         violet: 'Violet',
+         pink: 'Rose',
+         red: 'Rouge',
+@@ -495,7 +495,7 @@
+       back: 'Zurück',
+       color: 'Farbe',
+       colors: {
+-        blue: 'Blau',
++        blue: 'Monochrom',
+         violet: 'Violett',
+         pink: 'Pink',
+         red: 'Rot',
+@@ -659,7 +659,7 @@
+       back: 'Atrás',
+       color: 'Color',
+       colors: {
+-        blue: 'Azul',
++        blue: 'Monocromo',
+         violet: 'Violeta',
+         pink: 'Rosa',
+         red: 'Rojo',
+@@ -822,7 +822,7 @@
+       back: '戻る',
+       color: 'カラー',
+       colors: {
+-        blue: 'ブルー',
++        blue: 'モノクロ',
+         violet: 'バイオレット',
+         pink: 'ピンク',
+         red: 'レッド',
+@@ -985,7 +985,7 @@
+       back: '返回',
+       color: '颜色',
+       colors: {
+-        blue: '蓝色',
++        blue: '单色',
+         violet: '紫色',
+         pink: '粉色',
+         red: '红色',
+@@ -1148,7 +1148,7 @@
+       back: '返回',
+       color: '顏色',
+       colors: {
+-        blue: '藍色',
++        blue: '單色',
+         violet: '紫色',
+         pink: '粉紅色',
+         red: '紅色',
+@@ -1311,7 +1311,7 @@
+       back: 'Назад',
+       color: 'Цвет',
+       colors: {
+-        blue: 'Синий',
++        blue: 'Монохром',
+         violet: 'Фиолетовый',
+         pink: 'Розовый',
+         red: 'Красный',
+@@ -1474,7 +1474,7 @@
+       back: 'رجوع',
+       color: 'اللون',
+       colors: {
+-        blue: 'أزرق',
++        blue: 'أحادي اللون',
+         violet: 'بنفسجي',
+         pink: 'وردي',
+         red: 'أحمر',
+--- a/hermes_cli/dashboard_auth/login_page.py
++++ b/hermes_cli/dashboard_auth/login_page.py
+@@ -26,12 +26,13 @@
+ <meta name="referrer" content="no-referrer">
+ <style>
+   :root {{
+-    --background-base: #170d02;
+-    --background: #170d02;
+-    --midground: #ffac02;
+-    --foreground: #ffffff;
+-    --hairline: color-mix(in srgb, #ffac02 18%, transparent);
+-    --hairline-strong: color-mix(in srgb, #ffac02 35%, transparent);
++    --background-base: light-dark(#fafafa, #090909);
++    --background: light-dark(#fafafa, #090909);
++    --midground: var(--foreground);
++    color-scheme: light dark;
++    --foreground: light-dark(#141414, #f5f5f5);
++    --hairline: color-mix(in srgb, var(--foreground) 18%, transparent);
++    --hairline-strong: color-mix(in srgb, var(--foreground) 35%, transparent);
+   }}
+
+   *, *::before, *::after {{ box-sizing: border-box; }}
+@@ -93,7 +94,7 @@
+   .brand {{
+     text-align: center;
+     margin-bottom: 1.75rem;
+-    font-family: 'Oswald', system-ui, sans-serif;
++    font-family: ui-monospace, monospace;
+     font-weight: 600;
+     font-size: 1.05rem;
+     letter-spacing: 0.32em;
+@@ -125,7 +126,7 @@
+
+   h1 {{
+     margin: 0 0 0.4rem;
+-    font-family: 'Oswald', system-ui, sans-serif;
++    font-family: ui-monospace, monospace;
+     font-weight: 600;
+     font-size: 1.85rem;
+     letter-spacing: 0.05em;
+@@ -136,7 +137,7 @@
+   .subtitle {{
+     margin: 0 0 1.75rem;
+     color: color-mix(in srgb, var(--foreground) 65%, transparent);
+-    font-size: 0.95rem;
++    font-size: 1rem;
+   }}
+
+   .provider-list {{
+@@ -161,7 +162,7 @@
+     text-transform: uppercase;
+     text-decoration: none;
+     border: 0;
+-    border-radius: 0;  /* DS Button is squared — no rounded corners. */
++    border-radius: 0.625rem;
+     cursor: pointer;
+     box-shadow:
+       inset 1px 1px 0 0 rgba(255, 255, 255, 0.5),
+@@ -181,14 +182,14 @@
+   }}
+
+   /* Password provider form — same visual language as the OAuth buttons:
+-     squared inputs, hairline borders, amber focus ring. */
++     rounded inputs, hairline borders and a high-contrast focus ring. */
+   .provider-form {{
+     display: grid;
+     gap: 0.75rem;
+     text-align: left;
+   }}
+   .form-title {{
+-    font-family: 'Oswald', system-ui, sans-serif;
++    font-family: ui-monospace, monospace;
+     font-weight: 600;
+     font-size: 0.72rem;
+     letter-spacing: 0.18em;
+@@ -209,12 +210,12 @@
+     width: 100%;
+     box-sizing: border-box;
+     padding: 0.7rem 0.8rem;
+-    background: color-mix(in srgb, #000000 25%, var(--background-base));
++    background: color-mix(in srgb, var(--foreground) 4%, var(--background-base));
+     color: var(--foreground);
+     border: 1px solid var(--hairline-strong);
+-    border-radius: 0;
++    border-radius: 0.625rem;
+     font-family: 'Mona Sans', system-ui, sans-serif;
+-    font-size: 0.95rem;
++    font-size: 1rem;
+   }}
+   .field-input:focus-visible {{
+     outline: none;
+@@ -222,7 +223,7 @@
+     box-shadow: 0 0 0 1px var(--midground);
+   }}
+   .form-error {{
+-    color: #ff6b6b;
++    color: var(--foreground);
+     font-size: 0.82rem;
+     letter-spacing: 0.02em;
+   }}
+@@ -282,10 +283,11 @@
+ <meta name="referrer" content="no-referrer">
+ <style>
+   :root {
+-    --background-base: #170d02;
+-    --midground: #ffac02;
+-    --foreground: #ffffff;
+-    --hairline: color-mix(in srgb, #ffac02 18%, transparent);
++    --background-base: light-dark(#fafafa, #090909);
++    --midground: var(--foreground);
++    color-scheme: light dark;
++    --foreground: light-dark(#141414, #f5f5f5);
++    --hairline: color-mix(in srgb, var(--foreground) 18%, transparent);
+   }
+   *, *::before, *::after { box-sizing: border-box; }
+   html, body {
+@@ -312,7 +314,7 @@
+   }
+   h1 {
+     margin: 0 0 1rem;
+-    font-family: 'Oswald', system-ui, sans-serif;
++    font-family: ui-monospace, monospace;
+     font-weight: 600; font-size: 1.5rem;
+     letter-spacing: 0.05em; text-transform: uppercase;
+     color: var(--midground);

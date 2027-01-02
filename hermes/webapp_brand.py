@@ -22,8 +22,8 @@ def install(src: Path, dest: Path) -> None:
         "start_url": "./",
         "scope": "./",
         "display": "standalone",
-        "theme_color": "#0b1019",
-        "background_color": "#0b1019",
+        "theme_color": "#090909",
+        "background_color": "#090909",
         "icons": [
             {
                 "src": f"./icon-{size}.png",

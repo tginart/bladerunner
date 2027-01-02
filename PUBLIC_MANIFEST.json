@@ -1269,6 +1269,12 @@
       "mode": "0644"
     },
     {
+      "path": "hermes/appearance.patch",
+      "bytes": 12925,
+      "sha256": "6fbc6c33a7dab18797d28ca1a0f268c58f781d4e6f687e912b8d3e2e5c2b76ad",
+      "mode": "0644"
+    },
+    {
       "path": "hermes/bladerunner_acp/__init__.py",
       "bytes": 17858,
       "sha256": "96e116d0e51859c1d02d66c129d11c598ce42248de425d1a4728dff02e3df175",
@@ -1348,8 +1354,8 @@
     },
     {
       "path": "hermes/build.py",
-      "bytes": 18082,
-      "sha256": "92828abde9326cc8d9fc6f38e1b89706cd26f099c02e6de94d593895124ee22f",
+      "bytes": 18110,
+      "sha256": "c2d40c77fef7e141cf8adef168bf56316902b6fa0fedb194701f99609f488368",
       "mode": "0644"
     },
     {
@@ -1366,26 +1372,26 @@
     },
     {
       "path": "hermes/icons/apple-touch-icon.png",
-      "bytes": 4192,
-      "sha256": "fcf6b3b17b3839164afd3449c2841b617cdddd4b918df33d7eba57744b87056c",
+      "bytes": 3155,
+      "sha256": "0321b58c65935ced9b4a838978ccc86148ea2e55ebf5c5e10fb992f7553e0c71",
       "mode": "0644"
     },
     {
       "path": "hermes/icons/blade.svg",
-      "bytes": 122,
-      "sha256": "e2ec058856711523095eb7e5a9ea748f6222174adae98450c87a2190eec84477",
+      "bytes": 2140,
+      "sha256": "86f232b018a03f1d9f59ac6e9c0e02fea4f4ec1b964b4db2c2deb24809204b25",
       "mode": "0644"
     },
     {
       "path": "hermes/icons/icon-192.png",
-      "bytes": 4251,
-      "sha256": "3d6e2cf4650c3af7f9c931fc73e34b66de4f5ce255c1ca8f78d49228899b5be8",
+      "bytes": 3509,
+      "sha256": "b40af85784e1238aeee949c4fd244b37f4684b8512aa4f0080f2dcddcddd1015",
       "mode": "0644"
     },
     {
       "path": "hermes/icons/icon-512.png",
-      "bytes": 15720,
-      "sha256": "b425e389d74d28cb6625f4d69acc4d6cd1170cee518782fd49464156f67b5548",
+      "bytes": 15767,
+      "sha256": "3745ff0e3450dd05fff27fbe12c06cb250cc49c3fef742caade50a7cd9725f98",
       "mode": "0644"
     },
     {
@@ -1420,8 +1426,8 @@
     },
     {
       "path": "hermes/passkeys/login.html",
-      "bytes": 9989,
-      "sha256": "79bd67ae2acd0f0482905146e84c4ada0e6f62d8a55136149a6235fc0af3395e",
+      "bytes": 11876,
+      "sha256": "cd23caf3a888281d365981cf1b91ec8375bbe6bb6a5f7280a7c8397aa86131c7",
       "mode": "0644"
     },
     {
@@ -1432,8 +1438,8 @@
     },
     {
       "path": "hermes/tests/dashboard.cjs",
-      "bytes": 17143,
-      "sha256": "aa0fd5c5f691dcd746c6c6f814bcd561a4cb9510031aa2d1e29511d8099bb71a",
+      "bytes": 19083,
+      "sha256": "9fcab9da020a6579b1fbe2a7d08fe4b765a050963d72ade74e23812b0caa9ce7",
       "mode": "0644"
     },
     {
@@ -1521,6 +1527,12 @@
       "mode": "0644"
     },
     {
+      "path": "hermes/webapp/bladerunner.css",
+      "bytes": 17462,
+      "sha256": "8ea75b654fb701e6cfffa582d86a056d75d8f9053718bd162a709653d7a2f9ae",
+      "mode": "0644"
+    },
+    {
       "path": "hermes/webapp/components/onboarding/guide.tsx",
       "bytes": 151,
       "sha256": "f4c76e94dea3ada4d0f549939215cc4dcb1edf7f12f192f30ab32f771150019d",
@@ -1536,6 +1548,12 @@
       "path": "hermes/webapp/lib/model-routes.ts",
       "bytes": 6682,
       "sha256": "544661d43bbc4a70bc616f0c34de3dba120a2ab86405049418778749875496fa",
+      "mode": "0644"
+    },
+    {
+      "path": "hermes/webapp/navigation.png",
+      "bytes": 46900,
+      "sha256": "313f00a0ea4251695dbdd4b09ab892658a42804c55a8a872baa0726715d87f78",
       "mode": "0644"
     },
     {
@@ -1559,7 +1577,7 @@
     {
       "path": "hermes/webapp_brand.py",
       "bytes": 3362,
-      "sha256": "a36fcf5a349472c8eecdd062da90e6e2fd36d45f434a1a1d14cc61e5087f8603",
+      "sha256": "68cf21e2bfe9682d1d270e9c32f65544621448c7e2d7296d01fb0286a934e0ae",
       "mode": "0644"
     },
     {
