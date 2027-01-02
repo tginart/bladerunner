@@ -1846,8 +1846,8 @@
     },
     {
       "path": "packages/agent/xai-grok-agent/src/builder.rs",
-      "bytes": 115300,
-      "sha256": "2fe4a30e17a5ad283292a13e85de722183752457ec39969f1e739afb2475cfcf",
+      "bytes": 115550,
+      "sha256": "73fa43c7ebff196ac8a43734bceb36dd5210fff5f1763ab8fc558f914c01ea4d",
       "mode": "0644"
     },
     {

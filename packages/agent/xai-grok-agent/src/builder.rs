@@ -1608,11 +1608,18 @@ mod tests {
                 std::collections::HashMap::from([("model".to_string(), "child_model".to_string())]),
             )]),
         );
-        let rendered = renderer
-            .render(&task_model_guidance(&["alpha".to_string()]))
-            .expect("model guidance should render");
-        assert!(rendered.contains("Omit `child_model` to inherit the parent model"));
-        assert!(!rendered.contains("params.task.model"));
+        for slugs in [vec![], vec!["alpha".to_string()]] {
+            let rendered = renderer
+                .render(&task_model_guidance(&slugs))
+                .expect("model guidance should render");
+            // The instruction can start a sentence or follow a conditional clause.
+            assert!(
+                rendered
+                    .to_ascii_lowercase()
+                    .contains("omit `child_model` to inherit the parent model")
+            );
+            assert!(!rendered.contains("params.task.model"));
+        }
     }
     #[test]
     fn child_task_description_is_concise() {
