@@ -242,6 +242,7 @@ async function checkAppearance(page) {
     await choose("light")
     await painted("light")
     await checkSkin(page, "light")
+    await checkAccent(page)
     const desktop = page.viewportSize()
     await page.setViewportSize({width: 320, height: 568})
     const modes = page.locator(".appearance-thumbs:visible").first()
@@ -370,6 +371,32 @@ async function checkSettingsPages(page, button) {
 }
 
 /**
+ * Purpose: Make sure that an accent choice changes the UI and preserves status colors.
+ * Input: The Appearance panel in the isolated profile.
+ * Output: A failure if the panel ignores the choice. Restore the default blue.
+ */
+async function checkAccent(page) {
+    const palette = () => page.evaluate(() => {
+        const style = getComputedStyle(document.documentElement)
+        return {
+            action: style.getPropertyValue("--portal-surface-brand"),
+            online: style.getPropertyValue("--portal-status-online"),
+            selection: style.getPropertyValue("--portal-nav-fill-selected")
+        }
+    })
+    const blue = await palette()
+    await page.locator("label[data-accent='violet']").click()
+    await page.locator("html[data-portal-accent='violet']").waitFor()
+    const violet = await palette()
+    assert.notEqual(blue.action, violet.action)
+    assert.notEqual(blue.selection, violet.selection)
+    assert.equal(blue.online, violet.online)
+    await page.locator("label[data-accent='blue'][title='Blue']").click()
+    await page.locator("html:not([data-portal-accent])").waitFor()
+    assert.deepEqual(await palette(), blue)
+}
+
+/**
  * Purpose: Verify the default shell and its contrast after the mode changes.
  * Input: The isolated page and the selected light or dark mode.
  * Output: A test failure if the skin, rail sheet or palette is absent.
@@ -390,6 +417,10 @@ async function checkSkin(page, mode) {
                 document.querySelector(".portal-nav-row-label")
             ).fontSize),
             iconSize: rail.getBoundingClientRect().width,
+            action: color("--portal-surface-brand"),
+            onAction: color("--portal-text-on-brand"),
+            online: color("--portal-status-online"),
+            sidebar: color("--theme-sidebar-seed"),
             secondary: color("--br-dim"),
             field: color("--br-prompt"),
             edge: color("--br-rim"),
@@ -403,6 +434,8 @@ async function checkSkin(page, mode) {
     assert.equal(result.ink, mode === "dark" ? "#f2f2f2" : "#161616")
     assert(result.labelSize >= 16, "Navigation labels are too small")
     assert(result.iconSize >= 20, "Navigation icons are too small")
+    assert(contrast(result.onAction, result.action) >= 4.5, "Faint primary action")
+    assert(contrast(result.online, result.sidebar) >= 4.5, "Faint online status")
     assert(contrast(result.secondary, result.field) >= 7, "Faint placeholder")
     assert(contrast(result.edge, result.field) >= 3, "Faint composer outline")
     assert.equal(result.sheet[0], result.sheet[1])
@@ -411,20 +444,24 @@ async function checkSkin(page, mode) {
 }
 
 /**
- * Purpose: Measure the contrast of two opaque colors in the default grayscale skin.
+ * Purpose: Measure the contrast of two opaque sRGB colors.
  * Input: Two hex colors with three or six digits.
  * Output: The ratio of the lighter luminance to the darker luminance.
  */
 function contrast(a, b) {
     const luminance = hex => {
         const digits = hex.slice(1)
-        const rgb = digits.length === 3 ? digits.replace(/./g, digit => digit + digit) : digits
-        assert.match(rgb, /^([0-9a-f]{2})\1\1$/)
-        const value = parseInt(rgb.slice(0, 2), 16) / 255
-        const linear = value <= 0.04045
-            ? value / 12.92
-            : ((value + 0.055) / 1.055) ** 2.4
-        return linear + 0.05
+        const rgb = digits.length === 3
+            ? digits.replace(/./g, digit => digit + digit)
+            : digits
+        assert.match(rgb, /^[0-9a-f]{6}$/)
+        const [red, green, blue] = rgb.match(/../g).map(channel => {
+            const value = parseInt(channel, 16) / 255
+            return value <= 0.04045
+                ? value / 12.92
+                : ((value + 0.055) / 1.055) ** 2.4
+        })
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue + 0.05
     }
     const ratio = luminance(a) / luminance(b)
     return Math.max(ratio, 1 / ratio)

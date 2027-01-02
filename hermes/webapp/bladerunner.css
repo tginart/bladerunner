@@ -1,5 +1,5 @@
 /*
- * Purpose: Match the terminal's monochrome surfaces and typography.
+ * Purpose: Use the terminal’s neutral surfaces with distinct action and status colors.
  * Input: The existing skin, appearance mode and density attributes.
  * Output: Shared roles for the workspace, menus, sheets and chat.
  * Explicit accent, font and artwork choices stay with the profile.
@@ -17,6 +17,9 @@
   --br-shadow: 0 1px 3px #00000009, 0 10px 32px -14px #0002;
   --br-menu-shadow: 0 2px 6px #00000008, 0 12px 38px -10px #0002;
   --br-prompt: #fff;
+  --br-online: #08734f;
+  --br-warning: #995300;
+  --br-danger: #b52b42;
   --br-mono: var(--dt-font-chosen, var(--dt-font-mono));
 
   &.dark {
@@ -26,6 +29,9 @@
     --br-shadow: 0 1px 2px #0004, 0 10px 36px -12px #0005;
     --br-menu-shadow: 0 8px 32px #0006;
     --br-prompt: #222222;
+    --br-online: #6cdeb2;
+    --br-warning: #ffc176;
+    --br-danger: #ff96a2;
   }
 
   /* Solid foregrounds retain their contrast on selected rows and floating panels. */
@@ -39,10 +45,10 @@
   --ui-text-quaternary: var(--br-dim);
 
   /* Neutralize the base layers separately from the selected accent. */
-  --portal-raw-blue: var(--br-ink);
+  --portal-raw-blue: #2458ce;
   --portal-orb-mask-blue: #181818;
   --portal-raw-navy: var(--br-paper);
-  --portal-raw-blue-ink-dark: var(--br-ink);
+  --portal-raw-blue-ink-dark: #a4cbff;
   --portal-raw-elevated-dark: #191919;
   --portal-raw-floating-dark: #1d1d1d;
   --portal-raw-thumb-canvas-dark: #101010;
@@ -53,18 +59,25 @@
   --portal-raw-badge-neutral-tint: #ededed;
   --portal-raw-badge-neutral-ink-strong: #393939;
 
+  /* Use the selected accent for interactive states. Keep neutral reading surfaces. */
   &:not([data-portal-accent]) {
-    --portal-raw-accent: var(--br-ink);
-    --portal-raw-accent-on: var(--br-paper);
-    --portal-text-brand: var(--br-ink);
-    --portal-surface-brand-hover: color-mix(in srgb, var(--br-ink) 86%, var(--br-paper));
-    --portal-surface-brand-pressed: color-mix(in srgb, var(--br-ink) 76%, var(--br-paper));
-    --portal-surface-brand-selected: var(--br-current);
-    --portal-focus-ring-color: var(--br-ink);
-    --portal-tray-unread-icon: var(--br-ink);
-    --portal-tray-unread-bg: var(--br-current);
-    --ui-selection-background: color-mix(in srgb, var(--br-ink) 21%, transparent);
+    --portal-raw-accent-on: #fff;
+    --portal-raw-accent-ink-light: #1748ae;
+    &.dark {
+      --portal-raw-accent: #90beff;
+      --portal-raw-accent-on: #091b35;
+    }
   }
+
+  --br-selected: color-mix(in srgb, var(--portal-text-brand) 14%, transparent);
+  --br-selected-edge: color-mix(in srgb, var(--portal-text-brand) 42%, transparent);
+  --portal-surface-brand-selected: var(--br-selected);
+  --portal-surface-brand-hover: color-mix(in srgb, var(--portal-surface-brand) 89%, var(--br-ink));
+  --portal-surface-brand-pressed: color-mix(in srgb, var(--portal-surface-brand) 80%, var(--br-ink));
+  --portal-focus-ring-color: var(--portal-text-brand);
+  --portal-tray-unread-icon: var(--portal-text-brand);
+  --portal-tray-unread-bg: var(--br-selected);
+  --ui-selection-background: color-mix(in srgb, var(--portal-text-brand) 23%, transparent);
 
   --portal-surface-canvas: var(--portal-skin-window);
   --portal-surface-stage: var(--br-paper);
@@ -91,16 +104,17 @@
   --portal-shadow-floating: var(--br-menu-shadow);
   --portal-shadow-workspace: none;
   --portal-shadow-workspace-highlight: none;
-  --portal-status-online: var(--br-ink);
+  --portal-status-online: var(--br-online);
+  --portal-text-danger: var(--br-danger);
   --portal-status-chip-fill: var(--br-hover);
-  --portal-badge-online-fill: var(--br-current);
-  --portal-badge-ok-fill: var(--br-current);
-  --portal-badge-ok-ink: var(--br-ink);
+  --portal-badge-online-fill: color-mix(in srgb, var(--br-online) 12%, transparent);
+  --portal-badge-ok-fill: var(--portal-badge-online-fill);
+  --portal-badge-ok-ink: var(--br-online);
   --portal-loading-subtitle: var(--br-dim);
   --portal-surface-tint: transparent;
   --portal-composer-fill: var(--br-prompt);
-  --portal-composer-cta-fill: var(--br-ink);
-  --portal-composer-cta-ink: var(--br-paper);
+  --portal-composer-cta-fill: var(--portal-surface-brand);
+  --portal-composer-cta-ink: var(--portal-text-on-brand);
 
   --portal-sidebar-background: var(--theme-sidebar-seed);
   --portal-sidebar-panel-background: var(--theme-sidebar-seed);
@@ -116,15 +130,16 @@
   --portal-sidebar-agent-texture-opacity: 0;
   --portal-sidebar-agent-subtitle: var(--br-dim);
   --portal-sidebar-agent-subtitle-open: var(--br-dim);
-  --portal-sidebar-row-selected: var(--br-current);
+  --portal-sidebar-row-selected: var(--br-selected);
   --portal-sidebar-row-selected-ink: var(--br-ink);
   --portal-sidebar-row-selected-rule: transparent;
-  --portal-sidebar-row-selected-shadow: none;
+  --portal-sidebar-row-selected-shadow: inset 0 0 0 1px var(--br-selected-edge);
   --portal-sidebar-action: var(--br-hover);
   --portal-sidebar-action-key: transparent;
   --portal-sidebar-count-fill: var(--br-current);
-  --portal-sidebar-green: var(--br-ink);
-  --portal-nav-fill-selected: var(--br-current);
+  --portal-sidebar-green: var(--br-online);
+  --portal-sidebar-orange: var(--br-warning);
+  --portal-nav-fill-selected: var(--br-selected);
   --portal-nav-fill-hover: var(--br-hover);
   --portal-nav-ink: var(--portal-text-secondary);
   --portal-nav-ink-active: var(--br-ink);
@@ -211,7 +226,7 @@
   .portal-nav-wing-badge {
     width: 1.75rem;
     height: 1.75rem;
-    color: var(--portal-text-primary);
+    color: var(--portal-text-brand);
     background: transparent;
     margin-inline: -0.25rem;
   }
@@ -237,6 +252,7 @@
   }
   .portal-nav-row[aria-current='page'] {
     font-weight: 650;
+    color: var(--portal-text-brand);
     box-shadow: inset 3px 0 currentColor;
   }
 }
@@ -351,6 +367,11 @@
     .agent-model-policy select, .agent-model-row select { font-size: 1rem; }
   }
 
+  .agent-model-row:has([data-selected]),
+  [data-slot='dropdown-menu-radio-item'][aria-checked='true']:not([data-highlighted]) {
+    background: var(--br-selected);
+  }
+
   .agent-choice-option:not([data-selected]) .agent-choice-radio { border-color: var(--br-rim); }
 
   input[type='radio'], input[type='checkbox'] { accent-color: var(--portal-surface-brand); }
@@ -381,7 +402,7 @@
     display: block;
     width: 100%;
     aspect-ratio: 1;
-    background: var(--br-ink);
+    background: var(--portal-text-brand);
     mask: url('/icon-192.png') center / contain no-repeat;
     mask-mode: luminance;
   }
@@ -411,7 +432,6 @@
     text-wrap: balance;
   }
 
-  .conn-logo-tile { filter: grayscale(1); }
 
   /* Keep every mode visible when the settings column is narrow. */
   .appearance-thumbs {
@@ -449,7 +469,7 @@
   }
 
   [data-redesigned-composer] [data-slot='composer-surface']:focus-within {
-    box-shadow: inset 0 0 0 1px var(--br-dim), var(--br-shadow);
+    box-shadow: inset 0 0 0 1px var(--portal-text-brand), var(--br-shadow);
   }
 
   .portal-composer-model {
@@ -480,11 +500,11 @@
     --conversation-base-line-height: 1.25rem;
   }
 
-  [data-slot='composer-rich-input'] { caret-color: var(--br-ink); }
+  [data-slot='composer-rich-input'] { caret-color: var(--portal-text-brand); }
   [data-slot='aui_user-bubble-actions'] .composer-human-message {
     border-radius: 0.875rem;
-    background-color: var(--theme-bubble-seed);
-    box-shadow: inset 0 0 0 1px var(--dt-user-bubble-border);
+    background-color: color-mix(in srgb, var(--portal-text-brand) 12%, var(--br-paper));
+    box-shadow: inset 0 0 0 1px var(--br-selected-edge);
     padding: 0.625rem 0.875rem;
   }
 
@@ -501,9 +521,6 @@
       font-size: calc(0.9375rem * var(--chat-text-scale, 1));
       line-height: 1.6;
     }
-
-    /* Preserve syntax contrast and original colors in attachments and images. */
-    pre.shiki { filter: grayscale(1); }
   }
 }
 

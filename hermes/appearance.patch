@@ -72,7 +72,7 @@
 +    mutedForeground: '#494949',
 +    popover: '#ffffff',
 +    popoverForeground: '#161616',
-+    primary: '#171717',
++    primary: '#2458ce',
 +    primaryForeground: '#ffffff',
 +    secondary: '#eaeaea',
 +    secondaryForeground: '#333333',
@@ -80,8 +80,8 @@
 +    accentForeground: '#161616',
 +    border: '#c5c5c5',
 +    input: '#828282',
-+    ring: '#202020',
-+    destructive: '#202020',
++    ring: '#2458ce',
++    destructive: '#b52b42',
      destructiveForeground: '#ffffff',
 -    sidebarBackground: '#eeeeee',
 -    sidebarBorder: '#d8d8d8',
@@ -111,8 +111,8 @@
 -    secondary: '#202024',
 -    secondaryForeground: '#f2f2f2',
 -    accent: '#242429',
-+    primary: '#f2f2f2',
-+    primaryForeground: '#181818',
++    primary: '#90beff',
++    primaryForeground: '#091b35',
 +    secondary: '#303030',
 +    secondaryForeground: '#ebebeb',
 +    accent: '#393939',
@@ -128,9 +128,9 @@
 -    userBubbleBorder: '#131325'
 +    border: '#484848',
 +    input: '#838383',
-+    ring: '#e6e6e6',
-+    destructive: '#eaeaea',
-+    destructiveForeground: '#151515',
++    ring: '#90beff',
++    destructive: '#ff96a2',
++    destructiveForeground: '#310a12',
 +    sidebarBackground: '#181818',
 +    sidebarBorder: '#393939',
 +    userBubble: '#303030',
@@ -185,89 +185,6 @@
 
  export function connectorText(value: ToolCallMessagePart['result']): string | undefined {
    return typeof value === 'string' ? value : undefined
---- a/apps/desktop/src/app/discovery/first-time-copy.ts
-+++ b/apps/desktop/src/app/discovery/first-time-copy.ts
-@@ -169,7 +169,7 @@
-       back: 'Back',
-       color: 'Color',
-       colors: {
--        blue: 'Blue',
-+        blue: 'Monochrome',
-         violet: 'Violet',
-         pink: 'Pink',
-         red: 'Red',
-@@ -332,7 +332,7 @@
-       back: 'Retour',
-       color: 'Couleur',
-       colors: {
--        blue: 'Bleu',
-+        blue: 'Monochrome',
-         violet: 'Violet',
-         pink: 'Rose',
-         red: 'Rouge',
-@@ -495,7 +495,7 @@
-       back: 'Zurück',
-       color: 'Farbe',
-       colors: {
--        blue: 'Blau',
-+        blue: 'Monochrom',
-         violet: 'Violett',
-         pink: 'Pink',
-         red: 'Rot',
-@@ -659,7 +659,7 @@
-       back: 'Atrás',
-       color: 'Color',
-       colors: {
--        blue: 'Azul',
-+        blue: 'Monocromo',
-         violet: 'Violeta',
-         pink: 'Rosa',
-         red: 'Rojo',
-@@ -822,7 +822,7 @@
-       back: '戻る',
-       color: 'カラー',
-       colors: {
--        blue: 'ブルー',
-+        blue: 'モノクロ',
-         violet: 'バイオレット',
-         pink: 'ピンク',
-         red: 'レッド',
-@@ -985,7 +985,7 @@
-       back: '返回',
-       color: '颜色',
-       colors: {
--        blue: '蓝色',
-+        blue: '单色',
-         violet: '紫色',
-         pink: '粉色',
-         red: '红色',
-@@ -1148,7 +1148,7 @@
-       back: '返回',
-       color: '顏色',
-       colors: {
--        blue: '藍色',
-+        blue: '單色',
-         violet: '紫色',
-         pink: '粉紅色',
-         red: '紅色',
-@@ -1311,7 +1311,7 @@
-       back: 'Назад',
-       color: 'Цвет',
-       colors: {
--        blue: 'Синий',
-+        blue: 'Монохром',
-         violet: 'Фиолетовый',
-         pink: 'Розовый',
-         red: 'Красный',
-@@ -1474,7 +1474,7 @@
-       back: 'رجوع',
-       color: 'اللون',
-       colors: {
--        blue: 'أزرق',
-+        blue: 'أحادي اللون',
-         violet: 'بنفسجي',
-         pink: 'وردي',
-         red: 'أحمر',
 --- a/hermes_cli/dashboard_auth/login_page.py
 +++ b/hermes_cli/dashboard_auth/login_page.py
 @@ -26,12 +26,13 @@

@@ -16,6 +16,9 @@
 :root {
     color-scheme: light dark;
     --canvas: #fafafa;
+    --accent: #2458ce;
+    --on-accent: #fff;
+    --error: #b52b42;
     --field: #fff;
     --ink: #161616;
     --subtle: #404040;
@@ -24,6 +27,9 @@
 @media (prefers-color-scheme: dark) {
     :root {
         --canvas: #090909;
+        --accent: #90beff;
+        --on-accent: #091b35;
+        --error: #ff96a2;
         --field: #202020;
         --ink: #f5f5f5;
         --subtle: #d8d8d8;
@@ -66,7 +72,7 @@ header::before {
     content: '';
     width: clamp(3.5rem, 10svh, 5rem);
     aspect-ratio: 1;
-    background: var(--ink);
+    background: var(--accent);
     mask: url('/icon-192.png') center / contain no-repeat;
     mask-mode: luminance;
 }
@@ -110,8 +116,8 @@ button {
     align-items: center;
     justify-content: center;
     gap: 0.625rem;
-    background: var(--ink);
-    color: var(--canvas);
+    background: var(--accent);
+    color: var(--on-accent);
     font-size: 1.0625rem;
     font-weight: 610;
     cursor: pointer;
@@ -131,14 +137,14 @@ button:disabled { opacity: 0.6; cursor: progress }
     button, input { transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease }
 }
 @media (hover: hover) {
-    button:enabled:hover { background: color-mix(in srgb, var(--ink) 86%, var(--canvas)) }
+    button:enabled:hover { background: color-mix(in srgb, var(--accent) 89%, var(--ink)) }
     .secondary:enabled:hover { border-color: var(--ink); background: var(--field) }
 }
-:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
 #notice {
     font-size: 1rem;
     margin: 1rem 0 0;
-    border-inline-start: 2px solid var(--ink);
+    border-inline-start: 2px solid var(--error);
     padding: 0.25rem 0.875rem;
     text-align: start;
     color: var(--ink);
